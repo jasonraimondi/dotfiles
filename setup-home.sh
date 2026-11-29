@@ -83,18 +83,18 @@ generation="$(
 
 # Home Manager treats a link into any *-home-manager-files store path as its
 # own, so the next full run replaces these links instead of stopping on them.
-owned='/nix/store/*-home-manager-files/*'
+is_owned() { [[ "$(readlink "$1")" == /nix/store/*-home-manager-files/* ]]; }
 files="$(realpath "$generation/home-files")"
 shopt -s nullglob
 for dir in .claude/skills .agents/skills; do
   mkdir -p "$HOME/$dir"
   for link in "$HOME/$dir"/*; do
-    [[ -L "$link" && "$(readlink "$link")" == $owned ]] || continue
+    [[ -L "$link" ]] && is_owned "$link" || continue
     [[ -e "$files/$dir/${link##*/}" ]] || { rm "$link"; echo "unlinked $dir/${link##*/}"; }
   done
   for skill in "$files/$dir"/*; do
     link="$HOME/$dir/${skill##*/}"
-    if [[ -e "$link" || -L "$link" ]] && [[ "$(readlink "$link")" != $owned ]]; then
+    if [[ -e "$link" || -L "$link" ]] && ! is_owned "$link"; then
       echo "$link is in the way; move it aside and re-run" >&2
       exit 1
     fi
