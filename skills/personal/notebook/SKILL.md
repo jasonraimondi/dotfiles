@@ -11,13 +11,13 @@ This skill alone owns vault paths. Other skills name a note's `type` and file it
 
 ## Path
 
-Resolve the vault root once per task:
+Resolve the vault root once per task, in the shell, and read the absolute path it prints:
 
 ```sh
-NOTEBOOK="${AI_NOTEBOOK_PATH:-$HOME/Notebook}"
+NOTEBOOK="${AI_NOTEBOOK_PATH:-$HOME/Notebook}"; echo "$NOTEBOOK"
 ```
 
-Every path below is relative to `$NOTEBOOK`. When the root is missing, create it: `mkdir -p "$NOTEBOOK"/{topics,inbox,archive/topics,archive/legacy,_bulk}`, then an empty `index.md` and `log.md`.
+Every path below is relative to `$NOTEBOOK`. Build every later path from that printed root: Read, Write and Edit expand no variables, and each shell call starts fresh. `~/Notebook` is only the fallback for an unset variable, so a path typed from it can land in a stale vault. When the root is missing, create it: `mkdir -p "$NOTEBOOK"/{topics,inbox,archive/topics,archive/legacy,_bulk}`, then an empty `index.md` and `log.md`.
 
 Durable project docs belong in the repo and follow their own convention: `GLOSSARY.md`, ADRs, `README`, `AGENTS.md`, `CLAUDE.md`, skills.
 
