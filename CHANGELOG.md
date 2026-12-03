@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02: gh-cli, code-simplifier and writing-strip-ai skills removed
+
+The `gh-cli`, `code-simplifier` and `writing-strip-ai` skills were removed. `gh-cli` repeated what `gh <command> --help` prints, the built-in `/simplify` covers `code-simplifier`, and `unslop` covers `writing-strip-ai`. The parked `interrogate` and `root-cause` skills were removed too, along with the `vendor-pending/` package.
+
+From the checkout, run `bash setup-home.sh -s` to unlink the removed skills, then reload or restart your coding agent to refresh its skill list.
+
 ## 2026-12-02: Fleet skills work across session hosts
 
 `agent-fleet`, `/fleet-grill`, and `/fleet-implement` use the selected host's session controls or a manual relay. The Herdr launcher still works and has its own reference. `/fleet-lead` was removed; use `/fleet-implement` for an implementation fleet or `agent-fleet` to coordinate peers directly.
