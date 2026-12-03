@@ -1,6 +1,6 @@
 ---
 name: fleet-implement
-description: Implement a spec with an agent fleet: parallel tracks, cross-family audits, and one final review.
+description: "Implement a spec with an agent fleet: parallel tracks, cross-family audits, and one final review."
 disable-model-invocation: true
 argument-hint: "<spec path | ticket id | pasted spec> (empty: read the clipboard with pbpaste)"
 ---
