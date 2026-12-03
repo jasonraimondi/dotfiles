@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn, execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { listPeers } from "../peer.ts";
 
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -28,7 +28,6 @@ test("real Pi runtimes wake on messages, reply through the tool, persist provena
   await symlink(fileURLToPath(new URL("../", import.meta.url)), join(config, "extensions/pi-peer"));
   const commands = fileURLToPath(new URL("fixtures/commands.ts", import.meta.url));
   const cli = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/cli.js", import.meta.url));
-  const scripts = fileURLToPath(new URL("../../../../skills/personal/agent-fleet/scripts/", import.meta.url));
   let modelCalls = 0;
   let releaseHold = () => {};
   let reportHeld = () => {};
@@ -124,14 +123,7 @@ test("real Pi runtimes wake on messages, reply through the tool, persist provena
     return { command, wait, stop, state, events };
   }
 
-  async function listing() {
-    const { stdout } = await promisify(execFile)("python3", [resolve(scripts, "peer-addr.py"), "--harness", "pi", "--json"], {
-      env: { ...process.env, PI_PEER_DIR: registry, PYTHONDONTWRITEBYTECODE: "1" },
-    });
-    const value: unknown = JSON.parse(stdout);
-    assert.ok(object(value) && Array.isArray(value.sessions));
-    return value.sessions.filter(object);
-  }
+  const listing = () => listPeers(registry);
 
   const parent = await start("planner");
   const worker = await start("worker");

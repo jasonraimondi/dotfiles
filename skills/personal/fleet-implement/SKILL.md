@@ -7,7 +7,7 @@ argument-hint: "<spec path | ticket id | pasted spec> (empty: read the clipboard
 
 # Fleet implement
 
-Implement the spec with `/agent-fleet` as coordinator, `/implement` on each implementation track, and a cross-family adversarial audit of every track. The spec is the argument; with none, read it from the clipboard with `pbpaste`. A ticket id is fetched from the tracker and its title stated before anything else.
+Implement the spec with this session coordinating peer sessions, `/implement` on each implementation track, and a cross-family adversarial audit of every track. The spec is the argument; with none, read it from the clipboard with `pbpaste`. A ticket id is fetched from the tracker and its title stated before anything else.
 
 This session is the coordinator. It plans, briefs, relays, decides, and reports. Peers and subagents do the work.
 
@@ -55,7 +55,7 @@ Wait for each summary using the selected delivery method before acting on it.
 
 ## 2. Launch
 
-Use `agent-fleet` to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `triage`.
+Use the current host's agent controls to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `triage`.
 
 Launch only the implementers here. Start each auditor when its implementer replies (§3), and start the final reviewers and triage peer in their own phases.
 
@@ -81,7 +81,7 @@ Implementer brief:
 - Context budget: when it writes its handoff, it asks the coordinator to respawn it.
 - Run `/implement`: tdd, typecheck and single-file tests as it goes, `/deep-review-code quick`, fix Blocker and Major findings, commit.
 - Reply format: commits, files touched, test results, anything skipped or blocked.
-- The reply destination and delivery method, per `agent-fleet`.
+- The reply destination and delivery method, per the current host's agent controls.
 
 When an implementer replies, start its auditor and send it this brief:
 
@@ -100,7 +100,7 @@ Done here means every track is implemented, audited, and integrated:
 1. A subagent integrates the track branches onto the stack top, the current branch.
 2. A subagent runs the project's repo-wide lint and full test suite.
 3. Stage (§4a) before teardown only when the user requests live verification.
-4. Close the implementer and auditor sessions per `agent-fleet`, unless the user asked to keep them.
+4. Close the implementer and auditor sessions per the current host's agent controls, unless the user asked to keep them.
 
 ## 4a. Stage on request
 
@@ -147,4 +147,4 @@ A subagent applies the fixes, reruns lint and the full test suite, and pushes fi
 ## 8. Finish
 
 1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what triage fixed or dropped.
-2. Close the final review and triage sessions per `agent-fleet`, unless the user asked to keep them.
+2. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.

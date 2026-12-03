@@ -14,7 +14,7 @@ npm ci --omit=dev --ignore-scripts
 
 Link this directory to `~/.pi/agent/extensions/pi-peer`, or launch with `pi --extension /absolute/path/to/pi-peer/index.ts`. This repository's `setup.sh` already links the whole extensions directory when installed. Restart or `/reload` to expose `peer_sessions` in existing sessions. Both sender and receiver need the extension.
 
-The `agent-fleet` skill documents spawning and coordination. This extension only provides `peer_sessions` actions `self`, `list`, and `send`. Names are display labels; sends require the exact `pi:<instance-uuid>` address returned by discovery.
+This extension provides `peer_sessions` actions `self`, `list`, and `send`. Names are display labels; sends require the exact `pi:<instance-uuid>` address returned by discovery.
 
 ## Delivery contract
 
@@ -70,10 +70,4 @@ npm run typecheck
 npm test
 ```
 
-Tests use temporary private socket directories. The integration test runs real Pi RPC processes with a deterministic loopback model, so it needs neither credentials nor paid model calls. It checks discovery via the fleet's Python CLI, tool execution, busy follow-ups, idle wakeups, transcript provenance, rename, reload, session replacement, and shutdown. Herdr layout/start commands are covered separately by the skill's Python tests; the test suite does not create visible panes.
-
-From the repository root:
-
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s skills/agent-fleet/tests -v
-```
+Tests use temporary private socket directories. The integration test runs real Pi RPC processes with a deterministic loopback model, so it needs neither credentials nor paid model calls. It checks discovery, tool execution, busy follow-ups, idle wakeups, transcript provenance, rename, reload, session replacement, and shutdown. The test suite does not create visible panes.
