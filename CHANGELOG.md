@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02: agent-fleet and the Herdr skills replaced by session-start context
+
+The `agent-fleet`, `peer-sessions`, `herdr-core` and `herdr-app` skills were removed, along with the fleet scripts (`spawn-fleet.py`, `peer-addr.py`, `peer-inbox.py`). Each host now introduces itself when a session starts: Rex and T3 Code already do this, and the new `claude/hooks/herdr-session-context.sh` SessionStart hook points Claude Code at `hc --skill` and `herdr-app --skill` when `$HC_TERMINAL_ID` is set. The rules for briefing, collecting from and closing peer agents moved to the "Agent peers" section of `GLOBAL_AGENTS.md`, and `/fleet-grill` and `/fleet-implement` use whichever host's controls the session has. The pi-peer extension and its `bridge.ts` are unchanged. Pi and other harnesses no longer get a Herdr pointer, since the hook is Claude Code's.
+
+Finish any fleet run that uses the removed scripts before updating. From the checkout, run `bash setup-home.sh` to link the new hook and unlink the removed skills, then restart your coding agent to refresh its skill list.
+
 ## 2026-12-02: gh-cli, code-simplifier and writing-strip-ai skills removed
 
 The `gh-cli`, `code-simplifier` and `writing-strip-ai` skills were removed. `gh-cli` repeated what `gh <command> --help` prints, the built-in `/simplify` covers `code-simplifier`, and `unslop` covers `writing-strip-ai`. The parked `interrogate` and `root-cause` skills were removed too, along with the `vendor-pending/` package.

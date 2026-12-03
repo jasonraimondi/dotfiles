@@ -1,13 +1,13 @@
 ---
 name: fleet-grill
-description: Grill a plan with a panel of agent-fleet peers (Opus + GPT Sol) that answer each round, settle the low-stakes questions, and escalate the rest to you.
+description: Grill a plan with a panel of peer sessions (Opus + GPT Sol) that answer each round, settle the low-stakes questions, and escalate the rest to you.
 disable-model-invocation: true
 argument-hint: "<topic | plan path | decision log path> (empty: read the clipboard with pbpaste)"
 ---
 
 # Fleet grill
 
-Run a `/grilling` session where a **panel** of two peers answers each round first. The panel settles what it can; the user decides what it escalates. Load `grilling` and `agent-fleet` with the Skill tool before anything else. `grilling` owns the design tree, the frontier, the round format, the decision log, and the handoff. `agent-fleet` owns launch, messaging, and teardown. This skill changes only who answers.
+Run a `/grilling` session where a **panel** of two peers answers each round first. The panel settles what it can; the user decides what it escalates. Load `grilling` with the Skill tool before anything else. `grilling` owns the design tree, the frontier, the round format, the decision log, and the handoff. The host's agent controls own launch, messaging, and teardown, under the Agent peers rules. This skill changes only who answers.
 
 This session is the coordinator. It computes the frontier, briefs the panel, merges replies, applies the escalation rule, keeps the decision log, and talks to the user. Peers answer and look up facts. The user owns every escalated decision.
 
@@ -23,7 +23,7 @@ When `domain-modeling` is loaded, as in a `/grill-with-docs` session, keep its d
 
 ## 2. Launch the panel
 
-Use `agent-fleet` to start two independent sessions in the directory the grill is about. Prefer GPT Sol for `panel-sol` and Claude Opus for `panel-opus`; use the available equivalent from each family if needed. Confirm how both peers will return replies before the first round.
+Use the current host's agent controls to start two independent sessions in the directory the grill is about. Prefer GPT Sol for `panel-sol` and Claude Opus for `panel-opus`; use the available equivalent from each family if needed. Confirm how both peers will return replies before the first round.
 
 Send each peer one standing brief:
 
@@ -34,7 +34,7 @@ Send each peer one standing brief:
 - Then any branches the tree is missing, one line each.
 - With `domain-modeling` loaded: the glossary path, and a one-line flag for each term an answer or question uses that conflicts with the glossary or is used loosely.
 - ≤400 words per reply.
-- The reply destination and delivery method, per `agent-fleet`.
+- The reply destination and delivery method, per the current host's agent controls.
 
 ## 3. Run a round
 
@@ -72,6 +72,6 @@ The grill closes when the frontier is empty and no veto is pending.
 1. Write the handoff per `grilling`.
 2. Send both peers the handoff path for one review: gaps, contradictions with the log, and facts the code disputes, with `file:line`, ≤400 words. A gap that needs a decision reopens the grill; fix the rest in the handoff.
 3. Show the user the handoff path, its summary, and the list of `(panel)` decisions.
-4. Close the panel sessions per `agent-fleet`, unless the user asked to keep them.
+4. Close the panel sessions per the current host's agent controls, unless the user asked to keep them.
 
 Then stop, per `grilling`, until the user approves moving past the grill.
