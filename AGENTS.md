@@ -57,7 +57,7 @@ Each directory under `skills/` is a package of skills, one folder per skill. `ni
 - `vendor/` — third-party, user-invoked only: the store copy gets `disable-model-invocation: true` in each `SKILL.md`, and the tracked file stays as it is
 - `vendor-auto/` — third-party, model-invoked: the store copy has that key stripped
 - `vendor-mattpocock/` — synced from upstream by the repo-level `sync-mattpocock-skills` skill in `.claude/skills/`, linked live with its frontmatter as written
-- `pending/`, `vendor-pending/` — parked, not installed
+- `pending/` — parked, not installed
 
 A change to a `vendor/` or `vendor-auto/` skill reaches `$HOME` on the next `bash setup-home.sh`.
 
