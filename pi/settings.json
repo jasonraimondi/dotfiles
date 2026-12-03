@@ -1,9 +1,9 @@
 {
-  "lastChangelogVersion": "1.6.0",
+  "lastChangelogVersion": "1.7.0",
   "defaultThinkingLevel": "medium",
   "doubleEscapeAction": "tree",
   "defaultProvider": "openai-codex",
-  "defaultModel": "gpt-6-sol",
+  "defaultModel": "gpt-6.2-sol",
   "theme": "dark",
   "packages": [],
   "enableInstallTelemetry": false
