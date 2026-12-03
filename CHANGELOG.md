@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-02: Fleet skills work across session hosts
+
+`agent-fleet`, `/fleet-grill`, and `/fleet-implement` use the selected host's session controls or a manual relay. The Herdr launcher still works and has its own reference. `/fleet-lead` was removed; use `/fleet-implement` for an implementation fleet or `agent-fleet` to coordinate peers directly.
+
+Finish any active `/fleet-lead` run before updating. From the checkout, run `bash setup-home.sh -s` to unlink the removed skill, then reload or restart your coding agent to refresh its skill list.
+
 ## 2026-11-25: Linux links ~/.profile and ~/.bashrc
 
 On Linux, Home Manager links `bash/dot-profile` to `~/.profile` and `bash/dot-bashrc` to `~/.bashrc`, so bash and sh shells, login or not, source Nix's profile script and get `~/.nix-profile/bin` on PATH. macOS is unchanged.

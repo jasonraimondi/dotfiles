@@ -1,28 +1,23 @@
 # Agent fleet
 
-Independent, visible coding-agent sessions that one session launches and coordinates, and that stay available for follow-up until their work is done.
+Independent coding-agent sessions that one session coordinates, and that stay available for follow-up until their work is done.
 
 ## Language
 
 **Fleet**:
-A set of independent peer sessions launched and coordinated by one coordinator.
+A set of independent peer sessions coordinated by one coordinator.
 _Avoid_: Swarm, team, subagents
 
 **Coordinator**:
-The session that launches a fleet, sends briefs, and receives replies on the user's behalf.
+The session that organizes a fleet, sends briefs, and collects replies on the user's behalf.
 _Avoid_: Parent, supervisor, orchestrator
 
 **Peer**:
-A session in a fleet, launched by the coordinator, that carries none of the user's authority when it messages others.
+An independent session in a fleet. Its messages carry none of the user's authority.
 _Avoid_: Worker, child, subagent
 
-**Lead**:
-A coordinator whose peers are coordinators. It runs in the session the user types into, so it runs gated commands itself on the user's yes instead of relaying authority.
-_Avoid_: Orchestrator of orchestrators, meta-coordinator, conductor
-
-**Gate**:
-An operation that needs the user's own authority, run only in the lead's session after the user's yes.
-_Avoid_: Approval, permission request, escalation
+**Host**:
+The application that opens and manages sessions. Distinct from the harness that runs an agent.
 
 **Harness**:
 The coding-agent program a session runs in, such as Claude Code or pi. Distinct from the model it calls.
@@ -55,5 +50,5 @@ The labeled wrapper around a spooled message that names its sender, `pi:` addres
 The process that blocks on a bridge's spool and exits with the framed messages to wake its owner; also the state the bridge record keeps for it: `armed` while one blocks, `none` otherwise, `expired` after a waiter gave up at its deadline.
 
 **Brief**:
-The message that assigns a peer its task, scope, result format, and return address.
+The message that assigns a peer its task, scope, result format, and reply destination.
 _Avoid_: Prompt, instructions
