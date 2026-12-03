@@ -22,7 +22,7 @@ Local paths are relative to `skills/` in the dotfiles repo; upstream paths are r
 | `vendor-mattpocock/prototype` | `skills/engineering/prototype` | none |
 | `vendor-mattpocock/tdd` | `skills/engineering/tdd` | `code-review` reference renamed to `review-code` |
 | `vendor-mattpocock/grilling` | `skills/productivity/grilling` | extended with "Frame the questions that need it", "Keep a decision log" (`references/decision-log.md`) and "Close with a handoff" (`references/handoff.md`). The decision log is filed as a `grill` note through the notebook skill, not the repo. Upstream's "Word each question so \"yes\" accepts your recommended answer." stays out on every sync: the user takes recommendations by saying "accept recommendations", so questions keep whatever wording fits them |
-| `vendor-mattpocock/review-code` | `skills/engineering/code-review` | renamed: frontmatter `name` is `review-code` |
+| `vendor-mattpocock/review-code` | `skills/engineering/code-review` | renamed: frontmatter `name` is `review-code`. Upstream's `/setup-matt-pocock-skills` line and its tracker-doc reference stay out: issue references are fetched from the issue tracker directly |
 | `vendor-mattpocock/writing-for-agents` | `skills/productivity/writing-for-agents` | none |
 | `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 3) |
 | `vendor-mattpocock/retro` | `skills/engineering/retro` | none |
