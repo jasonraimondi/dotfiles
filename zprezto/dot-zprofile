@@ -109,3 +109,12 @@ fi
 if [[ -z "$LESSOPEN" ]] && (( $#commands[(i)lesspipe(|.sh)] )); then
   export LESSOPEN="| /usr/bin/env $commands[(i)lesspipe(|.sh)] %s 2>&-"
 fi
+
+#
+# Private
+#
+
+# Git-ignored exports that every shell needs, interactive or not.
+if [[ -r "$HOME/.zsh/env-custom.zsh" ]]; then
+  source "$HOME/.zsh/env-custom.zsh"
+fi

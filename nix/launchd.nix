@@ -2,11 +2,13 @@
   config,
   lib,
   pkgs,
+  checkout,
   ...
 }:
 let
   home = config.home.homeDirectory;
   log = "${home}/Library/Logs/herdr-core-serve.log";
+  darwinOutsideTests = pkgs.stdenv.hostPlatform.isDarwin && builtins.getEnv "DOTFILES_NO_LAUNCHD" == "";
 in
 {
   # A herdr-core daemon started over SSH runs in the Background session, and so
@@ -16,7 +18,7 @@ in
   #
   # Tests activate into throwaway homes, but the launchd domain is per user, so
   # loading the agent there would collide with, or replace, the real one.
-  launchd.agents.herdr-core-serve = lib.mkIf (pkgs.stdenv.hostPlatform.isDarwin && builtins.getEnv "DOTFILES_NO_LAUNCHD" == "") {
+  launchd.agents.herdr-core-serve = lib.mkIf darwinOutsideTests {
     enable = true;
     config = {
       ProgramArguments = [
@@ -29,6 +31,18 @@ in
       ProcessType = "Interactive";
       StandardOutPath = log;
       StandardErrorPath = log;
+    };
+  };
+
+  # Apps opened from the Dock or Finder get launchd's environment, not a shell's,
+  # so the private exports have to be copied into it at login.
+  launchd.agents.launchd-env-sync = lib.mkIf darwinOutsideTests {
+    enable = true;
+    config = {
+      ProgramArguments = [ "${checkout}/bin/launchd-env-sync" ];
+      LimitLoadToSessionType = "Aqua";
+      RunAtLoad = true;
+      KeepAlive = false;
     };
   };
 }

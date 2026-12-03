@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Copies each export in ~/.zsh/env-custom.zsh into the launchd user session,
+# so apps opened from the Dock or Finder, and the tasks they run, see it too.
+
+file="${1:-$HOME/.zsh/env-custom.zsh}"
+[[ -r $file ]] || exit 0
+
+while IFS= read -r name; do
+  value="$(/bin/zsh -c 'source "$1" && print -r -- "${(P)2}"' _ "$file" "$name")"
+  launchctl setenv "$name" "$value"
+done < <(sed -nE 's/^export ([A-Za-z_][A-Za-z0-9_]*)=.*/\1/p' "$file")
