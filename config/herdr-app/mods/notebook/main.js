@@ -10,6 +10,8 @@ const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
 const PER_FOLDER = 500, TOTAL = 5000;
 const WINDOWS = [["30m", 0.5], ["1h", 1], ["3h", 3], ["12h", 12], ["24h", 24], ["2d", 48], ["3d", 72], ["7d", 168], ["All", 0]];
+// Herdr kills a script turn that runs too long without running finally, so a load can end without clearing its mark.
+const LOAD_EXPIRES = 120000;
 const PREFS = "notebook.prefs";
 const VIEWS = ["Folders", "Flat"];
 const SORTS = ["Name", "Updated"];
@@ -19,11 +21,8 @@ const KINDS = ["All", "MD"];
 function newest(files) {
   const out = new Map();
   for (const [path, { modified }] of files ?? []) {
-    const parts = path.split("/");
-    for (let i = 1; i <= parts.length; i++) {
-      const key = parts.slice(0, i).join("/");
-      out.set(key, Math.max(out.get(key) ?? 0, modified));
-    }
+    // An ancestor is never older than its child, so the first one already this new ends the climb.
+    for (let key = path; key && !(out.get(key) >= modified); key = key.slice(0, Math.max(0, key.lastIndexOf("/")))) out.set(key, modified);
   }
   return out;
 }
@@ -33,7 +32,7 @@ async function births(root, on) {
     const r = await exec("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); & { param($p) $root = (Get-Item -LiteralPath $p).FullName; @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { \"$([DateTimeOffset]::new($_.CreationTimeUtc).ToUnixTimeSeconds()) $([DateTimeOffset]::new($_.LastWriteTimeUtc).ToUnixTimeSeconds()) $($_.FullName.Substring($root.Length).TrimStart('\\'))\" }) -join \"`n\" } '" + root.replace(/['‘’‚‛]/g, "$&$&") + "'"], { on });
     return r.code === 0 ? parseBirths(r.stdout.replace(/\\/g, "/")) : null;
   }
-  const r = await exec("sh", ["-c", 'cd "$1" && find -L . -mindepth 1 -name ".*" -prune -o -type f -exec stat -L -f "%B %m %N" {} +', "births", root], { on });
+  const r = await exec("sh", ["-c", 'cd "$1" && find -L . -mindepth 1 \\( -name ".*" -o -path ./_bulk \\) -prune -o -type f -exec stat -L -f "%B %m %N" {} +', "births", root], { on });
   // find exits non-zero when one subfolder is unreadable but still lists the rest.
   return r.code === 0 || r.stdout ? parseBirths(r.stdout) : null;
 }
@@ -134,13 +133,13 @@ export default class Files extends View {
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.births = undefined; this.watched = null; this.error = null; this.limited = false;
-      this.loading = false;
+      this.loading = 0;
       if (saved?.file) this.show(saved.file, cx);
     }
-    if (!cwd || this.loading) return;
+    if (!cwd || (this.loading && Date.now() - this.loading < LOAD_EXPIRES)) return;
     this.reread(cx);
-    const context = this.context;
-    this.loading = true;
+    const context = this.context, started = Date.now();
+    this.loading = started;
     this.limited = false;
     cx.spawn(async cx => {
       try {
@@ -164,7 +163,7 @@ export default class Files extends View {
         if (!this.current(context)) return;
         this.marks = marks; this.error = null; this.watch(cwd, cx);
       } catch (e) { if (this.current(context)) this.error = String(e); }
-      finally { if (this.context === context) this.loading = false; cx.notify(); }
+      finally { if (this.context === context && this.loading === started) this.loading = 0; cx.notify(); }
     });
   }
 
