@@ -16,6 +16,7 @@
 
     ".claude/settings.json" = "claude/settings.json";
     ".claude/hooks/herdr-tab-title.sh" = "claude/hooks/herdr-tab-title.sh";
+    ".claude/hooks/herdr-session-context.sh" = "claude/hooks/herdr-session-context.sh";
     ".pi/agent/settings.json" = "pi/settings.json";
     ".pi/agent/extensions" = "pi/extensions";
   }
