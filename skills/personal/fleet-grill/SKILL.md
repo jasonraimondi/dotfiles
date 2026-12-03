@@ -23,14 +23,7 @@ When `domain-modeling` is loaded, as in a `/grill-with-docs` session, keep its d
 
 ## 2. Launch the panel
 
-Follow the `agent-fleet` preflight, then `references/cross-harness.md` → *Preflight*, *Spawn*, *Send a brief*. Without `$HC_TERMINAL_ID`, stop and tell the user the panel needs a herdr-core terminal.
-
-From the `agent-fleet` skill directory, spawn in the directory the grill is about, `panel-sol` first because it starts the coordinator's bridge:
-
-```bash
-python3 scripts/spawn-fleet.py --peer-harness pi panel-sol:<dir>@openai-codex/gpt-6.1-sol:high
-python3 scripts/spawn-fleet.py panel-opus:<dir>@opus
-```
+Use `agent-fleet` to start two independent sessions in the directory the grill is about. Prefer GPT Sol for `panel-sol` and Claude Opus for `panel-opus`; use the available equivalent from each family if needed. Confirm how both peers will return replies before the first round.
 
 Send each peer one standing brief:
 
@@ -41,12 +34,12 @@ Send each peer one standing brief:
 - Then any branches the tree is missing, one line each.
 - With `domain-modeling` loaded: the glossary path, and a one-line flag for each term an answer or question uses that conflicts with the glossary or is used loosely.
 - ≤400 words per reply.
-- The coordinator's literal return address and reply tool, per `agent-fleet`.
+- The reply destination and delivery method, per `agent-fleet`.
 
 ## 3. Run a round
 
 1. Compute the frontier per `grilling` and draft a recommended answer for each question.
-2. Send both peers the round number and the questions with your recommendations. Re-arm `bridge.ts wait` and end the turn.
+2. Send both peers the round number and the questions with your recommendations. Wait for both replies using the selected delivery method.
 3. When both replies are in, run every question through the escalation rule. It is **settled** by the panel or **escalated** to the user.
 4. Take each missed branch the panel names: add it to the tree, merge it into an existing question, or capture it in the log as out of scope.
 5. Log each settled decision with `(panel)` and the panel's reason.
@@ -79,6 +72,6 @@ The grill closes when the frontier is empty and no veto is pending.
 1. Write the handoff per `grilling`.
 2. Send both peers the handoff path for one review: gaps, contradictions with the log, and facts the code disputes, with `file:line`, ≤400 words. A gap that needs a decision reopens the grill; fix the rest in the handoff.
 3. Show the user the handoff path, its summary, and the list of `(panel)` decisions.
-4. Tear down the panel and stop the bridge per `agent-fleet`, then confirm with `peer-addr.py`. Keep it only when the user asks. Then mark the coordinator tab `-done` per `agent-fleet`.
+4. Close the panel sessions per `agent-fleet`, unless the user asked to keep them.
 
 Then stop, per `grilling`, until the user approves moving past the grill.

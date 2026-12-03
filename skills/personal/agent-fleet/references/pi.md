@@ -8,7 +8,7 @@ The extension lives at `pi/extensions/pi-peer/` in this repository. Install its 
 
 `setup-home.sh` links the extensions directory, but also relinks everything else in the repository. Use a targeted link when only installing pi-peer; do not overwrite an existing installation without checking it. Restart or `/reload` after installation. The current session cannot gain a new tool merely by reading this skill.
 
-Confirm:
+Open Pi sessions in your chosen host with pi-peer loaded, or reuse sessions that already have it. Confirm:
 
 ```text
 peer_sessions({ action: "self" })
@@ -17,18 +17,7 @@ peer_sessions({ action: "list" })
 
 A tool named `intercom` is not a substitute. It may be a supervisor channel that only addresses managed children.
 
-A Claude Code coordinator can launch pi peers with `--peer-harness pi`; it talks to them through a pi-peer bridge. Its Claude peers then have `pi:` addresses too; message them with `peer_sessions send` like any pi session. Read [cross-harness.md](cross-harness.md).
-
-## Launch
-
-```bash
-python3 scripts/spawn-fleet.py --harness pi reviewer:/path/to/project
-python3 scripts/spawn-fleet.py --peer-harness claude reviewer:/path/to/project
-```
-
-The second line launches Claude Code peers reachable over pi-peer; read [cross-harness.md](cross-harness.md) first.
-
-The script launches each pi peer with `hc run --bg`, passes the local extension explicitly, and waits for a protocol handshake from peers in the terminals it started. `--model` or `NAME:DIR@MODEL` selects a pi model (`provider/id`, optionally `:thinking`); `--agent-arg=<flag>` passes native options. Claude-only permission flags are rejected for pi peers. The launcher does not set `--approve` or weaken tool restrictions.
+If the host can't run Pi with the extension, use the [manual relay](manual-rig.md). For peers on a different harness, see [cross-harness messaging](cross-harness.md).
 
 Pi project trust, tool allowlists, and any permission extensions continue to apply. `peer_sessions` must be active. If it is excluded at startup, the session does not register. If disabled later, inbound messages are rejected. Do not alter restrictions merely to make a denied task run elsewhere.
 
@@ -61,4 +50,4 @@ For transcript recovery, inspect the receiver's pi session file for `customType:
 
 macOS/Linux, same machine, same OS user. Socket permissions keep other users out; same-user processes are trusted, not sandboxed from one another. The protocol cross-checks the sender's live endpoint but does not authenticate a potentially hostile process with the same UID. Peer identity never grants additional authority.
 
-Only messaging lives in the extension. herdr-core owns the terminals; the skill owns coordination. Remote hosts, durable offline delivery, and fleet dashboards are outside this version.
+The extension only provides messaging. The host manages sessions. Remote hosts, durable offline delivery, and fleet dashboards are outside this extension.

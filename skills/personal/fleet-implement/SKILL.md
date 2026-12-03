@@ -1,26 +1,26 @@
 ---
 name: fleet-implement
-description: Implement a spec with an agent fleet in herdr-core terminals - Claude implementers running /implement, GPT adversarial auditors, a final Opus + Sol deep review triaged by Fable or Astra, this session as coordinator.
+description: Implement a spec with an agent fleet: parallel tracks, cross-family audits, and one final review.
 disable-model-invocation: true
 argument-hint: "<spec path | ticket id | pasted spec> (empty: read the clipboard with pbpaste)"
 ---
 
 # Fleet implement
 
-Implement the spec with `/agent-fleet` as coordinator, `/implement` on each implementation track, and a cross-family adversarial audit of every track. The spec is the argument; with none, read it from the clipboard with `pbpaste`. A ticket id is fetched from the tracker and its title stated before anything else. When launched by a lead, the spec, the lead's address, and the integration coordinator's address come from the brief, and STATUS goes to the lead at each phase boundary and as `phase: handoff-written` with the path when this session's context budget sends it to a handoff.
+Implement the spec with `/agent-fleet` as coordinator, `/implement` on each implementation track, and a cross-family adversarial audit of every track. The spec is the argument; with none, read it from the clipboard with `pbpaste`. A ticket id is fetched from the tracker and its title stated before anything else.
 
 This session is the coordinator. It plans, briefs, relays, decides, and reports. Peers and subagents do the work.
 
 ## Roster
 
-Claude peers (default harness; the model is the alias after `@`):
+Claude model preferences:
 
 - `fable` — ambiguous specs, cross-module design, work where the shape of the interface is still open.
 - `opus` — default implementer for tracks with design judgment.
 - `sonnet` — well-specified mechanical tracks: a known pattern applied to new files, DTO and schema work, test fixtures.
 - `haiku` — trivial one-file changes and renames. Implementer only.
 
-GPT peers (`--peer-harness pi`; the model is `openai-codex/<id>[:thinking]`):
+GPT model preferences:
 
 - `gpt-6-astra:high` — deepest adversarial auditor: plan critique, intent audit of the riskiest track.
 - `gpt-6.1-sol:high` — default auditor: feasibility and fact-checks against the code, 500k context for large diffs, catches invented behaviour and unverified claims.
@@ -33,17 +33,17 @@ Rules:
 
 - An auditor comes from the other model family than its implementer: a Claude track gets sol or astra, a GPT track gets opus.
 - The `/deep-review-code quick` inside `/implement` is same-family self-review. The audit is in addition to it.
-- A GPT peer implements a track only when its brief inlines what `/implement` and `/tdd` would supply: pre-agreed seams, red before green, one slice at a time, the project's lint and test commands, and the commit step. Pi peers have none of those skills.
+- An implementer that can't load `/implement` and `/tdd` gets those instructions in its brief: pre-agreed seams, red before green, one slice at a time, the project's lint and test commands, review, and the commit step.
 
 ## Subagents
 
-Use a peer when the work needs another model family or a back-and-forth. Give one-shot chores with a single reply to a native subagent: the `Agent` tool with `run_in_background: true`. The coordinator's context then holds summaries, not logs.
+Use a peer for cross-family or back-and-forth work. Use native one-shot subagents for chores when available; otherwise give the same scoped task to a peer. Ask for summaries, not logs.
 
 - Reading a large spec, handoff, or ticket before planning: return candidate tracks with branch, tip SHA and status, write scopes, open defects per track with `file:line`, hard constraints, and the docs still to open, in ≤600 words.
 - Integrating track branches, and applying the triage fixes: a write-capable subagent that commits and returns the commits.
 - Repo-wide lint and full test runs: return pass or fail and only the failing excerpts.
 
-Dispatch, end the turn, and act on the summary when it arrives.
+Wait for each summary using the selected delivery method before acting on it.
 
 ## 1. Plan
 
@@ -55,11 +55,11 @@ Dispatch, end the turn, and act on the summary when it arrives.
 
 ## 2. Launch
 
-Follow the `agent-fleet` preflight from its SKILL.md and `references/cross-harness.md` → *Preflight*, *Spawn* and *Send a brief*. Open another reference only for the flag or failure in front of you; a launcher failure goes to a subagent that returns the workaround. Then spawn with one `NAME:DIR@MODEL` per peer; each opens as its own tab titled with its name. Name every peer this skill spawns for its track and role in at most three words: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `triage`, with `<track>` one or two words from the plan.
+Use `agent-fleet` to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `triage`.
 
-Spawn each peer just in time, when its work is ready. Launch only the implementers here: GPT implementers in one call with `--peer-harness pi`, Claude implementers in another. Each auditor spawns when its implementer replies (§3), and the final reviewers and triage peer spawn in their own phases. Auditors reply to the coordinator, which relays their findings, so a Claude implementer launched before the bridge exists needs no bridge hooks.
+Launch only the implementers here. Start each auditor when its implementer replies (§3), and start the final reviewers and triage peer in their own phases.
 
-The current worktree's branch is the top of the gh-stack, and the fleet's work lands there. Before spawning, confirm with `gh stack view --json` that it is the topmost branch; when it sits mid-stack or outside a stack, ask the user (under a lead, the lead) before going on.
+The current worktree's branch is the top of the gh-stack, and the fleet's work lands there. Before spawning, confirm with `gh stack view --json` that it is the topmost branch; when it sits mid-stack or outside a stack, ask the user before going on.
 
 Peers writing to the same checkout each get their own worktree and a track branch cut from that top, initialized the way the project's `AGENTS.md` says. Track branches are scaffolding: they merge back into the top in §4 and stay out of the stack, with no PRs of their own.
 
@@ -77,13 +77,13 @@ Implementer brief:
 - The track's extract, inlined: scope, acceptance, and the grill decisions that bind it, with the plan path for reference only.
 - Directory, branch, and exact write scope.
 - The agreed seams.
-- Discovery and design go to an Explore subagent.
+- Delegate discovery and design to a read-only agent when available.
 - Context budget: when it writes its handoff, it asks the coordinator to respawn it.
 - Run `/implement`: tdd, typecheck and single-file tests as it goes, `/deep-review-code quick`, fix Blocker and Major findings, commit.
 - Reply format: commits, files touched, test results, anything skipped or blocked.
-- The coordinator's literal return address from `peer-addr.py --me`: `uds:` for a Claude peer, `pi:` for a GPT peer, which replies with `bridge.ts send`.
+- The reply destination and delivery method, per `agent-fleet`.
 
-When an implementer replies, spawn its auditor with the §2 spawn command (`--peer-harness pi` for a GPT auditor) and send it the auditor brief:
+When an implementer replies, start its auditor and send it this brief:
 
 - The spec slice and the commit range.
 - The intent question: did the diff deliver what the spec promised, what did it invent, what did it skip.
@@ -91,7 +91,7 @@ When an implementer replies, spawn its auditor with the §2 spawn command (`--pe
 
 Confirmed Blocker and Major findings go back to the implementer for one fix round. After that the coordinator decides and records the decision in the report.
 
-Send the briefs, re-arm `bridge.ts wait` in the background while a GPT peer is live, and end the turn. Replies wake the coordinator. A send receipt means accepted, so a peer that has not replied is still working.
+Wait for completed replies using the selected delivery method. A delivery receipt is not a result.
 
 ## 4. Integrate
 
@@ -99,23 +99,18 @@ Done here means every track is implemented, audited, and integrated:
 
 1. A subagent integrates the track branches onto the stack top, the current branch.
 2. A subagent runs the project's repo-wide lint and full test suite.
-3. When the brief names an integration coordinator, stage (§4a) before the teardown.
-4. Tear down the implementer and auditor peers per `agent-fleet`: run the printed `hc kill <t> && hc rm <t>` for their terminals, confirm with `peer-addr.py`. Leave the bridge running; the final reviewers need it.
+3. Stage (§4a) before teardown only when the user requests live verification.
+4. Close the implementer and auditor sessions per `agent-fleet`, unless the user asked to keep them.
 
-## 4a. Stage
+## 4a. Stage on request
 
-The integration coordinator named in the brief merges the tips into a live environment and reports what it observed. Messages follow `~/.agents/skills/fleet-lead/references/protocol.md`.
+Give the agent or person doing the staging the exact base and tip SHAs, diff range, target, relevant reload or migration steps, and known failures. Get the observed result before closing implementer sessions. Send a confirmed defect to its implementer for one fix round, then restage the updated tips and record the outcome. Ask the user before any staging action outside their authorization.
 
-- Send STAGE: mode, base, the tips table, the diff range, reload, migration, browser target, caveats, and the known-failures path. End the turn; the integration coordinator replies ACK, then RESULT or DEFECT.
-- Implementers stay alive until RESULT. A DEFECT goes to its authoring implementer for one fix round, then a new STAGE with `supersedes=<old id>`; rewritten SHAs make it `mode: rebuild`. After that round the coordinator decides and records the decision in the report.
-- A command the brief marks as gated goes to the lead as GATE; the lead answers GATE-DONE or GATE-DENIED.
-- After triage, send one more STAGE when the fixes touch served code; lint and tests cover the rest.
+If triage changes served code, restage once more at the resulting tips.
 
-## 5. Open the PR
+## 5. Open the PR when authorized
 
-The PR goes up before the final review, so CI runs alongside it. A subagent loads `gh-stack` and `pr-template`, submits the stack from the current worktree with its branch as the top, and returns the PR URLs.
-
-Under a lead, this is the push gate: send STATUS `phase: PR` and start §6 in the same turn. On GO-PUSH, dispatch the PR subagent; on GO-HOLD the branches stay local.
+When the user authorizes a push and PR, open it before the final review so CI runs alongside it. A subagent loads `gh-stack` and `pr-template`, submits the stack from the current worktree with its branch as the top, and returns the PR URLs. Otherwise leave the branches local and continue to final review.
 
 ## 6. Final review
 
@@ -124,13 +119,13 @@ The final review runs once per implementation. It is slow and expensive, so neve
 Two fresh peers review the combined diff with `deep-review-code`, one from each family:
 
 - `opus` reviewer.
-- `gpt-6.1-sol:high` reviewer, launched first with `--peer-harness pi`.
+- `gpt-6.1-sol:high` reviewer.
 
 Pick the mode once and give both the same one. `full` when the diff is large, crosses module boundaries, or touches auth, data, migrations, or a public API. `quick` otherwise. State the choice and the reason in one line.
 
 Reviewer brief:
 
-- Read `~/.agents/skills/deep-review-code/SKILL.md` and follow the `<mode>` mode. Reading the file works for both harnesses; the skill cannot be invoked by a peer.
+- Follow `deep-review-code` in `<mode>` mode. Give the reviewer a readable path to the skill when it can't load it directly.
 - The resolved scope, verbatim: `git diff <merge-base>...HEAD` at head `<sha>`, and the spec path for the intent lens.
 - Read-only. Write the full report to `<scratchpad>/final-review-<family>.md` and reply with its path and a 10-line verdict.
 
@@ -147,10 +142,9 @@ Triage brief:
 - For each fix, name the smallest change at `file:line`. For each drop, one line of why.
 - Read-only. Reply once.
 
-A subagent applies the fixes, reruns lint and the full test suite, and pushes the fixes to the open PR. Do not send the fixes back to the reviewers or the triage peer.
+A subagent applies the fixes, reruns lint and the full test suite, and pushes fixes only if §5 opened a PR and the push is still authorized. Restage when §4a calls for it. Do not send the fixes back to the reviewers or the triage peer.
 
 ## 8. Finish
 
-1. Report the PR URLs (or the local branches on GO-HOLD), what landed, what was skipped, which commits came from which track, each auditor's verdict, both final review verdicts, and the triage list with what was fixed and what was dropped.
-2. Tear down the final review and triage peers per `agent-fleet`, stop the bridge last, and confirm with `peer-addr.py`. Keep them only when the user asked. Then mark the coordinator tab `-done` per `agent-fleet`.
-3. Under a lead: reply DONE with the report.
+1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what triage fixed or dropped.
+2. Close the final review and triage sessions per `agent-fleet`, unless the user asked to keep them.

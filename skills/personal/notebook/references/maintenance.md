@@ -41,7 +41,7 @@ On request, run the full check, fix every error, and work the warnings until eac
 
 ## Compile
 
-Compile folds notes into their topic page. It runs when asked, and as the last step of a fleet lead.
+Compile folds notes into their topic page. It runs when asked.
 
 1. Collect the notes to ingest: every `W-sources` finding, plus notes in the topic folder newer than the topic's last ingest in `log.md`.
 2. For each note, oldest first, revise the page: replace State claims the note supersedes or contradicts, add its decisions, close Open questions it answers and add the ones it raises, and add it to Sources. A handoff also moves the Resume line.
