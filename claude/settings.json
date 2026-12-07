@@ -97,7 +97,7 @@
     "figma@claude-plugins-official": true,
     "typesafe@typesafe-ai": true,
     "rust-analyzer-lsp@claude-plugins-official": true,
-    "slack-uploader@intelligems-tools": true
+    "shopify-ai-toolkit@claude-plugins-official": true
   },
   "extraKnownMarketplaces": {
     "claude-plugins-official": {
@@ -110,12 +110,6 @@
       "source": {
         "source": "github",
         "repo": "typesafe-ai/skills"
-      }
-    },
-    "intelligems-tools": {
-      "source": {
-        "source": "github",
-        "repo": "intelligems-io/slack-uploader"
       }
     }
   },
