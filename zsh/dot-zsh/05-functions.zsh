@@ -201,5 +201,18 @@ function upgrade!() {
     return 1
   fi
 
-  (cd "$DOTFILES_HOME" && nix flake update $name && bash setup-home.sh && git diff --stat flake.lock)
+  local before after changes
+  before=$(readlink -f ~/.nix-profile)
+  (cd "$DOTFILES_HOME" && nix flake update $name && bash setup-home.sh) || return
+  after=$(readlink -f ~/.nix-profile)
+
+  changes=$(nix --extra-experimental-features nix-command store diff-closures "$before" "$after" \
+    | grep '→' | sed 's/, .*//')
+  echo
+  if [[ -n "$changes" ]]; then
+    echo "Upgraded:"
+    echo "$changes" | sed 's/^/  /'
+  else
+    echo "No package versions changed."
+  fi
 }
