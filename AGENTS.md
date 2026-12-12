@@ -56,8 +56,10 @@ Each directory under `skills/` is a package of skills, one folder per skill. `ni
 - `personal/`, `work/` — written here, linked live; `work/` only in the desktop profile
 - `vendor/` — third-party, user-invoked only: the store copy gets `disable-model-invocation: true` in each `SKILL.md`, and the tracked file stays as it is
 - `vendor-auto/` — third-party, model-invoked: the store copy has that key stripped
-- `vendor-mattpocock/` — synced from upstream by the repo-level `sync-mattpocock-skills` skill in `.claude/skills/`, linked live with its frontmatter as written
+- `vendor-mattpocock/` — synced from upstream, linked live with its frontmatter as written
 - `pending/` — parked, not installed
+
+The repo-level `sync-upstream-skills` skill in `.claude/skills/` syncs every vendored skill that a file in its `upstreams/` tracks, one PR per upstream. Track a new upstream by adding a file there.
 
 A change to a `vendor/` or `vendor-auto/` skill reaches `$HOME` on the next `bash setup-home.sh`.
 
