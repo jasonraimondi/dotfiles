@@ -32,7 +32,7 @@ For each `## Tracked` row, `diff -r` the upstream path against the local one, th
 Also report, without acting:
 
 - **Removed** upstream skills still held locally.
-- **New** upstream skills with no row, each with its one-line description.
+- **New** upstream skills added since `Last synced` (`git log --diff-filter=A <Last synced>..origin/<Branch>`) with no row, each with its one-line description.
 - **Moved or renamed** skills.
 
 Stop here and present one report, a section per upstream: per skill, the drift and the upstream reason. The user picks what to take from each.
@@ -46,7 +46,7 @@ git fetch origin main
 git worktree add .claude/worktrees/sync-<name> -b jason/chore/sync-<name>-<short-sha> origin/main
 ```
 
-In that worktree, for each skill taken, copy the upstream files over the local folder, then reapply the row's kept divergence and the upstream's `## Invocation`, and follow its `## Apply`. A divergence that landed upstream comes out of its row. A new skill taken goes in the local package with its invocation set per `## Invocation`, and gets a row.
+In that worktree, for each skill taken, apply upstream's own change rather than copying its files, so the kept divergences survive: `git diff --relative=<upstream path> <Last synced> origin/<Branch> -- <upstream path>`, applied in the local folder with `patch -p1 -r -`. Resolve each rejected hunk by hand against the row's kept divergence, empty a deleted file with `git rm`, then check the upstream's `## Invocation` still holds and follow its `## Apply`. A divergence that landed upstream comes out of its row. A new skill taken goes in the local package with its invocation set per `## Invocation`, and gets a row.
 
 ## 4. Record
 
