@@ -1,111 +1,74 @@
 # Lens: `security`
 
-Identify exploitable vulnerabilities. Report only **HIGH-CONFIDENCE** findings — clear vulnerable patterns with attacker-controlled input.
+Find the exploitable vulnerabilities the change introduces, by running the diff review of Cloudflare's `security-audit` skill. That skill owns the method: the reviewer rules, the attack classes, the threat model, the severity and confidence scales. This lens owns how it plugs into the review: the scope, the gate policy, and the mapping into this report.
 
-## Scope discipline
+`SKILL_DIR` is `~/.claude/skills/security-audit`. Read `$SKILL_DIR/DIFF-REVIEW.md` → *Steps* before step 1; it documents every option and exit status used below.
 
-- **Report on**: only the changed code in scope.
-- **Research**: the entire codebase to build confidence — trace data flow, check sanitization, check framework protections, check config.
+## Step 1 — Build the packet
 
-Do not report based on pattern matching alone. Investigate first, then report only what's confirmed exploitable.
+`OUT="$(mktemp -d)"`, outside the repository: with `--head WORKTREE` an untracked file in the checkout becomes part of the change.
 
-## Reference materials
+Map the resolved scope to the builder's range:
 
-Detect context from file paths and imports, then load the relevant guides — they carry the patterns to flag and the framework mitigations that produce false positives. Paths below are relative to `../security/`.
-
-| Code type | References |
+| Scope | Arguments |
 |---|---|
-| API endpoints, routes | `references/authorization.md`, `references/authentication.md`, `references/injection.md` |
-| Frontend, templates | `references/xss.md`, `references/csrf.md` |
-| File handling, uploads | `references/file-security.md` |
-| Crypto, secrets, tokens | `references/cryptography.md`, `references/data-protection.md` |
-| Deserialization | `references/deserialization.md` |
-| External requests | `references/ssrf.md` |
-| Business workflows | `references/business-logic.md` |
-| GraphQL / REST design | `references/api-security.md` |
-| Config, headers, CORS | `references/misconfiguration.md` |
-| CI/CD, dependencies | `references/supply-chain.md` |
-| Error handling | `references/error-handling.md` |
-| Audit, logging | `references/logging.md` |
-| Prototype pollution, LLM injection, WebSocket | `references/modern-threats.md` |
+| Dirty working tree | `--base HEAD --head WORKTREE` |
+| Branch against its base | `--base <base> --head HEAD` |
+| Pull request | `--base origin/<base> --head refs/review/pr-<n>` |
+| File paths | the branch range; report only on the named files |
 
-| Language | Guide |
-|---|---|
-| Python (Django, Flask, FastAPI) | `languages/python.md` |
-| JS/TS (Node, Express, React, Vue, Next.js) | `languages/javascript.md` |
-
-| Infra | Guide |
-|---|---|
-| Docker | `infrastructure/docker.md` |
-
-## Confidence
-
-| Level | Criteria | Action |
-|---|---|---|
-| **HIGH** | Vulnerable pattern + attacker-controlled input confirmed | **Report** with severity |
-| **MEDIUM** | Vulnerable pattern, input source unclear | **Note** as "Needs verification" |
-| **LOW** | Theoretical, best practice, defense-in-depth | **Do not report** — unless dispatched by `full`, which wants every level |
-
-Dispatched by `full`, emit all findings (HIGH/MEDIUM/LOW) with `confidence` set; the verifier filters. Invoked directly, report HIGH as findings, list MEDIUM under *Needs Verification*, and drop LOW.
-
-## Do not flag
-
-- Test files (unless reviewing test security)
-- Dead / commented code, doc strings
-- Server-controlled values (Django settings, env vars, hardcoded constants) — not attacker-controlled
-- Framework-mitigated patterns where escaping/parameterization is the default
-
-## Severity
-
-| Severity | Examples |
-|---|---|
-| **Critical** | RCE, SQL injection to data, auth bypass, hardcoded secrets |
-| **High** | Stored XSS, SSRF to metadata, IDOR to sensitive data |
-| **Medium** | Reflected XSS, CSRF on state-changing actions, path traversal |
-| **Low** | Missing headers, verbose errors, weak algorithms in non-critical context |
-
-**Critical once the input is attacker-controlled**
-```
-eval(user_input)
-exec(user_input)
-pickle.loads(user_data)
-yaml.load(user_data)              # not safe_load
-unserialize($user_data)
-deserialize(user_data)
-shell=True + user_input
-child_process.exec(user)
+```bash
+node "$SKILL_DIR/diff-review/build-packet.cjs" <range> \
+  --out "$OUT/review-packet.md" --meta "$OUT/review-meta.json"
 ```
 
-**High once the input is attacker-controlled**
+Exit 10 means the change holds only docs, tests, lockfiles, or generated files: report `No security-relevant changes.` and stop. Exit 2 is a failure: report the lens as not run.
+
+## Step 2 — Review
+
+Read `$OUT/review-packet.md` and follow it as the reviewer, with read-only tools: read and search files, and nothing else. Its rules replace this skill's *Common rules* while you review. Write the JSON reply to `$OUT/review-output.txt`.
+
+## Step 3 — Gate
+
+```bash
+node "$SKILL_DIR/diff-review/gate.cjs" --input "$OUT/review-output.txt" --meta "$OUT/review-meta.json" --repo . \
+  --fail-on never --markdown "$OUT/review-comment.md" --json "$OUT/review-result.json"
 ```
-innerHTML = userInput              # DOM XSS
-dangerouslySetInnerHTML={user}     # React XSS
-v-html="userInput"                 # Vue XSS
-f"SELECT * FROM x WHERE {user}"    # SQL injection
-os.system(f"cmd {user_input}")     # Command injection
-```
+
+`--fail-on never` keeps severity out of the exit status, so the status says only whether the review is sound:
+
+- **0** — read the findings from `$OUT/review-result.json`.
+- **2** — the reply was missing or malformed. Report the lens as not run, never as clean.
+- **4** — the packet left changed lines out. Report the findings, and list the missing files and lines from `summary.coverage` under *Could not verify*.
+
+## Step 4 — Report
+
+Each gate finding maps onto the template below: `title`, `severity`, `confidence`, `file:line`; `missing_control` is the Issue, `impact` the Impact, `path` the Evidence, `fix` the Fix. Carry `holds_if` into the Issue when set.
+
+- **Dispatched by `full`** — emit every finding with its confidence; the verifier filters.
+- **Invoked directly** — `high` confidence goes under *Findings*, `medium` under *Needs Verification*, `low` is dropped.
+
+Put the gate's `threat_model_updates` and `notes` after the findings when present. With no threat model in the repository, say so in one line: `$SKILL_DIR/THREAT-MODEL.md` → *Write the first version* drafts one.
 
 ## Output
 
 ```
-## Security Review: <File/Component Name>
+## Security Review: <scope>
 
 ### Summary
 - **Findings**: X (Y Critical, Z High, ...)
 - **Risk Level**: Critical/High/Medium/Low
+- **Coverage**: <the builder's one-line summary, and the gate's exit status>
 
 ### Findings
 
-#### [VULN-001] <Vulnerability Type> (Severity)
+#### [VULN-001] <title> (Severity)
 - **Location**: `file.py:123`
 - **Confidence**: High
-- **Issue**: <what>
-- **Impact**: <what an attacker could do>
-- **Evidence**:
-  ```python
-  <vulnerable code snippet>
-  ```
-- **Fix**: <how to remediate>
+- **Issue**: <missing_control>
+- **Impact**: <impact>
+- **Evidence**: <path>
+- **Fix**: <fix>
 
 ### Needs Verification
 - **Location**: `file.py:456`
