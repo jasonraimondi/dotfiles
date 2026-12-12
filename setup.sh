@@ -41,7 +41,7 @@ export PATH="$HOME/.nix-profile/bin:$PATH"
 
 if is_darwin; then
   # Install applications using homebrew & casks
-  for BREWFILE in Brewfile Fontfile Caskfile CaskfileQuicklook Macfile; do
+  for BREWFILE in Brewfile Caskfile CaskfileQuicklook Macfile; do
     brew bundle --file "brew/$BREWFILE"
   done
 

@@ -26,6 +26,18 @@
       ...
     }@inputs:
     let
+      unfreePackages = [
+        "appcleaner"
+        "jetbrains-toolbox"
+        "linear"
+        "ngrok"
+        "obsidian"
+        "postman"
+        "slack"
+        "vscode"
+        "zoom"
+      ];
+
       # The username, home directory and checkout path differ per machine and
       # this repository is public, so they are read from the environment
       # instead of being committed. Evaluation therefore needs --impure, which
@@ -33,7 +45,10 @@
       homeWith =
         modules:
         home-manager.lib.homeManagerConfiguration {
-          pkgs = nixpkgs.legacyPackages.${builtins.currentSystem};
+          pkgs = import nixpkgs {
+            system = builtins.currentSystem;
+            config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) unfreePackages;
+          };
           extraSpecialArgs = {
             inherit inputs;
             checkout = builtins.getEnv "DOTFILES_HOME";

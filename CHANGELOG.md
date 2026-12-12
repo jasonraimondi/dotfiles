@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-13: GUI apps and fonts that nixpkgs packages for macOS moved from Homebrew to Nix
+
+`nix/desktop/packages.nix` now installs AppCleaner, Ice, Inkscape, iTerm2, JetBrains Toolbox, KeepingYouAwake, Linear, Obsidian, Postman, QLMarkdown, Rectangle, Slack, Stats, Syncthing, Telegram, Thaw, VS Code, Zed and Zoom, plus codex, ngrok, the AWS session-manager-plugin and mas. Every font in `brew/Fontfile` moved too, so that file is gone. curl moved to `nix/packages.nix`. Home Manager copies the apps into `~/Applications/Home Manager Apps` and links the fonts into `~/Library/Fonts/HomeManager`. The apps no longer update themselves: they move with `nix flake update nixpkgs`. The unfree ones are listed in `unfreePackages` in `flake.nix`. `setup-dock.sh` points at the new app paths, and iTerm's bundle is now named `iTerm2.app`.
+
+From the checkout, quit the moved apps and run:
+
+```bash
+bash setup-home.sh
+brew uninstall --cask appcleaner codex font-bad-script font-caskaydia-cove-nerd-font font-fira-mono-nerd-font font-go font-jetbrains-mono-nerd-font font-lato font-victor-mono-nerd-font inkscape iterm2 jetbrains-toolbox jordanbaird-ice keepingyouawake linear linear-linear ngrok obsidian postman qlmarkdown rectangle session-manager-plugin slack stats syncthing-app telegram thaw visual-studio-code zed zoom
+brew uninstall mas
+bash setup-dock.sh
+```
+
+Then grant Accessibility again to Rectangle, Ice and Thaw if macOS asks, and add `~/Applications/Home Manager Apps` to Alfred's search scope. Homebrew's curl stays installed as a dependency of php.
+
 ## 2026-12-13: Shell secrets resolve per command through op run
 
 The shell no longer holds secret values. `bin/secrets-sync`, its test and the rendered `zsh/dot-zsh/00-SECRETS.zsh` are gone, and so are the exports of `LINEAR_API_KEY`, `SENTRY_AUTH_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SUMMARIZE_CHANNEL_ID`, `SLACK_DESTINATION_CHANNEL_ID`, `DD_APP_KEY`, `KAGI_API_KEY`, `TYPESAFE_API_KEY` and `MYSQL_READONLY_PASSWORD`. The template is now `zsh/dot-zsh/01-secrets.zsh`, which wraps `linear`, `sentry-cli` and `sentry`: each wrapper sets its variable to a 1Password reference for that one command and runs the CLI through `op run`, which resolves it behind Touch ID. The kagi and jev skills fetch their key with `op read` at the curl call. pi sources the file before each bash command through `shellCommandPrefix`, since its bash tool skips zsh startup. `pup` needs no key: it uses its own `pup auth login`.
