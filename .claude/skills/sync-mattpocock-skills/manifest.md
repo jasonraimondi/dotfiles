@@ -1,6 +1,6 @@
 # Manifest
 
-Last-synced upstream commit: `4ae2317` (post-v1.3.2, 2026-10-31)
+Last-synced upstream commit: `8497ce4` (2026-12-12)
 
 Local paths are relative to `skills/` in the dotfiles repo; upstream paths are relative to the upstream repo root.
 
@@ -18,7 +18,7 @@ Local paths are relative to `skills/` in the dotfiles repo; upstream paths are r
 | `vendor-mattpocock/codebase-design` | `skills/engineering/codebase-design` | none |
 | `vendor-mattpocock/diagnosing-bugs` | `skills/engineering/diagnosing-bugs` | Phase 1's "Be aggressive. Be creative. Refuse to give up." replaced with: try at least two more loops from the list before falling back to reading code |
 | `vendor-mattpocock/domain-modeling` | `skills/engineering/domain-modeling` | none |
-| `vendor-mattpocock/implement` | `skills/engineering/implement` | model-invoked locally: upstream's `disable-model-invocation` dropped. Review step calls the Skill tool with `deep-review-code` in `quick` mode, passing the spec path, and fixes every Blocker and Major finding |
+| `vendor-mattpocock/implement` | `skills/engineering/implement` | model-invoked locally: upstream's `disable-model-invocation` dropped. Review step, after the commit, calls the Skill tool with `deep-review-code` in `quick` mode, passing the spec path, fixes every Blocker and Major finding, and commits the fixes on top |
 | `vendor-mattpocock/prototype` | `skills/engineering/prototype` | none |
 | `vendor-mattpocock/tdd` | `skills/engineering/tdd` | `code-review` reference renamed to `review-code` |
 | `vendor-mattpocock/grilling` | `skills/productivity/grilling` | extended with "Frame the questions that need it", "Keep a decision log" (`references/decision-log.md`) and "Close with a handoff" (`references/handoff.md`). The decision log is filed as a `grill` note through the notebook skill, not the repo. Upstream's "Word each question so \"yes\" accepts your recommended answer." stays out on every sync: the user takes recommendations by saying "accept recommendations", so questions keep whatever wording fits them |
