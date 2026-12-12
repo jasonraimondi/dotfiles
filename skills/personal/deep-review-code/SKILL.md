@@ -16,7 +16,7 @@ A **mode** owns how the review runs. A **lens** owns what to look for. `report.m
 
 | Lens | Question it answers | File |
 |---|---|---|
-| `security` | exploitable OWASP-style vulnerabilities, high-confidence only | `lenses/security.md` |
+| `security` | exploitable vulnerabilities the change introduces, through Cloudflare's `security-audit` diff review | `lenses/security.md` |
 | `architecture` | module depth, coupling, abstraction boundaries, layering | `lenses/architecture.md` |
 | `merge-risk` | shippability and reversibility — SHIP / SHIP WITH MITIGATIONS / HOLD / DO NOT MERGE | `lenses/merge-risk.md` |
 | `intent` *(alias `adversarial`)* | did the diff deliver what the contract promised | `lenses/intent.md` |
