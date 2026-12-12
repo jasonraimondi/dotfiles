@@ -15,7 +15,6 @@ cask "beyond-compare"
 cask "figma"
 cask "godot"
 cask "imageoptim"
-cask "openscad@snapshot"
 cask "responsively"
 
 # Communication

@@ -2,7 +2,7 @@
 
 ## 2026-12-13: GUI apps and fonts that nixpkgs packages for macOS moved from Homebrew to Nix
 
-`nix/desktop/packages.nix` now installs AppCleaner, Ice, Inkscape, iTerm2, JetBrains Toolbox, KeepingYouAwake, Linear, Obsidian, Postman, QLMarkdown, Rectangle, Slack, Stats, Syncthing, Telegram, Thaw, VS Code, Zed and Zoom, plus codex, ngrok, the AWS session-manager-plugin and mas. Every font in `brew/Fontfile` moved too, so that file is gone. curl moved to `nix/packages.nix`. Home Manager copies the apps into `~/Applications/Home Manager Apps` and links the fonts into `~/Library/Fonts/HomeManager`. The apps no longer update themselves: they move with `nix flake update nixpkgs`. The unfree ones are listed in `unfreePackages` in `flake.nix`. `setup-dock.sh` points at the new app paths, and iTerm's bundle is now named `iTerm2.app`.
+`nix/desktop/packages.nix` now installs AppCleaner, Ice, Inkscape, iTerm2, JetBrains Toolbox, KeepingYouAwake, Linear, Obsidian, OpenSCAD, Postman, QLMarkdown, Rectangle, Slack, Stats, Syncthing, Telegram, Thaw, VS Code, Zed and Zoom, plus codex, ngrok, the AWS session-manager-plugin and mas. Every font in `brew/Fontfile` moved too, so that file is gone. curl moved to `nix/packages.nix`. Home Manager copies the apps into `~/Applications/Home Manager Apps` and links the fonts into `~/Library/Fonts/HomeManager`. The apps no longer update themselves: they move with `nix flake update nixpkgs`. The unfree ones are listed in `unfreePackages` in `flake.nix`. `setup-dock.sh` points at the new app paths, and iTerm's bundle is now named `iTerm2.app`.
 
 From the checkout, quit the moved apps and run:
 
@@ -10,6 +10,7 @@ From the checkout, quit the moved apps and run:
 bash setup-home.sh
 brew uninstall --cask appcleaner codex font-bad-script font-caskaydia-cove-nerd-font font-fira-mono-nerd-font font-go font-jetbrains-mono-nerd-font font-lato font-victor-mono-nerd-font inkscape iterm2 jetbrains-toolbox jordanbaird-ice keepingyouawake linear linear-linear ngrok obsidian postman qlmarkdown rectangle session-manager-plugin slack stats syncthing-app telegram thaw visual-studio-code zed zoom
 brew uninstall mas
+brew uninstall --cask openscad openscad@snapshot  # whichever is installed; it was optional
 bash setup-dock.sh
 ```
 

@@ -53,6 +53,7 @@
       keepingyouawake
       linear
       obsidian
+      openscad-unstable
       postman
       qlmarkdown
       rectangle
