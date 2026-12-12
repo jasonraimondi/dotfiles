@@ -1,8 +1,25 @@
-# Manifest
+# mattpocock
 
-Last-synced upstream commit: `4ae2317` (post-v1.3.2, 2026-10-31)
+- **Repo:** https://github.com/mattpocock/skills
+- **Branch:** main
+- **Local package:** `vendor-mattpocock/`
+- **Last synced:** `4ae2317` (post-v1.3.2, 2026-10-31)
 
-Local paths are relative to `skills/` in the dotfiles repo; upstream paths are relative to the upstream repo root.
+## Invocation
+
+`nix/skills.nix` links `vendor-mattpocock/` live with its frontmatter as written, so each skill keeps the invocation choice it has locally. User-invoked skills (`grill-me`, `retro`, `teach`, `to-questionnaire`, `wait-what`, `wizard`) carry `disable-model-invocation: true` in `SKILL.md` and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`. The rest carry neither.
+
+## Fetch
+
+Upstream nests skills by bucket and moves them when they graduate, so resolve each row by skill name when its upstream path is missing.
+
+## Classify
+
+Read the `.changeset/` and `CHANGELOG.md` entries alongside the log. Group new upstream skills by upstream bucket.
+
+## Apply
+
+Rewrite operative skill-to-skill references to local names where they differ (upstream `code-review` is `review-code` here).
 
 ## Tracked
 
