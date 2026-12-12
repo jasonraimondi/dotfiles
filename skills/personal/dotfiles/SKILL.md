@@ -29,8 +29,8 @@ description: Change Jason's macOS dotfiles in ~/dotfiles. Use when asked to add 
 | script | `bin/NAME`, `#!/usr/bin/env bash`, `set -euo pipefail`, `chmod +x` | `shellcheck bin/NAME` |
 | CLI tool | `nix/packages.nix`, by nixpkgs attribute (`nix search nixpkgs NAME`), then `bash setup-home.sh` | `whence -p NAME` prints a `~/.nix-profile/bin` path |
 | CLI formula nixpkgs lacks, or a library native builds link against | `brew/Brewfile` | `brew info NAME` resolves |
-| GUI app | `brew/Caskfile`; hobby or optional apps in `CaskfileExtended` (manual install only) | `brew info --cask NAME` |
-| font | `brew/Fontfile` | same |
+| GUI app or font nixpkgs packages for darwin | the `isDarwin` list in `nix/desktop/packages.nix`; an unfree one also in `unfreePackages` in `flake.nix` | `bash setup-home.sh -n` |
+| other GUI app or font | `brew/Caskfile`; hobby or optional apps in `CaskfileExtended` (manual install only) | `brew info --cask NAME` |
 | Mac App Store app | `brew/Macfile` | `mas search NAME` |
 | language or tool version | `config/mise/config.toml` | `mise ls` |
 | default npm or gem package | `mise/dot-default-npm-packages`, `mise/dot-default-gems` | file read |

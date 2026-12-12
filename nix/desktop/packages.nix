@@ -12,8 +12,11 @@
       agent-browser
       fdupes
       mkcert
+      ngrok
       nmap
+      codex
       docker-compose
+      ssm-session-manager-plugin
       stripe-cli
       trufflehog
       usage
@@ -37,7 +40,39 @@
     ]
     ++ lib.optionals stdenv.hostPlatform.isDarwin [
       dockutil
+      mas
       switchaudio-osx
       vim-darwin
+
+      # Apps, copied into ~/Applications/Home Manager Apps
+      appcleaner
+      ice-bar
+      inkscape
+      iterm2
+      jetbrains-toolbox
+      keepingyouawake
+      linear
+      obsidian
+      postman
+      qlmarkdown
+      rectangle
+      slack
+      stats
+      syncthing-macos
+      telegram-desktop
+      thaw
+      vscode
+      zed-editor
+      zoom-us
+
+      # Fonts, linked into ~/Library/Fonts/HomeManager
+      go-font
+      lato
+      nerd-fonts.caskaydia-cove
+      nerd-fonts.fira-mono
+      nerd-fonts.jetbrains-mono
+      nerd-fonts.victor-mono
+      # The unfiltered package is the whole Google Fonts collection.
+      (google-fonts.override { fonts = [ "BadScript" ]; })
     ];
 }

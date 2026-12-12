@@ -18,6 +18,7 @@ in
     [
       # Core
       bashInteractive
+      curl
       rsync
       zsh
 

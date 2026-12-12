@@ -1,4 +1,3 @@
-brew "mas"
 
 mas "DaisyDisk", id: 411643860
 mas "Gifski", id: 1351639930

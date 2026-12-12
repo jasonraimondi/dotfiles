@@ -79,9 +79,9 @@ On Linux only, `bash/dot-profile` (`~/.profile`) does the same for bash and sh l
 
 ### Homebrew
 
-Separated Brewfiles in `brew/`: `Requirefile` (essentials installed first), `Brewfile`, `Caskfile`, `CaskfileQuicklook`, `Fontfile`, `Macfile`. `CaskfileExtended` holds optional apps and is installed manually.
+Separated Brewfiles in `brew/`: `Requirefile` (essentials installed first), `Brewfile`, `Caskfile`, `CaskfileQuicklook`, `Macfile`. `CaskfileExtended` holds optional apps and is installed manually.
 
-Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and the Dock, and Nix supplies everything, gnupg included. Homebrew installs the apps, fonts and the few formulae `nix/packages.nix` cannot take. A formula belongs in `brew/Brewfile` when nixpkgs does not package it, ships an older release line (gnupg), or when native builds link against it (`libpq`, `mysql@8.0`, `cmake`, `php`). `pipx` stays because the environments it creates point at its own Python, which a Nix upgrade would remove.
+Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and the Dock, and Nix supplies everything, gnupg included. Homebrew installs the apps and formulae Nix cannot take. A GUI app or font goes in the `isDarwin` list of `nix/desktop/packages.nix` when nixpkgs packages it for darwin; Home Manager copies apps into `~/Applications/Home Manager Apps` and links fonts into `~/Library/Fonts/HomeManager`. An app stays a cask when it must live in `/Applications` or installs a driver or system helper (1Password and its CLI, Karabiner, Wireshark), or when it should update itself (the browsers). Each unfree package's name goes in `unfreePackages` in `flake.nix`. A formula belongs in `brew/Brewfile` when nixpkgs does not package it, ships an older release line (gnupg), or when native builds link against it (`libpq`, `mysql@8.0`, `cmake`, `php`). `pipx` stays because the environments it creates point at its own Python, which a Nix upgrade would remove.
 
 ### Pinned Dependencies
 

@@ -2,9 +2,6 @@
 # nixpkgs does not package it, ships an older release line, or when native
 # builds link against it.
 
-# Core
-brew "curl"
-
 # Dev tools
 brew "cmake"
 brew "libpq" # for postgres gem

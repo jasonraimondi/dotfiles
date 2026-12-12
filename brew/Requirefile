@@ -8,5 +8,3 @@ brew "pipx"
 # Casks
 cask "1password"
 cask "brave-browser"
-cask "iterm2"
-cask "keepingyouawake"
