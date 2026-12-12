@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+source "$(dirname "$0")/gitleaks.sh"
+
+remote="$1"
+zero="$(git hash-object --stdin < /dev/null | tr '0-9a-f' '0')"
+
+while read -r _ local_sha _ remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+
+  if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2> /dev/null; then
+    range="$remote_sha..$local_sha"
+  else
+    range="$local_sha --not --remotes=$remote"
+  fi
+
+  run_gitleaks git --log-opts="$range"
+  # shellcheck disable=SC2086
+  git log --format=%B $range | run_gitleaks stdin
+done
