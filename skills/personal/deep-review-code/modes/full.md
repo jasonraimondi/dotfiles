@@ -12,7 +12,7 @@ Resolve scope once (see `../SKILL.md` → *Shared: Resolve scope*), then dispatc
 |---|---|---|---|
 | 1 | correctness | `lenses/correctness.md` | logic bugs, races, error handling, data loss, broken contracts, leftover state |
 | 2 | tests | `lenses/tests.md` | would each test fail if the bug were present; assertions specific; new branches and error paths covered |
-| 3 | security | `lenses/security.md` | OWASP-style; emit all findings with confidence set, and skip the pre-filter — the verifier filters |
+| 3 | security | `lenses/security.md` | Cloudflare `security-audit` diff review; emit all findings with confidence set, and skip the pre-filter — the verifier filters |
 | 4 | architecture | `lenses/architecture.md` | module depth, coupling, abstraction boundaries, layering, testability at the seams, dead code, speculative structure |
 | 5 | standards | `lenses/standards.md` | documented repo standards and design records, comments, then the smell baseline |
 | 6 | modularity | `lenses/modularity.md` | `mdlr` opportunities landing on changed files, weighed and advisory |
