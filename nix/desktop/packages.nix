@@ -56,14 +56,12 @@
       openscad-unstable
       postman
       qlmarkdown
-      rectangle
       slack
       stats
       syncthing-macos
       thaw
       vscode
       zed-editor
-      zoom-us
 
       # Fonts, linked into ~/Library/Fonts/HomeManager
       go-font

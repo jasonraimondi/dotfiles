@@ -35,7 +35,6 @@
         "postman"
         "slack"
         "vscode"
-        "zoom"
       ];
 
       # The username, home directory and checkout path differ per machine and

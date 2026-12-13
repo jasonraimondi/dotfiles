@@ -25,6 +25,7 @@ cask "1password-cli"
 cask "alfred"
 cask "gpg-suite"
 cask "karabiner-elements"
+cask "rectangle"
 cask "the-unarchiver"
 
 # Apps
@@ -39,3 +40,4 @@ cask "telegram"
 cask "vlc"
 cask "wireshark"
 cask "zotero"
+cask "zoom"
