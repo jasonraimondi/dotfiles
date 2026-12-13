@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-13: Shell secrets resolve per command through op run
+
+The shell no longer holds secret values. `bin/secrets-sync`, its test and the rendered `zsh/dot-zsh/00-SECRETS.zsh` are gone, and so are the exports of `LINEAR_API_KEY`, `SENTRY_AUTH_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SUMMARIZE_CHANNEL_ID`, `SLACK_DESTINATION_CHANNEL_ID`, `DD_APP_KEY`, `KAGI_API_KEY`, `TYPESAFE_API_KEY` and `MYSQL_READONLY_PASSWORD`. The template is now `zsh/dot-zsh/01-secrets.zsh`, which wraps `linear`, `sentry-cli` and `sentry`: each wrapper sets its variable to a 1Password reference for that one command and runs the CLI through `op run`, which resolves it behind Touch ID. The kagi and jev skills fetch their key with `op read` at the curl call. pi sources the file before each bash command through `shellCommandPrefix`, since its bash tool skips zsh startup. `pup` needs no key: it uses its own `pup auth login`.
+
+### Migrating
+
+```bash
+rm ~/dotfiles/zsh/dot-zsh/00-SECRETS.zsh   # the plaintext copy; nothing renders it anymore
+exec zsh
+```
+
+Turn on the 1Password app's CLI integration (Settings → Developer → Integrate with 1Password CLI) if it is off, then restart your coding agents so they pick up the new environment. A script or tool of your own that read one of the removed variables needs a wrapper like the ones in `01-secrets.zsh`, or `op read` where it uses the value.
+
 ## 2026-12-02: agent-fleet and the Herdr skills replaced by session-start context
 
 The `agent-fleet`, `peer-sessions`, `herdr-core` and `herdr-app` skills were removed, along with the fleet scripts (`spawn-fleet.py`, `peer-addr.py`, `peer-inbox.py`). Each host now introduces itself when a session starts: Rex and T3 Code already do this, and the new `claude/hooks/herdr-session-context.sh` SessionStart hook points Claude Code at `hc --skill` and `herdr-app --skill` when `$HC_TERMINAL_ID` is set. The rules for briefing, collecting from and closing peer agents moved to the "Agent peers" section of `GLOBAL_AGENTS.md`, and `/fleet-grill` and `/fleet-implement` use whichever host's controls the session has. The pi-peer extension and its `bridge.ts` are unchanged. Pi and other harnesses no longer get a Herdr pointer, since the hook is Claude Code's.

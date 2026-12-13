@@ -83,12 +83,10 @@ Add to [GitHub](https://github.com/settings/keys)
 
 **Configure secrets (1Password):**
 
-Shell secrets come from 1Password through `op`. Edit `zsh/dot-zsh/00-secrets.tpl` and replace the example names with your real ones, keeping each value a single-quoted `op://Private/dotfiles/NAME` reference.
-```bash
-bin/secrets-sync --check  # confirms every reference resolves, writes nothing
-bin/secrets-sync          # writes zsh/dot-zsh/00-SECRETS.zsh
+Shell secrets stay in 1Password and never sit in the shell. `zsh/dot-zsh/01-secrets.zsh` wraps each CLI that needs one: the wrapper sets the variable to an `op://Private/dotfiles/NAME` reference for that one command and runs the CLI through `op run`, which swaps in the real value after a Touch ID prompt. Turn on the 1Password app's CLI integration (Settings → Developer), then add a secret by storing it in 1Password and adding a wrapper for the CLI that reads it:
+```zsh
+newtool() { NEW_TOKEN='op://Private/dotfiles/NEW_TOKEN' op run --account raimondi.1password.com -- newtool "$@"; }
 ```
-Shell startup never calls `op`; it only sources the generated file. Refreshing is manual: rerun `bin/secrets-sync` whenever a secret or the template changes.
 
 **Customize shell:**
 ```bash

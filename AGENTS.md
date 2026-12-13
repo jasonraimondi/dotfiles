@@ -21,7 +21,6 @@ brew bundle --file brew/Brewfile  # Install a specific Brewfile category
 mise install --yes && mise reshim # Install/update language versions
 nix flake update nixpkgs         # Upgrade the command-line tools; apply with bash setup-home.sh
 nix flake update prezto          # Move another pinned dependency (prezto, dracula-vim, home-manager)
-bin/secrets-sync                 # Render 00-SECRETS.zsh from 1Password (--check validates only)
 ```
 
 ## Architecture
@@ -66,8 +65,8 @@ A change to a `vendor/` or `vendor-auto/` skill reaches `$HOME` on the next `bas
 ### Shell (ZSH)
 
 `zsh/dot-zsh/` files are sourced by glob in numeric order:
-- `00-SECRETS.zsh` — credentials rendered from the committed `00-secrets.tpl` (1Password `op://` references) by a manual `bin/secrets-sync` run; `bin/secrets-sync --check` validates the references without writing (never read or edit `00-SECRETS.zsh`)
 - `01-*` — base config, exports
+- `01-secrets.zsh` — one wrapper per CLI that needs a secret (`linear`, `sentry-cli`, `sentry`): it sets the variable to a 1Password `op://` reference for that one command and runs the CLI through `op run`, which resolves it behind Touch ID, so no secret or reference is exported. A tool given the bare variable gets nothing; wrap it the same way, or use `op read --account raimondi.1password.com op://Private/dotfiles/NAME` where it is used. The file is plain POSIX so bash can source it too: pi's bash tool skips zsh startup and loads it through `shellCommandPrefix` in `pi/settings.json`. Headless machines have no Touch ID, so `op` there needs `op signin` or a service account.
 - `02-*` — framework setup, plus atuin/direnv/mise init cached under `~/.cache/zsh`
 - `03-*` — aliases (general, macOS, programming)
 - `04-*` — prompt tweaks
@@ -96,5 +95,5 @@ prezto and the vim dracula theme are flake inputs, pinned by commit in `flake.lo
 - **Dotfile names**: Use `dot-` prefix for dotfiles, never create raw `.` files in packages
 - **Commits**: Conventional format — `type(scope): description` (scopes: tool/component names)
 - **Changelog**: A breaking change gets a dated entry at the top of `CHANGELOG.md` in the same PR. Breaking means a machine that is already set up needs action after pulling, or a path, script, alias or link target it relies on was moved, renamed or removed. The entry lists what changed and the commands to migrate.
-- **Private files**: `01.5-custom.zsh`, `99-custom.zsh`, `dot-git-user`, `00-SECRETS.zsh` are git-ignored
+- **Private files**: `01.5-custom.zsh`, `99-custom.zsh`, `dot-git-user` are git-ignored
 - **New scripts**: Add to `bin/` — automatically on `$PATH` via `$DOTFILES_HOME/bin`
