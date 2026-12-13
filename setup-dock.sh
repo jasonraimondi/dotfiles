@@ -9,7 +9,7 @@ applications=(
     "/System/Applications/Messages.app"
     "$HOME/Applications/Home Manager Apps/Slack.app"
     "/Applications/Discord.app"
-    "$HOME/Applications/Home Manager Apps/Telegram.app"
+    "/Applications/Telegram.app"
     "/Applications/Claude.app"
     "/System/Applications/Music.app"
     "$HOME/Applications/Home Manager Apps/Obsidian.app"

@@ -60,7 +60,6 @@
       slack
       stats
       syncthing-macos
-      telegram-desktop
       thaw
       vscode
       zed-editor
