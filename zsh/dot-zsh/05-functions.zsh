@@ -215,6 +215,13 @@ function upgrade!() {
   else
     echo "No package versions changed."
   fi
+
+  if ! git -C "$DOTFILES_HOME" diff --quiet -- flake.lock; then
+    local -a message=(-m "chore(nix): update ${name:-flake inputs}")
+    [[ -n "$changes" ]] && message+=(-m "Upgraded:"$'\n'"$(echo "$changes" | sed 's/^/  /')")
+    echo
+    git -C "$DOTFILES_HOME" commit "${message[@]}" -- flake.lock
+  fi
 }
 
 function versions!() {
