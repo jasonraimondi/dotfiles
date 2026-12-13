@@ -119,7 +119,7 @@
       "autoCompactWindow": 1000000
     },
     "claude-opus-5-5": {
-      "effortLevel": "medium",
+      "effortLevel": "high",
       "autoCompactWindow": "auto"
     },
     "claude-fable-5-1": {
@@ -185,5 +185,6 @@
   },
   "__disableClaudeAiConnectors": true,
   "__disableWorkflows": true,
-  "disableArtifacts": true
+  "disableArtifacts": true,
+  "model": "opus"
 }
