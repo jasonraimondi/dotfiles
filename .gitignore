@@ -31,3 +31,4 @@ claude/settings.json.bak
 __pycache__/
 
 .gitleaks.private.toml
+.claude/worktrees/
