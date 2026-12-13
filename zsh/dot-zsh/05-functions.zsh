@@ -216,3 +216,12 @@ function upgrade!() {
     echo "No package versions changed."
   fi
 }
+
+function versions!() {
+  local hm_path
+  hm_path=$(nix-store -q --references ~/.nix-profile | grep -- '-home-manager-path$')
+  nix-store -q --references "$hm_path" \
+    | sed -E -e 's|^/nix/store/[a-z0-9]+-||' -e 's/-(man|doc|bin|xxd)$//' \
+    | sed -E -n 's/-([0-9])/ \1/p' \
+    | sort -u | column -t
+}
