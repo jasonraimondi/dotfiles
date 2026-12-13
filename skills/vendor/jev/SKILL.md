@@ -10,7 +10,7 @@ Jev is a System One model: it takes a `state` and a map of typed questions and r
 
 Building Jev into application code is a different job; reach for the `typesafe:typesafe-ai` skill for that.
 
-If `$TYPESAFE_API_KEY` is unset, say so in one line and stop. Claude Code snapshots the shell environment at session start, so a key exported mid-session needs a restart to show up.
+`$TYPESAFE_API_KEY` holds a 1Password reference, which `op read` resolves behind a Touch ID prompt. If the variable is unset or `op read` fails, say so in one line and stop. Claude Code snapshots the shell environment at session start, so a key exported mid-session needs a restart to show up.
 
 ## Request
 
@@ -27,7 +27,7 @@ jq -n --arg state 'STATE TEXT' '{
   }
 }' \
 | curl -sS https://api.typesafe.ai/v1/systemone \
-    -H "Authorization: Bearer $TYPESAFE_API_KEY" \
+    -H "Authorization: Bearer $(op read --account "$OP_SECRETS_ACCOUNT" "$TYPESAFE_API_KEY")" \
     -H "Content-Type: application/json" \
     -d @- \
 | jq '.answers'
@@ -61,10 +61,11 @@ Report the probabilities alongside the label when relaying results to the user; 
 All questions in one request run in parallel against one `state` and cannot see one another's answers, so ask every question about an item in a single request. Items need one request each:
 
 ```bash
+key="$(op read --account "$OP_SECRETS_ACCOUNT" "$TYPESAFE_API_KEY")"
 jq -c '.[]' items.json | while read -r item; do
   jq -n --argjson state "$item" '{model: "jev-latest", state: $state, questions: {...}}' \
   | curl -sS https://api.typesafe.ai/v1/systemone \
-      -H "Authorization: Bearer $TYPESAFE_API_KEY" -H "Content-Type: application/json" -d @- \
+      -H "Authorization: Bearer $key" -H "Content-Type: application/json" -d @- \
   | jq -c --argjson item "$item" '{item: $item, answers: .answers}'
 done
 ```

@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-12: Shell secrets resolve per command through op run
+
+The shell no longer holds secret values. `bin/secrets-sync`, its test and the rendered `zsh/dot-zsh/00-SECRETS.zsh` are gone. The template is now `zsh/dot-zsh/01-secrets.zsh`, which every shell sources: it exports the `op://` references themselves, plus `OP_SECRETS_ACCOUNT`, and wraps `linear`, `sentry-cli`, `sentry` and `pup` so each runs through `op run`, which resolves the references for that one command behind Touch ID. The kagi and jev skills resolve their key with `op read` where they call curl, and pi sources the file before each bash command through `shellCommandPrefix`, since its bash tool skips zsh startup. Anything else that reads one of these variables now gets the reference text instead of the value.
+
+### Migrating
+
+```bash
+rm ~/dotfiles/zsh/dot-zsh/00-SECRETS.zsh   # the plaintext copy; nothing renders it anymore
+exec zsh
+```
+
+Turn on the 1Password app's CLI integration (Settings → Developer → Integrate with 1Password CLI) if it is off, then restart your coding agents so they pick up the new environment. A script or tool that reads `SLACK_BOT_TOKEN`, `MYSQL_READONLY_PASSWORD` or the Slack channel IDs needs `op run --account "$OP_SECRETS_ACCOUNT" --` in front of it.
+
 ## 2026-12-02: agent-fleet and the Herdr skills replaced by session-start context
 
 The `agent-fleet`, `peer-sessions`, `herdr-core` and `herdr-app` skills were removed, along with the fleet scripts (`spawn-fleet.py`, `peer-addr.py`, `peer-inbox.py`). Each host now introduces itself when a session starts: Rex and T3 Code already do this, and the new `claude/hooks/herdr-session-context.sh` SessionStart hook points Claude Code at `hc --skill` and `herdr-app --skill` when `$HC_TERMINAL_ID` is set. The rules for briefing, collecting from and closing peer agents moved to the "Agent peers" section of `GLOBAL_AGENTS.md`, and `/fleet-grill` and `/fleet-implement` use whichever host's controls the session has. The pi-peer extension and its `bridge.ts` are unchanged. Pi and other harnesses no longer get a Herdr pointer, since the hook is Claude Code's.
