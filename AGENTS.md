@@ -66,7 +66,7 @@ A change to a `vendor/` or `vendor-auto/` skill reaches `$HOME` on the next `bas
 
 `zsh/dot-zsh/` files are sourced by glob in numeric order:
 - `01-*` — base config, exports
-- `01-secrets.zsh` — exports 1Password `op://` references, never values, and wraps the CLIs that read them (`linear`, `sentry-cli`, `sentry`, `pup`) in `op run`, which resolves them for that one command behind Touch ID. The file is plain POSIX so bash can source it too: pi's bash tool skips zsh startup and loads it through `shellCommandPrefix` in `pi/settings.json`. A tool that reads one of these variables needs the same wrapper, or `$(op read --account "$OP_SECRETS_ACCOUNT" "$VAR")` where it is used; given the bare variable it gets the reference text. Headless machines have no Touch ID, so `op` there needs `op signin` or a service account.
+- `01-secrets.zsh` — one wrapper per CLI that needs a secret (`linear`, `sentry-cli`, `sentry`): it sets the variable to a 1Password `op://` reference for that one command and runs the CLI through `op run`, which resolves it behind Touch ID, so no secret or reference is exported. A tool given the bare variable gets nothing; wrap it the same way, or use `op read --account raimondi.1password.com op://Private/dotfiles/NAME` where it is used. The file is plain POSIX so bash can source it too: pi's bash tool skips zsh startup and loads it through `shellCommandPrefix` in `pi/settings.json`. Headless machines have no Touch ID, so `op` there needs `op signin` or a service account.
 - `02-*` — framework setup, plus atuin/direnv/mise init cached under `~/.cache/zsh`
 - `03-*` — aliases (general, macOS, programming)
 - `04-*` — prompt tweaks

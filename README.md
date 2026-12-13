@@ -83,10 +83,9 @@ Add to [GitHub](https://github.com/settings/keys)
 
 **Configure secrets (1Password):**
 
-Shell secrets stay in 1Password. `zsh/dot-zsh/01-secrets.zsh` exports `op://Private/dotfiles/NAME` references, never values, and wraps the CLIs that need them in `op run`, which swaps in the real values for that one command after a Touch ID prompt. Turn on the 1Password app's CLI integration (Settings → Developer), then add a secret by storing it in 1Password, exporting its reference there, and wrapping the CLI that reads it:
+Shell secrets stay in 1Password and never sit in the shell. `zsh/dot-zsh/01-secrets.zsh` wraps each CLI that needs one: the wrapper sets the variable to an `op://Private/dotfiles/NAME` reference for that one command and runs the CLI through `op run`, which swaps in the real value after a Touch ID prompt. Turn on the 1Password app's CLI integration (Settings → Developer), then add a secret by storing it in 1Password and adding a wrapper for the CLI that reads it:
 ```zsh
-export NEW_TOKEN='op://Private/dotfiles/NEW_TOKEN'
-newtool() { op run --account "$OP_SECRETS_ACCOUNT" -- newtool "$@"; }
+newtool() { NEW_TOKEN='op://Private/dotfiles/NEW_TOKEN' op run --account raimondi.1password.com -- newtool "$@"; }
 ```
 
 **Customize shell:**

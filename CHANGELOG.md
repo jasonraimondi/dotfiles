@@ -1,8 +1,8 @@
 # Changelog
 
-## 2026-12-12: Shell secrets resolve per command through op run
+## 2026-12-13: Shell secrets resolve per command through op run
 
-The shell no longer holds secret values. `bin/secrets-sync`, its test and the rendered `zsh/dot-zsh/00-SECRETS.zsh` are gone. The template is now `zsh/dot-zsh/01-secrets.zsh`, which every shell sources: it exports the `op://` references themselves, plus `OP_SECRETS_ACCOUNT`, and wraps `linear`, `sentry-cli`, `sentry` and `pup` so each runs through `op run`, which resolves the references for that one command behind Touch ID. The kagi and jev skills resolve their key with `op read` where they call curl, and pi sources the file before each bash command through `shellCommandPrefix`, since its bash tool skips zsh startup. Anything else that reads one of these variables now gets the reference text instead of the value.
+The shell no longer holds secret values. `bin/secrets-sync`, its test and the rendered `zsh/dot-zsh/00-SECRETS.zsh` are gone, and so are the exports of `LINEAR_API_KEY`, `SENTRY_AUTH_TOKEN`, `SLACK_BOT_TOKEN`, `SLACK_SUMMARIZE_CHANNEL_ID`, `SLACK_DESTINATION_CHANNEL_ID`, `DD_APP_KEY`, `KAGI_API_KEY`, `TYPESAFE_API_KEY` and `MYSQL_READONLY_PASSWORD`. The template is now `zsh/dot-zsh/01-secrets.zsh`, which wraps `linear`, `sentry-cli` and `sentry`: each wrapper sets its variable to a 1Password reference for that one command and runs the CLI through `op run`, which resolves it behind Touch ID. The kagi and jev skills fetch their key with `op read` at the curl call. pi sources the file before each bash command through `shellCommandPrefix`, since its bash tool skips zsh startup. `pup` needs no key: it uses its own `pup auth login`.
 
 ### Migrating
 
@@ -11,7 +11,7 @@ rm ~/dotfiles/zsh/dot-zsh/00-SECRETS.zsh   # the plaintext copy; nothing renders
 exec zsh
 ```
 
-Turn on the 1Password app's CLI integration (Settings → Developer → Integrate with 1Password CLI) if it is off, then restart your coding agents so they pick up the new environment. A script or tool that reads `SLACK_BOT_TOKEN`, `MYSQL_READONLY_PASSWORD` or the Slack channel IDs needs `op run --account "$OP_SECRETS_ACCOUNT" --` in front of it.
+Turn on the 1Password app's CLI integration (Settings → Developer → Integrate with 1Password CLI) if it is off, then restart your coding agents so they pick up the new environment. A script or tool of your own that read one of the removed variables needs a wrapper like the ones in `01-secrets.zsh`, or `op read` where it uses the value.
 
 ## 2026-12-02: agent-fleet and the Herdr skills replaced by session-start context
 
