@@ -10,7 +10,7 @@ cat >"$sandbox/op" <<'STUB'
 #!/usr/bin/env bash
 dir="$(dirname "$0")"
 printf '%s\n' "$*" >"$dir/op-args"
-env | grep -E '=op://Private/dotfiles/[A-Z_]+$' >"$dir/op-refs" || true
+env | grep -E '=op://(Private|Agents)/dotfiles/[A-Z_]+$' >"$dir/op-refs" || true
 STUB
 chmod +x "$sandbox/op"
 mapfile -t clis < <(grep -oE '^[a-z-]+\(\)' "$secrets" | tr -d '()')
