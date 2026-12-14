@@ -27,8 +27,8 @@ hunks="$(jq -R -s -c --argjson max "$max_lines_per_hunk" '
 
 [ "$(jq 'length' <<< "$hunks")" -eq 0 ] && exit 0
 
-if ! TYPESAFE_API_KEY="$(agent-secret TYPESAFE_API_KEY 2> /dev/null)"; then
-  echo "jev-leak-check: skipped, agent-secret could not read TYPESAFE_API_KEY" >&2
+if ! TYPESAFE_API_KEY="$(secret TYPESAFE_API_KEY 2> /dev/null)"; then
+  echo "jev-leak-check: skipped, secret could not read TYPESAFE_API_KEY" >&2
   exit 0
 fi
 export TYPESAFE_API_KEY

@@ -9,13 +9,13 @@ Kagi's Search API returns ad-free, re-ranked results and honors the account's ow
 
 Each call is billed to the user's Kagi account, so make the query count rather than firing a spread of variations.
 
-The key lives in 1Password, and `agent-secret` fetches it through a service account, with no prompt. If `agent-secret` fails, say so in one line and fall back to WebSearch and WebFetch. Getting a key is a manual step for the user at https://kagi.com/api/keys.
+The key lives in 1Password, and `secret` fetches it through a service account, with no prompt. If `secret` fails, say so in one line and fall back to WebSearch and WebFetch. Getting a key is a manual step for the user at https://kagi.com/api/keys.
 
 ## Search
 
 ```bash
 curl -s https://kagi.com/api/v1/search \
-  -H "Authorization: Bearer $(agent-secret KAGI_API_KEY)" \
+  -H "Authorization: Bearer $(secret KAGI_API_KEY)" \
   -H "Content-Type: application/json" \
   -d "$(jq -n --arg q 'QUERY' '{query: $q, limit: 10}')" \
 | jq -r '.data.search[]? | "\(.title)\n\(.url)\n\(.snippet // "")\n"'
@@ -70,7 +70,7 @@ Up to 10 URLs per call, returned as markdown:
 
 ```bash
 curl -s https://kagi.com/api/v1/extract \
-  -H "Authorization: Bearer $(agent-secret KAGI_API_KEY)" \
+  -H "Authorization: Bearer $(secret KAGI_API_KEY)" \
   -H "Content-Type: application/json" \
   -d '{"pages":[{"url":"https://example.com/a"},{"url":"https://example.com/b"}]}' \
 | jq -r '.data[] | "## \(.url)\n\n\(.markdown // .error)\n"'

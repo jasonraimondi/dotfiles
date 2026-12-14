@@ -1,4 +1,4 @@
-# op run resolves each 1Password reference for that one command, behind Touch ID, so no secret sits in the shell.
-linear()     { LINEAR_API_KEY='op://Agents/dotfiles/LINEAR_API_KEY' op run --account raimondi.1password.com -- linear "$@"; }
-sentry-cli() { SENTRY_AUTH_TOKEN='op://Agents/dotfiles/SENTRY_AUTH_TOKEN' op run --account raimondi.1password.com -- sentry-cli "$@"; }
-sentry()     { SENTRY_AUTH_TOKEN='op://Agents/dotfiles/SENTRY_AUTH_TOKEN' op run --account raimondi.1password.com -- sentry "$@"; }
+# bin/secret resolves each key for that one command, so no secret sits in the shell.
+linear()     { local key; key="$(secret LINEAR_API_KEY)" || return; LINEAR_API_KEY="$key" command linear "$@"; }
+sentry-cli() { local key; key="$(secret SENTRY_AUTH_TOKEN)" || return; SENTRY_AUTH_TOKEN="$key" command sentry-cli "$@"; }
+sentry()     { local key; key="$(secret SENTRY_AUTH_TOKEN)" || return; SENTRY_AUTH_TOKEN="$key" command sentry "$@"; }

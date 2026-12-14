@@ -83,19 +83,21 @@ Add to [GitHub](https://github.com/settings/keys)
 
 **Configure secrets (1Password):**
 
-Shell secrets stay in 1Password and never sit in the shell. `zsh/dot-zsh/01-secrets.zsh` wraps each CLI that needs one: the wrapper sets the variable to an `op://Private/dotfiles/NAME` reference for that one command and runs the CLI through `op run`, which swaps in the real value after a Touch ID prompt. Turn on the 1Password app's CLI integration (Settings → Developer), then add a secret by storing it in 1Password and adding a wrapper for the CLI that reads it:
+Secrets live in 1Password, in the `dotfiles` item of the `Agents` vault, and never sit in the shell. `bin/secret NAME` reads `op://Agents/dotfiles/NAME` through a read-only 1Password service account whose token sits in the login Keychain under `op-service-account`, so neither you nor an agent gets a Touch ID prompt. It is the only file that names 1Password: moving to another password manager means rewriting that one script.
+
+`zsh/dot-zsh/01-secrets.zsh` wraps each CLI that needs a secret, setting the variable for that one command. Add a secret by storing it in `Agents/dotfiles` and adding a wrapper for the CLI that reads it:
 ```zsh
-newtool() { NEW_TOKEN='op://Private/dotfiles/NEW_TOKEN' op run --account raimondi.1password.com -- newtool "$@"; }
+newtool() { local key; key="$(secret NEW_TOKEN)" || return; NEW_TOKEN="$key" command newtool "$@"; }
 ```
 
-Keys that agent skills read (Kagi, Typesafe) live in a separate `Agents` vault instead, so agents can fetch them without a Touch ID prompt for every call. `bin/agent-secret NAME` reads `op://Agents/dotfiles/NAME` through a read-only 1Password service account whose token sits in the login Keychain under `op-service-account`. That service account cannot open `Private`, so the wrapped work credentials still need Touch ID.
+The service account cannot open `Private`, so anything kept there still needs Touch ID through `op read --account raimondi.1password.com`.
 
 On each new machine, copy the service account's token from 1Password into the login Keychain, then check that agents can read their keys:
 
 ```bash
 token="$(op read --account raimondi.1password.com op://Private/agents-service-account/credential)" \
   && security add-generic-password -U -s op-service-account -a "$USER" -w "$token"; unset token
-agent-secret KAGI_API_KEY >/dev/null && echo ok
+secret KAGI_API_KEY >/dev/null && echo ok
 ```
 
 Pass the token with `-w VALUE`. The bare `-w` prompt cuts what you paste at 128 characters, far short of a service account token. If the token is lost, create a new service account with `op service-account create agents --vault Agents:read_items --account raimondi.1password.com` (its vault access cannot be edited later, and the token is shown only once), save the token to `Private/agents-service-account` in the `credential` field, and run the block above on every machine.
