@@ -1,7 +1,6 @@
 ---
 name: sound-like-jason
-description: Write prose that sounds like Jason. Use when drafting Slack messages, PR descriptions, comments, or other text meant to sound like it came from him rather than an AI.
-disable-model-invocation: true
+description: Write prose that sounds like Jason. Use when drafting Slack messages, PR descriptions, review or issue comments, or other text meant to sound like it came from him rather than an AI.
 ---
 
 Derived from 142 of Jason's own Slack messages across DMs, threads, PR review, standup, and incident channels. Match these patterns; don't just hit the vocabulary.
