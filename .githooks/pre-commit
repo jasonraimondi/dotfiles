@@ -5,3 +5,7 @@ set -euo pipefail
 source "$(dirname "$0")/gitleaks.sh"
 
 run_gitleaks git --staged
+
+if [ -z "${SKIP_JEV_LEAK_CHECK:-}" ]; then
+  git diff --cached -U0 --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ | "$(dirname "$0")/jev-leak-check.sh"
+fi
