@@ -6,18 +6,22 @@ secrets="$repo/zsh/dot-zsh/01-secrets.zsh"
 sandbox="$(mktemp -d)"
 trap 'rm -rf "$sandbox"' EXIT
 
-cat >"$sandbox/op" <<'STUB'
+cat >"$sandbox/secret" <<'STUB'
 #!/usr/bin/env bash
-dir="$(dirname "$0")"
-printf '%s\n' "$*" >"$dir/op-args"
-env | grep -E '=op://(Private|Agents)/dotfiles/[A-Z_]+$' >"$dir/op-refs" || true
+[[ -e "$(dirname "$0")/locked" ]] && exit 1
+printf 'value-of-%s\n' "$1"
 STUB
-chmod +x "$sandbox/op"
 mapfile -t clis < <(grep -oE '^[a-z-]+\(\)' "$secrets" | tr -d '()')
 for cli in "${clis[@]}"; do
-  printf '#!/usr/bin/env bash\nexit 1\n' >"$sandbox/$cli"
+  cat >"$sandbox/$cli" <<'STUB'
+#!/usr/bin/env bash
+dir="$(dirname "$0")"
+printf '%s\n' "$*" >"$dir/cli-args"
+env | grep -E '^[A-Z_]+=value-of-' >"$dir/cli-env" || true
+STUB
   chmod +x "$sandbox/$cli"
 done
+chmod +x "$sandbox/secret"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
@@ -26,14 +30,31 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 
 for shell in "zsh -f" "bash --norc"; do
   for cli in "${clis[@]}"; do
-    echo "case: $cli in $shell runs through op run with a 1Password reference"
-    rm -f "$sandbox/op-args" "$sandbox/op-refs"
-    PATH="$sandbox:$PATH" $shell -c "source '$secrets'; $cli some args" || true
-    [[ -f "$sandbox/op-args" ]] || fail "$cli in $shell did not call op"
-    [[ "$(cat "$sandbox/op-args")" == "run --account raimondi.1password.com -- $cli some args" ]] ||
-      fail "$cli in $shell called: op $(cat "$sandbox/op-args")"
-    [[ -s "$sandbox/op-refs" ]] || fail "$cli in $shell passed op no reference"
+    echo "case: $cli in $shell gets its key from secret for that one command"
+    rm -f "$sandbox/cli-args" "$sandbox/cli-env" "$sandbox/locked"
+    leaked="$(PATH="$sandbox:$PATH" $shell -c "source '$secrets'; $cli some args; env | grep -c value-of- || true")"
+    [[ "$(cat "$sandbox/cli-args")" == "some args" ]] || fail "$cli in $shell ran with: $(cat "$sandbox/cli-args")"
+    grep -qxE '([A-Z_]+)=value-of-\1' "$sandbox/cli-env" || fail "$cli in $shell got no key named for its variable"
+    [[ "$leaked" == "0" ]] || fail "$cli in $shell left the key in the shell's environment"
+
+    echo "case: $cli in $shell does not run when secret fails"
+    rm -f "$sandbox/cli-args"
+    touch "$sandbox/locked"
+    ! PATH="$sandbox:$PATH" $shell -c "source '$secrets'; $cli some args" || fail "$cli in $shell exited 0 without a key"
+    [[ ! -e "$sandbox/cli-args" ]] || fail "$cli in $shell ran without a key"
   done
 done
+
+echo "case: bin/secret reads the Agents vault with the Keychain's service account token"
+stubs="$sandbox/stubs"
+mkdir "$stubs"
+printf '#!/usr/bin/env bash\necho ops_token\n' >"$stubs/security"
+cat >"$stubs/op" <<'STUB'
+#!/usr/bin/env bash
+printf '%s|%s\n' "$OP_SERVICE_ACCOUNT_TOKEN" "$*" >"$(dirname "$0")/op-call"
+STUB
+chmod +x "$stubs/security" "$stubs/op"
+PATH="$stubs:$PATH" "$repo/bin/secret" SOME_KEY
+[[ "$(cat "$stubs/op-call")" == "ops_token|read op://Agents/dotfiles/SOME_KEY" ]] || fail "bin/secret called: op $(cat "$stubs/op-call")"
 
 echo "secrets: all cases passed"

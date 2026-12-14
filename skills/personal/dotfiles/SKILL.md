@@ -24,7 +24,7 @@ description: Change Jason's macOS dotfiles in ~/dotfiles. Use when asked to add 
 | dev or AI tool alias (`sonnet`, `opus`, `fable` live here) | `zsh/dot-zsh/03-aliases-programming.zsh` | same |
 | function | `zsh/dot-zsh/05-functions.zsh`; git ones in `05-functions-git.zsh` | `whence -w` reports `function`; `return`, never `exit` |
 | env var | `zsh/dot-zsh/01-exports.zsh` | `zsh -i -c 'echo $NAME'` |
-| secret (API key, token, password) | `zsh/dot-zsh/01-secrets.zsh`: the user stores the value in 1Password; add a wrapper for the CLI that reads it, passing the `op://Private/dotfiles/NAME` reference through `op run` as the existing lines do. A low-risk key that an agent skill reads goes in the `Agents` vault instead, fetched with `$(agent-secret NAME)` | `bash tests/secrets.sh` |
+| secret (API key, token, password) | `zsh/dot-zsh/01-secrets.zsh`: the user stores the value in the `dotfiles` item of the `Agents` 1Password vault; add a wrapper for the CLI that reads it with `$(secret NAME)`, as the existing lines do. A skill that needs a key calls `$(secret NAME)` inline | `bash tests/secrets.sh` |
 | PATH entry | the `path=( … )` array in `zprezto/dot-zprofile` | `zsh -l -c 'echo $PATH'` |
 | tool init (`_source_cached x init zsh`) | `zsh/dot-zsh/02-setup.zsh` | `zsh -i -c exit` exits 0 |
 | script | `bin/NAME`, `#!/usr/bin/env bash`, `set -euo pipefail`, `chmod +x` | `shellcheck bin/NAME` |

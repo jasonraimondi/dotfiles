@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-14: `bin/agent-secret` is now `bin/secret`, and the shell wrappers use it
+
+`bin/agent-secret` is renamed `bin/secret` and is now the only file that names 1Password. The `linear`, `sentry-cli` and `sentry` wrappers fetch their keys through it in place of `op run`, so they use the service account and no longer prompt for Touch ID. Their keys were already in the `Agents` vault, which the service account can read. Output from those CLIs is no longer masked by `op run`.
+
+### Migrating
+
+```bash
+bash setup-home.sh   # the jev skill is a store copy
+exec zsh
+```
+
+Anything outside this repository that calls `agent-secret` needs to call `secret` instead.
+
 ## 2026-12-13: Agent skills read their keys through a 1Password service account
 
 The kagi and jev skills fetched their keys with `op read`, and Touch ID approves only the one shell that asks, so every agent call prompted again. They now call `bin/agent-secret NAME`, which reads `op://Agents/dotfiles/NAME` with a read-only service account whose token sits in the login Keychain. The service account cannot open `Private`, so `linear`, `sentry-cli` and `sentry` still resolve through Touch ID.
