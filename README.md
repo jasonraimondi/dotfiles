@@ -88,6 +88,18 @@ Shell secrets stay in 1Password and never sit in the shell. `zsh/dot-zsh/01-secr
 newtool() { NEW_TOKEN='op://Private/dotfiles/NEW_TOKEN' op run --account raimondi.1password.com -- newtool "$@"; }
 ```
 
+Keys that agent skills read (Kagi, Typesafe) live in a separate `Agents` vault instead, so agents can fetch them without a Touch ID prompt for every call. `bin/agent-secret NAME` reads `op://Agents/dotfiles/NAME` through a read-only 1Password service account whose token sits in the login Keychain under `op-service-account`. That service account cannot open `Private`, so the wrapped work credentials still need Touch ID.
+
+On each new machine, copy the service account's token from 1Password into the login Keychain, then check that agents can read their keys:
+
+```bash
+token="$(op read --account raimondi.1password.com op://Private/agents-service-account/credential)" \
+  && security add-generic-password -U -s op-service-account -a "$USER" -w "$token"; unset token
+agent-secret KAGI_API_KEY >/dev/null && echo ok
+```
+
+Pass the token with `-w VALUE`. The bare `-w` prompt cuts what you paste at 128 characters, far short of a service account token. If the token is lost, create a new service account with `op service-account create agents --vault Agents:read_items --account raimondi.1password.com` (its vault access cannot be edited later, and the token is shown only once), save the token to `Private/agents-service-account` in the `credential` field, and run the block above on every machine.
+
 **Customize shell:**
 ```bash
 # Private customizations (not tracked)

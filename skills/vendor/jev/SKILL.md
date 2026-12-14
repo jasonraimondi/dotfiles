@@ -10,7 +10,7 @@ Jev is a System One model: it takes a `state` and a map of typed questions and r
 
 Building Jev into application code is a different job; reach for the `typesafe:typesafe-ai` skill for that.
 
-The key lives in 1Password, and `op read` fetches it behind a Touch ID prompt. If `op read` fails, say so in one line and stop.
+The key lives in 1Password, and `agent-secret` fetches it through a service account, with no prompt. If `agent-secret` fails, say so in one line and stop.
 
 ## Request
 
@@ -27,7 +27,7 @@ jq -n --arg state 'STATE TEXT' '{
   }
 }' \
 | curl -sS https://api.typesafe.ai/v1/systemone \
-    -H "Authorization: Bearer $(op read --account raimondi.1password.com op://Private/dotfiles/TYPESAFE_API_KEY)" \
+    -H "Authorization: Bearer $(agent-secret TYPESAFE_API_KEY)" \
     -H "Content-Type: application/json" \
     -d @- \
 | jq '.answers'
@@ -61,7 +61,7 @@ Report the probabilities alongside the label when relaying results to the user; 
 All questions in one request run in parallel against one `state` and cannot see one another's answers, so ask every question about an item in a single request. Items need one request each:
 
 ```bash
-key="$(op read --account raimondi.1password.com op://Private/dotfiles/TYPESAFE_API_KEY)"
+key="$(agent-secret TYPESAFE_API_KEY)"
 jq -c '.[]' items.json | while read -r item; do
   jq -n --argjson state "$item" '{model: "jev-latest", state: $state, questions: {...}}' \
   | curl -sS https://api.typesafe.ai/v1/systemone \

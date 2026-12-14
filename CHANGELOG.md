@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-13: Agent skills read their keys through a 1Password service account
+
+The kagi and jev skills fetched their keys with `op read`, and Touch ID approves only the one shell that asks, so every agent call prompted again. They now call `bin/agent-secret NAME`, which reads `op://Agents/dotfiles/NAME` with a read-only service account whose token sits in the login Keychain. The service account cannot open `Private`, so `linear`, `sentry-cli` and `sentry` still resolve through Touch ID.
+
+### Migrating
+
+Create the vault and a read-only service account in a terminal of your own, since the token is printed once and should stay out of an agent's transcript:
+
+```bash
+op vault create Agents --account raimondi.1password.com
+op service-account create agents --vault Agents:read_items --account raimondi.1password.com
+```
+
+Copy the `ops_` token it prints, save it to 1Password, and move the two keys into `Agents/dotfiles`:
+
+```bash
+op item create --account raimondi.1password.com --vault Private --category "Secure Note" \
+  --title agents-service-account "credential[password]=$(pbpaste)" >/dev/null && pbcopy </dev/null
+op item create --account raimondi.1password.com --vault Agents --category "Secure Note" --title dotfiles \
+  "KAGI_API_KEY[password]=$(op read --account raimondi.1password.com op://Private/dotfiles/KAGI_API_KEY)" \
+  "TYPESAFE_API_KEY[password]=$(op read --account raimondi.1password.com op://Private/dotfiles/TYPESAFE_API_KEY)"
+bash setup-home.sh   # the jev skill is a store copy
+```
+
+Then run the Keychain block under Configure secrets in `README.md`, and delete `KAGI_API_KEY` and `TYPESAFE_API_KEY` from `Private/dotfiles`.
+
 ## 2026-12-13: GUI apps and fonts that nixpkgs packages for macOS moved from Homebrew to Nix
 
 `nix/desktop/packages.nix` now installs AppCleaner, Ice, Inkscape, iTerm2, JetBrains Toolbox, KeepingYouAwake, Linear, Obsidian, OpenSCAD, Postman, QLMarkdown, Slack, Stats, Syncthing, Thaw, VS Code and Zed, plus codex, ngrok, the AWS session-manager-plugin and mas. Every font in `brew/Fontfile` moved too, so that file is gone. curl moved to `nix/packages.nix`. Home Manager copies the apps into `~/Applications/Home Manager Apps` and links the fonts into `~/Library/Fonts/HomeManager`. The apps no longer update themselves: they move with `nix flake update nixpkgs`. The unfree ones are listed in `unfreePackages` in `flake.nix`. `setup-dock.sh` points at the new app paths, and iTerm's bundle is now named `iTerm2.app`.
