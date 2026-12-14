@@ -77,6 +77,9 @@ fi
 # that is still installed.
 # mise shims rather than `mise activate`: its per-prompt PATH rebuild fights
 # direnv, which hands ~/Code/intelligems/intelligems over to proto.
+# proto and the keg-only mysql@8.0 come last, for shells that never run the
+# direnv hook (agent and scripted shells): they fill in tools such as moon and
+# mysql without shadowing the node or pnpm that mise and Nix provide.
 path=(
   $HOME/.local/share/mise/shims(N)
   $DOTFILES_HOME/bin(N)
@@ -91,6 +94,9 @@ path=(
   $path
   $PNPM_HOME/bin(N)
   $PNPM_HOME(N)
+  $HOME/.proto/shims(N)
+  $HOME/.proto/bin(N)
+  /opt/homebrew/opt/mysql@8.0/bin(N)
 )
 
 #
