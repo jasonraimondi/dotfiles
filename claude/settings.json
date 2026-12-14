@@ -14,7 +14,10 @@
       "AskUserQuestion",
       "CronCreate",
       "CronDelete",
-      "CronList"
+      "CronList",
+      "Read(~/.pi/agent/auth.json)",
+      "Read(~/.pi/agent/mcp.json)",
+      "Read(~/.pi/agent/mcp-auth.json)"
     ],
     "ask": [
       "Bash(./node_modules/.bin/igai deploy *)",

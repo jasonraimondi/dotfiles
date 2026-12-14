@@ -98,6 +98,8 @@ run_repo_case() {
   "$profile/rg" --version > /dev/null 2>&1 || fail "ripgrep does not run from the profile"
   if [[ "$(uname)" == Darwin ]]; then
     assert_links_to "$home" .config/karabiner "$REPO/config/karabiner"
+    compgen -G "$home/Applications/Home Manager Apps/*.app" > /dev/null || fail "no app was copied into ~/Applications/Home Manager Apps"
+    [[ -n "$(find -L "$home/Library/Fonts/HomeManager" -name '*.[ot]tf' -print -quit 2> /dev/null)" ]] || fail "no font was linked into ~/Library/Fonts/HomeManager"
     [[ ! -e "$home/Library/LaunchAgents/org.nix-community.home.herdr-core-serve.plist" ]] || fail "a test run installed the herdr-core LaunchAgent"
     assert_links_to "$home" Library/Spelling/LocalDictionary "$REPO/dictionary/LocalDictionary"
     assert_links_to "$home" .gnupg/gpg-agent.conf "$REPO/gnupg/gpg-agent.conf"
@@ -318,6 +320,13 @@ run_backup_case() {
   rm -rf "$src" "$home" "$home.log"
 }
 
+run_zshrc_tail_case() {
+  echo "case: zsh/dot-zshrc ends with the line that sources the zsh config"
+  [[ "$(tail -n 1 "$REPO/zsh/dot-zshrc")" == 'source "${HOME}/.zsh/_main.zsh"' ]] ||
+    fail "zsh/dot-zshrc has lines after the _main.zsh source line; an installer probably appended to the linked ~/.zshrc, so move them into zsh/dot-zsh/"
+}
+
+run_zshrc_tail_case
 run_repo_case
 run_dry_run_case
 run_skills_case
