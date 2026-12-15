@@ -2,7 +2,7 @@
 
 ## 2026-12-15: CLI skills moved to `skills/tooling/`
 
-Skills that drive one CLI moved out of `personal/`, `vendor/` and `vendor-auto/` into a new live package, `skills/tooling/`: `agent-browser`, `atuin`, `context7-cli`, `copy-to-clipboard`, `datadog-logs`, `gh-stack`, `image-magick`, `jev`, `linear-cli`, `mdlr`, `pnpm` and `sentry-cli`. They now link to the checkout, not a store copy. Each keeps its invocation policy, since the `vendor/` ones already carry `disable-model-invocation: true` in their tracked `SKILL.md`. Until you relink, the old links to `personal/atuin` and `personal/copy-to-clipboard` dangle.
+Skills that drive one CLI moved out of `personal/`, `vendor/` and `vendor-auto/` into a new live package, `skills/tooling/`: `agent-browser`, `atuin`, `copy-to-clipboard`, `datadog-logs`, `gh-stack`, `image-magick`, `jev`, `linear-cli`, `mdlr`, `pnpm` and `sentry-cli`. They now link to the checkout, not a store copy. Each keeps its invocation policy, since the `vendor/` ones already carry `disable-model-invocation: true` in their tracked `SKILL.md`. The `context7-cli` skill is removed, and relinking drops its link. Until you relink, the old links to `personal/atuin` and `personal/copy-to-clipboard` dangle.
 
 ### Migrating
 
