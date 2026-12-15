@@ -31,6 +31,12 @@ function roundFile(name: string, questions: unknown[]): string {
   return path;
 }
 
+function writeRound(name: string, round: Record<string, unknown>): string {
+  const path = join(scratch, name);
+  writeFileSync(path, JSON.stringify(round));
+  return path;
+}
+
 const question = (id: string, extra: Record<string, unknown> = {}) => ({
   id,
   header: id,
@@ -170,4 +176,60 @@ test('the file route serves only session attachments', async () => {
 test('requests without the token get nothing', async () => {
   const res = await fetch(`${origin}/api/sessions`);
   assert.equal(res.status, 404);
+});
+
+test('vetoes of settled decisions come back with the answers', async () => {
+  const dir = join(scratch, 'fleet');
+  const escalated = question('scope', {
+    escalated: true,
+    panel: [
+      { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+      { name: 'panel-sol', answer: 'No', confidence: 'low' },
+    ],
+  });
+  const pushed = await run('round', dir, writeRound('f1.json', {
+    questions: [escalated],
+    settled: [
+      { id: 'S1', decision: 'Keep the cache', reason: 'both peers agree' },
+      { id: 'S2', decision: 'Drop the retry', reason: 'never fires' },
+    ],
+  }), '--topic', 'fleet');
+  assert.equal(pushed.code, 0, pushed.stderr);
+
+  const late = await run('round', dir, writeRound('f1b.json', {
+    settled: [{ id: 'S3', decision: 'Rename the flag' }],
+  }));
+  assert.equal(late.code, 0, late.stderr);
+  assert.match(late.stdout, /^Added to round 1: /);
+
+  const sessions = await (await call('api/sessions')).json();
+  const session = sessions.find((s: { topic: string }) => s.topic === 'fleet').id;
+  const view = await (await call(`api/session?id=${session}`)).json();
+  assert.deepEqual(view.rounds[0].settled.map((s: { id: string }) => s.id), ['S1', 'S2', 'S3']);
+  assert.equal(view.rounds[0].questions[0].panel[1].confidence, 'low');
+
+  const veto = await call('api/veto', { session, round: 1, id: 'S2', vetoed: true, reason: 'it fires on 503s' });
+  assert.equal(veto.status, 200);
+  await call('api/submit', { session, round: 1 });
+
+  const answers = JSON.parse((await run('wait', dir)).stdout);
+  assert.deepEqual(answers.vetoes, [{ id: 'S2', decision: 'Drop the retry', reason: 'it fires on 503s' }]);
+  assert.equal(answers.answers[0].escalated, true);
+  assert.equal(answers.answers[0].skipped, true);
+});
+
+test('settled decisions alone cannot start a round', async () => {
+  const result = await run('round', join(scratch, 'settled-only'), writeRound('s.json', {
+    settled: [{ id: 'S1', decision: 'Keep it' }],
+  }));
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /can only join an open round/);
+});
+
+test('a panel answer with an unknown confidence is rejected', async () => {
+  const result = await run('round', join(scratch, 'bad-panel'), roundFile('p.json', [
+    question('x', { panel: [{ name: 'panel-opus', answer: 'Yes', confidence: 'sure' }] }),
+  ]));
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /confidence must be high, medium or low/);
 });

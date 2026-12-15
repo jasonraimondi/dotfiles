@@ -29,6 +29,14 @@ type Attachment = {
   path: string;
 };
 type Draft = { selected: string[]; notes: string; attachments: Attachment[] };
+/** One panel member's answer to a question, shown above the options. */
+type Peer = {
+  name: string;
+  answer: string;
+  confidence: string;
+  reason: string;
+  evidence: string[];
+};
 type Question = {
   id: string;
   header: string;
@@ -36,13 +44,23 @@ type Question = {
   context: Context[];
   options: Option[];
   multiSelect: boolean;
+  escalated: boolean;
+  panel: Peer[];
   draft: Draft;
+};
+/** A decision made without the user, shown so they can veto it. */
+type Settled = {
+  id: string;
+  decision: string;
+  reason: string;
+  veto: { vetoed: boolean; reason: string };
 };
 type Status = 'open' | 'submitted' | 'aborted';
 export type Round = {
   n: number;
   title: string;
   status: Status;
+  settled: Settled[];
   questions: Question[];
 };
 type Session = {
@@ -105,9 +123,13 @@ export function latestRound(dir: string): Round | null {
 export function answersOf(round: Round) {
   return {
     round: round.n,
+    vetoes: round.settled
+      .filter((s) => s.veto.vetoed)
+      .map((s) => ({ id: s.id, decision: s.decision, reason: s.veto.reason })),
     answers: round.questions.map((q) => ({
       id: q.id,
       question: q.question,
+      escalated: q.escalated,
       selected: q.draft.selected,
       notes: q.draft.notes,
       skipped: q.draft.selected.length === 0 && q.draft.notes.trim() === '',
@@ -204,60 +226,121 @@ function parseContext(c: unknown, at: string): Context {
   );
 }
 
-function parseQuestions(input: unknown): { title?: string; questions: Question[] } {
-  if (
-    !isRecord(input) || !Array.isArray(input.questions) ||
-    input.questions.length === 0
-  ) {
-    throw new HttpError(400, 'a round needs a non-empty "questions" array');
+function optionalArray(value: unknown, at: string): unknown[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new HttpError(400, `${at} must be an array`);
+  return value;
+}
+
+const CONFIDENCE = ['high', 'medium', 'low'];
+
+function parsePeer(p: unknown, at: string): Peer {
+  if (!isRecord(p)) throw new HttpError(400, `${at} is not an object`);
+  if (typeof p.name !== 'string' || p.name === '') {
+    throw new HttpError(400, `${at}.name must be a non-empty string`);
   }
-  const questions = input.questions.map((q, i): Question => {
-    const at = `questions[${i}]`;
-    if (!isRecord(q)) throw new HttpError(400, `${at} is not an object`);
-    if (typeof q.id !== 'string' || q.id === '') {
-      throw new HttpError(400, `${at}.id must be a non-empty string`);
-    }
-    if (typeof q.question !== 'string' || q.question === '') {
-      throw new HttpError(400, `${at}.question must be a non-empty string`);
-    }
-    if (
-      !Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4
-    ) {
-      throw new HttpError(400, `${at}.options needs 2 to 4 options`);
-    }
-    const options = q.options.map((o, j): Option => {
-      if (!isRecord(o) || typeof o.label !== 'string' || o.label === '') {
-        throw new HttpError(400, `${at}.options[${j}] needs a "label"`);
-      }
-      return {
-        label: o.label,
-        description: typeof o.description === 'string' ? o.description : '',
-        recommended: o.recommended === true,
-      };
-    });
-    if (new Set(options.map((o) => o.label)).size !== options.length) {
-      throw new HttpError(400, `${at}.options have duplicate labels`);
-    }
-    const context = q.context === undefined ? [] : q.context;
-    if (!Array.isArray(context)) {
-      throw new HttpError(400, `${at}.context must be an array`);
+  if (typeof p.answer !== 'string' || p.answer === '') {
+    throw new HttpError(400, `${at}.answer must be a non-empty string`);
+  }
+  if (p.confidence !== undefined && !CONFIDENCE.includes(p.confidence as string)) {
+    throw new HttpError(400, `${at}.confidence must be high, medium or low`);
+  }
+  const evidence = optionalArray(p.evidence, `${at}.evidence`);
+  if (!evidence.every((e) => typeof e === 'string')) {
+    throw new HttpError(400, `${at}.evidence must list strings`);
+  }
+  return {
+    name: p.name,
+    answer: p.answer,
+    confidence: (p.confidence as string | undefined) ?? '',
+    reason: typeof p.reason === 'string' ? p.reason : '',
+    evidence: evidence as string[],
+  };
+}
+
+function parseSettled(s: unknown, at: string): Settled {
+  if (!isRecord(s)) throw new HttpError(400, `${at} is not an object`);
+  if (typeof s.id !== 'string' || s.id === '') {
+    throw new HttpError(400, `${at}.id must be a non-empty string`);
+  }
+  if (typeof s.decision !== 'string' || s.decision === '') {
+    throw new HttpError(400, `${at}.decision must be a non-empty string`);
+  }
+  return {
+    id: s.id,
+    decision: s.decision,
+    reason: typeof s.reason === 'string' ? s.reason : '',
+    veto: { vetoed: false, reason: '' },
+  };
+}
+
+function parseQuestion(q: unknown, at: string): Question {
+  if (!isRecord(q)) throw new HttpError(400, `${at} is not an object`);
+  if (typeof q.id !== 'string' || q.id === '') {
+    throw new HttpError(400, `${at}.id must be a non-empty string`);
+  }
+  if (typeof q.question !== 'string' || q.question === '') {
+    throw new HttpError(400, `${at}.question must be a non-empty string`);
+  }
+  if (
+    !Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4
+  ) {
+    throw new HttpError(400, `${at}.options needs 2 to 4 options`);
+  }
+  const options = q.options.map((o, j): Option => {
+    if (!isRecord(o) || typeof o.label !== 'string' || o.label === '') {
+      throw new HttpError(400, `${at}.options[${j}] needs a "label"`);
     }
     return {
-      id: q.id,
-      header: typeof q.header === 'string' ? q.header : '',
-      question: q.question,
-      context: context.map((c, j) => parseContext(c, `${at}.context[${j}]`)),
-      options,
-      multiSelect: q.multiSelect === true,
-      draft: { selected: [], notes: '', attachments: [] },
+      label: o.label,
+      description: typeof o.description === 'string' ? o.description : '',
+      recommended: o.recommended === true,
     };
   });
-  const ids = questions.map((q) => q.id);
-  const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
-  if (dupe) throw new HttpError(400, `question id "${dupe}" appears twice`);
+  if (new Set(options.map((o) => o.label)).size !== options.length) {
+    throw new HttpError(400, `${at}.options have duplicate labels`);
+  }
+  return {
+    id: q.id,
+    header: typeof q.header === 'string' ? q.header : '',
+    question: q.question,
+    context: optionalArray(q.context, `${at}.context`).map((c, j) =>
+      parseContext(c, `${at}.context[${j}]`)
+    ),
+    options,
+    multiSelect: q.multiSelect === true,
+    escalated: q.escalated === true,
+    panel: optionalArray(q.panel, `${at}.panel`).map((p, j) =>
+      parsePeer(p, `${at}.panel[${j}]`)
+    ),
+    draft: { selected: [], notes: '', attachments: [] },
+  };
+}
+
+function firstDuplicate(ids: string[]): string | undefined {
+  return ids.find((id, i) => ids.indexOf(id) !== i);
+}
+
+function parseRound(
+  input: unknown,
+): { title?: string; questions: Question[]; settled: Settled[] } {
+  if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
+  const questions = optionalArray(input.questions, 'questions').map((q, i) =>
+    parseQuestion(q, `questions[${i}]`)
+  );
+  const settled = optionalArray(input.settled, 'settled').map((s, i) =>
+    parseSettled(s, `settled[${i}]`)
+  );
+  if (questions.length === 0 && settled.length === 0) {
+    throw new HttpError(400, 'a round needs "questions" or "settled" entries');
+  }
+  const dupe = firstDuplicate(questions.map((q) => q.id)) ??
+    firstDuplicate(settled.map((s) => s.id));
+  if (dupe) throw new HttpError(400, `id "${dupe}" appears twice`);
   return {
     title: typeof input.title === 'string' ? input.title : undefined,
     questions,
+    settled,
   };
 }
 
@@ -425,7 +508,7 @@ export async function serve(): Promise<void> {
     if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
       throw new HttpError(400, '"dir" must be an absolute path');
     }
-    const incoming = parseQuestions(body.round);
+    const incoming = parseRound(body.round);
     mkdirSync(body.dir, { recursive: true });
     const dir = realpathSync(body.dir);
     const id = sessionId(dir);
@@ -433,22 +516,33 @@ export async function serve(): Promise<void> {
     let round: Round;
     const appended = latest?.status === 'open';
     if (latest && appended) {
-      const taken = incoming.questions.find((q) =>
-        latest.questions.some((old) => old.id === q.id)
+      const taken = [...incoming.questions, ...incoming.settled].find((x) =>
+        [...latest.questions, ...latest.settled].some((old) => old.id === x.id)
       );
       if (taken) {
         throw new HttpError(
           400,
-          `question id "${taken.id}" is already in round ${latest.n}`,
+          `id "${taken.id}" is already in round ${latest.n}`,
         );
       }
-      round = { ...latest, questions: [...latest.questions, ...incoming.questions] };
+      round = {
+        ...latest,
+        settled: [...latest.settled, ...incoming.settled],
+        questions: [...latest.questions, ...incoming.questions],
+      };
     } else {
+      if (incoming.questions.length === 0) {
+        throw new HttpError(
+          400,
+          'settled decisions alone can only join an open round; a new round needs a question',
+        );
+      }
       const n = (latest?.n ?? 0) + 1;
       round = {
         n,
         title: incoming.title ?? `Round ${n}`,
         status: 'open',
+        settled: incoming.settled,
         questions: incoming.questions,
       };
     }
@@ -495,6 +589,19 @@ export async function serve(): Promise<void> {
       throw new HttpError(400, '"notes" must be a string');
     }
     question.draft = { ...question.draft, selected, notes: body.notes };
+    writeJson(roundPath(session.dir, round.n), round);
+  };
+
+  const saveVeto = async (req: IncomingMessage) => {
+    const body = await readJsonBody(req);
+    const session = sessionById(body.session);
+    const round = openRound(session, body.round);
+    const settled = round.settled.find((s) => s.id === body.id);
+    if (!settled) throw new HttpError(404, `no settled decision ${String(body.id)}`);
+    if (typeof body.vetoed !== 'boolean' || typeof body.reason !== 'string') {
+      throw new HttpError(400, '"vetoed" must be a boolean and "reason" a string');
+    }
+    settled.veto = { vetoed: body.vetoed, reason: body.reason };
     writeJson(roundPath(session.dir, round.n), round);
   };
 
@@ -604,6 +711,9 @@ export async function serve(): Promise<void> {
         return sendJson(res, await push(req));
       case 'POST api/draft':
         await saveDraft(req);
+        return sendJson(res, { ok: true });
+      case 'POST api/veto':
+        await saveVeto(req);
         return sendJson(res, { ok: true });
       case 'POST api/attach':
         return sendJson(res, await attach(req, url));

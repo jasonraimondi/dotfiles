@@ -78,6 +78,20 @@
   button { font: inherit; padding: 0.45rem 1rem; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 0.45rem; cursor: pointer; }
   button.primary { color: white; background: var(--accent); border-color: var(--accent); }
   button.danger { border-color: oklch(0.6 0.2 25); color: oklch(0.6 0.2 25); }
+  .settled { list-style: none; margin: 1rem 0; padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--panel); }
+  .settled:empty { display: none; }
+  .settled::before { content: "Settled by the panel"; display: block; font-size: 0.8rem; color: var(--muted); margin-block-end: 0.3rem; }
+  .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding-block: 0.35rem; border-block-start: 1px solid var(--line); }
+  .settled li:first-child { border-block-start: 0; }
+  .settled li:has(input:checked) .decision { text-decoration: line-through; }
+  .veto { font-size: 0.8rem; color: var(--muted); display: flex; gap: 0.3rem; align-items: center; white-space: nowrap; }
+  .veto-reason { grid-column: 2; margin-block-start: 0.3rem; font: inherit; padding: 0.3rem 0.5rem; color: inherit; background: Canvas; border: 1px solid var(--line); border-radius: 0.4rem; }
+  .why { color: var(--muted); }
+  .escalated { margin-inline-start: 0.5rem; font-size: 0.75rem; font-weight: 600; color: oklch(0.6 0.2 25); }
+  .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: 0.9rem; display: grid; gap: 0.25rem; }
+  .conf { margin-inline: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; border: 1px solid var(--line); color: var(--muted); }
+  .conf.low { color: oklch(0.6 0.2 25); border-color: currentColor; }
+  .peer { margin-inline-start: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; background: var(--line); }
   #new-below { position: fixed; bottom: 5rem; left: 50%; translate: -50% 0; box-shadow: 0 2px 10px #0003; }
 </style>
 </head>
@@ -100,7 +114,7 @@ function h(tag, attrs = {}, ...children) {
     else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
     else el.setAttribute(key, value === true ? '' : value);
   }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
   return el;
 }
 
@@ -126,8 +140,9 @@ const post = (path, body) =>
 
 let sessions = [];
 let current = null;
-// One entry per question card on screen, keyed "round/id". A card is built
-// once and never rebuilt, so whatever the user is typing survives updates.
+// One entry per question card or settled row on screen, keyed
+// "round/kind/id". Each is built once and never rebuilt, so whatever the user
+// is typing survives updates.
 const cards = new Map();
 
 function renderSessions() {
@@ -267,15 +282,27 @@ function questionCard(sessionId, round, q, number) {
   });
 
   const el = h('article', { class: 'question', id: name },
-    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header || null),
+    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header || null,
+      q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
     h('p', { class: 'text' }, rich(q.question)),
     q.context.map(contextFigure),
+    q.panel.length
+      ? h('ul', { class: 'panel' }, q.panel.map((p) =>
+          h('li', {},
+            h('strong', {}, p.name),
+            p.confidence ? h('span', { class: `conf ${p.confidence}` }, p.confidence) : ' ',
+            rich(p.answer),
+            p.reason ? h('span', { class: 'why' }, ' — ', rich(p.reason)) : null,
+            p.evidence.map((e) => [' ', h('code', {}, e)]))))
+      : null,
     h('fieldset', {},
       h('legend', {}, q.multiSelect ? 'Pick any' : 'Pick one'),
       q.options.map((o, i) =>
         h('label', { class: 'option' },
           inputs[i],
-          h('span', {}, o.label, o.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null),
+          h('span', {}, o.label,
+            o.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null,
+            q.panel.filter((p) => p.answer === o.label).map((p) => h('span', { class: 'peer' }, p.name))),
           o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
     h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
     notes,
@@ -285,6 +312,8 @@ function questionCard(sessionId, round, q, number) {
 
   return {
     el,
+    kind: 'question',
+    escalated: q.escalated,
     save,
     pending: () => dirty,
     answered: () => inputs.some((i) => i.checked) || notes.value.trim() !== '',
@@ -300,16 +329,89 @@ function questionCard(sessionId, round, q, number) {
   };
 }
 
+function settledRow(sessionId, round, s) {
+  const box = h('input', { type: 'checkbox', checked: s.veto.vetoed });
+  const reason = h('input', {
+    type: 'text', class: 'veto-reason', placeholder: 'Why veto it? (optional)', hidden: !s.veto.vetoed,
+  });
+  reason.value = s.veto.reason;
+  const saved = h('span', { class: 'saved', 'aria-live': 'polite' });
+  let timer = null;
+  let dirty = false;
+
+  const state = () => ({
+    session: sessionId, round: round.n, id: s.id, vetoed: box.checked, reason: reason.value,
+  });
+
+  async function save() {
+    clearTimeout(timer);
+    if (!dirty) return;
+    dirty = false;
+    saved.textContent = ' Saving…';
+    try {
+      await post('veto', state());
+      saved.textContent = '';
+    } catch (err) {
+      dirty = true;
+      saved.textContent = ' Not saved: ' + err.message;
+    }
+  }
+
+  function changed(delay) {
+    dirty = true;
+    clearTimeout(timer);
+    timer = setTimeout(save, delay);
+    reason.hidden = !box.checked;
+    updateCount(round.n);
+  }
+
+  box.addEventListener('change', () => {
+    changed(0);
+    if (box.checked) reason.focus();
+  });
+  reason.addEventListener('input', () => changed(600));
+  reason.addEventListener('blur', save);
+
+  return {
+    el: h('li', {},
+      h('label', { class: 'veto' }, box, 'Veto'),
+      h('div', {},
+        h('span', { class: 'decision' }, h('strong', {}, s.id), ' ', rich(s.decision)),
+        s.reason ? h('span', { class: 'why' }, ' — ', rich(s.reason)) : null,
+        saved),
+      reason),
+    kind: 'settled',
+    save,
+    pending: () => dirty,
+    vetoed: () => box.checked,
+    setOpen(open) {
+      box.disabled = !open;
+      reason.readOnly = !open;
+    },
+    beacon() {
+      if (!dirty) return;
+      navigator.sendBeacon('api/veto', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+    },
+  };
+}
+
 const roundCards = (n) =>
   [...cards.entries()].filter(([key]) => key.startsWith(n + '/')).map(([, card]) => card);
 
 function updateCount(n) {
   const count = $(`section[data-round="${n}"] .count`);
   if (!count) return;
-  const list = roundCards(n);
-  const answered = list.filter((c) => c.answered()).length;
-  count.textContent = `${answered} of ${list.length} answered.` +
-    (answered < list.length ? ' Unanswered questions go with the recommendation.' : '');
+  const questions = roundCards(n).filter((c) => c.kind === 'question');
+  const answered = questions.filter((c) => c.answered()).length;
+  const waiting = (escalated) =>
+    questions.filter((c) => c.escalated === escalated && !c.answered()).length;
+  const vetoed = roundCards(n).filter((c) => c.kind === 'settled' && c.vetoed()).length;
+  count.textContent = [
+    `${answered} of ${questions.length} answered.`,
+    waiting(false) ? 'Unanswered questions go with the recommendation.' : '',
+    waiting(true) ? 'Unanswered “your call” questions come back next round.' : '',
+    vetoed ? `${vetoed} vetoed.` : '',
+  ].filter(Boolean).join(' ');
 }
 
 function actionsFor(sessionId, round) {
@@ -348,6 +450,7 @@ function renderSession(data, initial) {
     if (!section) {
       section = h('section', { class: 'round', 'data-round': round.n },
         h('header', {}, h('h2', {}, round.title), h('span', { class: 'status' })),
+        h('ul', { class: 'settled' }),
         h('div', { class: 'questions' }),
         h('div', { class: 'actions' }));
       main.append(section);
@@ -356,9 +459,18 @@ function renderSession(data, initial) {
     section.classList.toggle('closed', !open);
     $('.status', section).textContent =
       open ? 'Waiting on you' : round.status === 'submitted' ? 'Submitted' : 'Aborted';
+    for (const s of round.settled) {
+      const key = `${round.n}/s/${s.id}`;
+      if (!cards.has(key)) {
+        const row = settledRow(data.id, round, s);
+        cards.set(key, row);
+        $('.settled', section).append(row.el);
+      }
+      cards.get(key).setOpen(open);
+    }
     for (const q of round.questions) {
       number++;
-      const key = `${round.n}/${q.id}`;
+      const key = `${round.n}/q/${q.id}`;
       if (!cards.has(key)) {
         const card = questionCard(data.id, round, q, number);
         cards.set(key, card);
