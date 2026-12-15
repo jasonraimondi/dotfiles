@@ -60,6 +60,7 @@ in
 
   config.dotfiles.liveSkillPackages = [
     "personal"
+    "tooling"
     "vendor-mattpocock"
   ];
 
