@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>grill-page</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --muted: color-mix(in oklch, CanvasText 55%, Canvas);
+    --line: color-mix(in oklch, CanvasText 15%, Canvas);
+    --panel: color-mix(in oklch, CanvasText 4%, Canvas);
+    --accent: oklch(0.6 0.17 255);
+    --hit: color-mix(in oklch, oklch(0.85 0.16 90) 35%, Canvas);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font: 15px/1.5 system-ui, sans-serif;
+    display: grid;
+    grid-template-columns: 17rem 1fr;
+    min-height: 100vh;
+  }
+  nav {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow: auto;
+    padding: 1rem;
+    border-inline-end: 1px solid var(--line);
+    background: var(--panel);
+  }
+  nav h1 { font-size: 0.85rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.75rem; }
+  nav ul { list-style: none; margin: 0 0 1rem; padding: 0; display: grid; gap: 0.25rem; }
+  nav li { display: flex; align-items: start; }
+  nav a { flex: 1; display: block; padding: 0.45rem 0.6rem; border-radius: 0.4rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  nav a[aria-current="page"] { background: var(--line); }
+  nav .where { color: var(--muted); font-size: 0.8rem; }
+  .waiting { display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--accent); margin-inline-end: 0.4rem; vertical-align: middle; }
+  .dismiss { border: 0; background: none; color: var(--muted); padding: 0.4rem; }
+  main { padding: 1.5rem 2rem 0; max-width: 62rem; width: 100%; }
+  .empty { color: var(--muted); }
+  .round { margin-block-end: 2.5rem; }
+  .round > header { display: flex; align-items: baseline; gap: 0.75rem; }
+  .round h2 { margin: 0; font-size: 1.15rem; }
+  .status { color: var(--muted); font-size: 0.85rem; }
+  .closed .question { opacity: 0.7; }
+  .question { border: 1px solid var(--line); border-radius: 0.6rem; padding: 1rem 1.25rem; margin-block: 1rem; scroll-margin-block-start: 1rem; }
+  .question h3 { margin: 0 0 0.4rem; font-size: 1rem; }
+  .question h3 .n { color: var(--muted); margin-inline-end: 0.4rem; }
+  .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
+  code { font: 0.88em ui-monospace, monospace; background: var(--panel); padding: 0.05em 0.3em; border-radius: 0.25rem; }
+  figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: 0.4rem; overflow: hidden; }
+  figcaption { font: 0.8rem ui-monospace, monospace; padding: 0.3rem 0.6rem; background: var(--panel); border-block-end: 1px solid var(--line); overflow-wrap: anywhere; }
+  pre { margin: 0; padding-block: 0.4rem; overflow: auto; font: 0.85rem/1.45 ui-monospace, monospace; }
+  .ln { display: block; padding-inline: 0.75rem; white-space: pre; min-height: 1.45em; }
+  .ln[data-n]::before { content: attr(data-n); display: inline-block; width: 4ch; margin-inline-end: 1ch; text-align: end; color: var(--muted); }
+  .ln.hit { background: var(--hit); }
+  .error { color: oklch(0.6 0.2 25); padding: 0.4rem 0.75rem; }
+  fieldset { border: 0; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.4rem; }
+  legend { font-size: 0.8rem; color: var(--muted); margin-block-end: 0.3rem; }
+  .option { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; padding: 0.5rem 0.7rem; border: 1px solid var(--line); border-radius: 0.45rem; cursor: pointer; }
+  .option:has(input:checked) { border-color: var(--accent); background: color-mix(in oklch, var(--accent) 10%, Canvas); }
+  .option:has(input:disabled) { cursor: default; }
+  .option input { margin-block-start: 0.3rem; }
+  .option .desc { grid-column: 2; color: var(--muted); font-size: 0.9rem; }
+  .recommended { margin-inline-start: 0.4rem; font-size: 0.75rem; font-weight: 600; color: var(--accent); }
+  label.notes { display: block; font-size: 0.8rem; color: var(--muted); }
+  textarea { display: block; width: 100%; min-height: 4.5rem; margin-block-start: 0.2rem; padding: 0.5rem; font: inherit; color: inherit; background: Canvas; border: 1px solid var(--line); border-radius: 0.45rem; resize: vertical; }
+  textarea.dropping { outline: 2px dashed var(--accent); }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
+  .chip { display: flex; align-items: center; gap: 0.4rem; font-size: 0.8rem; border: 1px solid var(--line); border-radius: 0.4rem; padding: 0.2rem 0.4rem; }
+  .chip img { height: 2.5rem; border-radius: 0.2rem; }
+  .saved { font-size: 0.75rem; color: var(--muted); min-height: 1.2em; margin-block-start: 0.2rem; }
+  .actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; padding-block: 0.75rem; background: Canvas; border-block-start: 1px solid var(--line); }
+  .actions:empty { display: none; }
+  .count { color: var(--muted); font-size: 0.85rem; flex: 1; }
+  button { font: inherit; padding: 0.45rem 1rem; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 0.45rem; cursor: pointer; }
+  button.primary { color: white; background: var(--accent); border-color: var(--accent); }
+  button.danger { border-color: oklch(0.6 0.2 25); color: oklch(0.6 0.2 25); }
+  .settled { list-style: none; margin: 1rem 0; padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--panel); }
+  .settled:empty { display: none; }
+  .settled::before { content: "Settled by the panel"; display: block; font-size: 0.8rem; color: var(--muted); margin-block-end: 0.3rem; }
+  .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding-block: 0.35rem; border-block-start: 1px solid var(--line); }
+  .settled li:first-child { border-block-start: 0; }
+  .settled li:has(input:checked) .decision { text-decoration: line-through; }
+  .veto { font-size: 0.8rem; color: var(--muted); display: flex; gap: 0.3rem; align-items: center; white-space: nowrap; }
+  .veto-reason { grid-column: 2; margin-block-start: 0.3rem; font: inherit; padding: 0.3rem 0.5rem; color: inherit; background: Canvas; border: 1px solid var(--line); border-radius: 0.4rem; }
+  .why { color: var(--muted); }
+  .escalated { margin-inline-start: 0.5rem; font-size: 0.75rem; font-weight: 600; color: oklch(0.6 0.2 25); }
+  .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: 0.9rem; display: grid; gap: 0.25rem; }
+  .conf { margin-inline: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; border: 1px solid var(--line); color: var(--muted); }
+  .conf.low { color: oklch(0.6 0.2 25); border-color: currentColor; }
+  .peer { margin-inline-start: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; background: var(--line); }
+  #new-below { position: fixed; bottom: 5rem; left: 50%; translate: -50% 0; box-shadow: 0 2px 10px #0003; }
+</style>
+</head>
+<body>
+<nav>
+  <h1>Grill sessions</h1>
+  <ul id="sessions"></ul>
+  <button id="notify" type="button" hidden>Turn on notifications</button>
+</nav>
+<main id="main"><p class="empty">No session yet.</p></main>
+<button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
+<script type="module">
+const $ = (selector, root = document) => root.querySelector(selector);
+
+function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value == null || value === false) continue;
+    if (key === 'class') el.className = value;
+    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value === true ? '' : value);
+  }
+  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
+  return el;
+}
+
+// Text in backticks shows as code; everything else stays plain text.
+function rich(text) {
+  return text.split(/(`[^`]+`)/).map((part, i) =>
+    i % 2 ? h('code', {}, part.slice(1, -1)) : part
+  );
+}
+
+async function api(path, init) {
+  const res = await fetch('api/' + path, init);
+  if (!res.ok) throw new Error(await res.text());
+  return res.json();
+}
+
+const post = (path, body) =>
+  api(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+let sessions = [];
+let current = null;
+// One entry per question card or settled row on screen, keyed
+// "round/kind/id". Each is built once and never rebuilt, so whatever the user
+// is typing survives updates.
+const cards = new Map();
+
+function renderSessions() {
+  const waiting = sessions.filter((s) => s.open).length;
+  document.title = waiting ? `(${waiting}) grill-page` : 'grill-page';
+  $('#sessions').replaceChildren(...sessions.map((s) =>
+    h('li', {},
+      h('a', { href: '#' + s.id, 'aria-current': s.id === current ? 'page' : null },
+        s.open ? h('span', { class: 'waiting', title: 'Waiting on you' }) : null,
+        s.topic,
+        h('div', { class: 'where' },
+          [(s.repo ?? s.cwd).split('/').pop(), s.branch].filter(Boolean).join(' · '))),
+      s.open ? null : h('button', {
+        class: 'dismiss', type: 'button', title: 'Remove from the list',
+        onclick: () => post('dismiss', { session: s.id }),
+      }, '×'))
+  ));
+}
+
+function contextFigure(c) {
+  return h('figure', {},
+    h('figcaption', {}, c.caption),
+    c.error
+      ? h('div', { class: 'error' }, c.error)
+      : h('pre', {}, c.rows.map((row) =>
+          h('span', { class: row.hit ? 'ln hit' : 'ln', 'data-n': row.n }, row.text))));
+}
+
+function questionCard(sessionId, round, q, number) {
+  const name = `q-${round.n}-${q.id}`;
+  const draft = q.draft;
+  const inputs = q.options.map((o) =>
+    h('input', {
+      type: q.multiSelect ? 'checkbox' : 'radio',
+      name,
+      value: o.label,
+      checked: draft.selected.includes(o.label),
+    }));
+  const notes = h('textarea', { id: name + '-notes' });
+  notes.value = draft.notes;
+  const chips = h('div', { class: 'chips' });
+  const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
+  let timer = null;
+  let dirty = false;
+
+  const state = () => ({
+    session: sessionId,
+    round: round.n,
+    id: q.id,
+    selected: inputs.filter((i) => i.checked).map((i) => i.value),
+    notes: notes.value,
+  });
+
+  async function save() {
+    clearTimeout(timer);
+    if (!dirty) return;
+    dirty = false;
+    saved.textContent = 'Saving…';
+    try {
+      await post('draft', state());
+      saved.textContent = 'Saved';
+    } catch (err) {
+      dirty = true;
+      saved.textContent = 'Not saved: ' + err.message;
+    }
+  }
+
+  function changed(delay) {
+    dirty = true;
+    clearTimeout(timer);
+    timer = setTimeout(save, delay);
+    renderChips();
+    updateCount(round.n);
+  }
+
+  function renderChips() {
+    chips.replaceChildren(...draft.attachments
+      .filter((a) => notes.value.includes(a.marker))
+      .map((a) => h('span', { class: 'chip' },
+        a.kind === 'image'
+          ? h('img', { alt: '', src: `api/file?session=${sessionId}&path=${encodeURIComponent(a.path)}` })
+          : null,
+        a.marker)));
+  }
+
+  async function upload(file) {
+    saved.textContent = `Uploading ${file.name || 'file'}…`;
+    const query = new URLSearchParams({
+      session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
+    });
+    try {
+      const res = await fetch('api/attach?' + query, {
+        method: 'POST',
+        headers: { 'content-type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const attachment = await res.json();
+      draft.attachments.push(attachment);
+      notes.setRangeText(attachment.marker + ' ', notes.selectionStart, notes.selectionEnd, 'end');
+      changed(0);
+    } catch (err) {
+      saved.textContent = 'Upload failed: ' + err.message;
+    }
+  }
+
+  for (const input of inputs) {
+    // A second click on the chosen radio clears it, so a question can go back to skipped.
+    let wasChecked = false;
+    input.addEventListener('pointerdown', () => { wasChecked = input.checked; });
+    input.addEventListener('click', () => {
+      if (input.type === 'radio' && wasChecked) input.checked = false;
+      wasChecked = false;
+      changed(0);
+    });
+  }
+  notes.addEventListener('input', () => changed(600));
+  notes.addEventListener('blur', save);
+  notes.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length === 0) return;
+    e.preventDefault();
+    files.forEach(upload);
+  });
+  notes.addEventListener('dragover', (e) => {
+    if (notes.readOnly) return;
+    e.preventDefault();
+    notes.classList.add('dropping');
+  });
+  notes.addEventListener('dragleave', () => notes.classList.remove('dropping'));
+  notes.addEventListener('drop', (e) => {
+    notes.classList.remove('dropping');
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length === 0 || notes.readOnly) return;
+    e.preventDefault();
+    files.forEach(upload);
+  });
+
+  const el = h('article', { class: 'question', id: name },
+    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header || null,
+      q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
+    h('p', { class: 'text' }, rich(q.question)),
+    q.context.map(contextFigure),
+    q.panel.length
+      ? h('ul', { class: 'panel' }, q.panel.map((p) =>
+          h('li', {},
+            h('strong', {}, p.name),
+            p.confidence ? h('span', { class: `conf ${p.confidence}` }, p.confidence) : ' ',
+            rich(p.answer),
+            p.reason ? h('span', { class: 'why' }, ' — ', rich(p.reason)) : null,
+            p.evidence.map((e) => [' ', h('code', {}, e)]))))
+      : null,
+    h('fieldset', {},
+      h('legend', {}, q.multiSelect ? 'Pick any' : 'Pick one'),
+      q.options.map((o, i) =>
+        h('label', { class: 'option' },
+          inputs[i],
+          h('span', {}, o.label,
+            o.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null,
+            q.panel.filter((p) => p.answer === o.label).map((p) => h('span', { class: 'peer' }, p.name))),
+          o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
+    h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
+    notes,
+    chips,
+    saved);
+  renderChips();
+
+  return {
+    el,
+    kind: 'question',
+    escalated: q.escalated,
+    save,
+    pending: () => dirty,
+    answered: () => inputs.some((i) => i.checked) || notes.value.trim() !== '',
+    setOpen(open) {
+      for (const input of inputs) input.disabled = !open;
+      notes.readOnly = !open;
+      if (!open) saved.textContent = '';
+    },
+    beacon() {
+      if (!dirty) return;
+      navigator.sendBeacon('api/draft', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+    },
+  };
+}
+
+function settledRow(sessionId, round, s) {
+  const box = h('input', { type: 'checkbox', checked: s.veto.vetoed });
+  const reason = h('input', {
+    type: 'text', class: 'veto-reason', placeholder: 'Why veto it? (optional)', hidden: !s.veto.vetoed,
+  });
+  reason.value = s.veto.reason;
+  const saved = h('span', { class: 'saved', 'aria-live': 'polite' });
+  let timer = null;
+  let dirty = false;
+
+  const state = () => ({
+    session: sessionId, round: round.n, id: s.id, vetoed: box.checked, reason: reason.value,
+  });
+
+  async function save() {
+    clearTimeout(timer);
+    if (!dirty) return;
+    dirty = false;
+    saved.textContent = ' Saving…';
+    try {
+      await post('veto', state());
+      saved.textContent = '';
+    } catch (err) {
+      dirty = true;
+      saved.textContent = ' Not saved: ' + err.message;
+    }
+  }
+
+  function changed(delay) {
+    dirty = true;
+    clearTimeout(timer);
+    timer = setTimeout(save, delay);
+    reason.hidden = !box.checked;
+    updateCount(round.n);
+  }
+
+  box.addEventListener('change', () => {
+    changed(0);
+    if (box.checked) reason.focus();
+  });
+  reason.addEventListener('input', () => changed(600));
+  reason.addEventListener('blur', save);
+
+  return {
+    el: h('li', {},
+      h('label', { class: 'veto' }, box, 'Veto'),
+      h('div', {},
+        h('span', { class: 'decision' }, h('strong', {}, s.id), ' ', rich(s.decision)),
+        s.reason ? h('span', { class: 'why' }, ' — ', rich(s.reason)) : null,
+        saved),
+      reason),
+    kind: 'settled',
+    save,
+    pending: () => dirty,
+    vetoed: () => box.checked,
+    setOpen(open) {
+      box.disabled = !open;
+      reason.readOnly = !open;
+    },
+    beacon() {
+      if (!dirty) return;
+      navigator.sendBeacon('api/veto', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+    },
+  };
+}
+
+const roundCards = (n) =>
+  [...cards.entries()].filter(([key]) => key.startsWith(n + '/')).map(([, card]) => card);
+
+function updateCount(n) {
+  const count = $(`section[data-round="${n}"] .count`);
+  if (!count) return;
+  const questions = roundCards(n).filter((c) => c.kind === 'question');
+  const answered = questions.filter((c) => c.answered()).length;
+  const waiting = (escalated) =>
+    questions.filter((c) => c.escalated === escalated && !c.answered()).length;
+  const vetoed = roundCards(n).filter((c) => c.kind === 'settled' && c.vetoed()).length;
+  count.textContent = [
+    `${answered} of ${questions.length} answered.`,
+    waiting(false) ? 'Unanswered questions go with the recommendation.' : '',
+    waiting(true) ? 'Unanswered “your call” questions come back next round.' : '',
+    vetoed ? `${vetoed} vetoed.` : '',
+  ].filter(Boolean).join(' ');
+}
+
+function actionsFor(sessionId, round) {
+  let confirming = false;
+  const abort = h('button', { class: 'danger', type: 'button' }, 'Abort');
+  abort.addEventListener('click', async () => {
+    if (!confirming) {
+      confirming = true;
+      abort.textContent = 'Click again to abort the grill';
+      setTimeout(() => { confirming = false; abort.textContent = 'Abort'; }, 4000);
+      return;
+    }
+    await post('abort', { session: sessionId, round: round.n });
+  });
+  const submit = h('button', { class: 'primary', type: 'button' }, 'Submit');
+  submit.addEventListener('click', async () => {
+    submit.disabled = true;
+    try {
+      await Promise.all(roundCards(round.n).map((c) => c.save()));
+      if (roundCards(round.n).some((c) => c.pending())) throw new Error('some answers did not save');
+      await post('submit', { session: sessionId, round: round.n });
+    } catch (err) {
+      submit.disabled = false;
+      submit.textContent = 'Submit (failed: ' + err.message + ')';
+    }
+  });
+  return [h('span', { class: 'count' }), abort, submit];
+}
+
+function renderSession(data, initial) {
+  const main = $('#main');
+  let number = 0;
+  let firstNew = null;
+  for (const round of data.rounds) {
+    let section = $(`section[data-round="${round.n}"]`, main);
+    if (!section) {
+      section = h('section', { class: 'round', 'data-round': round.n },
+        h('header', {}, h('h2', {}, round.title), h('span', { class: 'status' })),
+        h('ul', { class: 'settled' }),
+        h('div', { class: 'questions' }),
+        h('div', { class: 'actions' }));
+      main.append(section);
+    }
+    const open = round.status === 'open';
+    section.classList.toggle('closed', !open);
+    $('.status', section).textContent =
+      open ? 'Waiting on you' : round.status === 'submitted' ? 'Submitted' : 'Aborted';
+    for (const s of round.settled) {
+      const key = `${round.n}/s/${s.id}`;
+      if (!cards.has(key)) {
+        const row = settledRow(data.id, round, s);
+        cards.set(key, row);
+        $('.settled', section).append(row.el);
+      }
+      cards.get(key).setOpen(open);
+    }
+    for (const q of round.questions) {
+      number++;
+      const key = `${round.n}/q/${q.id}`;
+      if (!cards.has(key)) {
+        const card = questionCard(data.id, round, q, number);
+        cards.set(key, card);
+        $('.questions', section).append(card.el);
+        firstNew ??= card.el;
+      }
+      cards.get(key).setOpen(open);
+    }
+    const actions = $('.actions', section);
+    if (actions.dataset.status !== round.status) {
+      actions.dataset.status = round.status;
+      actions.replaceChildren(...(open ? actionsFor(data.id, round) : []));
+    }
+    updateCount(round.n);
+  }
+  if (initial) {
+    const open = data.rounds.find((r) => r.status === 'open');
+    if (open) $(`section[data-round="${open.n}"]`, main).scrollIntoView();
+  } else if (firstNew && firstNew.getBoundingClientRect().top > innerHeight) {
+    const pill = $('#new-below');
+    pill.hidden = false;
+    pill.onclick = () => { firstNew.scrollIntoView({ behavior: 'smooth' }); pill.hidden = true; };
+  }
+}
+
+async function loadSession() {
+  const id = location.hash.slice(1) || null;
+  const initial = id !== current;
+  if (initial) {
+    await Promise.all([...cards.values()].map((c) => c.save()));
+    current = id;
+    cards.clear();
+    $('#new-below').hidden = true;
+    $('#main').replaceChildren();
+  }
+  renderSessions();
+  if (!id) {
+    $('#main').replaceChildren(h('p', { class: 'empty' }, 'No session yet.'));
+    return;
+  }
+  let data;
+  try {
+    data = await api('session?id=' + encodeURIComponent(id));
+  } catch {
+    if (id === current) $('#main').replaceChildren(h('p', { class: 'empty' }, 'This session is gone.'));
+    return;
+  }
+  if (id === current) renderSession(data, initial && cards.size === 0);
+}
+
+async function refresh() {
+  sessions = await api('sessions');
+  if (!location.hash && sessions.length) {
+    location.hash = (sessions.find((s) => s.open) ?? sessions[0]).id;
+    return; // hashchange loads it
+  }
+  await loadSession();
+}
+
+function notify(message) {
+  if (!document.hidden && message.session === current) return;
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const topic = sessions.find((s) => s.id === message.session)?.topic ?? 'grill';
+  const n = new Notification(`${topic}: your turn`, { body: 'New questions are waiting.', tag: message.session });
+  n.onclick = () => { window.focus(); location.hash = message.session; n.close(); };
+}
+
+const notifyButton = $('#notify');
+if ('Notification' in window && Notification.permission === 'default') {
+  notifyButton.hidden = false;
+  notifyButton.addEventListener('click', async () => {
+    await Notification.requestPermission();
+    notifyButton.hidden = Notification.permission !== 'default';
+  });
+}
+
+addEventListener('hashchange', loadSession);
+addEventListener('pagehide', () => { for (const card of cards.values()) card.beacon(); });
+
+const events = new EventSource('events');
+events.addEventListener('open', refresh);
+events.addEventListener('message', async (e) => {
+  const message = JSON.parse(e.data);
+  sessions = await api('sessions');
+  if (message.session === current) await loadSession();
+  else renderSessions();
+  if (message.kind === 'round') notify(message);
+});
+</script>
+</body>
+</html>

@@ -7,7 +7,7 @@ argument-hint: "<topic | plan path | decision log path> (empty: read the clipboa
 
 # Fleet grill
 
-Run a `/grilling` session where a **panel** of two peers answers each round first. The panel settles what it can; the user decides what it escalates. Load `grilling` with the Skill tool before anything else. `grilling` owns the design tree, the frontier, the round format, the decision log, and the handoff. The host's agent controls own launch, messaging, and teardown, under the Agent peers rules. This skill changes only who answers.
+Run a `/grilling` session where a **panel** of two peers answers each round first. The panel settles what it can; the user decides what it escalates. Load `grilling` and `grill-page` with the Skill tool before anything else. `grilling` owns the design tree, the frontier, the decision log, and the handoff; `grill-page` owns how a round is put to the user. The host's agent controls own launch, messaging, and teardown, under the Agent peers rules. This skill changes only who answers.
 
 This session is the coordinator. It computes the frontier, briefs the panel, merges replies, applies the escalation rule, keeps the decision log, and talks to the user. Peers answer and look up facts. The user owns every escalated decision.
 
@@ -43,7 +43,9 @@ Send each peer one standing brief:
 3. When both replies are in, run every question through the escalation rule. It is **settled** by the panel or **escalated** to the user.
 4. Take each missed branch the panel names: add it to the tree, merge it into an existing question, or capture it in the log as out of scope.
 5. Log each settled decision with `(panel)` and the panel's reason.
-6. With nothing escalated, start the next round at once. Otherwise send the user the round message and wait.
+6. With nothing escalated, start the next round at once. Otherwise put the round message on the page and start the `grill-page` wait.
+7. While the user's round is open, keep the panel working on frontier questions that don't hang off an escalated one. Push each newly escalated question and each newly settled decision with `grill-page round`: it joins the bottom of the open round.
+8. When the round comes back, apply the user's answers and vetoes, then compute the next frontier. A skipped escalated question is still open: ask it again next round.
 
 ### Escalation rule
 
@@ -58,12 +60,12 @@ The panel settles the rest.
 
 ### Round message
 
-Two parts:
+One `grill-page` round with two parts:
 
-1. **Settled by panel**: every decision settled since the user's last reply, one line each as `S<n> — <decision> — <reason>`. `S` numbers run across the whole session. The user vetoes by number at any time.
-2. **For you**: the escalated questions in `grilling`'s round format. When the peers split, show each peer's answer and evidence in one line apiece, above your recommendation.
+1. **Settled by panel**: every decision settled since the user's last reply, one `settled` entry each, with id `S<n>`, the decision, and the panel's reason. `S` numbers run across the whole session.
+2. **For you**: the escalated questions, each with `escalated: true` and your recommendation as the `recommended` option. When the peers split, add a `panel` entry per peer: its answer (the option label it picked), confidence, one-line reason, and `file:line` evidence.
 
-A veto reopens that decision as a question for the user and returns every decision that hangs off it to the frontier.
+The user vetoes a settled decision with its Veto toggle while its round is open, or by number in chat at any time. A veto reopens that decision as a question for the user and returns every decision that hangs off it to the frontier.
 
 ## 4. Close
 
