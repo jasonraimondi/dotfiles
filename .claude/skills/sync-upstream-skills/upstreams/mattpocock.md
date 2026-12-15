@@ -26,7 +26,7 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 | Local | Upstream | Kept divergence |
 |---|---|---|
 | `vendor-mattpocock/grill-me` | `skills/productivity/grill-me` | none |
-| `vendor-mattpocock/grill-with-docs` | `skills/engineering/grill-with-docs` | none |
+| `vendor-mattpocock/grill-with-docs` | `skills/engineering/grill-with-docs` | asks each round on the `grill-page` question page, writes questions snippet-first, and updates the glossary between rounds; keep the upstream load line and add upstream changes around these sections |
 | `vendor-mattpocock/handoff` | `skills/productivity/handoff` | files a `handoff` note through the notebook skill, not the OS temp dir |
 | `vendor-mattpocock/teach` | `skills/productivity/teach` | none |
 | `vendor-mattpocock/to-questionnaire` | `skills/productivity/to-questionnaire` | none |
