@@ -10,7 +10,7 @@ Write natural, connected prose. Give each sentence one clear job, but use enough
 
 ## Length
 
-A reviewer reads the body once before opening the diff, so it should be short enough to read in one pass. A typical PR needs a short paragraph for `Why`, a sentence or two for `What changed`, and two labelled `Risk` bullets. A body earns more length when the PR has several distinct behaviors, a migration or rollout, a breaking contract, cross-system effects, or risks that reviewers must evaluate. Diff size alone does not justify more prose. Every added sentence must answer a concrete reviewer question that a shorter version leaves open.
+A reviewer reads the body once before opening the diff, so it should be short enough to read in one pass. A typical PR needs a one-sentence lede for `Why`, a sentence or two for `What changed`, and two labelled `Risk` bullets. A body earns more length when the PR has several distinct behaviors, a migration or rollout, a breaking contract, cross-system effects, or risks that reviewers must evaluate. Diff size alone does not justify more prose. Every added sentence must answer a concrete reviewer question that a shorter version leaves open.
 
 Compression removes content. It does not join discarded facts into dense compound sentences. Keep the causal chain, behavioral changes, strongest test evidence, material scope boundaries, and required human actions. Drop secondary implementation detail, exhaustive cases, repeated consequences, unchanged behavior, and facts a reviewer can read directly from the diff.
 
@@ -22,7 +22,7 @@ Use these sections in this order. Every optional section waits for its trigger.
 
 **`## Stack`** — Only when `baseRefName` is not `main`/`master`, or the body or commits say "stacked on", "depends on", "split out of". First position: merge order is the reviewer's most urgent context. Use one framing sentence and usually no more than 2 bullets — what it is **stacked on** (the PR number, the merge order) and any **sibling PR** split from the same branch. Note that GitHub retargets this PR to the default branch once the parent merges.
 
-**`## Why`** — Every PR. Explain the failure, need, or goal before the change. Trace the causal chain far enough that a reviewer understands both the mechanism and the user or operational consequence. The ticket ID sits in the title; this section carries the reason itself, readable without opening the ticket. Keep implementation changes out of this section.
+**`## Why`** — Every PR. Open with a lede: one plain sentence of about 20 words or fewer that names the failure, need, or goal and who feels it, readable at a glance. Most PRs stop there. Add a second paragraph only when the reviewer needs the mechanism to judge the fix: trace the causal chain from root cause to the lede's consequence, one link per sentence. The ticket ID sits in the title; this section carries the reason itself, readable without opening the ticket. Keep implementation changes out of this section.
 
 **`## What changed`** — Every PR. State the approach in 1–3 sentences. When the change has several distinct behaviors, follow with plain bullets: each describes one coherent behavior, contract, or decision and explains its important consequence, ordered along the runtime or user flow when one exists. When the change is structural — a new call path, a moved module boundary, a changed component or file layout — open the section with a shape sketch (see "Shape sketches") and keep the prose for the consequences the sketch cannot show. Two things join this section only when they exist: a rejected alternative the author recorded in the original body, carried in their words with the reason it lost, and a scope boundary that would surprise a reviewer, as one sentence naming what remains and where it is tracked.
 
@@ -138,10 +138,10 @@ A signal is a place to look, and the test decides. Word each blocker to name the
 **Output body:**
 ```markdown
 ## Why
-Reports become unusable for large workspaces because the dashboard sorts every event in memory and times out.
+Dashboard reports time out for large workspaces.
 
 ## What changed
-The dashboard query reads from the existing `events(workspace_id, created_at)` index, which removes the in-memory sort while keeping the current reporting path.
+The dashboard query reads from the existing `events(workspace_id, created_at)` index instead of sorting every event in memory, and keeps the current reporting path.
 
 ## How to verify
 - `reports/queries.test.ts` proves a large-workspace report completes with the indexed query and keeps the existing result order.
@@ -166,7 +166,9 @@ Client half of the PKCE work, split from the combined branch.
 - **Stacked on #4666.** This PR uses its token-exchange contract. Merge #4666 first. GitHub then retargets this PR to `main`.
 
 ## Why
-An intercepted redirect can expose an authorization code from a public OAuth2 client. An attacker can use that code because nothing binds it to the client that started the request.
+An attacker who intercepts a public OAuth2 client's redirect can use its authorization code.
+
+Nothing binds the code to the client that started the request, so whoever holds it can exchange it for a token.
 
 ## What changed
 ```diff
@@ -196,4 +198,4 @@ Authorization and token exchange now enforce PKCE behind a flag. Existing public
 - [ ] `OAUTH_PKCE_REQUIRED` set in staging and production before deploy
 ````
 
-The body separates the security failure, implementation, compatibility break, verification, and rollback story. The call-tree diff shows where enforcement lands, and the bullets carry the consequences the sketch cannot. The scope boundary is one sentence in `What changed`. The env var is a blocker because a deploy without it reads an unset value. The missing API documentation goes in the report.
+The `Why` lede names the exposure, and its second paragraph gives the mechanism PKCE closes. The body separates the security failure, implementation, compatibility break, verification, and rollback story. The call-tree diff shows where enforcement lands, and the bullets carry the consequences the sketch cannot. The scope boundary is one sentence in `What changed`. The env var is a blocker because a deploy without it reads an unset value. The missing API documentation goes in the report.
