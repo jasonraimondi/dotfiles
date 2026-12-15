@@ -1,6 +1,6 @@
 # XState
 
-Implementing a designed machine with XState v5: a full statechart with context, guards, actions, delayed transitions, and input. Verify the current API with the context7-cli skill before writing; XState's API changed substantially between v4 and v5.
+Implementing a designed machine with XState v5: a full statechart with context, guards, actions, delayed transitions, and input. Verify the current API with the kagi skill before writing; XState's API changed substantially between v4 and v5.
 
 ## Machine definition
 

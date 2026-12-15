@@ -53,6 +53,7 @@ nix flake update prezto          # Move another pinned dependency (prezto, dracu
 
 Each directory under `skills/` is a package of skills, one folder per skill. `nix/skills.nix` links every skill in the installed packages into `~/.claude/skills` and `~/.agents/skills`, and a skill name present in two packages fails the build:
 - `personal/`, `work/` — written here, linked live; `work/` only in the desktop profile
+- `tooling/` — skills that drive one CLI (atuin, gh-stack, linear-cli), written here or third-party, linked live with their frontmatter as written, so a third-party skill meant to stay user-invoked carries `disable-model-invocation: true` in its tracked `SKILL.md`
 - `vendor/` — third-party, user-invoked only: the store copy gets `disable-model-invocation: true` in each `SKILL.md`, and the tracked file stays as it is
 - `vendor-auto/` — third-party, model-invoked: the store copy has that key stripped
 - `vendor-mattpocock/` — synced from upstream, linked live with its frontmatter as written

@@ -58,6 +58,7 @@ make_fixture() {
   mkdir -p "$src/skills/vendor-mattpocock" "$src/git"
   echo "[user]" > "$src/git/dot-git-user"
   write_skill "$src/skills/personal/alpha"
+  write_skill "$src/skills/tooling/iota"
   write_skill "$src/skills/work/epsilon"
   write_skill "$src/skills/vendor/beta"
   write_skill "$src/skills/vendor-auto/gamma" $'disable-model-invocation: true\n'
@@ -159,6 +160,7 @@ run_skills_case() {
 
   for dir in .claude/skills .agents/skills; do
     assert_links_to "$home" "$dir/alpha" "$src/skills/personal/alpha"
+    assert_links_to "$home" "$dir/iota" "$src/skills/tooling/iota"
     assert_links_to "$home" "$dir/epsilon" "$src/skills/work/epsilon"
     grep -qx 'disable-model-invocation: true' "$home/$dir/beta/SKILL.md" || fail "$dir/beta is still model-invocable"
     ! grep -q 'disable-model-invocation' "$home/$dir/gamma/SKILL.md" || fail "$dir/gamma is still user-invoked only"
