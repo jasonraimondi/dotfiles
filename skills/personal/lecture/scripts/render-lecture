@@ -1,0 +1,128 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["kokoro-onnx", "soundfile", "numpy"]
+# ///
+"""Render a lecture script to speech with Kokoro, locally.
+
+Paragraphs are separated by blank lines. `# Title` names the episode and
+`## Chapter` starts a chapter; both are spoken, with a longer pause around
+them. The output carries the title and one chapter marker per `##` heading.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from kokoro_onnx import Kokoro
+
+MODEL_DIR = Path.home() / ".cache" / "kokoro-onnx"
+MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+MODEL_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+
+
+def ensure_models() -> None:
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    for name in MODEL_FILES:
+        target = MODEL_DIR / name
+        if not target.exists():
+            print(f"downloading {name}", file=sys.stderr, flush=True)
+            partial = target.with_suffix(".part")
+            urllib.request.urlretrieve(f"{MODEL_URL}/{name}", partial)
+            partial.rename(target)
+
+
+@dataclass
+class Block:
+    level: int
+    text: str
+
+
+@dataclass
+class Chapter:
+    title: str
+    start: int
+    end: int = 0
+
+
+def parse(script: Path) -> list[Block]:
+    blocks = []
+    for raw in script.read_text().split("\n\n"):
+        match = re.match(r"(#*)\s*(.*)", raw.strip(), re.DOTALL)
+        if match and match[2]:
+            blocks.append(Block(len(match[1]), " ".join(match[2].split())))
+    return blocks
+
+
+def ffmetadata(title: str | None, chapters: list[Chapter], rate: int) -> str:
+    def escape(value: str) -> str:
+        return re.sub(r"([=;#\\\n])", r"\\\1", value)
+
+    lines = [";FFMETADATA1"]
+    if title:
+        lines.append(f"title={escape(title)}")
+    for chapter in chapters:
+        lines += [
+            "[CHAPTER]",
+            "TIMEBASE=1/1000",
+            f"START={chapter.start * 1000 // rate}",
+            f"END={chapter.end * 1000 // rate}",
+            f"title={escape(chapter.title)}",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("script", type=Path)
+    parser.add_argument("out", type=Path, help="output audio, .m4a or .mp3: YYYY-MM-DD-<slug>")
+    parser.add_argument("--voice", default="af_heart")
+    parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument("--paragraphs", type=int, help="render only the first N, for a sample")
+    args = parser.parse_args()
+
+    ensure_models()
+    kokoro = Kokoro(str(MODEL_DIR / MODEL_FILES[0]), str(MODEL_DIR / MODEL_FILES[1]))
+    blocks = parse(args.script)[: args.paragraphs]
+    title = next((b.text for b in blocks if b.level == 1), None)
+
+    chunks, chapters, length, rate = [], [], 0, 24000
+    for i, block in enumerate(blocks, 1):
+        samples, rate = kokoro.create(block.text, voice=args.voice, speed=args.speed, lang="en-us")
+        if block.level == 2:
+            chapters.append(Chapter(block.text.rstrip(".:"), length))
+        elif not chapters:
+            chapters.append(Chapter("Introduction", 0))
+        lead, trail = (1.1, 0.9) if block.level else (0.0, 0.55)
+        for part in (np.zeros(int(rate * lead)), samples, np.zeros(int(rate * trail))):
+            chunks.append(part)
+            length += len(part)
+        print(f"{i}/{len(blocks)}", file=sys.stderr, flush=True)
+
+    for chapter, following in zip(chapters, chapters[1:] + [None]):
+        chapter.end = following.start if following else length
+
+    audio = np.concatenate(chunks)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        wav, meta = Path(tmp) / "audio.wav", Path(tmp) / "meta.txt"
+        sf.write(wav, audio, rate)
+        meta.write_text(ffmetadata(title, chapters, rate))
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-y", "-i", wav, "-i", meta,
+             "-map", "0:a", "-map_metadata", "1", "-map_chapters", "1",
+             "-b:a", "128k", args.out],
+            check=True,
+        )
+    print(f"{args.out} {length / rate / 60:.1f} min, {len(chapters)} chapters")
+
+
+if __name__ == "__main__":
+    main()
