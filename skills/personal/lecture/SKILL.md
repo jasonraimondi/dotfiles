@@ -58,7 +58,7 @@ The renderer speaks one paragraph at a time and pauses between paragraphs.
   - Each chapter opens with `## <Chapter title>`, such as `## The building blocks`. That paragraph is the chapter marker's title.
   - Both are spoken aloud, with longer pauses around them. Anything before the first `##` becomes an "Introduction" chapter.
 - **Structure.**
-  - Open with the plan: what the listener will learn and in what order.
+  - Open cold, the way a podcast does: a scene, a question or the stakes, then at most one sentence on where the lesson is headed. The podcast app already lists the chapters, so each chapter introduces itself when it arrives, and the one idea lands in the recap.
   - Close with a recap chapter that restates the one idea.
 - **Paragraphs.** One idea per paragraph, about 120 words at most. Short sentences. Signpost the turns: "here's the subtle part", "hold on to that, it matters later".
 - **Speech, not text.** Describe code instead of reading it out:
