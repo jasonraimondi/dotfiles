@@ -1,0 +1,79 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# requires-python = "==3.12.*"
+# dependencies = ["kokoro-onnx", "soundfile", "numpy"]
+# ///
+"""Render a lecture script to speech with Kokoro, locally.
+
+Paragraphs are separated by blank lines. A paragraph starting with `#` is a
+heading: its `#`s are dropped and it gets a longer pause around it.
+"""
+
+import argparse
+import subprocess
+import sys
+import tempfile
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from kokoro_onnx import Kokoro
+
+MODEL_DIR = Path.home() / ".cache" / "kokoro-onnx"
+MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
+MODEL_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+
+
+def ensure_models() -> None:
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    for name in MODEL_FILES:
+        target = MODEL_DIR / name
+        if not target.exists():
+            print(f"downloading {name}", file=sys.stderr, flush=True)
+            partial = target.with_suffix(".part")
+            urllib.request.urlretrieve(f"{MODEL_URL}/{name}", partial)
+            partial.rename(target)
+
+
+def paragraphs(script: Path) -> list[tuple[bool, str]]:
+    blocks = [b.strip() for b in script.read_text().split("\n\n") if b.strip()]
+    return [(b.startswith("#"), " ".join(b.lstrip("#").split())) for b in blocks]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("script", type=Path)
+    parser.add_argument("out", type=Path, help="output audio; .m4a, .mp3 or .wav")
+    parser.add_argument("--voice", default="af_heart")
+    parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument("--paragraphs", type=int, help="render only the first N, for a sample")
+    args = parser.parse_args()
+
+    ensure_models()
+    kokoro = Kokoro(str(MODEL_DIR / MODEL_FILES[0]), str(MODEL_DIR / MODEL_FILES[1]))
+    blocks = paragraphs(args.script)[: args.paragraphs]
+
+    chunks, rate = [], 24000
+    for i, (is_heading, text) in enumerate(blocks, 1):
+        samples, rate = kokoro.create(text, voice=args.voice, speed=args.speed, lang="en-us")
+        lead, trail = (1.1, 0.9) if is_heading else (0.0, 0.55)
+        chunks += [np.zeros(int(rate * lead)), samples, np.zeros(int(rate * trail))]
+        print(f"{i}/{len(blocks)}", file=sys.stderr, flush=True)
+
+    audio = np.concatenate(chunks)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    if args.out.suffix == ".wav":
+        sf.write(args.out, audio, rate)
+    else:
+        with tempfile.NamedTemporaryFile(suffix=".wav") as wav:
+            sf.write(wav.name, audio, rate)
+            subprocess.run(
+                ["ffmpeg", "-loglevel", "error", "-y", "-i", wav.name, "-b:a", "128k", str(args.out)],
+                check=True,
+            )
+    print(f"{args.out} {len(audio) / rate / 60:.1f} min")
+
+
+if __name__ == "__main__":
+    main()
