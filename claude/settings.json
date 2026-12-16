@@ -93,6 +93,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$HOME/.claude/hooks/topic-page-stop.sh\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   },
   "disableRemoteControl": true,
