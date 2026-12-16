@@ -32,8 +32,8 @@ These roles are working assignments from price tier and past runs, not benchmark
 Rules:
 
 - An auditor comes from the other model family than its implementer: a Claude track gets sol or astra, a GPT track gets opus.
-- The `/deep-review-code quick` inside `/implement` is same-family self-review. The audit is in addition to it.
-- An implementer that can't load `/implement` and `/tdd` gets those instructions in its brief: pre-agreed seams, red before green, one slice at a time, the project's lint and test commands, review, and the commit step.
+- Tracks skip the final-review ask at the end of `/implement`: the cross-family audit (§3) checks each track, and §6 is the fleet's final review.
+- An implementer that can't load `/implement` and `/tdd` gets those instructions in its brief: pre-agreed seams, red before green, one slice at a time, the project's lint and test commands, and the commit step.
 
 ## Subagents
 
@@ -50,7 +50,8 @@ Wait for each summary using the selected delivery method before acting on it.
 - Split the spec into independent tracks with disjoint write scopes. Serialize anything that cannot be made disjoint.
 - Assign each track an implementer and an auditor from the roster, one line of reasoning each.
 - Per `/tdd`, propose the seams each track tests at, one line on what each catches and misses. Agreeing them here keeps every peer from stopping to ask separately.
-- Show the user the tracks, assignments, and seams, then launch. Ask only when the split is genuinely ambiguous.
+- End the plan with **standing orders** and a **cost limit**. Standing orders say whether tracks push, when the PR opens (§5), whether triage fixes push, and which staging (§4a) is allowed. The cost limit names the most peers you start and the spend you expect.
+- Show the user the tracks, assignments, seams, standing orders and cost limit once, and launch when they approve. Inside the standing orders, act without asking again; stop and ask before a step goes past them or the cost limit.
 - Plan from the spec and handoffs; implementers explore their own tracks. A feasibility question goes to an Explore subagent with a ≤25-line return.
 
 ## 2. Launch
@@ -79,7 +80,7 @@ Implementer brief:
 - The agreed seams.
 - Delegate discovery and design to a read-only agent when available.
 - Context budget: when it writes its handoff, it asks the coordinator to respawn it.
-- Run `/implement`: tdd, typecheck and single-file tests as it goes, `/deep-review-code quick`, fix Blocker and Major findings, commit.
+- Run `/implement`: tdd, typecheck and single-file tests as it goes, commit. Skip its final-review ask.
 - Reply format: commits, files touched, test results, anything skipped or blocked.
 - The reply destination and delivery method, per the current host's agent controls.
 
@@ -110,7 +111,7 @@ If triage changes served code, restage once more at the resulting tips.
 
 ## 5. Open the PR when authorized
 
-When the user authorizes a push and PR, open it before the final review so CI runs alongside it. A subagent loads `gh-stack` and `pr-template`, submits the stack from the current worktree with its branch as the top, and returns the PR URLs. Otherwise leave the branches local and continue to final review.
+When the standing orders allow a push and PR, open it before the final review so CI runs alongside it. A subagent loads `gh-stack` and `pr-template`, submits the stack from the current worktree with its branch as the top, and returns the PR URLs. Otherwise leave the branches local and continue to final review.
 
 ## 6. Final review
 
@@ -138,13 +139,15 @@ When both reports are in, spawn one triage peer: `gpt-6-astra:high` when most of
 Triage brief:
 
 - Merge findings that share a root cause.
-- Mark each finding **fix** or **drop**. Fix a defect a user or caller would hit, or a spec promise the diff does not keep. Drop speculative hardening, new abstractions or configuration, tests for states the code cannot reach, and style the repo's standards do not require.
-- For each fix, name the smallest change at `file:line`. For each drop, one line of why.
+- Recommend **Fix now**, **Make a ticket** or **Drop** for each finding. Fix now a defect a user or caller would hit, or a spec promise the diff does not keep. Make a ticket for a real defect outside this spec's scope. Drop speculative hardening, new abstractions or configuration, tests for states the code cannot reach, and style the repo's standards do not require.
+- For each Fix now, name the smallest change at `file:line`. For each of the others, one line of why.
 - Read-only. Reply once.
 
-A subagent applies the fixes, reruns lint and the full test suite, and pushes fixes only if §5 opened a PR and the push is still authorized. Restage when §4a calls for it. Do not send the fixes back to the reviewers or the triage peer.
+Put the triage on the page with the grill-page skill: one question per finding, options Fix now / Make a ticket / Drop, with triage's choice as the recommendation and its smallest change or reason in the question. While the round waits, close the review peers. File a ticket in the project's tracker for each Make a ticket answer.
+
+A subagent applies the Fix now answers, reruns lint and the full test suite, and pushes fixes only if §5 opened a PR and the standing orders allow it. Restage when §4a calls for it. Do not send the fixes back to the reviewers or the triage peer.
 
 ## 8. Finish
 
-1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what triage fixed or dropped.
+1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what the user chose to fix, ticket or drop.
 2. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.

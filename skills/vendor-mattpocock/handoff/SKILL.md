@@ -12,6 +12,12 @@ Include a "suggested skills" section in the document, naming which skills the ne
 
 Do not duplicate content already captured in other artifacts (specs, plans, ADRs, issues, commits, diffs). Reference them by path or URL instead.
 
+End the document with, in order:
+
+1. A **How Jason checks this** section, when a grill agreed on how he checks the result.
+2. A numbered **Decisions for Jason** list: every decision the work still needs from him, each with why. Head it with one line telling the next agent to ask them as its first round on the grill page, before any other work.
+3. A `Start with:` line: the first command or step for the next session.
+
 Redact any sensitive information, such as API keys, passwords, or personally identifiable information.
 
 If the user passed arguments, treat them as a description of what the next session will focus on and tailor the doc accordingly.

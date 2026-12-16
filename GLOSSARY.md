@@ -1,0 +1,40 @@
+# Dotfiles agent workflow
+
+The words Jason and his agents use for how work moves between sessions, grills and reviews.
+
+## Language
+
+**Grill**:
+An interview in rounds that settles the decisions of a plan before work starts.
+_Avoid_: grill-me session, Q&A
+
+**Round**:
+One set of questions in a **Grill**: every decision that can be asked now.
+
+**Inbox**:
+The grill-page view where every agent puts each question only Jason can answer, from a **Grill** or from any other work.
+_Avoid_: decision queue, escalation list
+
+**Grill note**:
+The notebook note that records the decisions of a **Grill** and their reasons. It is the record; the page's own files are not.
+_Avoid_: decision log file, transcript
+
+**Final review**:
+The one slow, thorough review of a change before it merges, run only when Jason judges the feature worth it.
+_Avoid_: self-review, review along the way, "review" alone
+
+**Session folder**:
+The folder that holds one grill-page session's rounds, answers and attachments, kept in the notebook's `_bulk/` as a raw capture that the **Grill note** summarizes.
+_Avoid_: grill dir, page state
+
+**Closing round**:
+The last **Round** of a **Grill**: it confirms the scope to keep and how Jason will check the result.
+_Avoid_: wrap-up, sign-off
+
+**Standing orders**:
+The push, PR and review rules Jason approves once with a fleet plan, which hold for every task in it.
+_Avoid_: per-task approvals, default orders
+
+**Agent pane**:
+The terminal pane, in Herdr, Rex or another host, where the agent of a grill-page session runs; the page links back to it.
+_Avoid_: origin, home terminal, source pane
