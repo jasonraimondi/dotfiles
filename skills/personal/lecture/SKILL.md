@@ -22,14 +22,14 @@ The voice is Kokoro, a neural TTS model that runs on this Mac, so internal mater
    5. the narrator's take, labelled as opinion;
    6. a recap.
 
-   Budget about 150 spoken words a minute. Aim for 12 to 15 minutes unless the user asks otherwise. Done when every section has a heading and a word budget.
+   Each section of the arc is a **chapter**: a podcast app lists it and lets the listener jump to it. Budget about 150 spoken words a minute. Aim for 12 to 15 minutes unless the user asks otherwise. Done when every chapter has a title of a few words and a word budget.
 
 3. **Write for the ear.** Follow the rules under Script below. Done when:
    - every section has prose;
    - the total is within budget;
    - a read-aloud pass finds no symbol, path, bullet or table left.
 
-4. **File the script** through the notebook skill: as `script.md` in an artifacts folder `<stamp>-lecture/` of the topic, or of `inbox/` when there is no topic. The audio is binary, so it goes in the matching `_bulk/<slug>/<stamp>-lecture/` folder.
+4. **File the script** through the notebook skill: as `script.md` in an artifacts folder `<stamp>-lecture/` of the topic, or of `inbox/` when there is no topic. The audio is binary, so it goes in the matching `_bulk/<slug>/<stamp>-lecture/` folder. Name the audio `YYYY-MM-DD-<lecture-slug>.m4a`, with the date taken from `date +%F`, so episodes sort by date in a podcast app.
 
 5. **Render**, from this skill's base directory:
 
@@ -38,7 +38,9 @@ The voice is Kokoro, a neural TTS model that runs on this Mac, so internal mater
    scripts/render-lecture SCRIPT.md OUT.m4a                  # the full lecture; run it in the background
    ```
 
-   The script is a `uv` script with its dependencies inline. The first run downloads the model, about 350 MB, into `~/.cache/kokoro-onnx`. On Apple Silicon a 13-minute lecture renders in about 2 minutes. `--voice` and `--speed` change the delivery (see Voices). Done when it prints the output path and the duration.
+   The script is a `uv` script with its dependencies inline. The first run downloads the model, about 350 MB, into `~/.cache/kokoro-onnx`. On Apple Silicon a 13-minute lecture renders in about 2 minutes. `--voice` and `--speed` change the delivery (see Voices). Done when:
+   - it prints the output path, the duration and the chapter count;
+   - `ffprobe -v error -show_chapters OUT.m4a` lists one chapter per planned chapter, in order.
 
 6. **Report**:
    - the audio's full path and its duration;
@@ -49,12 +51,15 @@ The voice is Kokoro, a neural TTS model that runs on this Mac, so internal mater
 
 ## Script
 
-The renderer speaks one paragraph at a time and pauses between paragraphs. A paragraph that starts with `#` is a heading: its `#`s are dropped and it gets a longer pause.
+The renderer speaks one paragraph at a time and pauses between paragraphs.
 
+- **Headings.**
+  - The first line is `# <Title>`. It becomes the episode title in the file's metadata.
+  - Each chapter opens with `## <Chapter title>`, such as `## The building blocks`. That paragraph is the chapter marker's title.
+  - Both are spoken aloud, with longer pauses around them. Anything before the first `##` becomes an "Introduction" chapter.
 - **Structure.**
   - Open with the plan: what the listener will learn and in what order.
-  - Mark each section with a heading such as `## Part two. The building blocks.`
-  - Close with a recap that restates the one idea.
+  - Close with a recap chapter that restates the one idea.
 - **Paragraphs.** One idea per paragraph, about 120 words at most. Short sentences. Signpost the turns: "here's the subtle part", "hold on to that, it matters later".
 - **Speech, not text.** Describe code instead of reading it out:
   - Write "the single-preview endpoint", not its route.
