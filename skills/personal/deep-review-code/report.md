@@ -64,7 +64,7 @@ Location: `<file:line>` (<what is there>), `<file:line>` (<what is there>).
 - **Summary describes the code, read from the diff.** Where the PR description or commit message claims something the code does otherwise, that difference is a finding.
 - **Engineering rates the size of the solution against the size of the problem** (see *Engineering rating*).
 - **Findings are one list, ranked by severity.** Number them within each severity (`B1`, `M1`, `m1`, `n1`) so the verdict and the questions can cite them. Omit a severity with no findings; with none at all, *Findings* reads `None.`
-- **Open questions are for what only the author or the product owner can answer**: intent, sign-off, rollout order, what a flag is set to in production. A question the code can answer is legwork still owed.
+- **Open questions are for what only the author or the product owner can answer**: intent, sign-off, rollout order, what a flag is set to in production. A question the code can answer is legwork still owed. When the review reports to the user rather than to a coordinator and `grill-page` is on PATH, also ask them on the page with the grill-page skill: one question per finding a question cites, options Fix now / Make a ticket / Drop, with your recommendation.
 - **Could not verify appears in every report.** It lists each thing the review leans on without having confirmed it: suites not run, a path not traced to its end, CI that never started, a claim resting on a reading of code that no test exercises.
 
 ## Finding anatomy

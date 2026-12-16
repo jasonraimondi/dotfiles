@@ -1,30 +1,35 @@
 ---
 name: grill-page
-description: Ask a grill's rounds on the local question page (`grill-page`) instead of in chat. Use when another skill says to, or the user wants a round's questions on the page.
+description: Put questions for the user on the local question page (`grill-page`) instead of in chat. Use for a grill's rounds, for any decision only Jason can make, or when another skill says to.
 ---
 
 # Grill page
 
-Put each round of a grill on a local web page with the `grill-page` command, instead of in chat. The round is still the whole frontier, decided by the grilling skill that loaded this one; only where it is asked changes. Every round goes on the page, even a round of one question.
+The page is the user's **inbox**: every agent puts each question only Jason can answer there, from a grill or from any other work, instead of in chat. A grill's round is still the whole frontier, decided by the grilling skill that loaded this one; only where it is asked changes. Every round goes on the page, even a round of one question.
 
 ## Ask a round
 
-1. **Make one session directory** for the whole grill: a folder in your scratchpad, else `mktemp -d`. Reuse it for every round.
-2. **Write the round** to a JSON file in that directory, in the format below.
-3. **Show it:** `grill-page round <dir> <file> --topic "<what's being grilled>"`. Pass the same `--topic` every round. It names the session in the page's sidebar. If the output says it opened a new tab, give the user the URL in one line. If it says it couldn't open a browser, ask the user to open the URL. If the page was already open, the user gets a notification, so say nothing.
-4. **Wait for Submit.**
-   - If your harness wakes you when a background command exits (Claude Code's `run_in_background`), run `grill-page wait <dir>` in the background. End your turn with one line saying the round is up.
-   - Otherwise, run `grill-page wait <dir> --timeout 540` in the foreground. Exit 2 means nothing was submitted yet: run it again.
+1. **Make one session folder** for this agent session and reuse it for every round: `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/<slug>/<stamp>-grill-page/`, where `<slug>` is the notebook topic of the work and `<stamp>` is the time you made it, as `YYYY-MM-DD-HHMM`. With no topic, use `_bulk/inbox/<stamp>-grill-page/`.
+2. **Write the round** to a JSON file in that folder, in the format below.
+3. **Show it:** `grill-page round <dir> <file> --topic "<ticket and work>"`. Pass the same `--topic` every round: it names the session in the page's sidebar. If the output says it couldn't open a browser, ask the user to open the URL.
+4. **Wait for Submit** while you work:
+   - If your harness wakes you when a background command exits (Claude Code's `run_in_background`), run `grill-page wait <dir>` in the background. Otherwise run `grill-page wait <dir> --timeout 540` between other steps; exit 2 means nothing was submitted yet.
+   - Meanwhile do the work that does not need the answers. Leave the questions on the page: end each chat message with one line, `N waiting on you: <url>`, where N counts the open questions.
    - If the user says the page is gone, run `grill-page open <dir>`. The running `wait` keeps waiting on the same round, so don't push the round again.
+   - If the user answers in chat instead, run `grill-page close <dir> --note "<their answer, in brief>"`. The running `wait` prints the note and exits 4: act on the chat answer.
 5. **Read the answers** `wait` prints:
-   - The output looks like `{ round, vetoes: [{ id, decision, reason }], answers: [{ id, question, escalated, selected, notes, skipped, attachments }] }`.
-   - Notes can refine or override the selection, so read them as closely as the choice.
+   - The output looks like `{ round, roundNotes, vetoes: [{ id, decision, reason }], answers: [{ id, escalated, selected, notes, skipped, unclear, attachments }] }`.
+   - Notes can refine or override the selection, so read them as closely as the choice. `roundNotes` is the user's note on the whole round and can change any answer.
    - An attachment shows in the notes as a marker such as `[Image #1]` or `[File #2: notes.txt]`. Its `path` is in `attachments`: read every one before acting on that answer.
+   - A question is still undecided when it is `unclear` (the user pressed "Explain this") or its note is only a question. Explain it, and ask it again next round.
    - A `skipped` question means "go with your recommendation". Say in one line which questions you settled that way. A skipped `escalated` question is the exception: it is still undecided, so ask it again next round.
    - Each entry in `vetoes` reopens that settled decision; the skill that settled it says what follows.
 6. **Exit 3 means the user aborted:** stop the grill there and say so in one line. Don't call `wait` or push another round.
+7. **Record the grill:** at the end, run `grill-page log <dir>`. It prints every answered round as markdown: the questions, choices, notes, rejected options and settled decisions. Paste it into the grill note and add the reasons; the grill note is the record, not the session folder.
 
 If a new question or settled decision arrives while a round is still open, for example when a sub-agent's fact lands, push it with `round` as usual. It is added to the bottom of the open round. Whatever the user has already typed is kept.
+
+`grill-page list --open` prints every session with a round still waiting on the user.
 
 ### Round format
 
@@ -35,14 +40,14 @@ If a new question or settled decision arrives while a round is still open, for e
     {
       "id": "expiry",
       "header": "Expiry",
-      "question": "`touch()` only runs on writes, so someone who only reads gets logged out after 30 minutes. Should line 18 also run on reads?",
+      "question": "`touch()` runs only on writes, so the app signs out a user who only reads after 30 minutes. Must line 18 also run on reads?",
       "context": [
         { "path": "/abs/path/session.ts", "lines": "12-24", "highlight": "18" },
         { "label": "proposed", "code": "app.use((req, _res, next) => { touch(req.session); next(); });" }
       ],
       "options": [
-        { "label": "Touch on reads", "description": "Active readers stay in; one extra write per request.", "recommended": true },
-        { "label": "Writes only", "description": "Cheaper; readers sign in again." }
+        { "label": "Touch on reads", "description": "Active readers stay signed in. Each request adds one write.", "recommended": true },
+        { "label": "Writes only", "description": "This costs less, but readers must sign in again." }
       ],
       "multiSelect": false
     }
@@ -58,7 +63,7 @@ If a new question or settled decision arrives while a round is still open, for e
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
 - **`escalated: true`** marks a question the user must decide: the page labels it "Your call".
 - **`panel`** (optional) lists other agents' answers to a question, shown above its options: `{ "name": "panel-opus", "answer": "<option label or free text>", "confidence": "high|medium|low", "reason": "...", "evidence": ["src/a.ts:12"] }`. An `answer` that matches an option's label also tags that option with the name.
-- **Backticks** in `question`, `description`, `decision`, `reason` and `answer` render as code.
+- **Backticks** in `question`, `description`, `decision`, `reason` and `answer` render as code, and `**text**` renders as bold.
 
 ## Write each question snippet-first
 

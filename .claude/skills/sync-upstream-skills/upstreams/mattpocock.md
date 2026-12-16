@@ -27,7 +27,7 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 |---|---|---|
 | `vendor-mattpocock/grill-me` | `skills/productivity/grill-me` | none |
 | `vendor-mattpocock/grill-with-docs` | `skills/engineering/grill-with-docs` | also loads the personal `grill-page` skill, which puts each round on the question page, and updates the glossary between rounds; keep both and add upstream changes around them |
-| `vendor-mattpocock/handoff` | `skills/productivity/handoff` | files a `handoff` note through the notebook skill, not the OS temp dir |
+| `vendor-mattpocock/handoff` | `skills/productivity/handoff` | files a `handoff` note through the notebook skill, not the OS temp dir. Ends with a "How Jason checks this" section when a grill agreed one, a numbered "Decisions for Jason" list asked as the next session's first grill-page round, and a `Start with:` line |
 | `vendor-mattpocock/teach` | `skills/productivity/teach` | none |
 | `vendor-mattpocock/to-questionnaire` | `skills/productivity/to-questionnaire` | none |
 | `vendor-mattpocock/wait-what` | `skills/productivity/wait-what` | none |
@@ -35,13 +35,13 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 | `vendor-mattpocock/codebase-design` | `skills/engineering/codebase-design` | none |
 | `vendor-mattpocock/diagnosing-bugs` | `skills/engineering/diagnosing-bugs` | Phase 1's "Be aggressive. Be creative. Refuse to give up." replaced with: try at least two more loops from the list before falling back to reading code |
 | `vendor-mattpocock/domain-modeling` | `skills/engineering/domain-modeling` | none |
-| `vendor-mattpocock/implement` | `skills/engineering/implement` | model-invoked locally: upstream's `disable-model-invocation` dropped. Review step, after the commit, calls the Skill tool with `deep-review-code` in `quick` mode, passing the spec path, fixes every Blocker and Major finding, and commits the fixes on top |
+| `vendor-mattpocock/implement` | `skills/engineering/implement` | model-invoked locally: upstream's `disable-model-invocation` dropped. Review step, after the commit, asks the user on the grill page (the inbox) whether to run `deep-review-code` `quick`, `full` or not at all, recommending from the change's size and risk; `deep-review-code` keeps `disable-model-invocation`, so a chosen mode is run by reading its `SKILL.md`. Fixes every Blocker and Major finding and commits the fixes on top. `fleet-implement` tracks skip the ask |
 | `vendor-mattpocock/prototype` | `skills/engineering/prototype` | none |
 | `vendor-mattpocock/tdd` | `skills/engineering/tdd` | `code-review` reference renamed to `review-code` |
-| `vendor-mattpocock/grilling` | `skills/productivity/grilling` | extended with "Frame the questions that need it", "Keep a decision log" (`references/decision-log.md`) and "Close with a handoff" (`references/handoff.md`). The decision log is filed as a `grill` note through the notebook skill, not the repo. Upstream's "Word each question so \"yes\" accepts your recommended answer." stays out on every sync: the user takes recommendations by saying "accept recommendations", so questions keep whatever wording fits them |
+| `vendor-mattpocock/grilling` | `skills/productivity/grilling` | extended with "Frame the questions that need it", "Write rounds in Simplified Technical English", "Keep a decision log" (`references/decision-log.md`) and "Close with a closing round and a handoff" (`references/handoff.md`): a closing round on scope (keep, reduce, cancel) and how the user checks the result, and a template ending with "How Jason checks this", a numbered "Decisions for Jason" list and a `Start with:` line in place of "Still needs a human". One line sends every round for the user to the grill-page skill when `grill-page` is on PATH; panel agents still answer in text. The decision log is filed as a `grill` note through the notebook skill, not the repo. Upstream's "Word each question so \"yes\" accepts your recommended answer." stays out on every sync: the user takes recommendations by saying "accept recommendations", so questions keep whatever wording fits them |
 | `vendor-mattpocock/review-code` | `skills/engineering/code-review` | renamed: frontmatter `name` is `review-code`. Upstream's `/setup-matt-pocock-skills` line and its tracker-doc reference stay out: issue references are fetched from the issue tracker directly |
 | `vendor-mattpocock/writing-for-agents` | `skills/productivity/writing-for-agents` | none |
-| `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 3) |
+| `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 4). Step 1, added, greps the notebook for the link, PR or ticket first and treats a found note as a lead to verify |
 | `vendor-mattpocock/retro` | `skills/engineering/retro` | none |
 
 ## Related, not tracked
