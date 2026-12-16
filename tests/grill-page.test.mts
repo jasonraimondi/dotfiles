@@ -301,6 +301,38 @@ test('close ends a running wait with its own exit code', async () => {
   assert.match(twice.stderr, /already closed/);
 });
 
+test('done marks the session finished and serves its handoff until a new round', async () => {
+  const dir = join(scratch, 'done');
+  await run('round', dir, roundFile('d.json', [question('a')]), '--topic', 'done');
+  const session = await sessionFor('done');
+  const handoff = join(scratch, 'handoff.md');
+  writeFileSync(handoff, '# Implementation handoff\n');
+
+  const early = await run('done', dir, '--handoff', handoff);
+  assert.equal(early.code, 1);
+  assert.match(early.stderr, /round 1 is still open/);
+
+  await call('api/submit', { session, round: 1 });
+  const missing = await run('done', dir, '--handoff', join(scratch, 'nope.md'));
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /no file/);
+
+  const done = await run('done', dir, '--handoff', handoff);
+  assert.equal(done.code, 0, done.stderr);
+  const view = await (await call(`api/session?id=${session}`)).json();
+  assert.equal(view.done.handoff, handoff);
+  const sessions = await (await call('api/sessions')).json();
+  assert.ok(sessions.find((s: { id: string }) => s.id === session).done);
+  const served = await call(`api/handoff?session=${session}`);
+  assert.equal(served.status, 200);
+  assert.equal(await served.text(), '# Implementation handoff\n');
+
+  await run('round', dir, roundFile('d2.json', [question('b')]));
+  const reopened = await (await call(`api/session?id=${session}`)).json();
+  assert.equal(reopened.done, null);
+  assert.equal((await call(`api/handoff?session=${session}`)).status, 404);
+});
+
 test('log prints answered rounds as markdown', async () => {
   const dir = join(scratch, 'log');
   await run('round', dir, writeRound('l1.json', {

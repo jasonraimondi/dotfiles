@@ -26,6 +26,7 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
    - Each entry in `vetoes` reopens that settled decision; the skill that settled it says what follows.
 6. **Exit 3 means the user aborted:** stop the grill there and say so in one line. Don't call `wait` or push another round.
 7. **Record the grill:** at the end, run `grill-page log <dir>`. It prints every answered round as markdown: the questions, choices, notes, rejected options and settled decisions. Paste it into the grill note and add the reasons; the grill note is the record, not the session folder.
+8. **Mark the session done** once the handoff is written: `grill-page done <dir> --handoff <absolute path>`. The page then shows the grill as finished and links the handoff. Without a handoff, run it bare.
 
 If a new question or settled decision arrives while a round is still open, for example when a sub-agent's fact lands, push it with `round` as usual. It is added to the bottom of the open round. Whatever the user has already typed is kept.
 
