@@ -12,6 +12,7 @@
     --panel: color-mix(in oklch, CanvasText 4%, Canvas);
     --accent: oklch(0.6 0.17 255);
     --hit: color-mix(in oklch, oklch(0.85 0.16 90) 35%, Canvas);
+    --ok: oklch(0.62 0.15 150);
   }
   * { box-sizing: border-box; }
   body {
@@ -99,6 +100,11 @@
   nav .entry { flex: 1; min-width: 0; }
   nav .go { margin: 0.2rem 0 0 0.6rem; }
   .session-bar { display: flex; align-items: center; gap: 0.75rem; margin-block-end: 1rem; color: var(--muted); font-size: 0.85rem; }
+  .done-tag { margin-inline-start: 0.4rem; font-size: 0.7rem; font-weight: 600; padding: 0 0.35rem; border-radius: 0.3rem; color: var(--ok); border: 1px solid currentColor; }
+  .done-banner { margin-block: 0 2.5rem; padding: 1rem 1.25rem; border: 1px solid var(--ok); border-radius: 0.6rem; background: color-mix(in oklch, var(--ok) 10%, Canvas); }
+  .done-banner h2 { margin: 0 0 0.3rem; font-size: 1.15rem; }
+  .done-banner p { margin: 0.3rem 0 0; }
+  .done-banner a { font-weight: 600; color: var(--accent); }
   #new-below { position: fixed; bottom: 5rem; left: 50%; translate: -50% 0; box-shadow: 0 2px 10px #0003; }
 </style>
 </head>
@@ -179,6 +185,7 @@ function renderSessions() {
         h('a', { href: '#' + s.id, 'aria-current': s.id === current ? 'page' : null },
           s.open ? h('span', { class: 'waiting', title: 'Waiting on you' }) : null,
           s.topic,
+          s.done ? h('span', { class: 'done-tag' }, 'Done') : null,
           h('div', { class: 'where' },
             [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
         goButton(s)),
@@ -538,6 +545,18 @@ function actionsFor(sessionId, round) {
   return [h('span', { class: 'count' }), abort, submit];
 }
 
+function doneBanner(data) {
+  const handoff = data.done.handoff;
+  return h('section', { class: 'done-banner' },
+    h('h2', {}, 'Grill finished'),
+    h('p', {}, 'Nothing more is waiting on you in this session.'),
+    handoff
+      ? h('p', {},
+          h('a', { href: 'api/handoff?session=' + encodeURIComponent(data.id), target: '_blank' }, 'Read the handoff'),
+          ' ', h('code', {}, handoff))
+      : null);
+}
+
 function renderSession(data, initial) {
   const main = $('#main');
   let bar = $('.session-bar', main);
@@ -599,6 +618,14 @@ function renderSession(data, initial) {
     }
     updateCount(round.n);
   }
+  const shown = $('.done-banner', main);
+  shown?.remove();
+  if (data.done) {
+    const banner = doneBanner(data);
+    main.append(banner);
+    if (!shown) banner.scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
+    return;
+  }
   if (initial) {
     const open = data.rounds.find((r) => r.status === 'open');
     if (open) $(`section[data-round="${open.n}"]`, main).scrollIntoView();
@@ -647,7 +674,9 @@ function notify(message) {
   if (!document.hidden && message.session === current) return;
   if (!('Notification' in window) || Notification.permission !== 'granted') return;
   const topic = sessions.find((s) => s.id === message.session)?.topic ?? 'grill';
-  const n = new Notification(`${topic}: your turn`, { body: 'New questions are waiting.', tag: message.session });
+  const n = message.kind === 'done'
+    ? new Notification(`${topic}: grill finished`, { body: 'The handoff is ready.', tag: message.session })
+    : new Notification(`${topic}: your turn`, { body: 'New questions are waiting.', tag: message.session });
   n.onclick = () => { window.focus(); location.hash = message.session; n.close(); };
 }
 
@@ -670,7 +699,7 @@ events.addEventListener('message', async (e) => {
   sessions = await api('sessions');
   if (message.session === current) await loadSession();
   else renderSessions();
-  if (message.kind === 'round') notify(message);
+  if (message.kind === 'round' || message.kind === 'done') notify(message);
 });
 </script>
 </body>

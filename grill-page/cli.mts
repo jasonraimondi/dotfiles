@@ -29,6 +29,9 @@ const USAGE = `usage:
   grill-page close <dir> [--note text]
       Close the latest round as answered in chat. A running wait prints the
       note and exits 4.
+  grill-page done <dir> [--handoff file]
+      Mark the session finished once its last round is answered. The page
+      says so and links the handoff. A new round reopens the session.
   grill-page log <dir>
       Print every submitted or closed round as markdown: each question, the
       choice, notes, rejected options and the settled decisions.
@@ -218,6 +221,20 @@ async function close(args: string[]): Promise<number> {
   return 0;
 }
 
+async function done(args: string[]): Promise<number> {
+  const handoff = flag(args, '--handoff');
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  if (!existsSync(dir)) throw new Error(`no session in ${dir}`);
+  const info = await ensureServer();
+  await api(info, 'done', {
+    session: sessionId(dir),
+    handoff: handoff === undefined ? undefined : resolve(handoff),
+  });
+  console.log('Marked the session done.');
+  return 0;
+}
+
 function log(args: string[]): number {
   const [dirArg] = positional(args, 1);
   const done = allRounds(resolve(dirArg))
@@ -258,6 +275,8 @@ async function main(argv: string[]): Promise<number> {
       return await wait(args);
     case 'close':
       return await close(args);
+    case 'done':
+      return await done(args);
     case 'log':
       return log(args);
     case 'list':

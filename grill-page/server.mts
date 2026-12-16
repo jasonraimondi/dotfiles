@@ -81,6 +81,8 @@ export type Session = {
   branch: string | null;
   agentPane: AgentPane | null;
   updated: number;
+  /** Set by `grill-page done`; a new round clears it. */
+  done?: { handoff: string | null; at: number } | null;
 };
 export type ServerInfo = {
   port: number;
@@ -665,6 +667,7 @@ export async function serve(): Promise<void> {
       branch: str(body.branch),
       agentPane,
       updated: Date.now(),
+      done: null,
     };
     writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
     broadcast({ session: id, kind: 'round', topic: session.topic });
@@ -753,6 +756,40 @@ export async function serve(): Promise<void> {
     return attachment;
   };
 
+  const finish = async (req: IncomingMessage) => {
+    const body = await readJsonBody(req);
+    const session = sessionById(body.session);
+    const latest = latestRound(session.dir);
+    if (latest?.status === 'open') {
+      throw new HttpError(409, `round ${latest.n} is still open`);
+    }
+    let handoff: string | null = null;
+    if (body.handoff !== undefined) {
+      if (typeof body.handoff !== 'string' || !isAbsolute(body.handoff)) {
+        throw new HttpError(400, '"handoff" must be an absolute path');
+      }
+      if (!existsSync(body.handoff)) throw new HttpError(400, `no file ${body.handoff}`);
+      handoff = body.handoff;
+    }
+    const at = Date.now();
+    writeSessions(
+      readSessions().map((s) =>
+        s.id === session.id ? { ...s, updated: at, done: { handoff, at } } : s
+      ),
+    );
+    broadcast({ session: session.id, kind: 'done' });
+  };
+
+  const sendHandoff = (res: ServerResponse, url: URL) => {
+    const handoff = sessionById(url.searchParams.get('session')).done?.handoff;
+    if (!handoff || !existsSync(handoff)) throw new HttpError(404, 'no handoff');
+    res.writeHead(200, {
+      'content-type': 'text/plain; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(readFileSync(handoff));
+  };
+
   const sendFile = (res: ServerResponse, url: URL) => {
     const session = sessionById(url.searchParams.get('session'));
     let real: string;
@@ -830,6 +867,8 @@ export async function serve(): Promise<void> {
         return sendJson(res, sessionView(url.searchParams.get('id')));
       case 'GET api/file':
         return sendFile(res, url);
+      case 'GET api/handoff':
+        return sendHandoff(res, url);
       case 'POST api/push':
         return sendJson(res, await push(req));
       case 'POST api/draft':
@@ -851,6 +890,9 @@ export async function serve(): Promise<void> {
         return sendJson(res, { ok: true });
       case 'POST api/close':
         close(await readJsonBody(req), 'closed');
+        return sendJson(res, { ok: true });
+      case 'POST api/done':
+        await finish(req);
         return sendJson(res, { ok: true });
       case 'POST api/focus': {
         const session = sessionById((await readJsonBody(req)).session);
