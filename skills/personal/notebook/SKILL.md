@@ -1,6 +1,6 @@
 ---
 name: notebook
-description: Notebook filing, in the vault at $AI_NOTEBOOK_PATH (default ~/Notebook). Use when writing a working doc (research, plan, review, handoff, prototype, scratch output), looking up prior work by ticket or topic, or linting, compiling or archiving the vault.
+description: Notebook filing, in the vault at $AI_NOTEBOOK_PATH. Use when writing a working doc (research, plan, review, handoff, prototype, scratch output), looking up prior work by ticket or topic, or linting, compiling or archiving the vault.
 ---
 
 # Notebook
@@ -14,10 +14,10 @@ This skill alone owns vault paths. Other skills name a note's `type` and file it
 Resolve the vault root once per task, in the shell, and read the absolute path it prints:
 
 ```sh
-NOTEBOOK="${AI_NOTEBOOK_PATH:-$HOME/Notebook}"; echo "$NOTEBOOK"
+NOTEBOOK="${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}"; echo "$NOTEBOOK"
 ```
 
-Every path below is relative to `$NOTEBOOK`. Build every later path from that printed root: Read, Write and Edit expand no variables, and each shell call starts fresh. `~/Notebook` is only the fallback for an unset variable, so a path typed from it can land in a stale vault. When the root is missing, create it: `mkdir -p "$NOTEBOOK"/{topics,inbox,archive/topics,archive/legacy,_bulk}`, then an empty `index.md` and `log.md`.
+Every path below is relative to `$NOTEBOOK`. Build every later path from that printed root: Read, Write and Edit expand no variables, and each shell call starts fresh. When the variable is unset, stop and tell the user: a guessed root lands notes in a stale vault. When the root is missing, create it: `mkdir -p "$NOTEBOOK"/{topics,inbox,archive/topics,archive/legacy,_bulk}`, then an empty `index.md` and `log.md`.
 
 Durable project docs belong in the repo and follow their own convention: `GLOSSARY.md`, ADRs, `README`, `AGENTS.md`, `CLAUDE.md`, skills.
 

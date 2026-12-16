@@ -18,6 +18,7 @@ bash setup-home.sh -b            # Move a file in the way to FILE.hm-backup, the
 bash setup-home.sh -p server     # Headless profile: core dotfiles, no desktop links, packages or work skills
 bash tests/setup-home.test.sh    # Activate into throwaway homes and check the links
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
+bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
 mise install --yes && mise reshim # Install/update language versions
 nix flake update nixpkgs         # Upgrade the command-line tools; apply with bash setup-home.sh
