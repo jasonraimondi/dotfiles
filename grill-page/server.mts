@@ -28,7 +28,12 @@ type Attachment = {
   name: string;
   path: string;
 };
-type Draft = { selected: string[]; notes: string; attachments: Attachment[] };
+type Draft = {
+  selected: string[];
+  notes: string;
+  unclear: boolean;
+  attachments: Attachment[];
+};
 /** One panel member's answer to a question, shown above the options. */
 type Peer = {
   name: string;
@@ -55,15 +60,18 @@ type Settled = {
   reason: string;
   veto: { vetoed: boolean; reason: string };
 };
-type Status = 'open' | 'submitted' | 'aborted';
+type Status = 'open' | 'submitted' | 'aborted' | 'closed';
 export type Round = {
   n: number;
   title: string;
   status: Status;
+  notes: string;
+  /** Set by `grill-page close`, when the round was answered in chat. */
+  closeNote?: string;
   settled: Settled[];
   questions: Question[];
 };
-type Session = {
+export type Session = {
   id: string;
   dir: string;
   topic: string;
@@ -102,6 +110,12 @@ export function readServerInfo(): ServerInfo | null {
   return readJson(join(home(), 'server.json')) as ServerInfo | null;
 }
 
+const sessionsPath = () => join(home(), 'sessions.json');
+
+export function readSessions(): Session[] {
+  return (readJson(sessionsPath()) as Session[] | null) ?? [];
+}
+
 export function sessionId(dir: string): string {
   return createHash('sha256').update(realpathSync(dir)).digest('hex').slice(
     0,
@@ -119,20 +133,30 @@ export function latestRound(dir: string): Round | null {
   return readRound(dir, Math.max(...numbers));
 }
 
+export function allRounds(dir: string): Round[] {
+  const rounds = [];
+  for (let n = 1; existsSync(roundPath(dir, n)); n++) rounds.push(readRound(dir, n));
+  return rounds;
+}
+
+const skipped = (q: Question) =>
+  q.draft.selected.length === 0 && q.draft.notes.trim() === '' && !q.draft.unclear;
+
 /** What `wait` prints. An attachment counts only while its marker is still in the notes. */
 export function answersOf(round: Round) {
   return {
     round: round.n,
+    roundNotes: round.notes,
     vetoes: round.settled
       .filter((s) => s.veto.vetoed)
       .map((s) => ({ id: s.id, decision: s.decision, reason: s.veto.reason })),
     answers: round.questions.map((q) => ({
       id: q.id,
-      question: q.question,
       escalated: q.escalated,
       selected: q.draft.selected,
       notes: q.draft.notes,
-      skipped: q.draft.selected.length === 0 && q.draft.notes.trim() === '',
+      skipped: skipped(q),
+      unclear: q.draft.unclear,
       attachments: q.draft.attachments.filter((a) =>
         q.draft.notes.includes(a.marker)
       ),
@@ -140,8 +164,52 @@ export function answersOf(round: Round) {
   };
 }
 
+/** What `log` prints for one submitted or closed round. */
+export function roundLog(round: Round): string {
+  const out = [`## Round ${round.n}: ${round.title}`, ''];
+  if (round.status === 'closed') {
+    out.push(`Answered in chat${round.closeNote ? `: ${round.closeNote}` : '.'}`, '');
+  }
+  if (round.notes.trim()) out.push(round.notes.trim(), '');
+  for (const q of round.questions) {
+    out.push(`### ${q.header || q.id}`, '', q.question, '');
+    const recommended = q.options.find((o) => o.recommended)?.label;
+    const choice = q.draft.unclear
+      ? 'unclear, so ask again'
+      : skipped(q)
+      ? `skipped, so the recommendation: ${recommended}`
+      : q.draft.selected.join(', ') || 'none';
+    out.push(`- Choice: ${choice}`);
+    if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
+    const rejected = q.options
+      .filter((o) => !q.draft.selected.includes(o.label))
+      .filter((o) => !(skipped(q) && o.recommended))
+      .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
+    if (rejected.length && !q.draft.unclear) {
+      out.push(`- Rejected: ${rejected.join(', ')}`);
+    }
+    out.push('');
+  }
+  if (round.settled.length) {
+    out.push('### Settled', '');
+    for (const s of round.settled) {
+      const why = s.reason ? ` — ${s.reason}` : '';
+      const veto = s.veto.vetoed
+        ? `vetoed${s.veto.reason ? `: ${s.veto.reason}` : ''}`
+        : 'kept';
+      out.push(`- ${s.id}: ${s.decision}${why} (${veto})`);
+    }
+    out.push('');
+  }
+  return out.join('\n');
+}
+
+/** Fills fields that rounds written by older versions lack. */
 function readRound(dir: string, n: number): Round {
-  return JSON.parse(readFileSync(roundPath(dir, n), 'utf8')) as Round;
+  const round = JSON.parse(readFileSync(roundPath(dir, n), 'utf8')) as Round;
+  round.notes ??= '';
+  for (const q of round.questions) q.draft.unclear ??= false;
+  return round;
 }
 
 const roundPath = (dir: string, n: number) =>
@@ -300,6 +368,13 @@ function parseQuestion(q: unknown, at: string): Question {
   if (new Set(options.map((o) => o.label)).size !== options.length) {
     throw new HttpError(400, `${at}.options have duplicate labels`);
   }
+  const recommended = options.filter((o) => o.recommended).length;
+  if (recommended !== 1) {
+    throw new HttpError(
+      400,
+      `${at}.options need exactly one recommended option, not ${recommended}`,
+    );
+  }
   return {
     id: q.id,
     header: typeof q.header === 'string' ? q.header : '',
@@ -313,7 +388,7 @@ function parseQuestion(q: unknown, at: string): Question {
     panel: optionalArray(q.panel, `${at}.panel`).map((p, j) =>
       parsePeer(p, `${at}.panel[${j}]`)
     ),
-    draft: { selected: [], notes: '', attachments: [] },
+    draft: { selected: [], notes: '', unclear: false, attachments: [] },
   };
 }
 
@@ -444,17 +519,14 @@ function listen(server: Server, port: number): Promise<number> {
  * token so a tab left open reconnects after a restart.
  */
 export async function serve(): Promise<void> {
-  const sessionsPath = join(home(), 'sessions.json');
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
   const clients = new Set<ServerResponse>();
   let origin = '';
 
-  const readSessions = () =>
-    (readJson(sessionsPath) as Session[] | null) ?? [];
   const writeSessions = (sessions: Session[]) =>
-    writeJson(sessionsPath, sessions);
+    writeJson(sessionsPath(), sessions);
 
   const broadcast = (message: Record<string, unknown>) => {
     const line = `data: ${JSON.stringify(message)}\n\n`;
@@ -498,7 +570,10 @@ export async function serve(): Promise<void> {
   const close = (body: Record<string, unknown>, status: Status) => {
     const session = sessionById(body.session);
     const round = openRound(session, body.round);
-    writeJson(roundPath(session.dir, round.n), { ...round, status });
+    const closeNote = status === 'closed' && typeof body.note === 'string'
+      ? { closeNote: body.note }
+      : {};
+    writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote });
     touch(session);
     broadcast({ session: session.id, kind: status });
   };
@@ -542,6 +617,7 @@ export async function serve(): Promise<void> {
         n,
         title: incoming.title ?? `Round ${n}`,
         status: 'open',
+        notes: '',
         settled: incoming.settled,
         questions: incoming.questions,
       };
@@ -588,8 +664,26 @@ export async function serve(): Promise<void> {
     if (typeof body.notes !== 'string') {
       throw new HttpError(400, '"notes" must be a string');
     }
-    question.draft = { ...question.draft, selected, notes: body.notes };
+    if (body.unclear !== undefined && typeof body.unclear !== 'boolean') {
+      throw new HttpError(400, '"unclear" must be a boolean');
+    }
+    question.draft = {
+      ...question.draft,
+      selected,
+      notes: body.notes,
+      unclear: body.unclear ?? question.draft.unclear,
+    };
     writeJson(roundPath(session.dir, round.n), round);
+  };
+
+  const saveRoundNote = async (req: IncomingMessage) => {
+    const body = await readJsonBody(req);
+    const session = sessionById(body.session);
+    const round = openRound(session, body.round);
+    if (typeof body.notes !== 'string') {
+      throw new HttpError(400, '"notes" must be a string');
+    }
+    writeJson(roundPath(session.dir, round.n), { ...round, notes: body.notes });
   };
 
   const saveVeto = async (req: IncomingMessage) => {
@@ -657,17 +751,16 @@ export async function serve(): Promise<void> {
 
   const sessionView = (id: string | null) => {
     const session = sessionById(id);
-    const rounds = [];
-    for (let n = 1; existsSync(roundPath(session.dir, n)); n++) {
-      const round = readRound(session.dir, n);
-      rounds.push({
-        ...round,
-        questions: round.questions.map((q) => ({
-          ...q,
-          context: q.context.map(show),
-        })),
-      });
-    }
+    const rounds = allRounds(session.dir).map((round) => ({
+      ...round,
+      settledHeading: round.questions.some((q) => q.panel.length > 0)
+        ? 'Settled by the panel'
+        : 'Decided without you',
+      questions: round.questions.map((q) => ({
+        ...q,
+        context: q.context.map(show),
+      })),
+    }));
     return { ...session, rounds };
   };
 
@@ -712,6 +805,9 @@ export async function serve(): Promise<void> {
       case 'POST api/draft':
         await saveDraft(req);
         return sendJson(res, { ok: true });
+      case 'POST api/round-note':
+        await saveRoundNote(req);
+        return sendJson(res, { ok: true });
       case 'POST api/veto':
         await saveVeto(req);
         return sendJson(res, { ok: true });
@@ -722,6 +818,9 @@ export async function serve(): Promise<void> {
         return sendJson(res, { ok: true });
       case 'POST api/abort':
         close(await readJsonBody(req), 'aborted');
+        return sendJson(res, { ok: true });
+      case 'POST api/close':
+        close(await readJsonBody(req), 'closed');
         return sendJson(res, { ok: true });
       case 'POST api/dismiss': {
         const session = sessionById((await readJsonBody(req)).session);

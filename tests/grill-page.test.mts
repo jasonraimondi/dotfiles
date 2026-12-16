@@ -226,6 +226,142 @@ test('settled decisions alone cannot start a round', async () => {
   assert.match(result.stderr, /can only join an open round/);
 });
 
+async function sessionFor(topic: string): Promise<string> {
+  const sessions = await (await call('api/sessions')).json();
+  return sessions.find((s: { topic: string }) => s.topic === topic).id;
+}
+
+test('wait leaves out the question text', async () => {
+  const dir = join(scratch, 'no-question');
+  await run('round', dir, roundFile('nq.json', [question('a')]), '--topic', 'no-question');
+  await call('api/submit', { session: await sessionFor('no-question'), round: 1 });
+  const answers = JSON.parse((await run('wait', dir)).stdout);
+  assert.equal('question' in answers.answers[0], false);
+});
+
+test('a question needs exactly one recommended option', async () => {
+  const none = await run('round', join(scratch, 'no-rec'), roundFile('none.json', [
+    question('x', { options: [{ label: 'Yes' }, { label: 'No' }] }),
+  ]));
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /exactly one recommended option, not 0/);
+
+  const two = await run('round', join(scratch, 'two-rec'), roundFile('two.json', [
+    question('x', { options: [{ label: 'Yes', recommended: true }, { label: 'No', recommended: true }] }),
+  ]));
+  assert.equal(two.code, 1);
+  assert.match(two.stderr, /exactly one recommended option, not 2/);
+});
+
+test('the round note and the unclear mark come back with the answers', async () => {
+  const dir = join(scratch, 'notes');
+  await run('round', dir, roundFile('n.json', [question('a'), question('b')]), '--topic', 'notes');
+  const session = await sessionFor('notes');
+  const note = await call('api/round-note', { session, round: 1, notes: 'all of this is for v2' });
+  assert.equal(note.status, 200);
+  const unclear = await call('api/draft', {
+    session, round: 1, id: 'a', selected: [], notes: 'what does touch mean?', unclear: true,
+  });
+  assert.equal(unclear.status, 200);
+  const bad = await call('api/draft', { session, round: 1, id: 'b', selected: [], notes: '', unclear: 'yes' });
+  assert.equal(bad.status, 400);
+  await call('api/submit', { session, round: 1 });
+
+  const answers = JSON.parse((await run('wait', dir)).stdout);
+  assert.equal(answers.roundNotes, 'all of this is for v2');
+  assert.equal(answers.answers[0].unclear, true);
+  assert.equal(answers.answers[0].skipped, false);
+  assert.equal(answers.answers[1].unclear, false);
+});
+
+test('close ends a running wait with its own exit code', async () => {
+  const dir = join(scratch, 'closed');
+  await run('round', dir, roundFile('c.json', [question('a')]), '--topic', 'closed');
+  const waiting = run('wait', dir);
+  await new Promise((r) => setTimeout(r, 300));
+
+  const closed = await run('close', dir, '--note', 'answered in chat: yes');
+  assert.equal(closed.code, 0, closed.stderr);
+  const ended = await waiting;
+  assert.equal(ended.code, 4);
+  assert.deepEqual(JSON.parse(ended.stdout), { round: 1, closed: true, note: 'answered in chat: yes' });
+
+  const again = await run('wait', dir, '--timeout', '1');
+  assert.equal(again.code, 4);
+
+  const view = await (await call(`api/session?id=${await sessionFor('closed')}`)).json();
+  assert.equal(view.rounds[0].status, 'closed');
+
+  const twice = await run('close', dir);
+  assert.equal(twice.code, 1);
+  assert.match(twice.stderr, /already closed/);
+});
+
+test('log prints answered rounds as markdown', async () => {
+  const dir = join(scratch, 'log');
+  await run('round', dir, writeRound('l1.json', {
+    title: 'Scope',
+    questions: [
+      question('cache', { header: 'Cache', question: 'Keep the **cache**?' }),
+      question('retry', { header: 'Retry' }),
+    ],
+    settled: [
+      { id: 'S1', decision: 'Rename the flag', reason: 'clearer' },
+      { id: 'S2', decision: 'Drop the retry', reason: 'never fires' },
+    ],
+  }), '--topic', 'log');
+  const session = await sessionFor('log');
+  await call('api/draft', { session, round: 1, id: 'cache', selected: ['No'], notes: 'it hides bugs' });
+  await call('api/veto', { session, round: 1, id: 'S2', vetoed: true, reason: 'it fires on 503s' });
+  await call('api/round-note', { session, round: 1, notes: 'ship it small' });
+  await call('api/submit', { session, round: 1 });
+  await run('round', dir, roundFile('l2.json', [question('open')]));
+
+  const log = await run('log', dir);
+  assert.equal(log.code, 0, log.stderr);
+  const out = log.stdout;
+  assert.match(out, /^## Round 1: Scope$/m);
+  assert.match(out, /^ship it small$/m);
+  assert.match(out, /^### Cache$/m);
+  assert.match(out, /^Keep the \*\*cache\*\*\?$/m);
+  assert.match(out, /^- Choice: No$/m);
+  assert.match(out, /^- Notes: it hides bugs$/m);
+  assert.match(out, /^- Rejected: Yes \(recommended\)$/m);
+  assert.match(out, /^### Retry$/m);
+  assert.match(out, /^- Choice: skipped, so the recommendation: Yes$/m);
+  assert.match(out, /^- S1: Rename the flag — clearer \(kept\)$/m);
+  assert.match(out, /^- S2: Drop the retry — never fires \(vetoed: it fires on 503s\)$/m);
+  assert.doesNotMatch(out, /Round 2/);
+});
+
+test('list --open shows only sessions with an open round', async () => {
+  await run('round', join(scratch, 'list-open'), roundFile('lo.json', [question('a')]), '--topic', 'list-open');
+  await run('round', join(scratch, 'list-done'), roundFile('ld.json', [question('a')]), '--topic', 'list-done');
+  await call('api/submit', { session: await sessionFor('list-done'), round: 1 });
+
+  const open = await run('list', '--open');
+  assert.equal(open.code, 0, open.stderr);
+  assert.match(open.stdout, /^list-open\tround 1 open\thttp:\/\/127\.0\.0\.1:\d+\/\w+\/#\w+$/m);
+  assert.doesNotMatch(open.stdout, /list-done/);
+
+  const all = await run('list');
+  assert.match(all.stdout, /^list-done\tround 1 submitted\t/m);
+});
+
+test('the settled heading names the panel only when the round has panel answers', async () => {
+  const settled = [{ id: 'S1', decision: 'Keep it' }];
+  await run('round', join(scratch, 'solo'), writeRound('solo.json', {
+    questions: [question('a')], settled,
+  }), '--topic', 'solo');
+  await run('round', join(scratch, 'panel'), writeRound('panel.json', {
+    questions: [question('a', { panel: [{ name: 'panel-opus', answer: 'Yes' }] })], settled,
+  }), '--topic', 'panel');
+  const heading = async (topic: string) =>
+    (await (await call(`api/session?id=${await sessionFor(topic)}`)).json()).rounds[0].settledHeading;
+  assert.equal(await heading('solo'), 'Decided without you');
+  assert.equal(await heading('panel'), 'Settled by the panel');
+});
+
 test('a panel answer with an unknown confidence is rejected', async () => {
   const result = await run('round', join(scratch, 'bad-panel'), roundFile('p.json', [
     question('x', { panel: [{ name: 'panel-opus', answer: 'Yes', confidence: 'sure' }] }),
