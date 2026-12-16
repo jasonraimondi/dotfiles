@@ -80,7 +80,7 @@
   button.danger { border-color: oklch(0.6 0.2 25); color: oklch(0.6 0.2 25); }
   .settled { list-style: none; margin: 1rem 0; padding: 0.5rem 1rem; border: 1px solid var(--line); border-radius: 0.6rem; background: var(--panel); }
   .settled:empty { display: none; }
-  .settled::before { content: "Settled by the panel"; display: block; font-size: 0.8rem; color: var(--muted); margin-block-end: 0.3rem; }
+  .settled::before { content: attr(data-heading); display: block; font-size: 0.8rem; color: var(--muted); margin-block-end: 0.3rem; }
   .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding-block: 0.35rem; border-block-start: 1px solid var(--line); }
   .settled li:first-child { border-block-start: 0; }
   .settled li:has(input:checked) .decision { text-decoration: line-through; }
@@ -92,6 +92,9 @@
   .conf { margin-inline: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; border: 1px solid var(--line); color: var(--muted); }
   .conf.low { color: oklch(0.6 0.2 25); border-color: currentColor; }
   .peer { margin-inline-start: 0.4rem; font-size: 0.7rem; padding: 0 0.35rem; border-radius: 0.3rem; background: var(--line); }
+  .explain[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .question-tools { display: flex; justify-content: space-between; align-items: baseline; gap: 0.75rem; }
+  .round-note { margin-block: 1rem; }
   #new-below { position: fixed; bottom: 5rem; left: 50%; translate: -50% 0; box-shadow: 0 2px 10px #0003; }
 </style>
 </head>
@@ -118,10 +121,12 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// Text in backticks shows as code; everything else stays plain text.
+// Text in backticks shows as code and **text** as bold; everything else stays plain text.
 function rich(text) {
-  return text.split(/(`[^`]+`)/).map((part, i) =>
-    i % 2 ? h('code', {}, part.slice(1, -1)) : part
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) =>
+    i % 2 === 0 ? part
+    : part.startsWith('`') ? h('code', {}, part.slice(1, -1))
+    : h('strong', {}, part.slice(2, -2))
   );
 }
 
@@ -183,6 +188,10 @@ function questionCard(sessionId, round, q, number) {
     }));
   const notes = h('textarea', { id: name + '-notes' });
   notes.value = draft.notes;
+  const explain = h('button', {
+    type: 'button', class: 'explain', 'aria-pressed': String(draft.unclear),
+    title: 'Mark this question as unclear, so the agent explains it and asks again next round',
+  }, 'Explain this');
   const chips = h('div', { class: 'chips' });
   const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
   let timer = null;
@@ -194,6 +203,7 @@ function questionCard(sessionId, round, q, number) {
     id: q.id,
     selected: inputs.filter((i) => i.checked).map((i) => i.value),
     notes: notes.value,
+    unclear: explain.getAttribute('aria-pressed') === 'true',
   });
 
   async function save() {
@@ -259,6 +269,10 @@ function questionCard(sessionId, round, q, number) {
       changed(0);
     });
   }
+  explain.addEventListener('click', () => {
+    explain.setAttribute('aria-pressed', String(explain.getAttribute('aria-pressed') !== 'true'));
+    changed(0);
+  });
   notes.addEventListener('input', () => changed(600));
   notes.addEventListener('blur', save);
   notes.addEventListener('paste', (e) => {
@@ -304,7 +318,9 @@ function questionCard(sessionId, round, q, number) {
             o.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null,
             q.panel.filter((p) => p.answer === o.label).map((p) => h('span', { class: 'peer' }, p.name))),
           o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
-    h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
+    h('div', { class: 'question-tools' },
+      h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
+      explain),
     notes,
     chips,
     saved);
@@ -316,9 +332,11 @@ function questionCard(sessionId, round, q, number) {
     escalated: q.escalated,
     save,
     pending: () => dirty,
-    answered: () => inputs.some((i) => i.checked) || notes.value.trim() !== '',
+    answered: () => inputs.some((i) => i.checked) || notes.value.trim() !== '' ||
+      explain.getAttribute('aria-pressed') === 'true',
     setOpen(open) {
       for (const input of inputs) input.disabled = !open;
+      explain.disabled = !open;
       notes.readOnly = !open;
       if (!open) saved.textContent = '';
     },
@@ -395,6 +413,63 @@ function settledRow(sessionId, round, s) {
   };
 }
 
+function roundNote(sessionId, round) {
+  const id = `round-${round.n}-notes`;
+  const notes = h('textarea', { id });
+  notes.value = round.notes;
+  const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
+  let timer = null;
+  let dirty = false;
+
+  const state = () => ({ session: sessionId, round: round.n, notes: notes.value });
+
+  async function save() {
+    clearTimeout(timer);
+    if (!dirty) return;
+    dirty = false;
+    saved.textContent = 'Saving…';
+    try {
+      await post('round-note', state());
+      saved.textContent = 'Saved';
+    } catch (err) {
+      dirty = true;
+      saved.textContent = 'Not saved: ' + err.message;
+    }
+  }
+
+  notes.addEventListener('input', () => {
+    dirty = true;
+    clearTimeout(timer);
+    timer = setTimeout(save, 600);
+  });
+  notes.addEventListener('blur', save);
+
+  return {
+    el: h('div', { class: 'round-note' },
+      h('label', { class: 'notes', for: id }, 'Note on the whole round'),
+      notes,
+      saved),
+    kind: 'note',
+    save,
+    pending: () => dirty,
+    setOpen(open) {
+      notes.readOnly = !open;
+      if (!open) saved.textContent = '';
+    },
+    beacon() {
+      if (!dirty) return;
+      navigator.sendBeacon('api/round-note', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+    },
+  };
+}
+
+const STATUS = {
+  open: 'Waiting on you',
+  submitted: 'Submitted',
+  aborted: 'Aborted',
+  closed: 'Answered in chat',
+};
+
 const roundCards = (n) =>
   [...cards.entries()].filter(([key]) => key.startsWith(n + '/')).map(([, card]) => card);
 
@@ -450,15 +525,18 @@ function renderSession(data, initial) {
     if (!section) {
       section = h('section', { class: 'round', 'data-round': round.n },
         h('header', {}, h('h2', {}, round.title), h('span', { class: 'status' })),
-        h('ul', { class: 'settled' }),
+        h('ul', { class: 'settled', 'data-heading': round.settledHeading }),
         h('div', { class: 'questions' }),
+        h('div', { class: 'note-slot' }),
         h('div', { class: 'actions' }));
       main.append(section);
     }
     const open = round.status === 'open';
     section.classList.toggle('closed', !open);
-    $('.status', section).textContent =
-      open ? 'Waiting on you' : round.status === 'submitted' ? 'Submitted' : 'Aborted';
+    $('.settled', section).dataset.heading = round.settledHeading;
+    $('.status', section).textContent = round.status === 'closed' && round.closeNote
+      ? `${STATUS.closed}: ${round.closeNote}`
+      : STATUS[round.status];
     for (const s of round.settled) {
       const key = `${round.n}/s/${s.id}`;
       if (!cards.has(key)) {
@@ -479,6 +557,13 @@ function renderSession(data, initial) {
       }
       cards.get(key).setOpen(open);
     }
+    const noteKey = `${round.n}/r/notes`;
+    if (!cards.has(noteKey) && (open || round.notes)) {
+      const note = roundNote(data.id, round);
+      cards.set(noteKey, note);
+      $('.note-slot', section).append(note.el);
+    }
+    cards.get(noteKey)?.setOpen(open);
     const actions = $('.actions', section);
     if (actions.dataset.status !== round.status) {
       actions.dataset.status = round.status;

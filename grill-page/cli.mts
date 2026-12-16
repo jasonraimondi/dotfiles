@@ -3,10 +3,13 @@ import { existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  allRounds,
   answersOf,
   home,
   latestRound,
   readServerInfo,
+  readSessions,
+  roundLog,
   serve,
   type ServerInfo,
   sessionId,
@@ -20,7 +23,17 @@ const USAGE = `usage:
       are added to the bottom of it.
   grill-page wait <dir> [--timeout seconds]
       Print the latest round's answers as JSON once it is submitted (exit 0).
-      Exit 2 if the timeout passes first, 3 if the user aborted the round.
+      Exit 2 if the timeout passes first, 3 if the user aborted the round,
+      4 if close ended it.
+  grill-page close <dir> [--note text]
+      Close the latest round as answered in chat. A running wait prints the
+      note and exits 4.
+  grill-page log <dir>
+      Print every submitted or closed round as markdown: each question, the
+      choice, notes, rejected options and the settled decisions.
+  grill-page list [--open]
+      Print one line per session: topic, latest round and URL. With --open,
+      only sessions whose latest round waits on the user.
   grill-page open <dir>
       Open the session's page in the browser.
   grill-page stop
@@ -179,12 +192,49 @@ async function wait(args: string[]): Promise<number> {
       console.log(JSON.stringify({ round: latest.n, aborted: true }));
       return 3;
     }
+    if (latest.status === 'closed') {
+      console.log(JSON.stringify({ round: latest.n, closed: true, note: latest.closeNote ?? '' }));
+      return 4;
+    }
     if (Date.now() >= deadline) {
       console.error(`round ${latest.n} is still open`);
       return 2;
     }
     await sleep(POLL_MS);
   }
+}
+
+async function close(args: string[]): Promise<number> {
+  const note = flag(args, '--note');
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  const latest = latestRound(dir);
+  if (!latest) throw new Error(`no round in ${dir}`);
+  const info = await ensureServer();
+  await api(info, 'close', { session: sessionId(dir), round: latest.n, note });
+  console.log(`Closed round ${latest.n}.`);
+  return 0;
+}
+
+function log(args: string[]): number {
+  const [dirArg] = positional(args, 1);
+  const done = allRounds(resolve(dirArg))
+    .filter((r) => r.status === 'submitted' || r.status === 'closed');
+  console.log(done.map(roundLog).join('\n'));
+  return 0;
+}
+
+function list(args: string[]): number {
+  const onlyOpen = args[0] === '--open';
+  positional(args, onlyOpen ? 1 : 0);
+  const info = readServerInfo();
+  for (const s of readSessions()) {
+    const latest = latestRound(s.dir);
+    if (!latest || (onlyOpen && latest.status !== 'open')) continue;
+    const where = info ? `http://127.0.0.1:${info.port}/${info.token}/#${s.id}` : s.dir;
+    console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
+  }
+  return 0;
 }
 
 async function open(args: string[]): Promise<number> {
@@ -204,6 +254,12 @@ async function main(argv: string[]): Promise<number> {
       return await round(args);
     case 'wait':
       return await wait(args);
+    case 'close':
+      return await close(args);
+    case 'log':
+      return log(args);
+    case 'list':
+      return list(args);
     case 'open':
       return await open(args);
     case 'stop': {
