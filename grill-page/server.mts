@@ -17,6 +17,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
 export type Context =
   | { path: string; lines?: string; highlight?: string }
@@ -78,6 +79,7 @@ export type Session = {
   cwd: string;
   repo: string | null;
   branch: string | null;
+  agentPane: AgentPane | null;
   updated: number;
 };
 export type ServerInfo = {
@@ -100,7 +102,7 @@ export function home(): string {
 /** Changes whenever the server's code does, so a stale server gets replaced. */
 export function version(): string {
   const hash = createHash('sha256');
-  for (const file of ['server.mts', 'cli.mts']) {
+  for (const file of ['server.mts', 'cli.mts', 'hosts.mts']) {
     hash.update(readFileSync(join(here, file)));
   }
   return hash.digest('hex').slice(0, 12);
@@ -392,6 +394,32 @@ function parseQuestion(q: unknown, at: string): Question {
   };
 }
 
+function parseAgentPane(p: unknown): AgentPane | null {
+  if (p === undefined || p === null) return null;
+  const bad = (why: string) => new HttpError(400, `agentPane ${why}`);
+  if (!isRecord(p)) throw bad('is not an object');
+  const { host, id, label, bin, raise } = p;
+  if (host !== 'herdr' && host !== 'rex' && host !== 'app') {
+    throw bad('.host must be herdr, rex or app');
+  }
+  if (typeof id !== 'string' || id === '' || typeof label !== 'string') {
+    throw bad('needs an "id" and a "label"');
+  }
+  if (
+    !Array.isArray(raise) || raise.length !== 2 ||
+    (raise[0] !== '-a' && raise[0] !== '-b') || typeof raise[1] !== 'string'
+  ) {
+    throw bad('.raise must be ["-a", app] or ["-b", bundle id]');
+  }
+  if (host === 'app') return { host, id, label, raise };
+  if (
+    typeof bin !== 'string' || !isAbsolute(bin) || basename(bin) !== PANE_COMMANDS[host]
+  ) {
+    throw bad(`.bin must be an absolute path to ${PANE_COMMANDS[host]}`);
+  }
+  return { host, id, label, bin, raise };
+}
+
 function firstDuplicate(ids: string[]): string | undefined {
   return ids.find((id, i) => ids.indexOf(id) !== i);
 }
@@ -584,6 +612,7 @@ export async function serve(): Promise<void> {
       throw new HttpError(400, '"dir" must be an absolute path');
     }
     const incoming = parseRound(body.round);
+    const agentPane = parseAgentPane(body.agentPane);
     mkdirSync(body.dir, { recursive: true });
     const dir = realpathSync(body.dir);
     const id = sessionId(dir);
@@ -634,6 +663,7 @@ export async function serve(): Promise<void> {
       cwd: str(body.cwd) ?? existing?.cwd ?? dir,
       repo: str(body.repo),
       branch: str(body.branch),
+      agentPane,
       updated: Date.now(),
     };
     writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
@@ -822,6 +852,11 @@ export async function serve(): Promise<void> {
       case 'POST api/close':
         close(await readJsonBody(req), 'closed');
         return sendJson(res, { ok: true });
+      case 'POST api/focus': {
+        const session = sessionById((await readJsonBody(req)).session);
+        if (!session.agentPane) throw new HttpError(404, 'this session has no agent pane');
+        return sendJson(res, { result: await focusPane(session.agentPane) });
+      }
       case 'POST api/dismiss': {
         const session = sessionById((await readJsonBody(req)).session);
         const latest = latestRound(session.dir);

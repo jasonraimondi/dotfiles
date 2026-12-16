@@ -1,5 +1,5 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -17,8 +17,12 @@ let events: AbortController;
 type Run = { code: number; stdout: string; stderr: string };
 
 function run(...args: string[]): Promise<Run> {
+  return runWith({}, ...args);
+}
+
+function runWith(extra: Record<string, string>, ...args: string[]): Promise<Run> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [cli, ...args], { env }, (err, stdout, stderr) => {
+    execFile(process.execPath, [cli, ...args], { env: { ...env, ...extra } }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -368,4 +372,39 @@ test('a panel answer with an unknown confidence is rejected', async () => {
   ]));
   assert.equal(result.code, 1);
   assert.match(result.stderr, /confidence must be high, medium or low/);
+});
+
+test('round records the agent pane, and focus checks the token and Origin', async () => {
+  const bin = join(scratch, 'bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'herdr-app'), '#!/bin/sh\nexit 0\n');
+  chmodSync(join(bin, 'herdr-app'), 0o755);
+  const herdr = { HC_TERMINAL_ID: 't-test', PATH: `${bin}:${process.env.PATH}` };
+  const pushed = await runWith(herdr, 'round', join(scratch, 'pane'), roundFile('pane.json', [question('a')]), '--topic', 'pane');
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const session = await sessionFor('pane');
+  const summary = (await (await call('api/sessions')).json()).find((s: { id: string }) => s.id === session);
+  assert.deepEqual(summary.agentPane, {
+    host: 'herdr', id: 't-test', label: 'Herdr t-test', bin: join(bin, 'herdr-app'), raise: ['-b', 'dev.herdr.app'],
+  });
+
+  const noToken = await fetch(`${origin}/api/focus`, { method: 'POST', body: JSON.stringify({ session }) });
+  assert.equal(noToken.status, 404);
+  const foreign = await call('api/focus', { session }, { origin: 'https://evil.example' });
+  assert.equal(foreign.status, 403);
+
+  const bare = { HC_TERMINAL_ID: '', REX_BLOCK: '', TERM_PROGRAM: '', __CFBundleIdentifier: '' };
+  await runWith(bare, 'round', join(scratch, 'no-pane'), roundFile('np.json', [question('a')]), '--topic', 'no-pane');
+  const none = await call('api/focus', { session: await sessionFor('no-pane') });
+  assert.equal(none.status, 404);
+});
+
+test('a pushed pane may only name the herdr-app or rex command', async () => {
+  const res = await call('api/push', {
+    dir: join(scratch, 'forged'),
+    round: { questions: [question('a')] },
+    agentPane: { host: 'herdr', id: 't1', label: 'x', bin: '/bin/rm', raise: ['-b', 'dev.herdr.app'] },
+  });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /agentPane/);
 });

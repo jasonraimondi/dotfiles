@@ -15,6 +15,7 @@ import {
   sessionId,
   version,
 } from './server.mts';
+import { detectPane } from './hosts.mts';
 
 const USAGE = `usage:
   grill-page round <dir> <file> [--topic text]
@@ -158,6 +159,7 @@ async function round(args: string[]): Promise<number> {
     cwd: process.cwd(),
     repo: git(['rev-parse', '--show-toplevel']),
     branch: git(['branch', '--show-current']),
+    agentPane: detectPane(process.env),
     round: questions,
   });
   const where = pushed.appended
