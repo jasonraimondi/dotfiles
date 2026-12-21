@@ -558,6 +558,16 @@ function doneBanner(data) {
       : null);
 }
 
+const newBelow = $('#new-below');
+let newQuestion = null;
+
+function updateNewBelow() {
+  const waiting = newQuestion?.isConnected && !newQuestion.closest('.closed')
+    && newQuestion.getBoundingClientRect().top > innerHeight;
+  if (!waiting) newQuestion = null;
+  newBelow.hidden = !waiting;
+}
+
 function renderSession(data, initial) {
   const main = $('#main');
   let bar = $('.session-bar', main);
@@ -622,6 +632,7 @@ function renderSession(data, initial) {
   const shown = $('.done-banner', main);
   shown?.remove();
   if (data.done) {
+    updateNewBelow();
     const banner = doneBanner(data);
     main.append(banner);
     if (!shown) banner.scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
@@ -630,10 +641,9 @@ function renderSession(data, initial) {
   if (initial) {
     const open = data.rounds.find((r) => r.status === 'open');
     if (open) $(`section[data-round="${open.n}"]`, main).scrollIntoView();
-  } else if (firstNew && firstNew.getBoundingClientRect().top > innerHeight) {
-    const pill = $('#new-below');
-    pill.hidden = false;
-    pill.onclick = () => { firstNew.scrollIntoView({ behavior: 'smooth' }); pill.hidden = true; };
+  } else {
+    newQuestion = firstNew ?? newQuestion;
+    updateNewBelow();
   }
 }
 
@@ -644,8 +654,8 @@ async function loadSession() {
     await Promise.all([...cards.values()].map((c) => c.save()));
     current = id;
     cards.clear();
-    $('#new-below').hidden = true;
     $('#main').replaceChildren();
+    updateNewBelow();
   }
   renderSessions();
   if (!id) {
@@ -690,6 +700,9 @@ if ('Notification' in window && Notification.permission === 'default') {
   });
 }
 
+newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior: 'smooth' }));
+addEventListener('scroll', updateNewBelow, { passive: true });
+addEventListener('resize', updateNewBelow);
 addEventListener('hashchange', loadSession);
 addEventListener('pagehide', () => { for (const card of cards.values()) card.beacon(); });
 
