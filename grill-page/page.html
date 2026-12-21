@@ -59,14 +59,13 @@
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
   [data-group="active"] { --group: var(--accent); flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  [data-group="paused"] { --group: var(--warn); }
   [data-group="done"] { --group: var(--ok); }
   .group-name { flex: none; margin: 0; padding: 0.4rem 0.75rem; font-size: var(--small); font-weight: 600; background: color-mix(in srgb, var(--group) 18%, var(--panel)); }
   [data-group="active"] .group-name { border-block-end: 1px solid var(--line); }
   nav .dragging { opacity: 0.5; }
   nav .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
   #shelves { flex: none; margin-block-start: auto; }
-  #shelves details { border-block-start: 1px solid var(--line); }
+  #shelves [data-group] { border-block-start: 1px solid var(--line); }
   #shelves summary { cursor: pointer; }
   #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
   #shelves summary:focus-visible { outline-offset: -1px; }
@@ -81,7 +80,7 @@
   nav .where { color: var(--muted); font-size: var(--small); }
   nav [aria-current="page"] .where { color: inherit; }
   #notify { flex: none; align-self: start; margin: 1rem 0.75rem; }
-  .waiting { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-inline-end: 0.4rem; vertical-align: middle; }
+  .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
   main { display: flex; flex-direction: column; min-height: 100vh; }
   .empty { color: var(--muted); padding-inline: var(--gutter); }
   .round { margin-block-end: 2.5rem; }
@@ -91,10 +90,28 @@
   .round > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
   .round h2 { margin: 0; font-size: 14px; font-weight: 600; }
   .status { color: var(--muted); font-size: var(--small); }
-  .closed .question { opacity: 0.7; }
+  .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
+  .round:not(.closed) .status { color: var(--accent); font-weight: 600; }
   .question { border: 1px solid var(--line); border-radius: 6px; padding: 0 1rem 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); }
-  .question h3 { margin: 0 -1rem 0.75rem; padding: 0.35rem 1rem; font-size: 14px; font-weight: 600; background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; }
-  .question h3 .n { font: var(--small) var(--mono); color: var(--muted); margin-inline-end: 0.6rem; }
+  .question summary { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 -1rem 0.75rem; padding: 0.35rem 1rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
+  .question summary::-webkit-details-marker { display: none; }
+  .question summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
+  .question[open] > summary::before { content: '▾'; }
+  .question summary:hover { background: var(--hover); }
+  .question:not([open]) { padding-block-end: 0; }
+  .question:not([open]) summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
+  .question h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
+  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; }
+  .question[data-state="new"], .question[data-state="unanswered"] { border-inline-start: 3px solid var(--accent); }
+  .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
+  [data-state="new"] .state { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
+  [data-state="unanswered"] .state { color: var(--accent); }
+  [data-state="answered"] .state { color: var(--ok); }
+  .closed .question { margin-block: 0.3rem; }
+  .closed .question[open] { margin-block: 0.75rem; }
+  .closed .question h3 { flex: 0 1 auto; font-weight: 500; color: var(--muted); }
+  .closed .state { flex: 0 1 auto; max-width: 55%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; }
   figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
@@ -181,7 +198,6 @@
   </section>
   <button id="notify" type="button" hidden>Turn on notifications</button>
   <div id="shelves">
-    <details data-group="paused"><summary class="group-name"></summary><ul></ul></details>
     <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
   </div>
 </nav>
@@ -253,7 +269,7 @@ let dragged = null;
 function renderSessions() {
   // Replacing the row under the pointer would cancel the drag; dragend renders again.
   if (dragged) return;
-  const waiting = sessions.filter((s) => s.open && s.group === 'active').length;
+  const waiting = sessions.filter((s) => s.open).length;
   document.title = waiting ? `(${waiting}) grill-page` : 'grill-page';
   const rowsIn = (group) => sessions.filter((s) => s.group === group).map(sessionRow);
   for (const zone of document.querySelectorAll('nav [data-group]')) {
@@ -264,7 +280,7 @@ function renderSessions() {
   }
 }
 
-const GROUP_NAMES = { active: 'Active', paused: 'Paused', done: 'Done' };
+const GROUP_NAMES = { active: 'Active', done: 'Done' };
 
 const nav = $('nav');
 
@@ -298,7 +314,8 @@ nav.addEventListener('drop', (e) => {
 
 function sessionRow(s) {
   return h('li', {
-    draggable: 'true',
+    draggable: String(!s.open),
+    title: s.open ? 'Stays in Active until you submit the round' : null,
     ondragstart: (e) => {
       dragged = s;
       e.dataTransfer.effectAllowed = 'move';
@@ -313,12 +330,12 @@ function sessionRow(s) {
   },
     h('div', { class: 'entry' },
       h('a', { href: '#' + s.id, draggable: 'false', 'aria-current': s.id === current ? 'page' : null },
-        s.open ? h('span', { class: 'waiting', title: 'Waiting on you' }) : null,
+        s.open ? h('span', { class: 'waiting' }, s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit') : null,
         s.topic,
         h('div', { class: 'where' },
           [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
       s.agentPane ? h('div', { class: 'row-actions' }, goButton(s)) : null),
-    s.open ? null : h('button', {
+    s.group !== 'done' ? null : h('button', {
       class: 'dismiss', type: 'button', title: 'Remove from the list',
       onclick: () => post('dismiss', { session: s.id }),
     }, '×'));
@@ -333,7 +350,7 @@ function contextFigure(c) {
           h('span', { class: row.hit ? 'ln hit' : 'ln', 'data-n': row.n }, row.text))));
 }
 
-function questionCard(sessionId, round, q, number) {
+function questionCard(sessionId, round, q, number, isNew) {
   const name = `q-${round.n}-${q.id}`;
   const draft = q.draft;
   const inputs = q.options.map((o) =>
@@ -351,6 +368,8 @@ function questionCard(sessionId, round, q, number) {
   }, 'Explain this');
   const chips = h('div', { class: 'chips' });
   const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
+  const stateLabel = h('span', { class: 'state' });
+  let status = null;
   let timer = null;
   let dirty = false;
 
@@ -382,7 +401,34 @@ function questionCard(sessionId, round, q, number) {
     clearTimeout(timer);
     timer = setTimeout(save, delay);
     renderChips();
+    renderState();
     updateCount(round.n);
+  }
+
+  const answered = () => inputs.some((i) => i.checked) || notes.value.trim() !== '' ||
+    explain.getAttribute('aria-pressed') === 'true';
+
+  function finalAnswer() {
+    const { selected, notes: note, unclear } = state();
+    const parts = [...selected, unclear ? 'Asked to explain' : '', note.trim()].filter(Boolean);
+    if (parts.length) return parts.join(' · ');
+    if (status === 'closed') return 'Answered in chat';
+    const recommended = q.options.filter((o) => o.recommended).map((o) => o.label);
+    return status === 'submitted' && !q.escalated && recommended.length
+      ? `Skipped, went with: ${recommended.join(' · ')}`
+      : 'Not answered';
+  }
+
+  function renderState() {
+    if (status !== 'open') {
+      el.dataset.state = 'past';
+      stateLabel.textContent = stateLabel.title = finalAnswer();
+      return;
+    }
+    if (answered()) isNew = false;
+    el.dataset.state = answered() ? 'answered' : isNew ? 'new' : 'unanswered';
+    stateLabel.textContent = answered() ? '✓ Answered' : isNew ? 'New' : 'To answer';
+    stateLabel.title = '';
   }
 
   function renderChips() {
@@ -452,9 +498,12 @@ function questionCard(sessionId, round, q, number) {
     files.forEach(upload);
   });
 
-  const el = h('article', { class: 'question', id: name },
-    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header ? rich(q.header) : null,
-      q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
+  const el = h('details', { class: 'question', id: name },
+    h('summary', {},
+      h('span', { class: 'n' }, `Q${number}`),
+      h('h3', {}, rich(q.header || q.question),
+        q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
+      stateLabel),
     h('p', { class: 'text' }, rich(q.question)),
     q.context.map(contextFigure),
     q.panel.length
@@ -489,9 +538,13 @@ function questionCard(sessionId, round, q, number) {
     escalated: q.escalated,
     save,
     pending: () => dirty,
-    answered: () => inputs.some((i) => i.checked) || notes.value.trim() !== '' ||
-      explain.getAttribute('aria-pressed') === 'true',
-    setOpen(open) {
+    answered,
+    setStatus(next) {
+      if (next === status) return;
+      status = next;
+      const open = status === 'open';
+      el.open = open;
+      renderState();
       for (const input of inputs) input.disabled = !open;
       explain.disabled = !open;
       notes.readOnly = !open;
@@ -601,16 +654,19 @@ function roundNote(sessionId, round) {
   });
   notes.addEventListener('blur', save);
 
+  const el = h('div', { class: 'round-note' },
+    h('label', { class: 'notes', for: id }, 'Note on the whole round'),
+    notes,
+    saved);
+
   return {
-    el: h('div', { class: 'round-note' },
-      h('label', { class: 'notes', for: id }, 'Note on the whole round'),
-      notes,
-      saved),
+    el,
     kind: 'note',
     save,
     pending: () => dirty,
     setOpen(open) {
       notes.readOnly = !open;
+      el.hidden = !open && notes.value.trim() === '';
       if (!open) saved.textContent = '';
     },
     beacon() {
@@ -635,6 +691,12 @@ function updateCount(n) {
   if (!count) return;
   const questions = roundCards(n).filter((c) => c.kind === 'question');
   const answered = questions.filter((c) => c.answered()).length;
+  const unanswered = questions.length - answered;
+  const session = sessions.find((s) => s.id === current);
+  if (session?.open && session.unanswered !== unanswered) {
+    session.unanswered = unanswered;
+    renderSessions();
+  }
   const waiting = (escalated) =>
     questions.filter((c) => c.escalated === escalated && !c.answered()).length;
   const vetoed = roundCards(n).filter((c) => c.kind === 'settled' && c.vetoed()).length;
@@ -731,6 +793,7 @@ function renderSession(data, initial) {
   let firstNew = null;
   for (const round of data.rounds) {
     let section = $(`section[data-round="${round.n}"]`, main);
+    const joinsShownRound = section !== null;
     if (!section) {
       section = h('section', { class: 'round', 'data-round': round.n },
         h('header', {}, h('h2', {}, rich(round.title)), h('span', { class: 'status' })),
@@ -759,12 +822,12 @@ function renderSession(data, initial) {
       number++;
       const key = `${round.n}/q/${q.id}`;
       if (!cards.has(key)) {
-        const card = questionCard(data.id, round, q, number);
+        const card = questionCard(data.id, round, q, number, joinsShownRound);
         cards.set(key, card);
         $('.questions', section).append(card.el);
         firstNew ??= card.el;
       }
-      cards.get(key).setOpen(open);
+      cards.get(key).setStatus(round.status);
     }
     const noteKey = `${round.n}/r/notes`;
     if (!cards.has(noteKey) && (open || round.notes)) {

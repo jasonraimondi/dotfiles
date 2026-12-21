@@ -69,10 +69,12 @@ export type Round = {
   notes: string;
   /** Set by `grill-page close`, when the round was answered in chat. */
   closeNote?: string;
+  /** False until `wait` prints how the round ended. Rounds from older versions lack it. */
+  delivered?: boolean;
   settled: Settled[];
   questions: Question[];
 };
-const GROUPS = ['active', 'paused', 'done'] as const;
+const GROUPS = ['active', 'done'] as const;
 type Group = typeof GROUPS[number];
 export type Session = {
   id: string;
@@ -85,7 +87,7 @@ export type Session = {
   updated: number;
   /** Set by `grill-page done`; a new round clears it. */
   done?: { handoff: string | null; at: number } | null;
-  /** Where the user moved the session on the page. Unset, it follows `done`. */
+  /** Where the user moved the session on the page. Unset, it follows `done`. An open round overrides it. */
   group?: Group;
 };
 export type ServerInfo = {
@@ -147,6 +149,20 @@ export function allRounds(dir: string): Round[] {
   return rounds;
 }
 
+/** The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest. */
+export function roundToAwait(dir: string): Round | null {
+  const unread = allRounds(dir).find((r) =>
+    (r.status === 'submitted' || r.status === 'aborted') && r.delivered === false
+  );
+  return unread ?? latestRound(dir);
+}
+
+export function markDelivered(dir: string, round: Round): void {
+  if (round.delivered === false) {
+    writeJson(roundPath(dir, round.n), { ...round, delivered: true });
+  }
+}
+
 const skipped = (q: Question) =>
   q.draft.selected.length === 0 && q.draft.notes.trim() === '' && !q.draft.unclear;
 
@@ -182,8 +198,14 @@ export function roundLog(round: Round): string {
   for (const q of round.questions) {
     out.push(`### ${q.header || q.id}`, '', q.question, '');
     const recommended = q.options.find((o) => o.recommended)?.label;
+    const undecided = q.draft.unclear ||
+      (skipped(q) && (round.status === 'closed' || q.escalated));
     const choice = q.draft.unclear
       ? 'unclear, so ask again'
+      : skipped(q) && round.status === 'closed'
+      ? 'answered in chat'
+      : skipped(q) && q.escalated
+      ? 'skipped, still undecided, so ask again'
       : skipped(q)
       ? `skipped, so the recommendation: ${recommended}`
       : q.draft.selected.join(', ') || 'none';
@@ -193,7 +215,7 @@ export function roundLog(round: Round): string {
       .filter((o) => !q.draft.selected.includes(o.label))
       .filter((o) => !(skipped(q) && o.recommended))
       .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
-    if (rejected.length && !q.draft.unclear) {
+    if (rejected.length && !undecided) {
       out.push(`- Rejected: ${rejected.join(', ')}`);
     }
     out.push('');
@@ -213,7 +235,7 @@ export function roundLog(round: Round): string {
 }
 
 /** Fills fields that rounds written by older versions lack. */
-function readRound(dir: string, n: number): Round {
+export function readRound(dir: string, n: number): Round {
   const round = JSON.parse(readFileSync(roundPath(dir, n), 'utf8')) as Round;
   round.notes ??= '';
   for (const q of round.questions) q.draft.unclear ??= false;
@@ -653,6 +675,7 @@ export async function serve(): Promise<void> {
         title: incoming.title ?? `Round ${n}`,
         status: 'open',
         notes: '',
+        delivered: false,
         settled: incoming.settled,
         questions: incoming.questions,
       };
@@ -672,8 +695,6 @@ export async function serve(): Promise<void> {
       agentPane,
       updated: Date.now(),
       done: null,
-      // A new round reopens a done session, but a paused one stays aside until the user resumes it.
-      ...(existing?.group === 'paused' ? { group: 'paused' } : {}),
     };
     writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
     broadcast({ session: id, kind: 'round', topic: session.topic });
@@ -740,10 +761,15 @@ export async function serve(): Promise<void> {
 
   const attach = async (req: IncomingMessage, url: URL) => {
     const q = url.searchParams;
-    const session = sessionById(q.get('session'));
-    const round = openRound(session, Number(q.get('round')));
-    const question = questionIn(round, q.get('id'));
+    const target = () => {
+      const session = sessionById(q.get('session'));
+      const round = openRound(session, Number(q.get('round')));
+      return { session, round, question: questionIn(round, q.get('id')) };
+    };
+    target();
     const data = await readBody(req, MAX_ATTACHMENT_BYTES);
+    // Other requests can change the round while the body arrives, so read it again.
+    const { session, round, question } = target();
     const name = basename(q.get('name') || 'pasted');
     const k = round.questions.reduce((sum, x) => sum + x.draft.attachments.length, 0) + 1;
     const isImage = (req.headers['content-type'] ?? '').startsWith('image/');
@@ -791,6 +817,9 @@ export async function serve(): Promise<void> {
     const session = sessionById(body.session);
     const group = GROUPS.find((g) => g === body.group);
     if (!group) throw new HttpError(400, `"group" must be one of ${GROUPS.join(', ')}`);
+    if (group === 'done' && latestRound(session.dir)?.status === 'open') {
+      throw new HttpError(409, 'a session with an open round stays active');
+    }
     writeSessions(readSessions().map((s) => s.id === session.id ? { ...s, group } : s));
     broadcast({ session: session.id, kind: 'moved' });
   };
@@ -825,12 +854,23 @@ export async function serve(): Promise<void> {
     res.end(readFileSync(real));
   };
 
+  const groupOf = (s: Session, open: boolean): Group => {
+    if (open) return 'active';
+    // Older session files can hold a group that no longer exists.
+    return GROUPS.find((g) => g === s.group) ?? (s.done ? 'done' : 'active');
+  };
+
   const summaries = () =>
-    readSessions().map((s) => ({
-      ...s,
-      group: s.group ?? (s.done ? 'done' : 'active'),
-      open: latestRound(s.dir)?.status === 'open',
-    }));
+    readSessions().map((s) => {
+      const latest = latestRound(s.dir);
+      const open = latest?.status === 'open';
+      return {
+        ...s,
+        group: groupOf(s, open),
+        open,
+        unanswered: open ? latest.questions.filter(skipped).length : 0,
+      };
+    });
 
   const sessionView = (id: string | null) => {
     const session = sessionById(id);
@@ -920,9 +960,8 @@ export async function serve(): Promise<void> {
       }
       case 'POST api/dismiss': {
         const session = sessionById((await readJsonBody(req)).session);
-        const latest = latestRound(session.dir);
-        if (latest?.status === 'open') {
-          writeJson(roundPath(session.dir, latest.n), { ...latest, status: 'aborted' });
+        if (groupOf(session, latestRound(session.dir)?.status === 'open') !== 'done') {
+          throw new HttpError(409, 'only a done session can be removed');
         }
         writeSessions(readSessions().filter((s) => s.id !== session.id));
         broadcast({ session: session.id, kind: 'dismissed' });
