@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-21: The Herdr notebook opens as a popup, and the `notebook-main` layout is removed
+
+`alt-shift-n` opens the notebook over any Herdr layout instead of toggling a column in `notebook-main`, a clone of `main` that no longer got its updates. The vault path comes from `AI_NOTEBOOK_PATH` in the launchd session instead of the layout file, and the popup reopens on the last note and folders. Relinking drops the link to the layout.
+
+### Migrating
+
+If Herdr shows `notebook-main`, switch to another layout first (`cmd-shift-l`). Then:
+
+```bash
+bash setup-home.sh
+bin/launchd-env-sync
+```
+
 ## 2026-12-16: `AI_NOTEBOOK_PATH` is required, and a Stop hook guards topic pages
 
 The notebook skill no longer falls back to `~/Notebook`: it stops when `AI_NOTEBOOK_PATH` is unset. Export it from the private `~/.zsh/env-custom.zsh`, which every zsh sources, interactive or not, rather than from `01.5-custom.zsh`, which only interactive shells read. Claude Code gets a Stop hook, `~/.claude/hooks/topic-page-stop.sh`: when a session read a topic handoff and the topic page did not change, it tells the agent to update the page before stopping. `settings.json` names the hook at once, but the hook's link appears only after `setup-home.sh`, so each stop errors until you run it.

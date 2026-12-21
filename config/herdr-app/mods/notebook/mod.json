@@ -1,5 +1,7 @@
 {
   "place": "none",
+  "title": "Notebook",
+  "overlay": { "kind": "popup", "at": "top", "offset": 40, "width": 0.8, "height": 0.8 },
   "cloned_from": {
     "name": "files",
     "version": "0.1.14"

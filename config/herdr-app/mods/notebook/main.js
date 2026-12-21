@@ -1,10 +1,17 @@
-// A read-only browser for the notebook vault given in props.root, with rendered markdown previews.
+// A read-only browser for the notebook vault at $AI_NOTEBOOK_PATH, with rendered markdown previews.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView } from "gpui-base";
-import { props, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared } from "herdr";
+import { exec, readTextFile, watchFolder, theme, settings, window, shared, setShared } from "herdr";
+
+// Undefined until read, empty when the variable is not set.
+let vault;
+// The app's own environment keeps the values from when it started; launchd has the current one.
+async function readVault() {
+  vault = (await exec("launchctl", ["getenv", "AI_NOTEBOOK_PATH"])).stdout.trim();
+}
 
 function location() {
-  return { cwd: props()?.root, on: null };
+  return { cwd: vault || undefined, on: null };
 }
 const key = () => JSON.stringify(location());
 const LANG = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
@@ -12,6 +19,8 @@ const PER_FOLDER = 500, TOTAL = 5000;
 const WINDOWS = [["30m", 0.5], ["1h", 1], ["3h", 3], ["12h", 12], ["24h", 24], ["2d", 48], ["3d", 72], ["7d", 168], ["All", 0]];
 // Herdr kills a script turn that runs too long without running finally, so a load can end without clearing its mark.
 const LOAD_EXPIRES = 120000;
+// A popup is only as tall as its content; more than any window shrinks to the height mod.json allows.
+const OVERLAY_FILL = 10000;
 const PREFS = "notebook.prefs";
 const VIEWS = ["Folders", "Flat"];
 const SORTS = ["Name", "Updated"];
@@ -93,13 +102,14 @@ async function directory(path, on) {
 export default class Files extends View {
   init(_props, cx) {
     const prefs = shared(PREFS) ?? {}, recency = WINDOWS.findIndex(([label]) => label === (prefs.recency ?? "3h"));
-    this.saved = new Map(); this.reads = 0; this.times = new Map();
+    this.reads = 0; this.times = new Map();
     this.recency = recency >= 0 ? recency : WINDOWS.findIndex(([label]) => label === "3h");
     this.view = VIEWS.includes(prefs.view) ? prefs.view : "Flat";
     this.sort = SORTS.includes(prefs.sort) ? prefs.sort : "Updated";
     this.kind = KINDS.includes(prefs.kind) ? prefs.kind : "MD";
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
+    cx.spawn(async cx => { await readVault(); this.refresh(cx); cx.notify(); });
     cx.timer.every(10000, cx => this.refresh(cx));
   }
 
@@ -129,12 +139,12 @@ export default class Files extends View {
   refresh(cx) {
     const { cwd, on } = location(), next = key();
     if (next !== this.context?.key) {
-      if (this.context) this.saved.set(this.context.key, { folders: this.folders, file: this.file });
-      const saved = this.saved.get(next);
+      const saved = cwd ? shared(PREFS) : null;
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
       this.pending = new Set(); this.marks = {}; this.show(null); this.births = undefined; this.watched = null; this.error = null; this.limited = false;
       this.loading = 0;
-      if (saved?.file) this.show(saved.file, cx);
+      this.restored = saved?.file;
+      if (this.restored) this.show(this.restored, cx);
     }
     if (!cwd || (this.loading && Date.now() - this.loading < LOAD_EXPIRES)) return;
     this.reread(cx);
@@ -145,7 +155,12 @@ export default class Files extends View {
       try {
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
-          await this.loadFolder(path, context);
+          try { await this.loadFolder(path, context); }
+          catch (e) {
+            if (!path) throw e;
+            // A folder that is gone must not stop the rest of the tree from loading.
+            if (this.current(context)) { this.folders.delete(path); this.entries.delete(path); }
+          }
         }
         const created = await births(cwd, on).catch(() => null);
         if (!this.current(context)) return;
@@ -185,7 +200,12 @@ export default class Files extends View {
         });
       }
     }
+    this.savePrefs();
     cx.notify();
+  }
+
+  open(path, cx) {
+    this.show(path, cx); this.savePrefs(); cx.notify();
   }
 
   show(path, cx) {
@@ -215,8 +235,11 @@ export default class Files extends View {
       let text = null, error = null;
       try { text = await readTextFile(`${this.root}/${path}`, { on: this.on }); }
       catch { error = "Cannot preview this file (binary, too large, or unreadable)"; }
-      if (text === null) error ??= "This file is no longer available";
       if (read !== this.reads || this.file !== path || !this.current(context)) return;
+      if (text === null && !error) {
+        if (path === this.restored && this.text === null) return this.open(null, cx);
+        error = "This file is no longer available";
+      }
       if (error) { if (error === this.fileError && this.text === null) return; this.reset(error); }
       else if (text === this.text) return;
       else this.preview(path, text);
@@ -250,8 +273,7 @@ export default class Files extends View {
     }
     const root = this.root.split("/").filter(Boolean);
     if (parts.length <= root.length || root.some((part, i) => parts[i] !== part)) return;
-    this.show(parts.slice(root.length).join("/"), cx);
-    cx.notify();
+    this.open(parts.slice(root.length).join("/"), cx);
   }
 
   rows(prefix, depth, out, t, visible) {
@@ -290,7 +312,7 @@ export default class Files extends View {
       .child(dir ? svg(`mods/notebook/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(svg(`mods/notebook/${dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
       .child(dir ? div().flex_1().min_w(0).truncate().child(name)
-        : div().id(`open-${path}`).min_w(0).truncate().on_click((_e, cx) => { cx.stop_propagation(); this.show(path, cx); }).child(name))
+        : div().id(`open-${path}`).min_w(0).truncate().on_click((_e, cx) => { cx.stop_propagation(); this.open(path, cx); }).child(name))
       .when(!dir, el => el.child(div().flex_1()))
       .when(!dir && this.copied === path, el => el.child(div().text_size(11).text_color(t.dim).child("Copied")))
       .when(!dir && this.hovered === path && this.copied !== path, el => el.child(svg("mods/notebook/copy.svg").size(13).flex_none().text_color(t.dim)))
@@ -309,7 +331,7 @@ export default class Files extends View {
   }
 
   savePrefs() {
-    setShared(PREFS, { recency: WINDOWS[this.recency][0], view: this.view, sort: this.sort, kind: this.kind });
+    setShared(PREFS, { recency: WINDOWS[this.recency][0], view: this.view, sort: this.sort, kind: this.kind, file: this.file, folders: [...this.folders] });
   }
 
   render(cx) {
@@ -317,9 +339,9 @@ export default class Files extends View {
     const t = theme(), [label, hours] = WINDOWS[this.recency], html = !this.on && /\.html?$/i.test(this.file ?? "");
     const visible = this.file ? null : shown(this.births, hours, Date.now(), this.kind === "MD");
     const rows = this.file ? [] : this.view === "Flat" ? this.flatRows(t, visible) : this.rows("", 0, [], t, visible);
-    return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+    return v_flex().id("files").w_full().h(OVERLAY_FILL).min_h(0).flex_shrink(1).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
+        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => this.open(null, cx)).child("←")))
         .child(div().font_semibold().child("Notebook"))
         .child(div().flex_1().min_w(0).truncate().text_right().text_size(12).text_color(t.dim).child(this.file ?? this.root?.split(/[\\/]/).pop() ?? ""))
         .when(html, el => el.child(div().id("nb-browser").cursor_pointer().text_size(12).text_color(t.muted).hover(s => s.text_color(t.foreground))
@@ -337,7 +359,7 @@ export default class Files extends View {
         .child(div().text_color(t.border).child("|"))
         .children(VIEWS.map(name => this.option(`nb-view-${name}`, name, name === this.view, () => { this.view = name; }, t)))))
       .when(!this.file, el => el.child(v_flex().id("files-tree").flex_1().min_h(0).overflow_y_scrollbar().p(6).children(rows)
-        .when(Boolean(this.error) || !rows.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : !this.root ? "No folder" : hours ? `No files created in the past ${label}` : "No files"))))
+        .when(Boolean(this.error) || !rows.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (vault === "" ? "AI_NOTEBOOK_PATH is not set" : this.loading || !this.root ? "Loading files…" : hours ? `No files created in the past ${label}` : "No files"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
       .when(Boolean(this.file), el => el.child(this.markdown != null ? v_flex().id("notebook-doc").flex_1().min_h(0).overflow_y_scrollbar().p(12)
         .child(TextView.markdown(`nb-${this.file}`, this.markdown).selectable(true).on_link_click((url, cx) => this.link(url, cx)))
