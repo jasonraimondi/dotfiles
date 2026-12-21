@@ -792,6 +792,7 @@ function updateNewBelow() {
 
 function renderSession(data, initial) {
   const main = $('#main');
+  $('.empty', main)?.remove();
   let bar = $('.session-bar', main);
   if (!bar) {
     bar = h('div', { class: 'session-bar' });
@@ -889,7 +890,10 @@ async function loadSession() {
   try {
     data = await api('session?id=' + encodeURIComponent(id));
   } catch {
-    if (id === current) $('#main').replaceChildren(h('p', { class: 'empty' }, 'This session is gone.'));
+    if (id === current) {
+      cards.clear();
+      $('#main').replaceChildren(h('p', { class: 'empty' }, 'This session is gone.'));
+    }
     return;
   }
   if (id === current) renderSession(data, initial && cards.size === 0);
