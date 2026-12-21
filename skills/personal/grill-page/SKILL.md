@@ -1,11 +1,11 @@
 ---
 name: grill-page
-description: Put questions for the user on the local question page (`grill-page`) instead of in chat. Use for a grill's rounds, for any decision only Jason can make, or when another skill says to.
+description: Put questions for the user on the local question page (`grill-page`) instead of in chat. Use for a grill's rounds, for any decision only Jason can make, for a draft he must approve before it is sent, for checks he must run on finished work, or when another skill says to.
 ---
 
 # Grill page
 
-The page is the user's **inbox**: every agent puts each question only Jason can answer there, from a grill or from any other work, instead of in chat. A grill's round is still the whole frontier, decided by the grilling skill that loaded this one; only where it is asked changes. Every round goes on the page, even a round of one question.
+The page is the user's **inbox**: every agent puts each question only Jason can answer there, from a grill or from any other work, instead of in chat. In a grill, the grilling skill decides what to ask and keeps the record; this skill owns how each question is written and asked. Every round goes on the page, even a round of one question.
 
 ## Ask a round
 
@@ -18,6 +18,7 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
    - If the user says the page is gone, run `grill-page open <dir>`. The running `wait` keeps waiting on the same round, so don't push the round again.
    - If the user answers in chat instead, run `grill-page close <dir> --note "<their answer, in brief>"`. The running `wait` prints the note and exits 4: act on the chat answer.
 5. **Read the answers** `wait` prints:
+   - Check `round`. A submitted round that no `wait` has printed comes before a newer one; act on it, then run `wait` again for the newer one.
    - The output looks like `{ round, roundNotes, vetoes: [{ id, decision, reason }], answers: [{ id, escalated, selected, notes, skipped, unclear, attachments }] }`.
    - Notes can refine or override the selection, so read them as closely as the choice. `roundNotes` is the user's note on the whole round and can change any answer.
    - An attachment shows in the notes as a marker such as `[Image #1]` or `[File #2: notes.txt]`. Its `path` is in `attachments`: read every one before acting on that answer.
@@ -25,8 +26,9 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
    - A `skipped` question means "go with your recommendation". Say in one line which questions you settled that way. A skipped `escalated` question is the exception: it is still undecided, so ask it again next round.
    - Each entry in `vetoes` reopens that settled decision; the skill that settled it says what follows.
 6. **Exit 3 means the user aborted:** stop the grill there and say so in one line. Don't call `wait` or push another round.
-7. **Record the grill:** at the end, run `grill-page log <dir>`. It prints every answered round as markdown: the questions, choices, notes, rejected options and settled decisions. Paste it into the grill note and add the reasons; the grill note is the record, not the session folder.
-8. **Mark the session done** once the handoff is written: `grill-page done <dir> --handoff <absolute path>`. The page then shows the grill as finished and links the handoff. Without a handoff, run it bare.
+7. **Mark the session done** once nothing more waits on the user, the start gate included: `grill-page done <dir> --handoff <absolute path>`. The page then shows the grill as finished and links the handoff. Without a handoff, run it bare.
+
+`grill-page log <dir>` prints every answered round as markdown: the questions, choices, notes, rejected options and settled decisions.
 
 If a new question or settled decision arrives while a round is still open, for example when a sub-agent's fact lands, push it with `round` as usual. It is added to the bottom of the open round. Whatever the user has already typed is kept.
 
@@ -41,7 +43,7 @@ If a new question or settled decision arrives while a round is still open, for e
     {
       "id": "expiry",
       "header": "Expiry",
-      "question": "`touch()` runs only on writes, so the app signs out a user who only reads after 30 minutes. Must line 18 also run on reads?",
+      "question": "A user who only reads is signed out after 30 minutes, because only a write keeps the session open. Must a read also keep it open?",
       "context": [
         { "path": "/abs/path/session.ts", "lines": "12-24", "highlight": "18" },
         { "label": "proposed", "code": "app.use((req, _res, next) => { touch(req.session); next(); });" }
@@ -62,25 +64,36 @@ If a new question or settled decision arrives while a round is still open, for e
   - Inline `code` with a `label`, for code that doesn't exist yet.
 - **`options`:** 2–4, with exactly one marked `recommended`. Leave out "Other": every question has a notes field.
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
-- **`escalated: true`** marks a question the user must decide: the page labels it "Your call".
+- **`escalated: true`** marks a question the user must decide: the page labels it "Your call", and skipping it decides nothing.
 - **`panel`** (optional) lists other agents' answers to a question, shown above its options: `{ "name": "panel-opus", "answer": "<option label or free text>", "confidence": "high|medium|low", "reason": "...", "evidence": ["src/a.ts:12"] }`. An `answer` that matches an option's label also tags that option with the name.
 - **Inline formatting:** Backticks render as code, `**text**` as bold, and `[label](https://...)` as an HTTP(S) link that opens in a new tab. Use these in the round title, question header and text, option descriptions, settled decisions and reasons, and panel answers and reasons.
 
-## Write each question snippet-first
+## Write each question
 
-Most questions come from code that stands in the way of the plan, so lead with the code:
+The user makes the call without knowing the code, so lead with the **consequence** and attach the code as evidence:
 
-1. Attach the lines that cause the problem as a `context` file range, trimmed to what matters, with the key line highlighted.
-2. Say in one plain sentence what goes wrong.
-3. Ask the question by pointing at the snippet ("Should line 42…").
+1. Say in one plain sentence what happens today to a person they can picture: "Someone who reads for 30 minutes gets signed out", not "Lines 12-24 skip `touch()`".
+2. Ask the question in those same terms.
+3. When code causes the problem, attach the lines as a `context` file range, trimmed to what matters, with the key line highlighted.
 
-Leave out the snippet only when the question isn't about code, such as a product call.
+- **Options carry the trade-off:** one short line each, saying what changes and what it costs.
+- **Keep it short:** a sentence or two per question. A question that needs a paragraph is two questions.
+- **Expand only the question that turns on something the user may not know:** where it sits in the system, what rides on the choice, and a sketch of each proposal in an inline `code` context entry, labelled as an illustration.
+- **Give the recommendation a one-clause reason.** On a question that is not `escalated`, make it safe to skip.
 
-The user makes the call without knowing the code, so write for them:
+Write every word the user reads in Simplified Technical English (ASD-STE100): titles, questions, options, and each settled decision and its reason. Rewrite a peer's or sub-agent's words into it. Code, file paths and technical names stay exact, in backticks.
 
-- **Frame a trade-off they can picture:** what happens today, what each option changes, and what it costs. "Readers stay signed in, at one extra write per request" says more than a description of the session store.
-- **Keep it short:** a sentence or two per question and one short line per option. A question that needs a paragraph is two questions.
-- **Use plain words and an example:** "someone reading for 30 minutes gets signed out" instead of "idle TTL eviction". When a code name has to appear, explain it the first time.
-- **Put the recommendation first, with a one-clause reason,** so skipping the question is always safe.
+- One topic per sentence: at most 20 words in an instruction, 25 in a description, and six sentences in a paragraph.
+- Active voice, in the simple present, past or future tense.
+- One word, one meaning: use the simplest common word ("use", "start", "show"), and the same word for the same thing all session. Explain a code name the first time.
+- Full sentences with their articles ("the", "a"), options included.
+- At most three nouns in a cluster; break a longer one with "of" or a clause.
+- -ing forms only inside technical names.
 
-When a question still needs grilling's fuller framing (options with costs, a sketch of each proposal), put the sketch in an inline `code` context entry and keep the question text short.
+## Gate rounds
+
+A **gate** is a question whose answer lets you act or closes a check: starting a build, sending a draft, passing a test. Mark every gate `escalated: true`, so a skipped one stays undecided, and act only on an option the user selected. Recommend the option named below, which claims and sends nothing, unless you have evidence for another.
+
+- **Start gate**, once a handoff is written: "Start the build?" Attach the handoff's task list as a `context` file range and give its path. Options: `Build here`, `New session`, `Use a fleet`, `Not yet` (recommend by the size of the work).
+- **Check round**, once work is built: one question per check that only the user can make. Run every check you can yourself first. Give the exact steps, the URL or command, the stage it must be deployed to, and what the user should see. Options: `Pass`, `Fail`, `Not tested` (recommended). Invite a screenshot in the notes. Fix each `Fail`, then ask that check again.
+- **Draft round**, before you send or create anything in the user's name: one question per Slack message, ticket, comment or email. Put the exact text in an inline `code` context entry and name the destination in the question. Options: `Send`, `Edit`, `Don't send` (recommended). `Send` covers that text at that destination only. After an `Edit`, show the new text in the next round.

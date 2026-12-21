@@ -1,5 +1,6 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -177,6 +178,97 @@ test('the file route serves only session attachments', async () => {
   assert.equal(res.status, 404);
 });
 
+/** Starts an upload and holds it open until `finish` sends the rest. */
+async function slowUpload(session: string, id: string, name: string, bytes: string) {
+  const response = Promise.withResolvers<{ status: number; body: string }>();
+  const req = request(`${base}api/attach?session=${session}&round=1&id=${id}&name=${name}`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', origin },
+  }, async (res) => {
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    response.resolve({ status: res.statusCode ?? 0, body });
+  });
+  req.on('error', response.reject);
+  req.write(bytes.slice(0, 1));
+  await new Promise((r) => setTimeout(r, 100));
+  return () => {
+    req.end(bytes.slice(1));
+    return response.promise;
+  };
+}
+
+async function startSession(name: string, ...ids: string[]) {
+  const dir = join(scratch, name);
+  const pushed = await run('round', dir, roundFile(`${name}.json`, ids.map((id) => question(id))), '--topic', name);
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const sessions = await (await call('api/sessions')).json();
+  return { dir, session: sessions.find((s: { topic: string }) => s.topic === name).id as string };
+}
+
+test('an upload keeps what was saved while it was running', async () => {
+  const { dir, session } = await startSession('slow-upload', 'a', 'b');
+  const finish = await slowUpload(session, 'a', 'shot.png', 'image');
+  await call('api/draft', { session, round: 1, id: 'b', selected: ['No'], notes: '' });
+  await run('round', dir, roundFile('slow-upload-c.json', [question('c')]));
+  assert.equal((await finish()).status, 200);
+
+  const [round] = (await (await call(`api/session?id=${session}`)).json()).rounds;
+  assert.deepEqual(round.questions.map((q: { id: string }) => q.id), ['a', 'b', 'c']);
+  assert.deepEqual(round.questions[1].draft.selected, ['No']);
+  assert.equal(round.questions[0].draft.attachments.length, 1);
+});
+
+test('an upload that ends after Submit leaves the round submitted', async () => {
+  const { session } = await startSession('late-upload', 'a');
+  const finish = await slowUpload(session, 'a', 'shot.png', 'image');
+  await call('api/submit', { session, round: 1 });
+  assert.equal((await finish()).status, 409);
+  const [round] = (await (await call(`api/session?id=${session}`)).json()).rounds;
+  assert.equal(round.status, 'submitted');
+});
+
+test('two images uploaded together under one name are both kept', async () => {
+  const { session } = await startSession('twin-upload', 'a');
+  const finishFirst = await slowUpload(session, 'a', 'image.png', 'first');
+  const finishSecond = await slowUpload(session, 'a', 'image.png', 'second');
+  await Promise.all([finishFirst(), finishSecond()]);
+  const [round] = (await (await call(`api/session?id=${session}`)).json()).rounds;
+  const files = round.questions[0].draft.attachments as { marker: string; path: string }[];
+  assert.deepEqual(files.map((f) => readFileSync(f.path, 'utf8')).sort(), ['first', 'second']);
+  assert.deepEqual(files.map((f) => f.marker).sort(), ['[Image #1]', '[Image #2]']);
+});
+
+test('wait prints submitted answers even when a newer round was pushed first', async () => {
+  const { dir, session } = await startSession('unread', 'a');
+  await call('api/draft', { session, round: 1, id: 'a', selected: ['No'], notes: '' });
+  await call('api/submit', { session, round: 1 });
+  await run('round', dir, roundFile('unread-2.json', [question('b')]));
+
+  const first = await run('wait', dir, '--timeout', '0.3');
+  assert.equal(first.code, 0, first.stderr);
+  assert.deepEqual(JSON.parse(first.stdout).answers.map((a: { id: string }) => a.id), ['a']);
+
+  const second = await run('wait', dir, '--timeout', '0.3');
+  assert.equal(second.code, 2, second.stdout);
+  assert.match(second.stderr, /round 2 is still open/);
+});
+
+test('log does not record a recommendation the user never accepted', async () => {
+  const { dir, session } = await startSession('log-chat', 'a');
+  await run('close', dir, '--note', 'neither, drop it');
+  await run('round', dir, roundFile('log-chat-2.json', [question('b', { escalated: true }), question('c')]));
+  await call('api/submit', { session, round: 2 });
+
+  const { stdout } = await run('log', dir);
+  const section = (id: string) => stdout.split(`### ${id}\n`)[1].split('###')[0];
+  assert.match(section('a'), /- Choice: answered in chat/);
+  assert.doesNotMatch(section('a'), /recommend|Rejected/);
+  assert.match(section('b'), /- Choice: skipped, still undecided/);
+  assert.doesNotMatch(section('b'), /recommend|Rejected/);
+  assert.match(section('c'), /- Choice: skipped, so the recommendation: Yes/);
+});
+
 test('requests without the token get nothing', async () => {
   const res = await fetch(`${origin}/api/sessions`);
   assert.equal(res.status, 404);
@@ -345,22 +437,57 @@ test('the user can move a session between groups', async () => {
   assert.equal(await group(), 'active');
   assert.equal((await move('elsewhere')).status, 400);
 
-  assert.equal((await move('paused')).status, 200);
-  await run('round', dir, roundFile('g2.json', [question('b')]));
-  assert.equal(await group(), 'paused', 'new questions leave a paused session paused');
+  assert.equal((await move('done')).status, 409, 'an open round keeps the session active');
+  assert.equal(await group(), 'active');
 
   await call('api/submit', { session, round: 1 });
-  await run('done', dir);
-  assert.equal(await group(), 'done', 'the agent finishing a paused session moves it to done');
+  assert.equal(await group(), 'active', 'an answered session stays active until it is done');
+  assert.equal((await move('done')).status, 200);
+  assert.equal(await group(), 'done');
+  await run('round', dir, roundFile('g2.json', [question('b')]));
+  assert.equal(await group(), 'active', 'new questions bring a done session back');
 
-  await move('active');
+  await call('api/submit', { session, round: 2 });
+  await run('done', dir);
+  assert.equal(await group(), 'done', 'the agent finishing a session moves it to done');
+
+  assert.equal((await move('active')).status, 200);
   assert.equal(await group(), 'active');
   const view = await (await call(`api/session?id=${session}`)).json();
   assert.ok(view.done, 'moving a finished session keeps its done record');
+});
 
-  await move('done');
-  await run('round', dir, roundFile('g3.json', [question('c')]));
-  assert.equal(await group(), 'active', 'a new round reopens a done session');
+test('only a done session can be removed from the list', async () => {
+  const dir = join(scratch, 'remove');
+  await run('round', dir, roundFile('rm1.json', [question('a')]), '--topic', 'remove');
+  const session = await sessionFor('remove');
+  const listed = async () => {
+    const sessions = await (await call('api/sessions')).json();
+    return sessions.some((s: { id: string }) => s.id === session);
+  };
+  assert.equal((await call('api/dismiss', { session })).status, 409);
+  await call('api/submit', { session, round: 1 });
+  assert.equal((await call('api/dismiss', { session })).status, 409, 'answered, but not done');
+  assert.equal(await listed(), true);
+  await run('done', dir);
+  assert.equal((await call('api/dismiss', { session })).status, 200);
+  assert.equal(await listed(), false);
+});
+
+test('the session list counts the questions still unanswered', async () => {
+  const dir = join(scratch, 'unanswered');
+  await run('round', dir, roundFile('u1.json', [question('a'), question('b'), question('c')]), '--topic', 'unanswered');
+  const session = await sessionFor('unanswered');
+  const unanswered = async () => {
+    const sessions = await (await call('api/sessions')).json();
+    return sessions.find((s: { id: string }) => s.id === session).unanswered;
+  };
+  assert.equal(await unanswered(), 3);
+  await call('api/draft', { session, round: 1, id: 'a', selected: ['Yes'], notes: '' });
+  await call('api/draft', { session, round: 1, id: 'b', selected: [], notes: 'only a note' });
+  assert.equal(await unanswered(), 1);
+  await call('api/submit', { session, round: 1 });
+  assert.equal(await unanswered(), 0, 'a submitted round has nothing left to answer');
 });
 
 test('log prints answered rounds as markdown', async () => {

@@ -31,6 +31,10 @@ _Avoid_: grill dir, page state
 The last **Round** of a **Grill**: it confirms the scope to keep and how Jason will check the result.
 _Avoid_: wrap-up, sign-off
 
+**Gate**:
+A question whose answer lets an agent act or closes a check: start a build, send a draft, pass a test. A skipped gate stays undecided.
+_Avoid_: approval prompt, confirmation
+
 **Standing orders**:
 The push, PR and review rules Jason approves once with a fleet plan, which hold for every task in it.
 _Avoid_: per-task approvals, default orders

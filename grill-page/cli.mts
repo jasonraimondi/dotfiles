@@ -7,9 +7,12 @@ import {
   answersOf,
   home,
   latestRound,
+  markDelivered,
+  readRound,
   readServerInfo,
   readSessions,
   roundLog,
+  roundToAwait,
   serve,
   type ServerInfo,
   sessionId,
@@ -23,7 +26,8 @@ const USAGE = `usage:
       needed. While the session's latest round is still open, the questions
       are added to the bottom of it.
   grill-page wait <dir> [--timeout seconds]
-      Print the latest round's answers as JSON once it is submitted (exit 0).
+      Print the round's answers as JSON once it is submitted (exit 0). A
+      submitted round that no wait has printed yet comes before a newer one.
       Exit 2 if the timeout passes first, 3 if the user aborted the round,
       4 if close ended it.
   grill-page close <dir> [--note text]
@@ -186,23 +190,26 @@ async function wait(args: string[]): Promise<number> {
   const seconds = timeout === undefined ? Infinity : Number(timeout);
   if (Number.isNaN(seconds)) throw new UsageError('--timeout takes seconds');
   const deadline = Date.now() + seconds * 1000;
+  const n = roundToAwait(dir)?.n;
+  if (n === undefined) throw new Error(`no round in ${dir}`);
   for (;;) {
-    const latest = latestRound(dir);
-    if (!latest) throw new Error(`no round in ${dir}`);
-    if (latest.status === 'submitted') {
-      console.log(JSON.stringify(answersOf(latest), null, 2));
+    const round = readRound(dir, n);
+    if (round.status === 'submitted') {
+      console.log(JSON.stringify(answersOf(round), null, 2));
+      markDelivered(dir, round);
       return 0;
     }
-    if (latest.status === 'aborted') {
-      console.log(JSON.stringify({ round: latest.n, aborted: true }));
+    if (round.status === 'aborted') {
+      console.log(JSON.stringify({ round: n, aborted: true }));
+      markDelivered(dir, round);
       return 3;
     }
-    if (latest.status === 'closed') {
-      console.log(JSON.stringify({ round: latest.n, closed: true, note: latest.closeNote ?? '' }));
+    if (round.status === 'closed') {
+      console.log(JSON.stringify({ round: n, closed: true, note: round.closeNote ?? '' }));
       return 4;
     }
     if (Date.now() >= deadline) {
-      console.error(`round ${latest.n} is still open`);
+      console.error(`round ${n} is still open`);
       return 2;
     }
     await sleep(POLL_MS);

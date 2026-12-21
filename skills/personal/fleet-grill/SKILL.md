@@ -76,4 +76,4 @@ The grill closes when the frontier is empty and no veto is pending.
 3. Show the user the handoff path, its summary, and the list of `(panel)` decisions.
 4. Close the panel sessions per the current host's agent controls, unless the user asked to keep them.
 
-Then stop, per `grilling`, until the user approves moving past the grill.
+Then ask the start gate, per `grilling`, and act only on its answer.
