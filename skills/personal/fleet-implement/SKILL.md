@@ -150,4 +150,5 @@ A subagent applies the Fix now answers, reruns lint and the full test suite, and
 ## 8. Finish
 
 1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what the user chose to fix, ticket or drop.
-2. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.
+2. When the spec says how the user checks the result, or the change has behavior only they can judge, ask a **check round** with the grill-page skill. A subagent fixes each `Fail`.
+3. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.

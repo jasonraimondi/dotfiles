@@ -17,4 +17,6 @@ Then ask the user in the inbox whether to run the final review: one question on 
 
 If the user picks a mode, read `~/.claude/skills/deep-review-code/SKILL.md` and follow it in that mode, passing the spec or ticket path if you have one. Fix every Blocker and Major finding, re-run the affected tests, and commit the fixes on top.
 
-A track of `fleet-implement` skips this ask: the fleet runs its own final review.
+Last, when the spec or handoff says how the user checks the result, or the change has behavior only they can judge, ask a **check round** with the grill-page skill (in chat when `grill-page` is not on PATH). The work is finished when no check is `Fail`; report any left `Not tested`.
+
+A track of `fleet-implement` skips both asks: the fleet runs its own final review and check round.
