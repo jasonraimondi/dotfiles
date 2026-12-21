@@ -30,6 +30,7 @@ applications=(
     "$HOME/Applications/Home Manager Apps/Zed.app"
     "$HOME/Applications/Home Manager Apps/Linear.app"
     "/Applications/Herdr.app"
+    "/Applications/Rex.app"
     "$HOME/Applications/Home Manager Apps/iTerm2.app"
     "/Applications/Proxyman.app"
     "/Applications/Transmit.app"
