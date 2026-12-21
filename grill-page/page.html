@@ -53,11 +53,22 @@
   }
   nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
   nav h1 { margin: 0; font-size: var(--small); font-weight: 500; }
+  #dark { display: flex; padding: 0.25rem; background: none; border-color: transparent; }
+  #dark:hover { background: var(--hover); }
+  #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
+  [data-group="active"] { --group: var(--accent); flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  [data-group="paused"] { --group: var(--warn); }
+  [data-group="done"] { --group: var(--ok); }
+  .group-name { flex: none; margin: 0; padding: 0.4rem 0.75rem; font-size: var(--small); font-weight: 600; background: color-mix(in srgb, var(--group) 18%, var(--panel)); }
+  [data-group="active"] .group-name { border-block-end: 1px solid var(--line); }
+  nav .dragging { opacity: 0.5; }
+  nav .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
   #shelves { flex: none; margin-block-start: auto; }
   #shelves details { border-block-start: 1px solid var(--line); }
-  #shelves summary { padding: 0.4rem 0.75rem; font-size: var(--small); font-weight: 500; cursor: pointer; }
-  #shelves summary:hover { background: var(--hover); }
+  #shelves summary { cursor: pointer; }
+  #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
   #shelves summary:focus-visible { outline-offset: -1px; }
   #shelves details:not([open]):has([aria-current="page"]) summary { background: var(--selected); }
   #shelves ul { max-height: 30vh; border-block-start: 1px solid var(--line-soft); }
@@ -123,10 +134,9 @@
   button.primary:enabled:hover { background: color-mix(in srgb, var(--tint) 48%, var(--editor)); }
   button.danger { color: var(--error); }
   button.danger:hover { --tint: var(--error); }
-  button.move, button.dismiss { color: inherit; background: none; border-color: transparent; }
-  button.move { padding-inline: 0.4rem; }
+  button.dismiss { color: inherit; background: none; border-color: transparent; }
   button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: 14px; }
-  button.move:hover, button.dismiss:hover { color: var(--text); background: var(--line); }
+  button.dismiss:hover { color: var(--text); background: var(--line); }
   .settled { list-style: none; margin-block: 1rem 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
   .settled:empty { display: none; }
   .settled::before { content: attr(data-heading); display: block; padding: 0.35rem 1rem; font-size: var(--small); color: var(--muted); background: var(--panel); }
@@ -160,13 +170,19 @@
 <nav>
   <header>
     <h1>Grill sessions</h1>
-    <button id="dark" type="button">Dark mode</button>
+    <button id="dark" type="button">
+      <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
+      <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
+    </button>
   </header>
-  <ul id="sessions"></ul>
+  <section data-group="active">
+    <h2 class="group-name"></h2>
+    <ul id="sessions"></ul>
+  </section>
   <button id="notify" type="button" hidden>Turn on notifications</button>
   <div id="shelves">
-    <details data-group="paused" hidden><summary></summary><ul></ul></details>
-    <details data-group="done" hidden><summary></summary><ul></ul></details>
+    <details data-group="paused"><summary class="group-name"></summary><ul></ul></details>
+    <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
   </div>
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
@@ -232,43 +248,76 @@ function goButton(session) {
   return button;
 }
 
+let dragged = null;
+
 function renderSessions() {
+  // Replacing the row under the pointer would cancel the drag; dragend renders again.
+  if (dragged) return;
   const waiting = sessions.filter((s) => s.open && s.group === 'active').length;
   document.title = waiting ? `(${waiting}) grill-page` : 'grill-page';
   const rowsIn = (group) => sessions.filter((s) => s.group === group).map(sessionRow);
-  $('#sessions').replaceChildren(...rowsIn('active'));
-  for (const shelf of document.querySelectorAll('#shelves details')) {
-    const { group } = shelf.dataset;
+  for (const zone of document.querySelectorAll('nav [data-group]')) {
+    const { group } = zone.dataset;
     const rows = rowsIn(group);
-    $('ul', shelf).replaceChildren(...rows);
-    $('summary', shelf).textContent = `${GROUPS[group].name} (${rows.length})`;
-    shelf.hidden = rows.length === 0;
+    $('ul', zone).replaceChildren(...rows);
+    $('.group-name', zone).textContent = `${GROUP_NAMES[group]} (${rows.length})`;
   }
 }
 
-const GROUPS = {
-  active: { name: 'Active', action: 'Resume' },
-  paused: { name: 'Paused', action: 'Pause' },
-  done: { name: 'Done', action: 'Done' },
-};
+const GROUP_NAMES = { active: 'Active', paused: 'Paused', done: 'Done' };
 
-function moveButtons(s) {
-  return Object.entries(GROUPS).filter(([group]) => group !== s.group).map(([group, { name, action }]) =>
-    h('button', {
-      class: 'move', type: 'button', title: `Move to ${name}`,
-      onclick: () => post('move', { session: s.id, group }),
-    }, action));
+const nav = $('nav');
+
+function markDropTarget(zone) {
+  $('.drop-target', nav)?.classList.remove('drop-target');
+  zone?.classList.add('drop-target');
 }
 
+function dropZone(e) {
+  const zone = e.target.closest('[data-group]');
+  return dragged && zone && zone.dataset.group !== dragged.group ? zone : null;
+}
+
+nav.addEventListener('dragover', (e) => {
+  const zone = dropZone(e);
+  markDropTarget(zone);
+  if (zone) e.preventDefault();
+});
+nav.addEventListener('dragleave', (e) => {
+  if (!nav.contains(e.relatedTarget)) markDropTarget(null);
+});
+nav.addEventListener('drop', (e) => {
+  const zone = dropZone(e);
+  if (!zone) return;
+  e.preventDefault();
+  const { id } = dragged;
+  const { group } = zone.dataset;
+  sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
+  post('move', { session: id, group }).catch(refresh);
+});
+
 function sessionRow(s) {
-  return h('li', {},
+  return h('li', {
+    draggable: 'true',
+    ondragstart: (e) => {
+      dragged = s;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('application/x-grill-session', s.id);
+      e.currentTarget.classList.add('dragging');
+    },
+    ondragend: () => {
+      dragged = null;
+      markDropTarget(null);
+      renderSessions();
+    },
+  },
     h('div', { class: 'entry' },
-      h('a', { href: '#' + s.id, 'aria-current': s.id === current ? 'page' : null },
+      h('a', { href: '#' + s.id, draggable: 'false', 'aria-current': s.id === current ? 'page' : null },
         s.open ? h('span', { class: 'waiting', title: 'Waiting on you' }) : null,
         s.topic,
         h('div', { class: 'where' },
           [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
-      h('div', { class: 'row-actions' }, goButton(s), moveButtons(s))),
+      s.agentPane ? h('div', { class: 'row-actions' }, goButton(s)) : null),
     s.open ? null : h('button', {
       class: 'dismiss', type: 'button', title: 'Remove from the list',
       onclick: () => post('dismiss', { session: s.id }),
@@ -390,7 +439,7 @@ function questionCard(sessionId, round, q, number) {
     files.forEach(upload);
   });
   notes.addEventListener('dragover', (e) => {
-    if (notes.readOnly) return;
+    if (notes.readOnly || dragged) return;
     e.preventDefault();
     notes.classList.add('dropping');
   });
@@ -796,7 +845,13 @@ function notify(message) {
 const darkButton = $('#dark');
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
-const showDark = () => darkButton.setAttribute('aria-pressed', String(isDark()));
+const showDark = () => {
+  const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
+  darkButton.title = label;
+  darkButton.setAttribute('aria-label', label);
+  $('.sun', darkButton).style.display = isDark() ? '' : 'none';
+  $('.moon', darkButton).style.display = isDark() ? 'none' : '';
+};
 darkButton.addEventListener('click', () => {
   const dark = !isDark();
   // Choosing what the system already uses goes back to following it.
