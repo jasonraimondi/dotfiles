@@ -169,6 +169,7 @@
   .peer { margin-inline-start: 0.4rem; background: var(--panel); }
   .escalated { margin-inline-start: 0.5rem; color: var(--error); border-color: currentColor; }
   .question-tools { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
+  .question-tools .notes { margin-inline-end: auto; }
   .round-note { margin-block: 0 1rem; }
   nav .entry { flex: 1; min-width: 0; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
@@ -366,6 +367,7 @@ function questionCard(sessionId, round, q, number, isNew) {
     type: 'button', class: 'explain', 'aria-pressed': String(draft.unclear),
     title: 'Mark this question as unclear, so the agent explains it and asks again next round',
   }, 'Explain this');
+  const clear = h('button', { type: 'button', class: 'clear' }, 'Clear selection');
   const chips = h('div', { class: 'chips' });
   const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
   const stateLabel = h('span', { class: 'state' });
@@ -420,6 +422,7 @@ function questionCard(sessionId, round, q, number, isNew) {
   }
 
   function renderState() {
+    clear.hidden = status !== 'open' || !inputs.some((i) => i.checked);
     if (status !== 'open') {
       el.dataset.state = 'past';
       stateLabel.textContent = stateLabel.title = finalAnswer();
@@ -472,6 +475,11 @@ function questionCard(sessionId, round, q, number, isNew) {
       changed(0);
     });
   }
+  clear.addEventListener('click', () => {
+    for (const input of inputs) input.checked = false;
+    inputs[0].focus();
+    changed(0);
+  });
   explain.addEventListener('click', () => {
     explain.setAttribute('aria-pressed', String(explain.getAttribute('aria-pressed') !== 'true'));
     changed(0);
@@ -526,6 +534,7 @@ function questionCard(sessionId, round, q, number, isNew) {
           o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
     h('div', { class: 'question-tools' },
       h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
+      clear,
       explain),
     notes,
     chips,
