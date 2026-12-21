@@ -10,7 +10,7 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
 ## Ask a round
 
 1. **Make one session folder** for this agent session and reuse it for every round: `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/<slug>/<stamp>-grill-page/`, where `<slug>` is the notebook topic of the work and `<stamp>` is the time you made it, as `YYYY-MM-DD-HHMM`. With no topic, use `_bulk/inbox/<stamp>-grill-page/`.
-2. **Write the round** to a JSON file in that folder, in the format below.
+2. **Write the round** to a JSON file in that folder, in the format below. Link every ticket, PR, doc, or other reference the user needs to make the decision. Use `[label](https://...)` in the round title or where the reference appears in the question text. Look up the actual URL rather than guessing from an ID. If a reference appears only in `--topic`, link it in the round title too; the sidebar topic is plain text.
 3. **Show it:** `grill-page round <dir> <file> --topic "<ticket and work>"`. Pass the same `--topic` every round: it names the session in the page's sidebar. If the output says it couldn't open a browser, ask the user to open the URL.
 4. **Wait for Submit** while you work:
    - If your harness wakes you when a background command exits (Claude Code's `run_in_background`), run `grill-page wait <dir>` in the background. Otherwise run `grill-page wait <dir> --timeout 540` between other steps; exit 2 means nothing was submitted yet.
@@ -36,7 +36,7 @@ If a new question or settled decision arrives while a round is still open, for e
 
 ```json
 {
-  "title": "Sessions and expiry",
+  "title": "Session expiry — [ABC-123](https://linear.app/example/issue/ABC-123)",
   "questions": [
     {
       "id": "expiry",
@@ -64,7 +64,7 @@ If a new question or settled decision arrives while a round is still open, for e
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
 - **`escalated: true`** marks a question the user must decide: the page labels it "Your call".
 - **`panel`** (optional) lists other agents' answers to a question, shown above its options: `{ "name": "panel-opus", "answer": "<option label or free text>", "confidence": "high|medium|low", "reason": "...", "evidence": ["src/a.ts:12"] }`. An `answer` that matches an option's label also tags that option with the name.
-- **Backticks** in `question`, `description`, `decision`, `reason` and `answer` render as code, and `**text**` renders as bold.
+- **Inline formatting:** Backticks render as code, `**text**` as bold, and `[label](https://...)` as an HTTP(S) link that opens in a new tab. Use these in the round title, question header and text, option descriptions, settled decisions and reasons, and panel answers and reasons.
 
 ## Write each question snippet-first
 

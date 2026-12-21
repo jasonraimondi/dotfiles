@@ -131,13 +131,14 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// Text in backticks shows as code and **text** as bold; everything else stays plain text.
 function rich(text) {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) =>
-    i % 2 === 0 ? part
-    : part.startsWith('`') ? h('code', {}, part.slice(1, -1))
-    : h('strong', {}, part.slice(2, -2))
-  );
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/i).map((part, i) => {
+    if (i % 2 === 0) return part;
+    if (part.startsWith('`')) return h('code', {}, part.slice(1, -1));
+    if (part.startsWith('**')) return h('strong', {}, part.slice(2, -2));
+    const end = part.indexOf('](');
+    return h('a', { href: part.slice(end + 2, -1), target: '_blank', rel: 'noreferrer' }, part.slice(1, end));
+  });
 }
 
 async function api(path, init) {
@@ -325,7 +326,7 @@ function questionCard(sessionId, round, q, number) {
   });
 
   const el = h('article', { class: 'question', id: name },
-    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header || null,
+    h('h3', {}, h('span', { class: 'n' }, `Q${number}`), q.header ? rich(q.header) : null,
       q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
     h('p', { class: 'text' }, rich(q.question)),
     q.context.map(contextFigure),
@@ -571,7 +572,7 @@ function renderSession(data, initial) {
     let section = $(`section[data-round="${round.n}"]`, main);
     if (!section) {
       section = h('section', { class: 'round', 'data-round': round.n },
-        h('header', {}, h('h2', {}, round.title), h('span', { class: 'status' })),
+        h('header', {}, h('h2', {}, rich(round.title)), h('span', { class: 'status' })),
         h('ul', { class: 'settled', 'data-heading': round.settledHeading }),
         h('div', { class: 'questions' }),
         h('div', { class: 'note-slot' }),
