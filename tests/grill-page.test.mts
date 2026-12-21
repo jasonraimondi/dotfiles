@@ -333,6 +333,36 @@ test('done marks the session finished and serves its handoff until a new round',
   assert.equal((await call(`api/handoff?session=${session}`)).status, 404);
 });
 
+test('the user can move a session between groups', async () => {
+  const dir = join(scratch, 'groups');
+  await run('round', dir, roundFile('g1.json', [question('a')]), '--topic', 'groups');
+  const session = await sessionFor('groups');
+  const group = async () => {
+    const sessions = await (await call('api/sessions')).json();
+    return sessions.find((s: { id: string }) => s.id === session).group;
+  };
+  const move = (to: string) => call('api/move', { session, group: to });
+  assert.equal(await group(), 'active');
+  assert.equal((await move('elsewhere')).status, 400);
+
+  assert.equal((await move('paused')).status, 200);
+  await run('round', dir, roundFile('g2.json', [question('b')]));
+  assert.equal(await group(), 'paused', 'new questions leave a paused session paused');
+
+  await call('api/submit', { session, round: 1 });
+  await run('done', dir);
+  assert.equal(await group(), 'done', 'the agent finishing a paused session moves it to done');
+
+  await move('active');
+  assert.equal(await group(), 'active');
+  const view = await (await call(`api/session?id=${session}`)).json();
+  assert.ok(view.done, 'moving a finished session keeps its done record');
+
+  await move('done');
+  await run('round', dir, roundFile('g3.json', [question('c')]));
+  assert.equal(await group(), 'active', 'a new round reopens a done session');
+});
+
 test('log prints answered rounds as markdown', async () => {
   const dir = join(scratch, 'log');
   await run('round', dir, writeRound('l1.json', {

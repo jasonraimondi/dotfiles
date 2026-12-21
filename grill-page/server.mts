@@ -72,6 +72,8 @@ export type Round = {
   settled: Settled[];
   questions: Question[];
 };
+const GROUPS = ['active', 'paused', 'done'] as const;
+type Group = typeof GROUPS[number];
 export type Session = {
   id: string;
   dir: string;
@@ -83,6 +85,8 @@ export type Session = {
   updated: number;
   /** Set by `grill-page done`; a new round clears it. */
   done?: { handoff: string | null; at: number } | null;
+  /** Where the user moved the session on the page. Unset, it follows `done`. */
+  group?: Group;
 };
 export type ServerInfo = {
   port: number;
@@ -668,6 +672,8 @@ export async function serve(): Promise<void> {
       agentPane,
       updated: Date.now(),
       done: null,
+      // A new round reopens a done session, but a paused one stays aside until the user resumes it.
+      ...(existing?.group === 'paused' ? { group: 'paused' } : {}),
     };
     writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
     broadcast({ session: id, kind: 'round', topic: session.topic });
@@ -774,10 +780,19 @@ export async function serve(): Promise<void> {
     const at = Date.now();
     writeSessions(
       readSessions().map((s) =>
-        s.id === session.id ? { ...s, updated: at, done: { handoff, at } } : s
+        s.id === session.id ? { ...s, updated: at, done: { handoff, at }, group: undefined } : s
       ),
     );
     broadcast({ session: session.id, kind: 'done' });
+  };
+
+  const move = async (req: IncomingMessage) => {
+    const body = await readJsonBody(req);
+    const session = sessionById(body.session);
+    const group = GROUPS.find((g) => g === body.group);
+    if (!group) throw new HttpError(400, `"group" must be one of ${GROUPS.join(', ')}`);
+    writeSessions(readSessions().map((s) => s.id === session.id ? { ...s, group } : s));
+    broadcast({ session: session.id, kind: 'moved' });
   };
 
   const sendHandoff = (res: ServerResponse, url: URL) => {
@@ -813,6 +828,7 @@ export async function serve(): Promise<void> {
   const summaries = () =>
     readSessions().map((s) => ({
       ...s,
+      group: s.group ?? (s.done ? 'done' : 'active'),
       open: latestRound(s.dir)?.status === 'open',
     }));
 
@@ -893,6 +909,9 @@ export async function serve(): Promise<void> {
         return sendJson(res, { ok: true });
       case 'POST api/done':
         await finish(req);
+        return sendJson(res, { ok: true });
+      case 'POST api/move':
+        await move(req);
         return sendJson(res, { ok: true });
       case 'POST api/focus': {
         const session = sessionById((await readJsonBody(req)).session);
