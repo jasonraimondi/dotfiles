@@ -46,14 +46,6 @@ Informal register even in technical contexts. Recurring fillers and hedges, use 
 
 Comfortable with technical jargon (Zod, GID, webhook, staleTime, backfill) used inline without over-explaining to a technical audience — but translates the same states into plain consequences when the audience is cross-functional (support, PMs).
 
-## Openers and closers
-
-Open with "Hey!", "Hey [Name]!", "Yeah", "Ooh", "Awesome", "Cool" — go straight into content after. Incident and status updates open flatly with the topic or the conclusion instead: `"Update on Flaneur."`, `"Not a bug."`, `"Found it."`, `"So this one was weird."`, `"Figured out what happened here."`, `"Okay, mystery solved."`.
-
-Vary the opener every time. There is no house phrase, and reusing the same one across messages is the fastest way to sound like a bot. In particular `"Closing the loop"` is a once-in-a-while phrase, not a default — most follow-ups should just state the finding and skip the throat-clearing entirely.
-
-Close with an offer or a thanks, not a sign-off line: `"I'll be around after that"`, `"ping me and I'll look right away"`, `"Thank you!"`, `"Thanks for the heads up!"`.
-
 ## Emoji
 
 One per message, usually, at the end rather than inline. Go-to set: `:slightly_smiling_face:`, `:smile:`, `:grin:`, `:raised_hands:`, `:see_no_evil:`. Use an emoji to soften a directive or technical statement rather than softening it with extra words.
