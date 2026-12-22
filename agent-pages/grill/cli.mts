@@ -12,7 +12,7 @@ import {
   readJsonFile,
   runCli,
 } from '../client.mts';
-import { pageUrl, readServerInfo } from '../store.mts';
+import { lanHost, pageUrl, readServerInfo } from '../store.mts';
 import {
   allRounds,
   answersOf,
@@ -83,7 +83,7 @@ async function round(args: string[]): Promise<number> {
     ? `Added to round ${pushed.round}`
     : `Round ${pushed.round}`;
   const path = `#${sessionId(dir)}`;
-  console.log(`${where}: ${pageUrl(info, path)}`);
+  console.log(`${where}: ${pageUrl(info, path, await lanHost())}`);
   announce(info, path, pushed.tabs, 'The page is already open; it notifies the user.');
   return 0;
 }
@@ -148,14 +148,15 @@ function log(args: string[]): number {
   return 0;
 }
 
-function list(args: string[]): number {
+async function list(args: string[]): Promise<number> {
   const onlyOpen = args[0] === '--open';
   positional(args, onlyOpen ? 1 : 0);
   const info = readServerInfo();
+  const host = await lanHost();
   for (const s of readSessions()) {
     const latest = latestRound(s.dir);
     if (!latest || (onlyOpen && latest.status !== 'open')) continue;
-    const where = info ? pageUrl(info, `#${s.id}`) : s.dir;
+    const where = info ? pageUrl(info, `#${s.id}`, host) : s.dir;
     console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
   }
   return 0;

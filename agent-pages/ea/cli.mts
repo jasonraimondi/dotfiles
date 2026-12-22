@@ -10,7 +10,7 @@ import {
   readJsonFile,
   runCli,
 } from '../client.mts';
-import { pageUrl } from '../store.mts';
+import { lanHost, pageUrl } from '../store.mts';
 import { claimSubmission, deskPath, hasBrief } from './server.mts';
 
 const USAGE = `usage:
@@ -40,7 +40,7 @@ async function brief(args: string[]): Promise<number> {
   const content = readJsonFile(file);
   const info = await ensureServer();
   const { tabs } = await call(info, 'ea/api/push', { dir, brief: content });
-  console.log(pageUrl(info, deskPath(dir)));
+  console.log(pageUrl(info, deskPath(dir), await lanHost()));
   announce(info, deskPath(dir), tabs, 'The page is already open; it shows the new brief.');
   return 0;
 }

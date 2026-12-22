@@ -8,7 +8,11 @@ import assert from 'node:assert/strict';
 
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'grill-page-test-'));
-const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home') };
+const env = {
+  ...process.env,
+  AGENT_PAGES_HOME: join(scratch, 'home'),
+  AGENT_PAGES_HOST: '127.0.0.1',
+};
 
 let server: ChildProcess;
 let base: string;
@@ -539,6 +543,17 @@ test('list --open shows only sessions with an open round', async () => {
 
   const all = await run('list');
   assert.match(all.stdout, /^list-done\tround 1 submitted\t/m);
+});
+
+test('round and list give the address other devices use', async () => {
+  const elsewhere = { AGENT_PAGES_HOST: '192.0.2.7' };
+  const pushed = await runWith(
+    elsewhere, 'round', join(scratch, 'lan'), roundFile('lan.json', [question('a')]), '--topic', 'lan',
+  );
+  assert.match(pushed.stdout, /^Round 1: http:\/\/192\.0\.2\.7:\d+\/\w+\/#\w+$/m);
+
+  const listed = await runWith(elsewhere, 'list', '--open');
+  assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/#\w+$/m);
 });
 
 test('the settled heading names the panel only when the round has panel answers', async () => {
