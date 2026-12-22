@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-22: `cos-page` is now `ea-page`
+
+The page takes the name of the `ea` skill that drives it. The command, the skill and `agent-pages/cos/` are renamed, and the page's URL moves from `cos/` to `ea/`. The arguments, the brief format and the saved desks stay the same, so a desk in a `*-cos-page/` folder still works.
+
+### Migrating
+
+Relink the skills, then push the last brief again to get the new URL. A tab on the old URL stops working, and an agent session that already loaded `cos-page` must use the new command:
+
+```bash
+bash setup-home.sh -s
+ea-page brief <desk> <desk>/brief.json
+```
+
 ## 2026-12-21: `grill-page` and `cos-page` share one server in `agent-pages/`
 
 The code in `grill-page/` moves to `agent-pages/grill/`, and `cos-page` joins it as `agent-pages/cos/`. Both commands keep their names and arguments, and the grill page keeps its URL and sessions. The URL of `cos-page` changes, `AGENT_PAGES_HOME` replaces `GRILL_PAGE_HOME` and `COS_PAGE_HOME`, and the server now listens on every network instead of only `127.0.0.1`.

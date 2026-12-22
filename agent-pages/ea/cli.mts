@@ -14,18 +14,18 @@ import { pageUrl } from '../store.mts';
 import { claimSubmission, deskPath, hasBrief } from './server.mts';
 
 const USAGE = `usage:
-  cos-page brief <dir> <file>
+  ea-page brief <dir> <file>
       Show the brief in <file> as the current brief of the desk <dir>,
       starting the server if needed. A new brief replaces the last one, and
       the notes the user has typed stay on every item whose id still exists.
-  cos-page wait <dir> [--timeout seconds]
+  ea-page wait <dir> [--timeout seconds]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). Exit 2 if the timeout passes first.
-  cos-page open <dir>
+  ea-page open <dir>
       Open the desk's page in the browser.
-  cos-page stop
+  ea-page stop
       Stop the server, which grill-page shares.
-  cos-page serve
+  ea-page serve
       Run the server in the foreground; brief and open start it for you.`;
 
 function deskDir(arg: string): string {
@@ -39,7 +39,7 @@ async function brief(args: string[]): Promise<number> {
   const dir = resolve(dirArg);
   const content = readJsonFile(file);
   const info = await ensureServer();
-  const { tabs } = await call(info, 'cos/api/push', { dir, brief: content });
+  const { tabs } = await call(info, 'ea/api/push', { dir, brief: content });
   console.log(pageUrl(info, deskPath(dir)));
   announce(info, deskPath(dir), tabs, 'The page is already open; it shows the new brief.');
   return 0;
@@ -63,4 +63,4 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('cos-page', USAGE, { brief, wait, open });
+await runCli('ea-page', USAGE, { brief, wait, open });

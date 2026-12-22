@@ -7,9 +7,9 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 
 const pages = join(import.meta.dirname, '..', 'agent-pages');
-const cli = join(pages, 'cos', 'cli.mts');
+const cli = join(pages, 'ea', 'cli.mts');
 const grillCli = join(pages, 'grill', 'cli.mts');
-const scratch = mkdtempSync(join(tmpdir(), 'cos-page-test-'));
+const scratch = mkdtempSync(join(tmpdir(), 'ea-page-test-'));
 const fakeBin = join(scratch, 'bin');
 mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'open'), '#!/bin/sh\n');

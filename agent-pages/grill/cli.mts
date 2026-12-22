@@ -51,7 +51,7 @@ const USAGE = `usage:
   grill-page open <dir>
       Open the session's page in the browser.
   grill-page stop
-      Stop the server, which cos-page shares.
+      Stop the server, which ea-page shares.
   grill-page serve
       Run the server in the foreground; round and open start it for you.`;
 
