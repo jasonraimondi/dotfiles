@@ -1,11 +1,19 @@
 // The bar that moves between the pages. It shows whatever pages the server lists.
 const style = document.createElement('style');
 style.textContent = `
-  #pages { display: flex; align-self: stretch; margin-inline-start: -0.75rem; }
-  #pages a { display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; border-block-end: 2px solid transparent; }
-  #pages a:hover { background: var(--hover); }
+  #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
+  #pages a { flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-block-end: 2px solid transparent; }
+  #pages a:focus-visible { outline-offset: -1px; }
   #pages a[aria-current] { color: var(--text); background: none; border-color: var(--accent); }
-  #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
+  #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
+  @media (hover: hover) {
+    #pages a:hover { background: var(--hover); }
+    #pages a[aria-current]:hover { background: none; }
+  }
+  @media (pointer: coarse) {
+    #pages { margin-inline-start: -0.5rem; }
+    #pages a { padding-inline: 0.5rem; }
+  }
 `;
 document.head.append(style);
 
@@ -31,4 +39,57 @@ export async function refreshPages() {
     }
     return a;
   }));
+}
+
+/**
+ * Opens and closes the list that a narrow screen keeps under the page bar.
+ * The page's own styles decide whether the open state shows: a wide screen ignores it.
+ */
+export function drawer(toggle, panel) {
+  const host = toggle.parentElement;
+  const isOpen = () => host.hasAttribute('data-open');
+  const set = (open) => {
+    host.toggleAttribute('data-open', open);
+    toggle.setAttribute('aria-expanded', String(open));
+  };
+  toggle.addEventListener('click', () => set(!isOpen()));
+  panel.addEventListener('click', (e) => {
+    if (!isOpen() || !e.target.closest('a')) return;
+    set(false);
+    toggle.focus();
+  });
+  document.addEventListener('click', (e) => {
+    // The path, not contains(): a row that its own click re-rendered has already left the panel.
+    const path = e.composedPath();
+    if (!path.includes(panel) && !path.includes(toggle)) set(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !isOpen()) return;
+    set(false);
+    toggle.focus();
+  });
+  addEventListener('hashchange', () => set(false));
+}
+
+/** Makes the button switch between light and dark, and keeps its icon and label in step. */
+export function darkToggle(button) {
+  const systemDark = matchMedia('(prefers-color-scheme: dark)');
+  const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
+  const show = () => {
+    const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.querySelector('.sun').style.display = isDark() ? '' : 'none';
+    button.querySelector('.moon').style.display = isDark() ? 'none' : '';
+  };
+  button.addEventListener('click', () => {
+    const dark = !isDark();
+    // Choosing what the system already uses goes back to following it.
+    if (dark === systemDark.matches) localStorage.removeItem('scheme');
+    else localStorage.setItem('scheme', dark ? 'dark' : 'light');
+    document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
+    show();
+  });
+  systemDark.addEventListener('change', show);
+  show();
 }
