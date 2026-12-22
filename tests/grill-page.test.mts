@@ -1,14 +1,14 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const cli = join(import.meta.dirname, '..', 'grill-page', 'cli.mts');
+const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'grill-page-test-'));
-const env = { ...process.env, GRILL_PAGE_HOME: join(scratch, 'home') };
+const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home') };
 
 let server: ChildProcess;
 let base: string;
@@ -63,7 +63,7 @@ async function call(path: string, body?: unknown, headers: Record<string, string
 
 before(async () => {
   server = spawn(process.execPath, [cli, 'serve'], { env, stdio: 'ignore' });
-  const infoPath = join(env.GRILL_PAGE_HOME, 'server.json');
+  const infoPath = join(env.AGENT_PAGES_HOME, 'server.json');
   for (let i = 0; i < 100 && !existsSync(infoPath); i++) {
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -596,4 +596,33 @@ test('a pushed pane may only name the herdr-app or rex command', async () => {
   });
   assert.equal(res.status, 400);
   assert.match(await res.text(), /agentPane/);
+});
+
+test('the page works from another address of this machine, on that address only', async () => {
+  const { port } = new URL(origin);
+  // fetch sets Host itself; node:http sends the one it is given.
+  const dismiss = (headers: Record<string, string>) =>
+    new Promise<number | undefined>((resolve, reject) => {
+      request(`${base}api/dismiss`, { method: 'POST', headers }, (res) => resolve(res.statusCode))
+        .on('error', reject)
+        .end('{"session":"x"}');
+    });
+  const lan = `192.168.1.20:${port}`;
+  assert.equal(await dismiss({ host: lan, origin: `http://${lan}` }), 404);
+  assert.equal(await dismiss({ host: lan, origin: 'http://evil.example' }), 403);
+});
+
+// A connection to the machine's own LAN address can hang behind a firewall, so
+// use a second loopback one.
+const otherLoopback = Object.values(networkInterfaces())
+  .flatMap((addresses) => addresses ?? [])
+  .find((a) => a.family === 'IPv4' && a.internal && a.address !== '127.0.0.1')?.address;
+
+test('only this machine may name files or stop the server', { skip: !otherLoopback }, async () => {
+  const elsewhere = base.replace('127.0.0.1', otherLoopback!);
+  assert.equal((await fetch(`${elsewhere}api/sessions`)).status, 200);
+  for (const path of ['push', 'done', 'stop']) {
+    const res = await fetch(`${elsewhere}api/${path}`, { method: 'POST', body: '{}' });
+    assert.equal(res.status, 403, path);
+  }
 });

@@ -89,6 +89,10 @@
   .next dl { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1rem; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: 21px; }
   .next dd { margin: 0; }
+  .grills { padding-block-start: 0.5rem; }
+  .grills ul { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+  .grills li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; overflow-wrap: anywhere; }
+  .grills .by { font-size: var(--small); color: var(--muted); }
   .group { padding-block-start: 0.5rem; }
   .group > h3 { display: flex; align-items: baseline; gap: 0.6rem; }
   .group > h3 span { font-size: var(--small); font-weight: 400; color: var(--muted); }
@@ -509,6 +513,19 @@ function reference(ws) {
   return blocks.length ? [h('h3', {}, 'Reference'), ...blocks] : [];
 }
 
+const ROUND_STATUS = { submitted: 'answered', aborted: 'aborted', closed: 'answered in chat' };
+
+function grillRows(ws) {
+  return ws.sessions.flatMap((s) => view.grills[s.terminal].map((g) => {
+    const open = g.status === 'open';
+    const progress = open ? `open, ${g.unanswered} unanswered` : ROUND_STATUS[g.status];
+    return h('li', {},
+      h('a', { id: `${ws.id}/grill/${g.id}`, href: `../../#${g.id}`, target: '_blank' }, g.topic),
+      h('span', { class: 'status', 'data-status': open ? 'waiting-on-you' : 'done' }, `Round ${g.round} ${progress}`),
+      h('span', { class: 'by' }, s.name));
+  }));
+}
+
 function makeSection(id) {
   const headingId = `${id}/heading`;
   const section = {
@@ -518,6 +535,7 @@ function makeSection(id) {
     waiting: h('span', { class: 'waiting' }),
     headline: h('p', { class: 'headline' }),
     next: h('section', { class: 'next' }),
+    grills: h('section', { class: 'grills' }),
     groups: GROUPS.map((group) => {
       const count = h('span');
       const list = h('div');
@@ -528,7 +546,7 @@ function makeSection(id) {
   };
   section.el = h('section', { class: 'workstream', 'aria-labelledby': headingId },
     h('header', {}, section.name, section.status, section.waiting),
-    section.headline, section.next, section.groups.map((g) => g.el), section.reference);
+    section.headline, section.next, section.grills, section.groups.map((g) => g.el), section.reference);
   return section;
 }
 
@@ -546,6 +564,9 @@ function renderSection(ws) {
     section.next.replaceChildren(h('dl', {},
       row('Next step', goal), row('Done when', doneWhen), freeze ? row('Code freeze', freeze) : null));
   }
+  const grills = grillRows(ws);
+  section.grills.hidden = grills.length === 0;
+  section.grills.replaceChildren(h('h3', {}, 'Grills'), h('ul', {}, grills));
   section.keys = [];
   for (const group of section.groups) {
     const keys = group.items(ws).map((item) => `${ws.id}/${item.id}`);
