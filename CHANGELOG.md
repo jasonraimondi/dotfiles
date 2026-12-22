@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-22: `node` skill removed, `best-practices-stripe` is now `stripe`
+
+The `node` skill was removed: agents almost never loaded it. The `best-practices-stripe` skill is now `stripe`, so call it by the new name.
+
+From the checkout, run `bash setup-home.sh -s` to relink the skills, then reload or restart your coding agent to refresh its skill list.
+
 ## 2026-12-22: `cos-page` is now `ea-page`
 
 The page takes the name of the `ea` skill that drives it. The command, the skill and `agent-pages/cos/` are renamed, and the page's URL moves from `cos/` to `ea/`. The arguments, the brief format and the saved desks stay the same, so a desk in a `*-cos-page/` folder still works.
