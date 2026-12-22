@@ -206,27 +206,50 @@ async function grill(dir: string, terminal: string): Promise<string> {
 
 const session = (terminal: string) => ({ terminal, name: terminal });
 
-test('a brief shows the open grill of each session until the grill is done', async () => {
+const json = async (href: string) => (await fetch(href)).json();
+
+test('a brief and a grill link to each other through the session, until the grill is done', async () => {
   const dir = join(scratch, 'linked');
   const url = await push(dir, workstream({ sessions: [session('t-grill'), session('t-quiet')] }));
-  assert.deepEqual((await view(url)).grills, { 't-grill': [], 't-quiet': [] });
+  assert.deepEqual((await view(url)).related, { 't-grill': [], 't-quiet': [] });
 
   const grillDir = join(scratch, 'linked-grill');
   const grillUrl = new URL((await grill(grillDir, 't-grill')).match(/http\S+/)![0]);
   const id = grillUrl.hash.slice(1);
   const root = new URL('../..', url).href;
-  assert.equal(root, grillUrl.href.replace(grillUrl.hash, ''));
+  const [toGrill] = (await view(url)).related['t-grill'];
+  assert.equal(new URL(toGrill.href, url).href, grillUrl.href);
+  assert.equal(toGrill.page, 'Grills');
+  assert.equal(toGrill.title, 'Pick a name');
+  assert.equal(toGrill.status, 'Round 1 open, 2 unanswered');
+
+  const [toBrief] = (await json(`${root}api/session?id=${id}`)).related;
+  assert.equal(new URL(toBrief.href, url).href, `${url}#api`);
+  assert.equal(toBrief.page, 'Briefs');
+  assert.equal(toBrief.status, '4 waiting on you');
 
   await post(root, 'draft', { session: id, round: 1, id: 'a', selected: ['Yes'], notes: '' });
-  assert.deepEqual((await view(url)).grills, {
-    't-grill': [{ id, topic: 'Pick a name', round: 1, status: 'open', unanswered: 1 }],
-    't-quiet': [],
-  });
+  assert.equal((await view(url)).related['t-grill'][0].status, 'Round 1 open, 1 unanswered');
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  assert.equal((await json(`${root}api/session?id=${id}`)).related[0].status, '3 waiting on you');
 
   await post(root, 'submit', { session: id, round: 1 });
-  assert.equal((await view(url)).grills['t-grill'][0].status, 'submitted');
+  assert.equal((await view(url)).related['t-grill'][0].status, 'Round 1 answered');
   await runCli(grillCli, {}, 'done', grillDir);
-  assert.deepEqual((await view(url)).grills['t-grill'], []);
+  assert.deepEqual((await view(url)).related['t-grill'], []);
+});
+
+test('the list of pages counts what waits, and leads to the newest brief', async () => {
+  const older = await push(join(scratch, 'older'), workstream());
+  const newer = await push(join(scratch, 'newer'), workstream({ questions: [], concerns: [] }));
+  const root = new URL('../..', older).href;
+  const briefs = async () =>
+    (await json(`${root}api/pages`)).find((p: { name: string }) => p.name === 'Briefs');
+  assert.equal((await briefs()).waiting, 1);
+  const landed = async () => (await fetch(new URL((await briefs()).href, root))).url;
+  assert.equal(await landed(), newer);
+  await push(join(scratch, 'older'), workstream());
+  assert.equal(await landed(), older);
 });
 
 test('an open brief hears about a grill, but does not count as an open grill page', async () => {
@@ -236,6 +259,6 @@ test('an open brief hears about a grill, but does not count as an open grill pag
   await stream.read();
   const heard = stream.read();
   assert.match(await grill(join(scratch, 'events-grill'), 't-events'), /Opened the page in a new tab/);
-  assert.match(new TextDecoder().decode((await heard).value), /^data: /);
+  assert.match(new TextDecoder().decode((await heard).value), /^event: links/);
   abort.abort();
 });

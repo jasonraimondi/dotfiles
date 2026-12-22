@@ -63,7 +63,7 @@ export function sendText(res: ServerResponse, status: number, text: string | Buf
   res.end(text);
 }
 
-export function sendHtml(res: ServerResponse, file: string): void {
-  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+export function sendAsset(res: ServerResponse, type: 'html' | 'javascript', file: string): void {
+  res.writeHead(200, { 'content-type': `text/${type}; charset=utf-8`, 'cache-control': 'no-store' });
   res.end(readFileSync(file));
 }
