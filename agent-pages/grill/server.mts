@@ -11,6 +11,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
+import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
@@ -61,6 +62,8 @@ export type Round = {
   n: number;
   title: string;
   status: Status;
+  openedAt?: number;
+  submittedAt?: number;
   notes: string;
   /** Set by `grill-page close`, when the round was answered in chat. */
   closeNote?: string;
@@ -390,6 +393,24 @@ type Summary = ReturnType<typeof summaries>[number];
 
 const waiting = (): number => summaries().reduce((sum, s) => sum + s.unanswered, 0);
 
+export function grillRows(base: string): InboxRow[] {
+  return readSessions().flatMap(({ dir, id, topic, updated }) => {
+    const rounds = allRounds(dir);
+    const current = rounds.at(-1);
+    const active = current?.status === 'open' ? current : null;
+    const replies = rounds.filter((r) => r.status === 'submitted' && r.delivered === false);
+    if (!active && !replies.length) return [];
+    const open = active?.questions.filter(skipped).length ?? 0;
+    const answers = (active?.questions.length ?? 0) - open;
+    const extra = active?.notes.trim() || active?.settled.some((s) => s.veto.vetoed || s.veto.reason.trim());
+    return [{
+      page: 'Grill', title: topic, href: `${base}#${id}`,
+      drafts: answers || (extra ? 1 : 0), open, uncollected: replies.length,
+      oldestAt: active ? active.openedAt ?? updated : replies[0].submittedAt ?? updated,
+    }];
+  });
+}
+
 const ENDED: Record<Exclude<Status, 'open'>, string> = {
   submitted: 'answered',
   aborted: 'aborted',
@@ -487,6 +508,7 @@ const close = (tabs: Tabs, body: Record<string, unknown>, status: Status) => {
   const closeNote = status === 'closed' && typeof body.note === 'string'
     ? { closeNote: body.note }
     : {};
+  if (status === 'submitted') round.submittedAt = Date.now();
   writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote });
   touch(session);
   announce(tabs, { session: session.id, kind: status });
@@ -532,6 +554,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
       n,
       title: incoming.title ?? `Round ${n}`,
       status: 'open',
+      openedAt: Date.now(),
       notes: '',
       delivered: false,
       settled: incoming.settled,

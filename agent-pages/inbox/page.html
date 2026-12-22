@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Inbox</title>
+<script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --text: light-dark(#242529, #dce0e5);
+    --muted: light-dark(#58585a, #a9afbc);
+    --editor: light-dark(#fafafa, #282c33);
+    --hover: light-dark(#dfdfe0, #363c46);
+    --accent: light-dark(#3f5ac9, #74ade8);
+    --small: 0.875rem;
+  }
+  body { margin: 0; background: var(--editor); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+  header { padding-inline: 1rem; border-bottom: 1px solid var(--hover); }
+  #pages { min-height: 3rem; display: flex; flex-wrap: wrap; }
+  #pages a { min-height: 2.75rem; }
+  main { max-width: 46rem; margin-inline: auto; padding: 1rem; }
+  h1 { font-size: 1.5rem; }
+  h2 { margin-block: 2rem 0.5rem; font-size: 1rem; color: var(--accent); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li a { display: grid; gap: 0.25rem; padding: 0.75rem; border-top: 1px solid var(--hover); color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  li a:hover, li a:focus-visible { background: var(--hover); }
+  span { color: var(--muted); font-size: var(--small); }
+</style>
+</head>
+<body>
+<header><nav id="pages" aria-label="Agent pages"></nav></header>
+<main>
+  <h1>Inbox</h1>
+  <p role="status">Loading…</p>
+  <section hidden><h2>Unsent drafts</h2><ul></ul></section>
+  <section hidden><h2>Open requests</h2><ul></ul></section>
+  <section hidden><h2>Uncollected replies</h2><ul></ul></section>
+</main>
+<script type="module">
+import { refreshPages } from '../pages.js';
+
+const status = document.querySelector('[role=status]');
+const lists = document.querySelectorAll('ul');
+let previous;
+let request;
+async function refresh() {
+  if (document.hidden) return;
+  request?.abort();
+  request = new AbortController();
+  try {
+    const res = await fetch('api/rows', { signal: request.signal });
+    if (!res.ok) throw new Error();
+    const rows = await res.json();
+    status.textContent = rows.length ? '' : 'No requests or replies to collect.';
+    const snapshot = JSON.stringify(rows);
+    if (snapshot === previous) return;
+    for (const list of lists) list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = row.href;
+      const detail = document.createElement('span');
+      detail.textContent = [row.page, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
+        row.uncollected && `${row.uncollected} uncollected`].filter(Boolean).join(' · ');
+      link.append(row.title, detail);
+      item.append(link);
+      lists[row.section].append(item);
+    }
+    for (const list of lists) list.parentElement.hidden = !list.childElementCount;
+    previous = snapshot;
+  } catch (err) {
+    if (err.name !== 'AbortError') status.textContent = 'Cannot refresh the Inbox. Retrying…';
+  }
+}
+const events = new EventSource('events');
+function update() { refreshPages(); refresh(); }
+events.addEventListener('open', update);
+events.addEventListener('links', update);
+document.addEventListener('visibilitychange', update);
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
