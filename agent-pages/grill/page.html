@@ -300,7 +300,7 @@
 <main id="main"><p class="empty">No session yet.</p></main>
 <button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
 <script type="module">
-import { darkToggle, drawer, refreshPages } from './pages.js';
+import { copyText, darkToggle, drawer, refreshPages } from './pages.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -885,7 +885,7 @@ function copyButton(label, text) {
   const button = h('button', { type: 'button' }, label);
   button.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       button.textContent = 'Copied';
     } catch (err) {
       button.textContent = 'Failed: ' + err.message;

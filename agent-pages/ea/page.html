@@ -277,7 +277,7 @@
   </div>
 </main>
 <script type="module">
-import { darkToggle, drawer, refreshPages } from '../../pages.js';
+import { copyText, darkToggle, drawer, refreshPages } from '../../pages.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -393,7 +393,7 @@ function copyButton(text) {
   const button = h('button', { type: 'button', 'aria-label': 'Copy the command' }, label);
   button.addEventListener('click', async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       button.textContent = 'Copied';
     } catch (err) {
       button.textContent = 'Failed: ' + err.message;
