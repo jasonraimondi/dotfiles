@@ -7,11 +7,11 @@ import {
   isRecord,
   readBody,
   readJsonBody,
-  sendHtml,
+  sendAsset,
   sendJson,
   sendText,
 } from '../http.mts';
-import type { Page, Request, Tabs } from '../server.mts';
+import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
@@ -85,20 +85,9 @@ export type Session = {
   /** Where the user moved the session on the page. Unset, it follows `done`. An open round overrides it. */
   group?: Group;
 };
-/** What another page shows about a grill. */
-export type GrillStatus = {
-  id: string;
-  topic: string;
-  round: number;
-  status: Status;
-  unanswered: number;
-};
-
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** Open grill pages. */
 const PAGE = 'grill';
-/** Other pages that show how far a grill is. */
-export const STATUS_CHANNEL = 'grill-status';
 
 const sessionsPath = () => join(home(), 'sessions.json');
 
@@ -397,20 +386,65 @@ const summaries = () =>
     };
   });
 
+type Summary = ReturnType<typeof summaries>[number];
+
+const waiting = (): number => summaries().reduce((sum, s) => sum + s.unanswered, 0);
+
+const ENDED: Record<Exclude<Status, 'open'>, string> = {
+  submitted: 'answered',
+  aborted: 'aborted',
+  closed: 'answered in chat',
+};
+
 /** The active grills whose agent runs in a terminal, the ones that wait on the user first. */
-export function grillsIn(terminal: string): GrillStatus[] {
+function related(terminal: string, base: string): Related[] {
   return summaries()
     .filter((s) => s.agentPane?.id === terminal && s.group === 'active')
     .sort((a, b) => Number(b.open) - Number(a.open))
-    .flatMap(({ id, dir, topic, unanswered }) => {
+    .flatMap(({ id, dir, topic, open, unanswered }) => {
       const latest = latestRound(dir);
-      return latest ? [{ id, topic, round: latest.n, status: latest.status, unanswered }] : [];
+      if (!latest) return [];
+      const progress = latest.status === 'open'
+        ? unanswered ? `open, ${unanswered} unanswered` : 'ready to submit'
+        : ENDED[latest.status];
+      return [{ title: topic, href: `${base}#${id}`, status: `Round ${latest.n} ${progress}`, open }];
     });
 }
 
+const get = (href: string) => ({ href, method: 'GET' as const });
+const post = (href: string) => ({ href, method: 'POST' as const });
+
+function sessionLinks(s: Summary, base: string): Links {
+  const id = encodeURIComponent(s.id);
+  return {
+    self: get(`${base}api/session?id=${id}`),
+    ...(s.agentPane && { focus: post(`${base}api/focus`) }),
+    ...(!s.open && { move: post(`${base}api/move`) }),
+    ...(s.group === 'done' && { dismiss: post(`${base}api/dismiss`) }),
+    ...(s.done?.handoff && { handoff: get(`${base}api/handoff?session=${id}`) }),
+  };
+}
+
+function roundLinks(round: Round, base: string): Links {
+  if (round.status !== 'open') return {};
+  return {
+    draft: post(`${base}api/draft`),
+    note: post(`${base}api/round-note`),
+    veto: post(`${base}api/veto`),
+    attach: post(`${base}api/attach`),
+    submit: post(`${base}api/submit`),
+    abort: post(`${base}api/abort`),
+  };
+}
+
+const attachmentView = (session: string, a: Attachment, base: string) => ({
+  ...a,
+  href: `${base}api/file?${new URLSearchParams({ session, path: a.path })}`,
+});
+
 const announce = (tabs: Tabs, message: Record<string, unknown>) => {
   tabs.send(PAGE, message);
-  tabs.send(STATUS_CHANNEL, message);
+  tabs.linksChanged();
 };
 
 const sessionById = (id: unknown): Session => {
@@ -554,7 +588,7 @@ const saveDraft = async (tabs: Tabs, req: Request['req']) => {
     unclear: body.unclear ?? question.draft.unclear,
   };
   writeJson(roundPath(session.dir, round.n), round);
-  if (skipped(question) !== wasSkipped) tabs.send(STATUS_CHANNEL, { session: session.id });
+  if (skipped(question) !== wasSkipped) tabs.linksChanged();
 };
 
 const saveRoundNote = async (req: Request['req']) => {
@@ -580,7 +614,7 @@ const saveVeto = async (req: Request['req']) => {
   writeJson(roundPath(session.dir, round.n), round);
 };
 
-const attach = async (req: Request['req'], q: URLSearchParams) => {
+const attach = async (req: Request['req'], q: URLSearchParams, base: string) => {
   const target = () => {
     const session = sessionById(q.get('session'));
     const round = openRound(session, Number(q.get('round')));
@@ -605,7 +639,7 @@ const attach = async (req: Request['req'], q: URLSearchParams) => {
   };
   question.draft.attachments.push(attachment);
   writeJson(roundPath(session.dir, round.n), round);
-  return attachment;
+  return attachmentView(session.id, attachment, base);
 };
 
 const finish = async (tabs: Tabs, req: Request['req']) => {
@@ -670,31 +704,43 @@ const sendFile = (res: ServerResponse, query: URLSearchParams) => {
   res.end(readFileSync(real));
 };
 
-const sessionView = (id: string | null) => {
-  const session = sessionById(id);
+const sessionView = (id: string | null, { base, related }: Site) => {
+  const session = summaries().find((s) => s.id === id);
+  if (!session) throw new HttpError(404, `no session ${String(id)}`);
   const rounds = allRounds(session.dir).map((round) => ({
     ...round,
+    links: roundLinks(round, base),
     settledHeading: round.questions.some((q) => q.panel.length > 0)
       ? 'Settled by the panel'
       : 'Decided without you',
     questions: round.questions.map((q) => ({
       ...q,
       context: q.context.map(show),
+      draft: {
+        ...q.draft,
+        attachments: q.draft.attachments.map((a) => attachmentView(session.id, a, base)),
+      },
     })),
   }));
-  return { ...session, rounds };
+  return {
+    ...session,
+    links: sessionLinks(session, base),
+    related: related(session.agentPane?.id),
+    rounds,
+  };
 };
 
-async function handle({ req, res, path, query }: Request, tabs: Tabs): Promise<void> {
+async function handle({ req, res, path, query, site }: Request): Promise<void> {
+  const { tabs, base } = site;
   switch (`${req.method} ${path}`) {
     case 'GET ':
-      return sendHtml(res, join(import.meta.dirname, 'page.html'));
+      return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET events':
       return tabs.open(req, res, PAGE);
     case 'GET api/sessions':
-      return sendJson(res, summaries());
+      return sendJson(res, summaries().map((s) => ({ ...s, links: sessionLinks(s, base) })));
     case 'GET api/session':
-      return sendJson(res, sessionView(query.get('id')));
+      return sendJson(res, sessionView(query.get('id'), site));
     case 'GET api/file':
       return sendFile(res, query);
     case 'GET api/handoff':
@@ -711,7 +757,7 @@ async function handle({ req, res, path, query }: Request, tabs: Tabs): Promise<v
       await saveVeto(req);
       return sendJson(res, { ok: true });
     case 'POST api/attach':
-      return sendJson(res, await attach(req, query));
+      return sendJson(res, await attach(req, query, base));
     case 'POST api/submit':
       close(tabs, await readJsonBody(req), 'submitted');
       return sendJson(res, { ok: true });
@@ -746,4 +792,11 @@ async function handle({ req, res, path, query }: Request, tabs: Tabs): Promise<v
   }
 }
 
-export const grillPage: Page = { mount: '', localOnly: ['api/push', 'api/done'], handle };
+export const grillPage: Page = {
+  name: 'Grills',
+  mount: '',
+  localOnly: ['api/push', 'api/done'],
+  waiting,
+  related,
+  handle,
+};

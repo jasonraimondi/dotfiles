@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cos-page</title>
+<title>Brief</title>
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <style>
   :root {
@@ -89,10 +89,10 @@
   .next dl { display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 1rem; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: 21px; }
   .next dd { margin: 0; }
-  .grills { padding-block-start: 0.5rem; }
-  .grills ul { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
-  .grills li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; overflow-wrap: anywhere; }
-  .grills .by { font-size: var(--small); color: var(--muted); }
+  .related { padding-block-start: 0.5rem; }
+  .related ul { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+  .related li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; overflow-wrap: anywhere; }
+  .related .by { font-size: var(--small); color: var(--muted); }
   .group { padding-block-start: 0.5rem; }
   .group > h3 { display: flex; align-items: baseline; gap: 0.6rem; }
   .group > h3 span { font-size: var(--small); font-weight: 400; color: var(--muted); }
@@ -177,7 +177,7 @@
 <body>
 <div class="sidebar">
   <header>
-    Workstreams
+    <div id="pages"></div>
     <button id="dark" type="button">
       <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
       <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
@@ -200,6 +200,8 @@
   </div>
 </main>
 <script type="module">
+import { refreshPages } from '../../pages.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 
 function h(tag, attrs = {}, ...children) {
@@ -224,18 +226,22 @@ function rich(text) {
   });
 }
 
-async function api(path, init) {
-  const res = await fetch('api/' + path, init);
+async function request(href, init) {
+  const res = await fetch(href, init);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
-const post = (path, body) =>
-  api(path, {
-    method: 'POST',
+/** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
+const follow = (link, body) =>
+  request(link.href, {
+    method: link.method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+
+const beacon = (link, body) =>
+  navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
 const STATUS = {
   'waiting-on-you': 'Waiting on you',
@@ -267,7 +273,7 @@ const sections = new Map();
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** Saves an edited field after a pause, one request at a time, so Submit can wait for the last one. */
-function autosave(path, body, saved) {
+function autosave(rel, body, saved) {
   let timer = null;
   let dirty = false;
   let queue = Promise.resolve();
@@ -278,7 +284,7 @@ function autosave(path, body, saved) {
       dirty = false;
       saved.textContent = 'Saving…';
       try {
-        await post(path, body());
+        await follow(view.links[rel], body());
         saved.textContent = 'Saved';
       } catch (err) {
         dirty = true;
@@ -300,7 +306,7 @@ function autosave(path, body, saved) {
       clearTimeout(timer);
     },
     beacon() {
-      if (dirty) navigator.sendBeacon('api/' + path, new Blob([JSON.stringify(body())], { type: 'application/json' }));
+      if (dirty) beacon(view.links[rel], body());
     },
   };
 }
@@ -508,22 +514,21 @@ function reference(ws) {
       s.closeWhen ? h('div', {}, 'Close when: ', rich(s.closeWhen)) : null,
     ])),
     block('Sources', ws.sources.map((s) =>
-      h('a', { href: s.url ?? 'api/source?path=' + encodeURIComponent(s.path), target: '_blank', rel: 'noreferrer', title: s.path }, s.label))),
+      h('a', { href: s.href, target: '_blank', rel: 'noreferrer', title: s.path }, s.label))),
   ].filter(Boolean);
   return blocks.length ? [h('h3', {}, 'Reference'), ...blocks] : [];
 }
 
-const ROUND_STATUS = { submitted: 'answered', aborted: 'aborted', closed: 'answered in chat' };
-
-function grillRows(ws) {
-  return ws.sessions.flatMap((s) => view.grills[s.terminal].map((g) => {
-    const open = g.status === 'open';
-    const progress = open ? `open, ${g.unanswered} unanswered` : ROUND_STATUS[g.status];
-    return h('li', {},
-      h('a', { id: `${ws.id}/grill/${g.id}`, href: `../../#${g.id}`, target: '_blank' }, g.topic),
-      h('span', { class: 'status', 'data-status': open ? 'waiting-on-you' : 'done' }, `Round ${g.round} ${progress}`),
-      h('span', { class: 'by' }, s.name));
-  }));
+/** What the other pages hold about the sessions of a workstream, under one heading per page. */
+function relatedLists(ws) {
+  const found = ws.sessions.flatMap((s) => view.related[s.terminal].map((r) => ({ ...r, by: s.name })));
+  return [...Map.groupBy(found, (r) => r.page)].flatMap(([page, rows]) => [
+    h('h3', {}, page),
+    h('ul', {}, rows.map((r) => h('li', {},
+      h('a', { id: `${ws.id}/${r.href}`, href: r.href }, r.title),
+      h('span', { class: 'status', 'data-status': r.open ? 'waiting-on-you' : 'done' }, r.status),
+      h('span', { class: 'by' }, r.by)))),
+  ]);
 }
 
 function makeSection(id) {
@@ -535,7 +540,7 @@ function makeSection(id) {
     waiting: h('span', { class: 'waiting' }),
     headline: h('p', { class: 'headline' }),
     next: h('section', { class: 'next' }),
-    grills: h('section', { class: 'grills' }),
+    related: h('section', { class: 'related' }),
     groups: GROUPS.map((group) => {
       const count = h('span');
       const list = h('div');
@@ -546,7 +551,7 @@ function makeSection(id) {
   };
   section.el = h('section', { class: 'workstream', 'aria-labelledby': headingId },
     h('header', {}, section.name, section.status, section.waiting),
-    section.headline, section.next, section.grills, section.groups.map((g) => g.el), section.reference);
+    section.headline, section.next, section.related, section.groups.map((g) => g.el), section.reference);
   return section;
 }
 
@@ -564,9 +569,9 @@ function renderSection(ws) {
     section.next.replaceChildren(h('dl', {},
       row('Next step', goal), row('Done when', doneWhen), freeze ? row('Code freeze', freeze) : null));
   }
-  const grills = grillRows(ws);
-  section.grills.hidden = grills.length === 0;
-  section.grills.replaceChildren(h('h3', {}, 'Grills'), h('ul', {}, grills));
+  const related = relatedLists(ws);
+  section.related.hidden = related.length === 0;
+  section.related.replaceChildren(...related);
   section.keys = [];
   for (const group of section.groups) {
     const keys = group.items(ws).map((item) => `${ws.id}/${item.id}`);
@@ -691,7 +696,7 @@ let loading = Promise.resolve();
 function load() {
   loading = loading.then(async () => {
     try {
-      render(await api('view'));
+      render(await request('api/view'));
     } catch (err) {
       if (loaded) throw err;
       $('#empty').textContent = 'This desk cannot be shown: ' + err.message;
@@ -708,7 +713,7 @@ submit.addEventListener('click', async () => {
   try {
     await Promise.all(drafts.map((d) => d.save()));
     if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-    await post('submit', { brief: view.n });
+    await follow(view.links.submit, { brief: view.n });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     lastSent = `Sent ${ready ? plural(ready, 'answer', 'answers') : 'your note'} at ${time}.`;
     await load();
@@ -752,7 +757,8 @@ addEventListener('pagehide', () => {
 });
 
 const events = new EventSource('events');
-events.addEventListener('open', load);
+events.addEventListener('open', () => { load(); refreshPages(); });
+events.addEventListener('links', () => { load(); refreshPages(); });
 events.addEventListener('message', load);
 </script>
 </body>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>grill-page</title>
+<title>Grills</title>
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <style>
   :root {
@@ -52,7 +52,6 @@
     background: var(--panel);
   }
   nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  nav h1 { margin: 0; font-size: var(--small); font-weight: 500; }
   #dark { display: flex; padding: 0.25rem; background: none; border-color: transparent; }
   #dark:hover { background: var(--hover); }
   #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -175,6 +174,8 @@
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
   .session-bar { display: flex; align-items: center; gap: 0.75rem; min-height: var(--bar); padding-inline: var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
+  .session-bar { flex-wrap: wrap; }
+  .session-bar .pane { display: flex; align-items: center; gap: 0.75rem; margin-inline-start: auto; }
   .done-banner { max-width: 58rem; margin: 0 var(--gutter) 2.5rem; padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); }
   .done-banner h2 { margin: 0 0 0.3rem; font-size: 14px; font-weight: 600; }
   .done-banner p { margin: 0.3rem 0 0; }
@@ -187,7 +188,7 @@
 <body>
 <nav>
   <header>
-    <h1>Grill sessions</h1>
+    <div id="pages"></div>
     <button id="dark" type="button">
       <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
       <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
@@ -205,6 +206,8 @@
 <main id="main"><p class="empty">No session yet.</p></main>
 <button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
 <script type="module">
+import { refreshPages } from './pages.js';
+
 const $ = (selector, root = document) => root.querySelector(selector);
 
 function h(tag, attrs = {}, ...children) {
@@ -229,18 +232,22 @@ function rich(text) {
   });
 }
 
-async function api(path, init) {
-  const res = await fetch('api/' + path, init);
+async function request(href, init) {
+  const res = await fetch(href, init);
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
-const post = (path, body) =>
-  api(path, {
-    method: 'POST',
+/** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
+const follow = (link, body) =>
+  request(link.href, {
+    method: link.method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+
+const beacon = (link, body) =>
+  navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
 let sessions = [];
 let current = null;
@@ -250,12 +257,12 @@ let current = null;
 const cards = new Map();
 
 function goButton(session) {
-  if (!session.agentPane) return null;
+  if (!session.links.focus) return null;
   const label = 'Go to session';
   const button = h('button', { class: 'go', type: 'button', title: `Go to ${session.agentPane.label}` }, label);
   button.addEventListener('click', async () => {
     try {
-      const { result } = await post('focus', { session: session.id });
+      const { result } = await follow(session.links.focus, { session: session.id });
       if (result === 'gone') button.textContent = 'That pane is gone';
     } catch (err) {
       button.textContent = 'Failed: ' + err.message;
@@ -271,7 +278,7 @@ function renderSessions() {
   // Replacing the row under the pointer would cancel the drag; dragend renders again.
   if (dragged) return;
   const waiting = sessions.filter((s) => s.open).length;
-  document.title = waiting ? `(${waiting}) grill-page` : 'grill-page';
+  document.title = waiting ? `(${waiting}) Grills` : 'Grills';
   const rowsIn = (group) => sessions.filter((s) => s.group === group).map(sessionRow);
   for (const zone of document.querySelectorAll('nav [data-group]')) {
     const { group } = zone.dataset;
@@ -307,16 +314,16 @@ nav.addEventListener('drop', (e) => {
   const zone = dropZone(e);
   if (!zone) return;
   e.preventDefault();
-  const { id } = dragged;
+  const { id, links } = dragged;
   const { group } = zone.dataset;
   sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
-  post('move', { session: id, group }).catch(refresh);
+  follow(links.move, { session: id, group }).catch(refresh);
 });
 
 function sessionRow(s) {
   return h('li', {
-    draggable: String(!s.open),
-    title: s.open ? 'Stays in Active until you submit the round' : null,
+    draggable: String(Boolean(s.links.move)),
+    title: !s.links.move ? 'Stays in Active until you submit the round' : null,
     ondragstart: (e) => {
       dragged = s;
       e.dataTransfer.effectAllowed = 'move';
@@ -335,10 +342,10 @@ function sessionRow(s) {
         s.topic,
         h('div', { class: 'where' },
           [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
-      s.agentPane ? h('div', { class: 'row-actions' }, goButton(s)) : null),
-    s.group !== 'done' ? null : h('button', {
+      s.links.focus ? h('div', { class: 'row-actions' }, goButton(s)) : null),
+    !s.links.dismiss ? null : h('button', {
       class: 'dismiss', type: 'button', title: 'Remove from the list',
-      onclick: () => post('dismiss', { session: s.id }),
+      onclick: () => follow(s.links.dismiss, { session: s.id }),
     }, '×'));
 }
 
@@ -390,7 +397,7 @@ function questionCard(sessionId, round, q, number, isNew) {
     dirty = false;
     saved.textContent = 'Saving…';
     try {
-      await post('draft', state());
+      await follow(round.links.draft, state());
       saved.textContent = 'Saved';
     } catch (err) {
       dirty = true;
@@ -439,7 +446,7 @@ function questionCard(sessionId, round, q, number, isNew) {
       .filter((a) => notes.value.includes(a.marker))
       .map((a) => h('span', { class: 'chip' },
         a.kind === 'image'
-          ? h('img', { alt: '', src: `api/file?session=${sessionId}&path=${encodeURIComponent(a.path)}` })
+          ? h('img', { alt: '', src: a.href })
           : null,
         a.marker)));
   }
@@ -450,8 +457,8 @@ function questionCard(sessionId, round, q, number, isNew) {
       session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
     });
     try {
-      const res = await fetch('api/attach?' + query, {
-        method: 'POST',
+      const res = await fetch(`${round.links.attach.href}?${query}`, {
+        method: round.links.attach.method,
         headers: { 'content-type': file.type || 'application/octet-stream' },
         body: file,
       });
@@ -561,7 +568,7 @@ function questionCard(sessionId, round, q, number, isNew) {
     },
     beacon() {
       if (!dirty) return;
-      navigator.sendBeacon('api/draft', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+      beacon(round.links.draft, state());
     },
   };
 }
@@ -586,7 +593,7 @@ function settledRow(sessionId, round, s) {
     dirty = false;
     saved.textContent = ' Saving…';
     try {
-      await post('veto', state());
+      await follow(round.links.veto, state());
       saved.textContent = '';
     } catch (err) {
       dirty = true;
@@ -627,7 +634,7 @@ function settledRow(sessionId, round, s) {
     },
     beacon() {
       if (!dirty) return;
-      navigator.sendBeacon('api/veto', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+      beacon(round.links.veto, state());
     },
   };
 }
@@ -648,7 +655,7 @@ function roundNote(sessionId, round) {
     dirty = false;
     saved.textContent = 'Saving…';
     try {
-      await post('round-note', state());
+      await follow(round.links.note, state());
       saved.textContent = 'Saved';
     } catch (err) {
       dirty = true;
@@ -680,7 +687,7 @@ function roundNote(sessionId, round) {
     },
     beacon() {
       if (!dirty) return;
-      navigator.sendBeacon('api/round-note', new Blob([JSON.stringify(state())], { type: 'application/json' }));
+      beacon(round.links.note, state());
     },
   };
 }
@@ -727,7 +734,7 @@ function actionsFor(sessionId, round) {
       setTimeout(() => { confirming = false; abort.textContent = 'Abort'; }, 4000);
       return;
     }
-    await post('abort', { session: sessionId, round: round.n });
+    await follow(round.links.abort, { session: sessionId, round: round.n });
   });
   const submit = h('button', { class: 'primary', type: 'button' }, 'Submit');
   submit.addEventListener('click', async () => {
@@ -735,7 +742,7 @@ function actionsFor(sessionId, round) {
     try {
       await Promise.all(roundCards(round.n).map((c) => c.save()));
       if (roundCards(round.n).some((c) => c.pending())) throw new Error('some answers did not save');
-      await post('submit', { session: sessionId, round: round.n });
+      await follow(round.links.submit, { session: sessionId, round: round.n });
     } catch (err) {
       submit.disabled = false;
       submit.textContent = 'Submit (failed: ' + err.message + ')';
@@ -771,7 +778,7 @@ function doneBanner(data) {
     handoff
       ? [
           h('p', {},
-            h('a', { href: 'api/handoff?session=' + encodeURIComponent(data.id), target: '_blank' }, 'Read the handoff'),
+            h('a', { href: data.links.handoff.href, target: '_blank' }, 'Read the handoff'),
             ' ', h('code', {}, handoff)),
           h('div', { class: 'handoff-actions' },
             copyButton('Copy file path', handoff),
@@ -798,7 +805,10 @@ function renderSession(data, initial) {
     bar = h('div', { class: 'session-bar' });
     main.prepend(bar);
   }
-  bar.replaceChildren(...(data.agentPane ? [`Agent pane: ${data.agentPane.label}`, goButton(data)] : []));
+  bar.replaceChildren(...[
+    ...data.related.map((r) => h('span', {}, `${r.page}: `, h('a', { href: r.href }, r.title), ` · ${r.status}`)),
+    data.agentPane ? h('span', { class: 'pane' }, `Agent pane: ${data.agentPane.label}`, goButton(data)) : null,
+  ].filter(Boolean));
   let number = 0;
   let firstNew = null;
   for (const round of data.rounds) {
@@ -888,7 +898,7 @@ async function loadSession() {
   }
   let data;
   try {
-    data = await api('session?id=' + encodeURIComponent(id));
+    data = await request(sessions.find((s) => s.id === id).links.self.href);
   } catch {
     if (id === current) {
       cards.clear();
@@ -900,7 +910,7 @@ async function loadSession() {
 }
 
 async function refresh() {
-  sessions = await api('sessions');
+  sessions = await request('api/sessions');
   if (!location.hash && sessions.length) {
     location.hash = (sessions.find((s) => s.open && s.group === 'active') ?? sessions[0]).id;
     return; // hashchange loads it
@@ -955,10 +965,11 @@ addEventListener('hashchange', loadSession);
 addEventListener('pagehide', () => { for (const card of cards.values()) card.beacon(); });
 
 const events = new EventSource('events');
-events.addEventListener('open', refresh);
+events.addEventListener('open', () => { refresh(); refreshPages(); });
+events.addEventListener('links', () => { refresh(); refreshPages(); });
 events.addEventListener('message', async (e) => {
   const message = JSON.parse(e.data);
-  sessions = await api('sessions');
+  sessions = await request('api/sessions');
   if (message.session === current) await loadSession();
   else renderSessions();
   if (message.kind === 'round' || message.kind === 'done') notify(message);

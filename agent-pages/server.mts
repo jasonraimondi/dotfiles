@@ -5,26 +5,27 @@ import {
   type Server,
   type ServerResponse,
 } from 'node:http';
-import { HttpError, sendJson, sendText } from './http.mts';
+import { join } from 'node:path';
+import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, version, writeJson } from './store.mts';
 
-/** The open tabs of every page. A tab listens on the channels its page names. */
+/** The open tabs of every page. A tab listens on the channel its page names. */
 export class Tabs {
-  #channels = new Map<ServerResponse, string[]>();
+  #channels = new Map<ServerResponse, string>();
 
-  open(req: IncomingMessage, res: ServerResponse, ...channels: string[]): void {
+  open(req: IncomingMessage, res: ServerResponse, channel: string): void {
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
       connection: 'keep-alive',
     });
     res.write(': connected\n\n');
-    this.#channels.set(res, channels);
+    this.#channels.set(res, channel);
     req.on('close', () => this.#channels.delete(res));
   }
 
   #on(channel: string): ServerResponse[] {
-    return [...this.#channels].filter(([, on]) => on.includes(channel)).map(([res]) => res);
+    return [...this.#channels].filter(([, on]) => on === channel).map(([res]) => res);
   }
 
   count(channel: string): number {
@@ -33,6 +34,11 @@ export class Tabs {
 
   send(channel: string, message: unknown): void {
     for (const res of this.#on(channel)) res.write(`data: ${JSON.stringify(message)}\n\n`);
+  }
+
+  /** Tells every tab that what a page links to, or how much waits on the user, changed. */
+  linksChanged(): void {
+    for (const res of this.#channels.keys()) res.write('event: links\ndata: {}\n\n');
   }
 
   keepAlive(): void {
@@ -44,20 +50,40 @@ export class Tabs {
   }
 }
 
+/** Something the client may do next. The server leaves out a link that is not allowed now. */
+export type Link = { href: string; method: 'GET' | 'POST' };
+export type Links = Record<string, Link>;
+
+/** What a page holds about the work of one agent session, as another page shows it. */
+export type Related = { title: string; href: string; status: string; open: boolean };
+
+export type Site = {
+  tabs: Tabs;
+  /** The path every page is under, which holds the token. */
+  base: string;
+  /** What the other pages hold about the agent in a terminal. */
+  related(terminal: string | undefined): ({ page: string } & Related)[];
+};
+
 export type Request = {
   req: IncomingMessage;
   res: ServerResponse;
   /** The path below the page's own mount. */
   path: string;
   query: URLSearchParams;
+  site: Site;
 };
 
 export type Page = {
+  name: string;
   /** Where the page lives below the token: "" or a name that ends in "/". */
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
-  handle(request: Request, tabs: Tabs): Promise<void>;
+  /** How many things wait on the user, or null while the page has nothing to show. */
+  waiting(): number | null;
+  related(terminal: string, base: string): Related[];
+  handle(request: Request): Promise<void>;
 };
 
 function listen(server: Server, port: number): Promise<number> {
@@ -81,10 +107,10 @@ export async function serve(pages: Page[]): Promise<void> {
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
   const tabs = new Tabs();
+  const prefix = `/${token}/`;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    const prefix = `/${token}/`;
     if (!url.pathname.startsWith(prefix)) return sendText(res, 404, 'not found');
     // A page is reached by loopback or a LAN address, so a write must come from a
     // page this server served: the origin has to be the host that was asked.
@@ -97,6 +123,18 @@ export async function serve(pages: Page[]): Promise<void> {
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
     if (rest === 'api/ping') return sendJson(res, { version: ownVersion, pid: process.pid });
+    if (rest === 'api/pages') {
+      return sendJson(
+        res,
+        pages.flatMap(({ name, mount, waiting }) => {
+          const n = waiting();
+          return n === null ? [] : [{ name, href: prefix + mount, waiting: n }];
+        }),
+      );
+    }
+    if (rest === 'pages.js') {
+      return sendAsset(res, 'javascript', join(import.meta.dirname, 'pages.js'));
+    }
     if (rest === 'api/stop' && req.method === 'POST') {
       if (!local) return refuse();
       sendJson(res, { ok: true });
@@ -110,7 +148,12 @@ export async function serve(pages: Page[]): Promise<void> {
     if (!page) return sendText(res, 404, 'not found');
     const path = rest.slice(page.mount.length);
     if (page.localOnly.includes(path) && !local) return refuse();
-    await page.handle({ req, res, path, query: url.searchParams }, tabs);
+    const related: Site['related'] = (terminal) =>
+      terminal === undefined ? [] : pages
+        .filter((p) => p !== page)
+        .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
+    const site = { tabs, base: prefix, related };
+    await page.handle({ req, res, path, query: url.searchParams, site });
   };
 
   const server = createServer((req, res) => {

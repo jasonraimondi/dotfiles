@@ -626,3 +626,29 @@ test('only this machine may name files or stop the server', { skip: !otherLoopba
     assert.equal(res.status, 403, path);
   }
 });
+
+test('the server links only to what is allowed now', async () => {
+  const dir = join(scratch, 'links');
+  await run('round', dir, roundFile('links.json', [question('a')]), '--topic', 'links');
+  const id = await sessionFor('links');
+  const links = async () => {
+    const list = await (await call('api/sessions')).json();
+    const summary = list.find((s: { id: string }) => s.id === id);
+    const view = await (await fetch(new URL(summary.links.self.href, origin))).json();
+    return { session: Object.keys(summary.links), round: view.rounds[0].links };
+  };
+
+  const open = await links();
+  assert.ok(!open.session.includes('move') && !open.session.includes('dismiss'));
+  const { submit } = open.round;
+  const send = () =>
+    fetch(new URL(submit.href, origin), { method: submit.method, body: JSON.stringify({ session: id, round: 1 }) });
+  assert.equal((await send()).status, 200);
+
+  const answered = await links();
+  assert.deepEqual(answered.round, {});
+  assert.ok(answered.session.includes('move') && !answered.session.includes('dismiss'));
+
+  await run('done', dir);
+  assert.ok((await links()).session.includes('dismiss'));
+});

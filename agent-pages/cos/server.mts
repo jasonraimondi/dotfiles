@@ -10,11 +10,10 @@ import {
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { show } from '../excerpt.mts';
-import { grillsIn, STATUS_CHANNEL } from '../grill/server.mts';
-import { HttpError, readJsonBody, sendHtml, sendJson, sendText } from '../http.mts';
-import type { Page, Request, Tabs } from '../server.mts';
+import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
+import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { type Brief, DONE, type Item, itemsOf, parseBrief } from './brief.mts';
+import { type Brief, DONE, type Item, itemsOf, parseBrief, type Workstream } from './brief.mts';
 
 /** What the user has entered for one item: the labels they picked, and a note. */
 type Answer = { picked: string[]; notes: string };
@@ -140,6 +139,48 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
 const desksPath = () => join(home(), 'desks.json');
 const desks = () => (readJson(desksPath()) as Record<string, string> | null) ?? {};
 
+/** The desks that have a brief, the one with the newest brief last. */
+const shownDesks = () => Object.entries(desks()).filter(([, dir]) => hasBrief(dir));
+
+function waitingIn(ws: Workstream, desk: Desk): number {
+  return itemsOf(ws).filter(({ kind, item }) => {
+    const key = `${ws.id}/${item.id}`;
+    const answer = desk.drafts[key] ?? desk.sent[key];
+    if (!answer) return true;
+    return answer.picked.length === 0 && (kind === 'action' || answer.notes.trim() === '');
+  }).length;
+}
+
+function waitingOn(dir: string): number {
+  const desk = readDesk(dir);
+  return (currentBrief(dir)?.brief.workstreams ?? [])
+    .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
+}
+
+function waiting(): number | null {
+  const newest = shownDesks().at(-1);
+  return newest ? waitingOn(newest[1]) : null;
+}
+
+/** The workstreams that list the agent session in a terminal. */
+function related(terminal: string, base: string): Related[] {
+  return shownDesks().reverse().flatMap(([id, dir]) => {
+    const { brief } = currentBrief(dir)!;
+    const desk = readDesk(dir);
+    return brief.workstreams
+      .filter((ws) => ws.sessions.some((s) => s.terminal === terminal))
+      .map((ws) => {
+        const n = waitingIn(ws, desk);
+        return {
+          title: ws.name,
+          href: `${base}${MOUNT}${id}/#${ws.id}`,
+          status: n ? `${n} waiting on you` : 'nothing waits on you',
+          open: n > 0,
+        };
+      });
+  });
+}
+
 const push = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
@@ -152,8 +193,10 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const before = currentBrief(dir);
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
   writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
-  writeJson(desksPath(), { ...desks(), [id]: dir });
+  const { [id]: _, ...others } = desks();
+  writeJson(desksPath(), { ...others, [id]: dir });
   tabs.send(id, 'changed');
+  tabs.linksChanged();
   return { tabs: tabs.count(id) };
 };
 
@@ -204,19 +247,30 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   writeDesk(dir, { notes: '', drafts: {}, sent });
 };
 
-const view = (dir: string) => {
+const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const contexts = current.brief.workstreams.flatMap((ws) =>
     ws.questions.map((q) => [`${ws.id}/${q.id}`, q.context.map(show)])
   );
+  const at = `${base}${MOUNT}${id}/api/`;
+  const post = (path: string) => ({ href: at + path, method: 'POST' as const });
+  const links: Links = { draft: post('draft'), note: post('note'), submit: post('submit') };
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
   return {
     n: current.n,
     ...current.brief,
     ...readDesk(dir),
     contexts: Object.fromEntries(contexts),
-    grills: Object.fromEntries(terminals.map((t) => [t, grillsIn(t)])),
+    workstreams: current.brief.workstreams.map((ws) => ({
+      ...ws,
+      sources: ws.sources.map((s) => ({
+        ...s,
+        href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
+      })),
+    })),
+    links,
+    related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
   };
 };
 
@@ -229,23 +283,35 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
   sendText(res, 200, readFileSync(path));
 };
 
-async function handle({ req, res, path, query }: Request, tabs: Tabs): Promise<void> {
+async function handle({ req, res, path, query, site }: Request): Promise<void> {
+  const { tabs, base } = site;
   if (req.method === 'POST' && path === 'api/push') return sendJson(res, await push(tabs, req));
+  if (req.method === 'GET' && path === '') {
+    const newest = shownDesks().at(-1);
+    if (!newest) return sendText(res, 404, 'no brief yet');
+    res.writeHead(302, { location: `${base}${MOUNT}${newest[0]}/`, 'cache-control': 'no-store' });
+    res.end();
+    return;
+  }
   const [id, ...rest] = path.split('/');
   const dir = desks()[id];
   if (!dir || rest.length === 0) return sendText(res, 404, 'no such desk');
   switch (`${req.method} ${rest.join('/')}`) {
     case 'GET ':
-      return sendHtml(res, join(import.meta.dirname, 'page.html'));
+      return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET events':
-      return tabs.open(req, res, id, STATUS_CHANNEL);
+      return tabs.open(req, res, id);
     case 'GET api/view':
-      return sendJson(res, view(dir));
+      return sendJson(res, view(id, dir, site));
     case 'GET api/source':
       return sendSource(res, dir, query);
-    case 'POST api/draft':
-      saveDraft(dir, await readJsonBody(req));
+    case 'POST api/draft': {
+      const body = await readJsonBody(req);
+      const before = waitingOn(dir);
+      saveDraft(dir, body);
+      if (waitingOn(dir) !== before) tabs.linksChanged();
       return sendJson(res, { ok: true });
+    }
     case 'POST api/note':
       saveNote(dir, await readJsonBody(req));
       return sendJson(res, { ok: true });
@@ -258,4 +324,11 @@ async function handle({ req, res, path, query }: Request, tabs: Tabs): Promise<v
   }
 }
 
-export const cosPage: Page = { mount: MOUNT, localOnly: ['api/push'], handle };
+export const cosPage: Page = {
+  name: 'Briefs',
+  mount: MOUNT,
+  localOnly: ['api/push'],
+  waiting,
+  related,
+  handle,
+};
