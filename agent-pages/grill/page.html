@@ -52,7 +52,6 @@
   a { color: var(--accent); }
   :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 
-  /* Narrow first: the list is a drawer under the page bar. A wide screen turns it into the sidebar, at the end of this sheet. */
   nav { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
   nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
   nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
@@ -65,7 +64,7 @@
   #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #drawer-toggle .waiting { flex: none; }
   #drawer { display: none; }
-  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; top: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
+  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
   [data-group="active"] { --group: var(--accent); flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -161,7 +160,8 @@
   button.danger { color: var(--error); }
   button.dismiss { color: inherit; background: none; border-color: transparent; }
   button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
-  .move, .attach { display: none; }
+  .move, .attach, .stays { display: none; }
+  .stays { padding: 0 0.75rem 0.5rem; color: var(--muted); font-size: var(--small); }
   .settled { list-style: none; margin-block: 1rem 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
   .settled:empty { display: none; }
   .settled::before { content: attr(data-heading); display: block; padding: 0.35rem 1rem; font-size: var(--small); color: var(--muted); background: var(--panel); }
@@ -201,7 +201,7 @@
     .session-bar { gap: 0.75rem; padding-block: 0; }
     .session-bar .pane { flex-wrap: nowrap; gap: 0.75rem; }
     .question { --pad: 1rem; }
-    .count .tally { display: none; }
+    .count .short { display: none; }
     .count .full { display: inline; }
     .submit-hint { display: none; }
   }
@@ -223,18 +223,18 @@
     .actions:has([data-confirm]) [data-confirm] { flex: 0 1 auto; min-width: 0; }
   }
 
-  /* The window decides only the shell: with the width and the height for it, the list sits beside the content. */
-  @media (width >= 48rem) and (height >= 28rem) {
+  /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
+  @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
     body { display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
     nav { position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     nav[data-open]::after { content: none; }
     #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { display: contents; }
-    main { min-height: 100vh; }
+    main { min-height: 100vh; min-height: 100dvh; }
     #new-below { left: calc(50% + 8.5rem); }
   }
   /* A phone on its side has no height to give to a fixed header. */
-  @media (height < 28rem) {
+  @media (height < 28rem) and (pointer: coarse) {
     .round > header { position: static; }
   }
 
@@ -268,7 +268,8 @@
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     .row-actions:not(:has(.go)) { display: flex; }
-    .move, .attach { display: revert; }
+    .move, .attach, .stays { display: revert; }
+    .done-banner a { display: inline-block; padding-block: 0.65rem; }
     .drop-hint { display: none; }
   }
 </style>
@@ -385,6 +386,9 @@ function renderSessions() {
   const badge = $('#drawer-toggle .waiting');
   badge.hidden = !shown?.open;
   badge.textContent = shown?.open ? waitingLabel(shown) : '';
+  // Without this the button's name is only the session, and nothing says that it opens the list.
+  if (shown) $('#drawer-toggle').setAttribute('aria-label', ['Sessions: ' + shown.topic, badge.textContent].filter(Boolean).join(', '));
+  else $('#drawer-toggle').removeAttribute('aria-label');
 }
 
 const waitingLabel = (s) => (s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit');
@@ -426,10 +430,18 @@ function moveTo({ id, links }, group) {
 /** The way to move a session without a drag, which a finger cannot do. */
 function moveButton(s) {
   const group = s.group === 'active' ? 'done' : 'active';
+  const label = `Move to ${GROUP_NAMES[group]}`;
   return h('button', {
-    class: 'move', type: 'button',
-    onclick: () => { moveTo(s, group); renderSessions(); },
-  }, `Move to ${GROUP_NAMES[group]}`);
+    class: 'move', type: 'button', 'aria-label': `${label}: ${s.topic}`,
+    onclick: () => {
+      moveTo(s, group);
+      renderSessions();
+      // The rows were rebuilt, so focus follows the session to its new group, or to the heading of a closed shelf.
+      const link = $(`nav a[href="#${s.id}"]`);
+      const shelf = link.closest('details:not([open])');
+      (shelf ? $('summary', shelf) : link).focus();
+    },
+  }, label);
 }
 
 function sessionRow(s) {
@@ -454,6 +466,7 @@ function sessionRow(s) {
         s.topic,
         h('div', { class: 'where' },
           [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
+      !s.links.move ? h('div', { class: 'stays' }, 'Stays in Active until you submit the round') : null,
       s.links.focus || s.links.move
         ? h('div', { class: 'row-actions' }, goButton(s), s.links.move ? moveButton(s) : null)
         : null),
@@ -848,7 +861,7 @@ function updateCount(n) {
     vetoed ? `${vetoed} vetoed.` : '',
   ].filter(Boolean).join(' ');
   count.replaceChildren(
-    h('span', { class: 'tally' }, tally),
+    h('span', { class: 'short' }, tally),
     h('span', { class: 'full' }, [tally, hint].filter(Boolean).join(' ')));
   $(`section[data-round="${n}"] .submit-hint`).textContent = hint;
 }

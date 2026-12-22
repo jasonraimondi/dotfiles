@@ -1,4 +1,5 @@
-// The bar that moves between the pages. It shows whatever pages the server lists.
+// What the pages share: the bar that moves between them, which shows whatever pages the server lists,
+// the drawer and the dark-mode button.
 const style = document.createElement('style');
 style.textContent = `
   #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
@@ -42,8 +43,9 @@ export async function refreshPages() {
 }
 
 /**
- * Opens and closes the list that a narrow screen keeps under the page bar.
- * The page's own styles decide whether the open state shows: a wide screen ignores it.
+ * Opens and closes the list that a narrow screen keeps under the page bar. The open state is
+ * `data-open` on the parent that the toggle and the panel share. The page's own styles decide
+ * whether it shows: a wide screen ignores it.
  */
 export function drawer(toggle, panel) {
   const host = toggle.parentElement;
@@ -68,10 +70,17 @@ export function drawer(toggle, panel) {
     set(false);
     toggle.focus();
   });
+  // Focus that tabs out of the list would otherwise land on the page behind it.
+  host.addEventListener('focusout', (e) => {
+    if (isOpen() && e.relatedTarget && !host.contains(e.relatedTarget)) set(false);
+  });
   addEventListener('hashchange', () => set(false));
 }
 
-/** Makes the button switch between light and dark, and keeps its icon and label in step. */
+/**
+ * Makes the button switch between light and dark, and keeps its `.sun` or `.moon` icon and its
+ * label in step. The choice lives under the `scheme` key, which each page reads before first paint.
+ */
 export function darkToggle(button) {
   const systemDark = matchMedia('(prefers-color-scheme: dark)');
   const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
