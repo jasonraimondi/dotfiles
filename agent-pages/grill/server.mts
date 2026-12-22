@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { type Context, parseContext, show } from '../excerpt.mts';
@@ -402,11 +402,14 @@ export function grillRows(base: string): InboxRow[] {
     if (!active && !replies.length) return [];
     const open = active?.questions.filter(skipped).length ?? 0;
     const answers = (active?.questions.length ?? 0) - open;
-    const extra = active?.notes.trim() || active?.settled.some((s) => s.veto.vetoed || s.veto.reason.trim());
+    const vetoes = active?.settled.filter((s) => s.veto.vetoed).length ?? 0;
+    const drafts = answers + vetoes + (active?.notes.trim() ? 1 : 0);
     return [{
       page: 'Grill', title: topic, href: `${base}#${id}`,
-      drafts: answers || (extra ? 1 : 0), open, uncollected: replies.length,
-      oldestAt: active ? active.openedAt ?? updated : replies[0].submittedAt ?? updated,
+      drafts, open, uncollected: replies.length,
+      oldestAt: active
+        ? active.openedAt ?? updated
+        : replies[0].submittedAt ?? statSync(roundPath(dir, replies[0].n)).mtimeMs,
     }];
   });
 }

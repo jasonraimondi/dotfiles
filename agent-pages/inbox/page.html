@@ -43,13 +43,12 @@ import { refreshPages } from '../pages.js';
 const status = document.querySelector('[role=status]');
 const lists = document.querySelectorAll('ul');
 let previous;
-let request;
+let busy = false;
 async function refresh() {
-  if (document.hidden) return;
-  request?.abort();
-  request = new AbortController();
+  if (document.hidden || busy) return;
+  busy = true;
   try {
-    const res = await fetch('api/rows', { signal: request.signal });
+    const res = await fetch('api/rows', { signal: AbortSignal.timeout(15000) });
     if (!res.ok) throw new Error();
     const rows = await res.json();
     status.textContent = rows.length ? '' : 'No requests or replies to collect.';
@@ -69,8 +68,10 @@ async function refresh() {
     }
     for (const list of lists) list.parentElement.hidden = !list.childElementCount;
     previous = snapshot;
-  } catch (err) {
-    if (err.name !== 'AbortError') status.textContent = 'Cannot refresh the Inbox. Retrying…';
+  } catch {
+    status.textContent = 'Cannot refresh the Inbox. Retrying…';
+  } finally {
+    busy = false;
   }
 }
 const events = new EventSource('events');
