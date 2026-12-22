@@ -449,6 +449,12 @@ export async function serve(): Promise<void> {
       return sendText(res, 403, 'wrong origin');
     }
     const rest = url.pathname.slice(prefix.length);
+    // A brief names the files the page may read, so only this machine may push
+    // one: a LAN device that learns the token must not be able to list a file.
+    const cliOnly = rest === 'api/push' || rest === 'api/stop';
+    if (cliOnly && req.socket.remoteAddress !== '127.0.0.1') {
+      return sendText(res, 403, 'only this machine may do that');
+    }
     switch (`${req.method} ${rest}`) {
       case 'GET api/ping':
         return sendJson(res, { version: ownVersion, pid: process.pid });

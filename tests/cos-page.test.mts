@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -175,4 +175,18 @@ test('a write is taken from the address the page was served on, and from no othe
     });
   assert.equal(await note({ host: '192.168.1.20:62000', origin: 'http://192.168.1.20:62000' }), 200);
   assert.equal(await note({ origin: 'http://evil.example' }), 403);
+});
+
+// Only an address other than 127.0.0.1 shows the refusal, and a connection to the
+// machine's own LAN address can hang behind a firewall, so use a second loopback one.
+const otherLoopback = Object.values(networkInterfaces())
+  .flatMap((addresses) => addresses ?? [])
+  .find((a) => a.family === 'IPv4' && a.internal && a.address !== '127.0.0.1')?.address;
+
+test('a brief is taken only from this machine', { skip: !otherLoopback }, async () => {
+  const url = await push(join(scratch, 'local-only'), workstream());
+  const elsewhere = url.replace('127.0.0.1', otherLoopback!);
+  assert.equal((await fetch(`${elsewhere}api/view`)).status, 200);
+  const server = new URL('..', elsewhere).href;
+  assert.equal(await post(server, 'push', { dir: join(scratch, 'local-only'), brief: {} }), 403);
 });
