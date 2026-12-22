@@ -1,0 +1,70 @@
+---
+name: cos-page
+description: Show Jason a status brief across several workstreams on the local chief-of-staff page (`cos-page`), and collect his answers. Use when you act as his EA and relay status, questions, concerns or actions for more than one piece of work.
+---
+
+# Chief-of-staff page
+
+The page shows one **brief**: where each workstream stands, what only Jason can do, what he must decide, and what worries you. Use `grill-page` instead for a round of questions inside one piece of work, such as a grill, a draft to approve or a check to run.
+
+## Show a brief
+
+1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, reuse the newest `*-cos-page/` folder if items in its last brief are still open: read `briefs/` and `submissions/` there before you write a new brief. Otherwise make `_bulk/ea/<stamp>-cos-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
+2. **Write the brief** to `<desk>/brief.json` in the format below. Follow "Write each question" in the [grill-page skill](../grill-page/SKILL.md) for every word Jason reads, the headlines and concerns included.
+3. **Push it:** `cos-page brief <desk> <desk>/brief.json`. It prints the URL. An error names the workstream and the field to fix.
+4. **Wait** with `cos-page wait <desk>` in the background if your harness wakes you when a command exits, else `cos-page wait <desk> --timeout 540` between other steps (exit 2: nothing yet). Run one `wait` per desk at a time, because only one of them gets each submission. End each chat message with `N waiting on you: <url>`.
+5. **Act on the submission**, then push a brief that shows the result and run `wait` again. Done when every item in the submission is acted on, asked again, or recorded in the brief.
+
+If Jason says the page is gone, run `cos-page open <desk>`.
+
+A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note stays but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
+
+## Read a submission
+
+```json
+{
+  "submittedAt": "…", "notes": "a note on the whole submission",
+  "workstreams": [{
+    "id": "search",
+    "answers": [{ "id": "start-prototype", "escalated": true, "selected": ["Start the prototype now"], "notes": "", "skipped": false }],
+    "concerns": [{ "id": "slow-query", "response": "Do it", "notes": "" }],
+    "actions": [{ "id": "send-message", "done": true, "notes": "" }]
+  }]
+}
+```
+
+- It holds only what Jason answered this time. Everything else is still open: an absent question is undecided, and does not mean "go with the recommendation".
+- Notes can refine or override a pick. A question or concern with a note and no pick is still undecided: reply to the note, then ask again.
+- **Only a selected option on an `escalated` question authorizes an action**, and only the action its words name. `Do it` on a concern agrees with the proposal as a plan. If the proposal sends, creates, merges, closes or starts something, ask for that as an `escalated` question in the next brief.
+- `done: true` means Jason did the action himself. `done: false` with a note means it is still open.
+- The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`). Look there if a `wait` was killed.
+
+## Brief format
+
+```json
+{
+  "title": "Chief of staff brief",
+  "asOf": "2026-12-21T20:00:00-05:00",
+  "summary": "Two sentences: what needs Jason first, and why.",
+  "workstreams": [{
+    "id": "search",
+    "name": "Search page",
+    "status": "waiting-on-you",
+    "headline": "Where it stands, in one or two sentences.",
+    "nextStep": { "goal": "…", "doneWhen": "…", "freeze": "No merge is necessary." },
+    "actions": [{ "id": "send-message", "text": "Send the message to Sam.", "detail": "…", "command": "hc read --lines 200 t12" }],
+    "questions": [],
+    "concerns": [{ "id": "slow-query", "level": "high", "title": "…", "detail": "…", "proposal": "What you will do if he picks Do it." }],
+    "progress": { "done": ["…"], "inFlight": ["…"], "waitingOnOthers": [{ "who": "Sam", "text": "…", "asked": false }] },
+    "sessions": [{ "terminal": "t12", "name": "research", "agent": "pi", "worktree": "api-research", "state": "…", "closeWhen": "…" }],
+    "sources": [{ "label": "Team brief", "path": "/abs/path.md" }, { "label": "INT-123", "url": "https://…" }]
+  }]
+}
+```
+
+- **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
+- **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns.
+- **`actions`:** only what Jason alone can do. `command` gets a copy button.
+- **`questions`:** the question format of the grill-page skill, without `panel`. Set `escalated: true` on every question whose answer lets you act.
+- **Optional:** `nextStep`, `freeze`, `detail`, `command`, and every list.
+- Backticks, `**bold**` and `[label](https://...)` links work in all prose.

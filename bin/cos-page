@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
+exec node "$here/../cos-page/cli.mts" "$@"
