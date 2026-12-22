@@ -13,7 +13,9 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
 2. **Write the round** to a JSON file in that folder, in the format below. Link every ticket, PR, doc, or other reference the user needs to make the decision. Use `[label](https://...)` in the round title or where the reference appears in the question text. Look up the actual URL rather than guessing from an ID. If a reference appears only in `--topic`, link it in the round title too; the sidebar topic is plain text.
 3. **Show it:** `grill-page round <dir> <file> --topic "<ticket and work>"`. Pass the same `--topic` every round: it names the session in the page's sidebar. If the output says it couldn't open a browser, ask the user to open the URL.
 4. **Wait for Submit** while you work:
-   - If your harness wakes you when a background command exits (Claude Code's `run_in_background`), run `grill-page wait <dir>` in the background. Otherwise run `grill-page wait <dir> --timeout 540` between other steps; exit 2 means nothing was submitted yet.
+   - Keep one `grill-page wait <dir>` active for each open round, including gates. A new round needs a new wait. An append does not.
+   - In Pi, send the link as a progress message, then run `grill-page wait <dir>` in the foreground without a timeout. Do not end the turn with an open round. If a tool timeout or an interruption stops the wait, resume it for the same directory before you finish the turn. Exit 2 means wait again, not that the user must prompt you.
+   - Use a background wait only if the harness wakes you on completion. Never start a second waiter for the same round.
    - Meanwhile do the work that does not need the answers. Leave the questions on the page: end each chat message with one line, `N waiting on you: <url>`, where N counts the open questions.
    - If the user says the page is gone, run `grill-page open <dir>`. The running `wait` keeps waiting on the same round, so don't push the round again.
    - If the user answers in chat instead, run `grill-page close <dir> --note "<their answer, in brief>"`. The running `wait` prints the note and exits 4: act on the chat answer.

@@ -1,10 +1,11 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { lanHost } from '../agent-pages/store.mts';
 
 const pages = join(import.meta.dirname, '..', 'agent-pages');
 const cli = join(pages, 'ea', 'cli.mts');
@@ -17,6 +18,7 @@ chmodSync(join(fakeBin, 'open'), 0o755);
 const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),
+  AGENT_PAGES_HOST: '127.0.0.1',
   PATH: `${fakeBin}:${process.env.PATH}`,
 };
 
@@ -193,6 +195,38 @@ test('a brief is taken only from this machine', { skip: !otherLoopback }, async 
   assert.equal((await fetch(`${elsewhere}api/view`)).status, 200);
   const server = new URL('..', elsewhere).href;
   assert.equal(await post(server, 'push', { dir: join(scratch, 'local-only'), brief: {} }), 403);
+});
+
+test('a brief and an open give the address other devices use, and the push stays on this machine', async () => {
+  const dir = join(scratch, 'lan');
+  const local = await push(dir, workstream());
+  const lan = local.replace('127.0.0.1', '192.0.2.7');
+  const elsewhere = { AGENT_PAGES_HOST: '192.0.2.7' };
+
+  const pushed = await runCli(cli, elsewhere, 'brief', dir, join(scratch, 'brief.json'));
+  assert.equal(pushed.code, 0, pushed.stderr);
+  assert.equal(pushed.stdout.split('\n')[0], lan);
+  assert.equal((await view(local)).n, 2);
+
+  const opened = await runCli(cli, elsewhere, 'open', dir);
+  assert.equal(opened.stdout.split('\n')[0], lan);
+});
+
+/** The address of the interface the routing table sends the default route through. */
+function defaultRouteAddress(): string | undefined {
+  try {
+    const table = execFileSync('route', ['-n', 'get', 'default'], { encoding: 'utf8', stdio: 'pipe' });
+    const name = /interface: (\S+)/.exec(table)?.[1] ?? '';
+    return networkInterfaces()[name]?.find((a) => a.family === 'IPv4')?.address;
+  } catch {
+    return undefined;
+  }
+}
+
+const routed = defaultRouteAddress();
+
+test('the address other devices use is the one of the default route', { skip: !routed }, async () => {
+  assert.equal(await lanHost(), routed);
 });
 
 /** Asks a round of two questions as an agent in a Herdr terminal. */

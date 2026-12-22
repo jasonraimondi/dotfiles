@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { home, lanUrls, pageUrl, readServerInfo, type ServerInfo, version } from './store.mts';
+import { home, lanHost, pageUrl, readServerInfo, type ServerInfo, version } from './store.mts';
 
 const START_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
@@ -122,17 +122,19 @@ function openInBrowser(url: string): boolean {
   }
 }
 
-/** Tells the agent where a page it just changed is, and opens the page unless a tab has it. */
+/** Opens a page the agent just changed, unless a tab already has it. */
 export function announce(info: ServerInfo, path: string, tabs: unknown, alreadyOpen: string): void {
-  for (const lan of lanUrls(info, path)) console.log(`On the LAN: ${lan}`);
   if (tabs !== 0) console.log(alreadyOpen);
   else if (openInBrowser(pageUrl(info, path))) console.log('Opened the page in a new tab.');
   else console.log("Couldn't open a browser: ask the user to open the URL.");
 }
 
 export async function openPage(path: string): Promise<void> {
-  const url = pageUrl(await ensureServer(), path);
-  if (!openInBrowser(url)) console.log(`Open ${url}`);
+  const info = await ensureServer();
+  console.log(pageUrl(info, path, await lanHost()));
+  if (!openInBrowser(pageUrl(info, path))) {
+    console.log("Couldn't open a browser: ask the user to open the URL.");
+  }
 }
 
 /** Runs one command of a page and exits with its code. `stop` and `serve` are the same for each page. */

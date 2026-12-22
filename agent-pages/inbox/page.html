@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inbox</title>
+<script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --text: light-dark(#242529, #dce0e5);
+    --muted: light-dark(#58585a, #a9afbc);
+    --editor: light-dark(#fafafa, #282c33);
+    --chrome: light-dark(#dcdcdd, #3b414d);
+    --line: light-dark(#c9c9ca, #464b57);
+    --hover: light-dark(#dfdfe0, #363c46);
+    --accent: light-dark(#3f5ac9, #74ade8);
+    --small: 0.875rem;
+    --bar: 2.25rem;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  body { margin: 0; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); background: var(--editor); color: var(--text); font: 1rem/1.5 system-ui, sans-serif; }
+  /* The page bar is the one the Grill and Brief pages show, so it takes their sizes and font. */
+  header { --small: 12px; box-sizing: border-box; display: flex; align-items: center; justify-content: space-between; height: var(--bar); padding-inline: 0.75rem; font-family: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif; background: var(--chrome); border-block-end: 1px solid var(--line); }
+  #dark { display: flex; flex: none; align-items: center; justify-content: center; padding: 0.25rem; color: inherit; background: none; border: 1px solid transparent; border-radius: 4px; cursor: pointer; }
+  #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  main { max-width: 46rem; margin-inline: auto; padding: 1rem 1rem max(1rem, env(safe-area-inset-bottom)); }
+  h1 { font-size: 1.5rem; }
+  h2 { margin-block: 2rem 0.5rem; font-size: 1rem; color: var(--accent); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li a { display: grid; gap: 0.25rem; padding: 0.75rem; border-top: 1px solid var(--hover); color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  li a:focus-visible { background: var(--hover); }
+  span { color: var(--muted); font-size: var(--small); }
+  @media (hover: hover) {
+    li a:hover, #dark:hover { background: var(--hover); }
+  }
+  @media (pointer: coarse) {
+    :root { --bar: calc(2.75rem + 1px); }
+    header { --small: 14px; --fs-pill: 13px; }
+    a, button { touch-action: manipulation; }
+    #dark { min-width: 2.75rem; min-height: 2.75rem; }
+    #dark svg { width: 20px; height: 20px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <nav id="pages" aria-label="Agent pages"></nav>
+  <button id="dark" type="button">
+    <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
+    <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
+  </button>
+</header>
+<main>
+  <h1>Inbox</h1>
+  <p role="status">Loading…</p>
+  <section hidden><h2>Unsent drafts</h2><ul></ul></section>
+  <section hidden><h2>Open requests</h2><ul></ul></section>
+  <section hidden><h2>Uncollected replies</h2><ul></ul></section>
+</main>
+<script type="module">
+import { darkToggle, refreshPages } from '../pages.js';
+
+darkToggle(document.querySelector('#dark'));
+
+const status = document.querySelector('[role=status]');
+const lists = document.querySelectorAll('ul');
+let previous;
+let busy = false;
+async function refresh() {
+  if (document.hidden || busy) return;
+  busy = true;
+  try {
+    const res = await fetch('api/rows', { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error();
+    const rows = await res.json();
+    status.textContent = rows.length ? '' : 'No requests or replies to collect.';
+    const snapshot = JSON.stringify(rows);
+    if (snapshot === previous) return;
+    for (const list of lists) list.replaceChildren();
+    for (const row of rows) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = row.href;
+      const detail = document.createElement('span');
+      detail.textContent = [row.page, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
+        row.uncollected && `${row.uncollected} uncollected`].filter(Boolean).join(' · ');
+      link.append(row.title, detail);
+      item.append(link);
+      lists[row.section].append(item);
+    }
+    for (const list of lists) list.parentElement.hidden = !list.childElementCount;
+    previous = snapshot;
+  } catch {
+    status.textContent = 'Cannot refresh the Inbox. Retrying…';
+  } finally {
+    busy = false;
+  }
+}
+const events = new EventSource('events');
+function update() { refreshPages(); refresh(); }
+events.addEventListener('open', update);
+events.addEventListener('links', update);
+document.addEventListener('visibilitychange', update);
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

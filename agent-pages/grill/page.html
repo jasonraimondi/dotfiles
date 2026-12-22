@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Grills</title>
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <style>
@@ -24,37 +24,48 @@
     --hit: color-mix(in srgb, var(--warn) 16%, var(--editor));
     --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
     --mono: ".ZedMono", "Zed Mono", "Zed Plex Mono", Lilex, "IBM Plex Mono", ui-monospace, monospace;
+    --fs: 14px;
     --small: 12px;
+    --fs-note: 13px;
+    --fs-pill: 11px;
     --radius: 4px;
-    --gutter: 1.5rem;
+    --gutter: 1rem;
     --bar: 2.25rem;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+    /* Keyboard focus stops above the Submit bar, not behind it. */
+    scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    font: 14px/1.5 var(--sans);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    font: var(--fs)/1.5 var(--sans);
     color: var(--text);
     background: var(--editor);
     accent-color: var(--accent);
-    display: grid;
-    grid-template-columns: 17rem minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     min-height: 100vh;
+    min-height: 100dvh;
   }
   a { color: var(--accent); }
   :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
-  nav {
-    position: sticky;
-    top: 0;
-    height: 100vh;
-    display: flex;
-    flex-direction: column;
-    border-inline-end: 1px solid var(--line);
-    background: var(--panel);
-  }
+
+  /* Narrow first: the list is a drawer under the page bar. A wide screen turns it into the sidebar, at the end of this sheet. */
+  nav { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
+  nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
   nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  #dark { display: flex; padding: 0.25rem; background: none; border-color: transparent; }
-  #dark:hover { background: var(--hover); }
+  #dark { display: flex; flex: none; padding: 0.25rem; background: none; border-color: transparent; }
   #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
+  #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
+  #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
+  #drawer-toggle:focus-visible { outline-offset: -1px; }
+  #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #drawer-toggle .waiting { flex: none; }
+  #drawer { display: none; }
+  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; top: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
   [data-group="active"] { --group: var(--accent); flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -66,40 +77,39 @@
   #shelves { flex: none; margin-block-start: auto; }
   #shelves [data-group] { border-block-start: 1px solid var(--line); }
   #shelves summary { cursor: pointer; }
-  #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
   #shelves summary:focus-visible { outline-offset: -1px; }
   #shelves details:not([open]):has([aria-current="page"]) summary { background: var(--selected); }
   #shelves ul { max-height: 30vh; border-block-start: 1px solid var(--line-soft); }
   #shelves li:last-child { border-block-end: 0; }
   nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
-  nav li:hover { background: var(--hover); }
   nav li:has([aria-current="page"]) { background: var(--selected); }
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a:focus-visible { outline-offset: -1px; }
   nav .where { color: var(--muted); font-size: var(--small); }
   nav [aria-current="page"] .where { color: inherit; }
   #notify { flex: none; align-self: start; margin: 1rem 0.75rem; }
-  .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  main { display: flex; flex-direction: column; min-height: 100vh; }
+  .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
+
+  main { flex: 1; min-width: 0; display: flex; flex-direction: column; container: content / inline-size; isolation: isolate; overflow-wrap: break-word; }
   .empty { color: var(--muted); padding-inline: var(--gutter); }
   .round { margin-block-end: 2.5rem; }
-  .session-bar + .round { scroll-margin-block-start: var(--bar); }
+  /* The first round lands with everything above it still in view. */
+  .session-bar + .round { scroll-margin-block-start: 100vh; }
   .round:last-child { flex: 1; display: flex; flex-direction: column; margin-block-end: 0; }
   .round > :not(header, .actions) { width: calc(100% - 2 * var(--gutter)); max-width: 58rem; margin-inline: var(--gutter); }
-  .round > header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
-  .round h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .round > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
+  .round h2 { margin: 0; font-size: var(--fs); font-weight: 600; }
   .status { color: var(--muted); font-size: var(--small); }
   .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
   .round:not(.closed) .status { color: var(--accent); font-weight: 600; }
-  .question { border: 1px solid var(--line); border-radius: 6px; padding: 0 1rem 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); }
-  .question summary { display: flex; align-items: baseline; gap: 0.6rem; margin: 0 -1rem 0.75rem; padding: 0.35rem 1rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
+  .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
+  .question summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
   .question summary::-webkit-details-marker { display: none; }
   .question summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
   .question[open] > summary::before { content: '▾'; }
-  .question summary:hover { background: var(--hover); }
   .question:not([open]) { padding-block-end: 0; }
   .question:not([open]) summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
-  .question h3 { margin: 0; font-size: 14px; font-weight: 600; }
+  .question h3 { flex: 1 1 60%; margin: 0; font-size: var(--fs); font-weight: 600; }
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; }
   .question[data-state="new"], .question[data-state="unanswered"] { border-inline-start: 3px solid var(--accent); }
@@ -109,26 +119,25 @@
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question { margin-block: 0.3rem; }
   .closed .question[open] { margin-block: 0.75rem; }
-  .closed .question h3 { flex: 0 1 auto; font-weight: 500; color: var(--muted); }
-  .closed .state { flex: 0 1 auto; max-width: 55%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .closed .question h3 { font-weight: 500; color: var(--muted); }
+  .closed .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; }
   figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
-  pre { margin: 0; padding-block: 0.4rem; overflow: auto; font: 13px/1.6 var(--mono); }
-  .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.75rem; white-space: pre; min-height: 1.6em; }
-  .ln[data-n]::before { content: attr(data-n); display: inline-block; width: 4ch; margin-inline-end: 2ch; text-align: end; color: var(--muted); opacity: 0.7; }
+  pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
+  .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }
+  .ln[data-n]::before { content: attr(data-n); display: inline-block; width: 4ch; margin-inline-end: 1ch; text-align: end; color: var(--muted); opacity: 0.7; }
   .ln.hit { background: var(--hit); box-shadow: inset 2px 0 var(--warn); }
   .ln.hit::before { color: var(--text); opacity: 1; }
   .error { color: var(--error); padding: 0.4rem 0.75rem; }
-  fieldset { border: 0; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.25rem; }
+  fieldset { border: 0; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.25rem; min-width: 0; }
   legend { padding: 0; font-size: var(--small); color: var(--muted); margin-block-end: 0.3rem; }
-  .option { display: grid; grid-template-columns: auto 1fr; gap: 0 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius); cursor: pointer; }
-  .option:has(input:enabled):hover { background: var(--hover); }
-  .option:has(input:checked), .option:has(input:checked:enabled):hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
+  .option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius); cursor: pointer; }
+  .option:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
   .option:has(input:disabled) { cursor: default; }
   .option input { margin-block-start: 0.25rem; }
-  .option .desc { grid-column: 2; color: var(--muted); font-size: 13px; }
+  .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
   .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 500; color: var(--accent); }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
   textarea, .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
@@ -139,50 +148,129 @@
   .chip { display: flex; align-items: center; gap: 0.4rem; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
   .chip img { height: 2.5rem; border-radius: 3px; }
   .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
-  .actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter); background: var(--chrome); border-block-start: 1px solid var(--line); }
+  .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
+  .submit-hint:empty, .closed .submit-hint { display: none; }
+  .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .actions:empty { display: none; }
   .count { font-size: var(--small); flex: 1; }
+  .count .full { display: none; }
   button { --tint: transparent; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
   button:disabled { opacity: 0.5; cursor: default; }
   button.primary, button[aria-pressed="true"] { --tint: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--editor)); }
   button.primary { background: color-mix(in srgb, var(--tint) 36%, var(--editor)); }
-  button.primary:enabled:hover { background: color-mix(in srgb, var(--tint) 48%, var(--editor)); }
   button.danger { color: var(--error); }
-  button.danger:hover { --tint: var(--error); }
   button.dismiss { color: inherit; background: none; border-color: transparent; }
-  button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: 14px; }
-  button.dismiss:hover { color: var(--text); background: var(--line); }
+  button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
+  .move, .attach { display: none; }
   .settled { list-style: none; margin-block: 1rem 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
   .settled:empty { display: none; }
   .settled::before { content: attr(data-heading); display: block; padding: 0.35rem 1rem; font-size: var(--small); color: var(--muted); background: var(--panel); }
   .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding: 0.35rem 1rem; border-block-start: 1px solid var(--line-soft); }
   .settled li:has(input:checked) .decision { text-decoration: line-through; }
   .veto { font-size: var(--small); color: var(--muted); display: flex; gap: 0.3rem; align-items: center; align-self: start; min-height: 1.5rem; white-space: nowrap; }
-  .veto-reason { grid-column: 2; margin-block-start: 0.3rem; padding: 0.2rem 0.5rem; }
+  .veto-reason { grid-column: 2; min-width: 0; margin-block-start: 0.3rem; padding: 0.2rem 0.5rem; }
   .why { color: var(--muted); }
-  .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: 13px; display: grid; gap: 0.25rem; }
-  .conf, .peer, .escalated { display: inline-block; font-size: 11px; font-weight: 500; line-height: 1.4; padding: 0 0.35rem; border-radius: 3px; border: 1px solid var(--line); }
+  .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: var(--fs-note); display: grid; gap: 0.25rem; }
+  .panel code { overflow-wrap: anywhere; }
+  .conf, .peer, .escalated { display: inline-block; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; padding: 0 0.35rem; border-radius: 3px; border: 1px solid var(--line); }
   .conf { margin-inline: 0.4rem; color: var(--muted); }
   .conf.low { color: var(--error); border-color: currentColor; }
   .peer { margin-inline-start: 0.4rem; background: var(--panel); }
   .escalated { margin-inline-start: 0.5rem; color: var(--error); border-color: currentColor; }
-  .question-tools { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
-  .question-tools .notes { margin-inline-end: auto; }
+  .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
+  .question-tools .notes { flex: 1 1 100%; }
   .round-note { margin-block: 0 1rem; }
   nav .entry { flex: 1; min-width: 0; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
-  .session-bar { display: flex; align-items: center; gap: 0.75rem; min-height: var(--bar); padding-inline: var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
+  .row-actions:not(:has(.go)) { display: none; }
+  .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
-  .session-bar { flex-wrap: wrap; }
-  .session-bar .pane { display: flex; align-items: center; gap: 0.75rem; margin-inline-start: auto; }
+  .session-bar .pane { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin-inline-start: auto; }
   .done-banner { max-width: 58rem; margin: 0 var(--gutter) 2.5rem; padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); }
-  .done-banner h2 { margin: 0 0 0.3rem; font-size: 14px; font-weight: 600; }
+  .done-banner h2 { margin: 0 0 0.3rem; font-size: var(--fs); font-weight: 600; }
   .done-banner p { margin: 0.3rem 0 0; }
   .done-banner a { font-weight: 500; }
   .done-banner code { overflow-wrap: anywhere; }
   .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.75rem 0.25rem; }
-  #new-below { position: fixed; bottom: 4rem; left: calc(50% + 8.5rem); translate: -50% 0; padding: 0.3rem 0.8rem; box-shadow: 0 2px 8px #0004; }
+  #new-below { position: fixed; bottom: calc(4rem + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; padding: 0.3rem 0.8rem; box-shadow: 0 2px 8px #0004; }
+
+  /* Each part takes its wide form when its own box has the room, wherever the window ends. */
+  @container content (width >= 36rem) {
+    main > * { --gutter: 1.5rem; }
+    .round > header { flex-wrap: nowrap; gap: 0.75rem; }
+    .session-bar { gap: 0.75rem; padding-block: 0; }
+    .session-bar .pane { flex-wrap: nowrap; gap: 0.75rem; }
+    .question { --pad: 1rem; }
+    .count .tally { display: none; }
+    .count .full { display: inline; }
+    .submit-hint { display: none; }
+  }
+  @container card (width >= 32rem) {
+    .question summary { flex-wrap: nowrap; gap: 0.6rem; }
+    .question h3 { flex: 0 1 auto; }
+    .closed .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 55%; }
+    .ln { padding-inline: 0.75rem; }
+    .ln[data-n]::before { margin-inline-end: 2ch; }
+    .question-tools { flex-wrap: nowrap; justify-content: space-between; gap: 0.75rem; }
+    .question-tools .notes { flex: 0 1 auto; margin-inline-end: auto; }
+  }
+
+  /* A narrow bar has room for the question that Abort asks only if the count gives way, and the buttons must not move under the finger. */
+  @container content (width < 36rem) {
+    .actions:has([data-confirm]) { flex-wrap: nowrap; justify-content: end; }
+    .actions:has([data-confirm]) .count { display: none; }
+    .actions:has([data-confirm]) button { flex: none; }
+    .actions:has([data-confirm]) [data-confirm] { flex: 0 1 auto; min-width: 0; }
+  }
+
+  /* The window decides only the shell: with the width and the height for it, the list sits beside the content. */
+  @media (width >= 48rem) and (height >= 28rem) {
+    body { display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
+    nav { position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    nav[data-open]::after { content: none; }
+    #drawer-toggle { display: none; }
+    #drawer, [data-open] > #drawer { display: contents; }
+    main { min-height: 100vh; }
+    #new-below { left: calc(50% + 8.5rem); }
+  }
+  /* A phone on its side has no height to give to a fixed header. */
+  @media (height < 28rem) {
+    .round > header { position: static; }
+  }
+
+  @media (hover: hover) {
+    #dark:hover { background: var(--hover); }
+    #drawer-toggle:hover { background: var(--hover); }
+    #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
+    nav li:hover { background: var(--hover); }
+    nav li:has([aria-current="page"]):hover { background: var(--selected); }
+    .question summary:hover { background: var(--hover); }
+    .option:has(input:enabled):hover { background: var(--hover); }
+    .option:has(input:checked:enabled):hover { background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
+    button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
+    button.primary:enabled:hover { background: color-mix(in srgb, var(--tint) 48%, var(--editor)); }
+    button.danger:hover { --tint: var(--error); }
+    button.dismiss:hover { color: var(--text); background: var(--line); }
+  }
+
+  /* A finger needs larger text and targets than a mouse, at any width. */
+  @media (pointer: coarse) {
+    :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
+    a, button, summary, label, input { touch-action: manipulation; }
+    button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
+    #dark { align-items: center; justify-content: center; }
+    #dark svg { width: 20px; height: 20px; }
+    nav a { padding-block: 0.7rem; }
+    .group-name { padding-block: 0.75rem; }
+    .question summary, .option { padding-block: 0.65rem; }
+    .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
+    .veto { min-height: var(--tap); }
+    .veto-reason { min-height: var(--tap); }
+    .session-bar a { display: inline-block; padding-block: 0.75rem; }
+    .row-actions:not(:has(.go)) { display: flex; }
+    .move, .attach { display: revert; }
+    .drop-hint { display: none; }
+  }
 </style>
 </head>
 <body>
@@ -194,19 +282,25 @@
       <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
     </button>
   </header>
-  <section data-group="active">
-    <h2 class="group-name"></h2>
-    <ul id="sessions"></ul>
-  </section>
-  <button id="notify" type="button" hidden>Turn on notifications</button>
-  <div id="shelves">
-    <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
+  <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
+    <span class="current">Sessions</span>
+    <span class="waiting" hidden></span>
+  </button>
+  <div id="drawer">
+    <section data-group="active">
+      <h2 class="group-name"></h2>
+      <ul id="sessions"></ul>
+    </section>
+    <button id="notify" type="button" hidden>Turn on notifications</button>
+    <div id="shelves">
+      <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
+    </div>
   </div>
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
 <button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
 <script type="module">
-import { refreshPages } from './pages.js';
+import { darkToggle, drawer, refreshPages } from './pages.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -286,7 +380,14 @@ function renderSessions() {
     $('ul', zone).replaceChildren(...rows);
     $('.group-name', zone).textContent = `${GROUP_NAMES[group]} (${rows.length})`;
   }
+  const shown = sessions.find((s) => s.id === current);
+  $('#drawer-toggle .current').textContent = shown?.topic ?? 'Sessions';
+  const badge = $('#drawer-toggle .waiting');
+  badge.hidden = !shown?.open;
+  badge.textContent = shown?.open ? waitingLabel(shown) : '';
 }
+
+const waitingLabel = (s) => (s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit');
 
 const GROUP_NAMES = { active: 'Active', done: 'Done' };
 
@@ -314,11 +415,22 @@ nav.addEventListener('drop', (e) => {
   const zone = dropZone(e);
   if (!zone) return;
   e.preventDefault();
-  const { id, links } = dragged;
-  const { group } = zone.dataset;
+  moveTo(dragged, zone.dataset.group);
+});
+
+function moveTo({ id, links }, group) {
   sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
   follow(links.move, { session: id, group }).catch(refresh);
-});
+}
+
+/** The way to move a session without a drag, which a finger cannot do. */
+function moveButton(s) {
+  const group = s.group === 'active' ? 'done' : 'active';
+  return h('button', {
+    class: 'move', type: 'button',
+    onclick: () => { moveTo(s, group); renderSessions(); },
+  }, `Move to ${GROUP_NAMES[group]}`);
+}
 
 function sessionRow(s) {
   return h('li', {
@@ -338,11 +450,13 @@ function sessionRow(s) {
   },
     h('div', { class: 'entry' },
       h('a', { href: '#' + s.id, draggable: 'false', 'aria-current': s.id === current ? 'page' : null },
-        s.open ? h('span', { class: 'waiting' }, s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit') : null,
+        s.open ? h('span', { class: 'waiting' }, waitingLabel(s)) : null,
         s.topic,
         h('div', { class: 'where' },
           [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
-      s.links.focus ? h('div', { class: 'row-actions' }, goButton(s)) : null),
+      s.links.focus || s.links.move
+        ? h('div', { class: 'row-actions' }, goButton(s), s.links.move ? moveButton(s) : null)
+        : null),
     !s.links.dismiss ? null : h('button', {
       class: 'dismiss', type: 'button', title: 'Remove from the list',
       onclick: () => follow(s.links.dismiss, { session: s.id }),
@@ -375,6 +489,8 @@ function questionCard(sessionId, round, q, number, isNew) {
     title: 'Mark this question as unclear, so the agent explains it and asks again next round',
   }, 'Explain this');
   const clear = h('button', { type: 'button', class: 'clear' }, 'Clear selection');
+  const picker = h('input', { type: 'file', multiple: true, hidden: true });
+  const attach = h('button', { type: 'button', class: 'attach', onclick: () => picker.click() }, 'Attach');
   const chips = h('div', { class: 'chips' });
   const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
   const stateLabel = h('span', { class: 'state' });
@@ -504,6 +620,10 @@ function questionCard(sessionId, round, q, number, isNew) {
     e.preventDefault();
     notes.classList.add('dropping');
   });
+  picker.addEventListener('change', () => {
+    [...picker.files].forEach(upload);
+    picker.value = '';
+  });
   notes.addEventListener('dragleave', () => notes.classList.remove('dropping'));
   notes.addEventListener('drop', (e) => {
     notes.classList.remove('dropping');
@@ -540,9 +660,12 @@ function questionCard(sessionId, round, q, number, isNew) {
             q.panel.filter((p) => p.answer === o.label).map((p) => h('span', { class: 'peer' }, p.name))),
           o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
     h('div', { class: 'question-tools' },
-      h('label', { class: 'notes', for: notes.id }, 'Notes (paste or drop screenshots and files here)'),
+      h('label', { class: 'notes', for: notes.id },
+        'Notes', h('span', { class: 'drop-hint' }, ' (paste or drop screenshots and files here)')),
       clear,
-      explain),
+      explain,
+      attach,
+      picker),
     notes,
     chips,
     saved);
@@ -563,6 +686,7 @@ function questionCard(sessionId, round, q, number, isNew) {
       renderState();
       for (const input of inputs) input.disabled = !open;
       explain.disabled = !open;
+      attach.disabled = !open;
       notes.readOnly = !open;
       if (!open) saved.textContent = '';
     },
@@ -716,12 +840,17 @@ function updateCount(n) {
   const waiting = (escalated) =>
     questions.filter((c) => c.escalated === escalated && !c.answered()).length;
   const vetoed = roundCards(n).filter((c) => c.kind === 'settled' && c.vetoed()).length;
-  count.textContent = [
-    `${answered} of ${questions.length} answered.`,
+  // A narrow bar keeps only the tally, and the page shows the rest above the bar.
+  const tally = `${answered} of ${questions.length} answered.`;
+  const hint = [
     waiting(false) ? 'Unanswered questions go with the recommendation.' : '',
     waiting(true) ? 'Unanswered “your call” questions come back next round.' : '',
     vetoed ? `${vetoed} vetoed.` : '',
   ].filter(Boolean).join(' ');
+  count.replaceChildren(
+    h('span', { class: 'tally' }, tally),
+    h('span', { class: 'full' }, [tally, hint].filter(Boolean).join(' ')));
+  $(`section[data-round="${n}"] .submit-hint`).textContent = hint;
 }
 
 function actionsFor(sessionId, round) {
@@ -730,8 +859,9 @@ function actionsFor(sessionId, round) {
   abort.addEventListener('click', async () => {
     if (!confirming) {
       confirming = true;
+      abort.dataset.confirm = '';
       abort.textContent = 'Click again to abort the grill';
-      setTimeout(() => { confirming = false; abort.textContent = 'Abort'; }, 4000);
+      setTimeout(() => { confirming = false; delete abort.dataset.confirm; abort.textContent = 'Abort'; }, 4000);
       return;
     }
     await follow(round.links.abort, { session: sessionId, round: round.n });
@@ -820,6 +950,7 @@ function renderSession(data, initial) {
         h('ul', { class: 'settled', 'data-heading': round.settledHeading }),
         h('div', { class: 'questions' }),
         h('div', { class: 'note-slot' }),
+        h('p', { class: 'submit-hint' }),
         h('div', { class: 'actions' }));
       main.append(section);
     }
@@ -928,26 +1059,8 @@ function notify(message) {
   n.onclick = () => { window.focus(); location.hash = message.session; n.close(); };
 }
 
-const darkButton = $('#dark');
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
-const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
-const showDark = () => {
-  const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
-  darkButton.title = label;
-  darkButton.setAttribute('aria-label', label);
-  $('.sun', darkButton).style.display = isDark() ? '' : 'none';
-  $('.moon', darkButton).style.display = isDark() ? 'none' : '';
-};
-darkButton.addEventListener('click', () => {
-  const dark = !isDark();
-  // Choosing what the system already uses goes back to following it.
-  if (dark === systemDark.matches) localStorage.removeItem('scheme');
-  else localStorage.setItem('scheme', dark ? 'dark' : 'light');
-  document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
-  showDark();
-});
-systemDark.addEventListener('change', showDark);
-showDark();
+darkToggle($('#dark'));
+drawer($('#drawer-toggle'), $('#drawer'));
 
 const notifyButton = $('#notify');
 if ('Notification' in window && Notification.permission === 'default') {

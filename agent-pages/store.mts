@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createSocket } from 'node:dgram';
 import {
   mkdirSync,
   readdirSync,
@@ -7,7 +8,7 @@ import {
   renameSync,
   writeFileSync,
 } from 'node:fs';
-import { homedir, networkInterfaces } from 'node:os';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 export type ServerInfo = { port: number; token: string; pid: number; version: string };
@@ -54,12 +55,26 @@ export function dirId(dir: string): string {
 
 type Address = Pick<ServerInfo, 'port' | 'token'>;
 
-export const pageUrl = (info: Address, path: string, host = '127.0.0.1') =>
+export const pageUrl = (info: Address, path: string, host = LOOPBACK) =>
   `http://${host}:${info.port}/${info.token}/${path}`;
 
-/** A page's address for other devices, one per network this machine is on. */
-export const lanUrls = (info: Address, path: string) =>
-  Object.values(networkInterfaces())
-    .flatMap((addresses) => addresses ?? [])
-    .filter((a) => a.family === 'IPv4' && !a.internal)
-    .map((a) => pageUrl(info, path, a.address));
+const LOOPBACK = '127.0.0.1';
+
+/**
+ * The address other devices reach this machine at: the one its default route
+ * leaves from, or loopback with no network. `AGENT_PAGES_HOST` overrides it.
+ */
+export function lanHost(): Promise<string> {
+  const fixed = process.env.AGENT_PAGES_HOST;
+  if (fixed) return Promise.resolve(fixed);
+  return new Promise((resolve) => {
+    const socket = createSocket('udp4');
+    const settle = (host: string) => {
+      socket.close();
+      resolve(host);
+    };
+    socket.once('error', () => settle(LOOPBACK));
+    // Connecting a UDP socket sends nothing: it only makes the OS choose the route.
+    socket.connect(9, '192.0.2.1', () => settle(socket.address().address));
+  });
+}
