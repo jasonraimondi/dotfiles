@@ -51,9 +51,11 @@ export async function refreshPages() {
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
   const bar = document.querySelector('#pages');
-  // A menu the user has open stays, because a new one would close it under their finger.
-  const menu = tenants.length > 1 ? [bar.querySelector('select:focus') ?? tenantMenu(tenants)] : [];
-  bar.replaceChildren(...menu, ...pages.map((p) => {
+  // A menu the user is in stays in the page untouched: taking it out, even to put it back, closes it.
+  const inUse = bar.querySelector('select:focus');
+  for (const child of [...bar.children]) if (child !== inUse) child.remove();
+  const menu = !inUse && tenants.length > 1 ? [tenantMenu(tenants)] : [];
+  bar.append(...menu, ...pages.map((p) => {
     const a = document.createElement('a');
     a.href = p.href;
     a.textContent = p.name;

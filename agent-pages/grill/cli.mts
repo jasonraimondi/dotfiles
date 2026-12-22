@@ -13,8 +13,9 @@ import {
   runCli,
 } from '../client.mts';
 import { lanHost, pageUrl, readServerInfo } from '../store.mts';
-import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
+import { shows, tenantKey, tenantOf } from '../tenant.mts';
 import {
+  adoptSessions,
   allRounds,
   answersOf,
   latestRound,
@@ -23,6 +24,7 @@ import {
   readSessions,
   roundLog,
   roundToAwait,
+  sessionHref,
   sessionId,
 } from './server.mts';
 import { detectPane } from './hosts.mts';
@@ -69,7 +71,7 @@ function git(args: string[]): string | null {
 /** The session's page below the token, among the pages of the tenant the server keeps for it. */
 function sessionPath(dir: string): string {
   const id = sessionId(dir);
-  return `${tenantPath(readSessions().find((s) => s.id === id)?.tenant)}#${id}`;
+  return sessionHref('', { id, tenant: readSessions().find((s) => s.id === id)?.tenant });
 }
 
 async function round(args: string[]): Promise<number> {
@@ -162,11 +164,13 @@ async function list(args: string[]): Promise<number> {
   positional(args, onlyOpen ? 1 : 0);
   const info = readServerInfo();
   const host = await lanHost();
-  const tenant = tenantKey(tenantOf(process.cwd()));
-  for (const s of readSessions().filter((s) => shows(tenant, s.tenant))) {
+  // A server from before tenants may still run, and only a new server adopts on its own.
+  adoptSessions();
+  const key = tenantKey(tenantOf(process.cwd()));
+  for (const s of readSessions().filter((s) => shows(key, s.tenant))) {
     const latest = latestRound(s.dir);
     if (!latest || (onlyOpen && latest.status !== 'open')) continue;
-    const where = info ? pageUrl(info, `${tenantPath(s.tenant)}#${s.id}`, host) : s.dir;
+    const where = info ? pageUrl(info, sessionHref('', s), host) : s.dir;
     console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
   }
   return 0;
@@ -176,6 +180,7 @@ async function open(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
   const dir = resolve(dirArg);
   if (!existsSync(dir)) throw new Error(`no session in ${dir}`);
+  adoptSessions();
   await openPage(sessionPath(dir));
   return 0;
 }

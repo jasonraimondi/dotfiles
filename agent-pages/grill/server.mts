@@ -82,7 +82,7 @@ export type Session = {
   cwd: string;
   repo: string | null;
   branch: string | null;
-  /** The tenant of the first round. Sessions from older versions lack it and show only where every tenant does. */
+  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it, and shows only where every tenant does. */
   tenant?: string;
   agentPane: AgentPane | null;
   updated: number;
@@ -410,7 +410,7 @@ type Summary = ReturnType<typeof summaries>[number];
 const waiting = (tenant: string | null): number =>
   summaries(tenant).reduce((sum, s) => sum + s.unanswered, 0);
 
-const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
+export const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
   `${root}${tenantPath(s.tenant)}#${s.id}`;
 
 export function grillRows(root: string, tenant: string | null): InboxRow[] {
@@ -427,7 +427,7 @@ export function grillRows(root: string, tenant: string | null): InboxRow[] {
     const drafts = answers + vetoes + (active?.notes.trim() ? 1 : 0);
     return [{
       page: 'Grill', title: topic, href: sessionHref(root, session),
-      tenant: session.tenant && tenantName(session.tenant),
+      tenantName: session.tenant && tenantName(session.tenant),
       drafts, open, uncollected: replies.length,
       oldestAt: active
         ? active.openedAt ?? updated

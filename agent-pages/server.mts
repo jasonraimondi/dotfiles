@@ -8,7 +8,7 @@ import {
 import { join } from 'node:path';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, version, writeJson } from './store.mts';
-import { tenantKey, tenantName, tenantPath } from './tenant.mts';
+import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
 /** The open tabs of every page. A tab listens on the channel its page names. */
 export class Tabs {
@@ -130,7 +130,7 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
     const scoped = /^t\/([^/]+)\/(.*)$/s.exec(below);
     const tenant = scoped ? scoped[1] : null;
     const rest = scoped ? scoped[2] : below;
-    const base = tenant ? `${prefix}t/${tenant}/` : prefix;
+    const base = tenant ? prefix + keyPath(tenant) : prefix;
     const local = req.socket.remoteAddress === '127.0.0.1';
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
@@ -145,17 +145,30 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
       );
     }
     if (rest === 'api/tenants') {
-      const entry = (name: string, path: string, key: string | null) => ({
+      const entry = (name: string, key: string) => ({
         name,
-        href: prefix + path + landing.mount,
+        href: prefix + keyPath(key) + landing.mount,
         waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
         current: key === tenant,
       });
       const owners = [...new Set(pages.flatMap((p) => p.tenants()))]
-        .sort((a, b) => tenantName(a).localeCompare(tenantName(b)));
+        .sort((a, b) => tenantName(a).localeCompare(tenantName(b)))
+        .map((t) => entry(tenantName(t), tenantKey(t)));
+      // The tenant of the URL stays in the list after its last session or brief is gone,
+      // so the menu still names the pages the user is on.
+      if (tenant !== null && !owners.some((o) => o.current)) {
+        owners.push(entry(nameOfKey(tenant), tenant));
+      }
       return sendJson(res, [
-        entry('All tenants', '', null),
-        ...owners.map((t) => entry(tenantName(t), tenantPath(t), tenantKey(t))),
+        {
+          name: 'All tenants',
+          href: prefix + landing.mount,
+          // The sum of the entries below, which the pages of every tenant can fall short of:
+          // the Briefs page counts only its newest brief.
+          waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
+          current: tenant === null,
+        },
+        ...owners,
       ]);
     }
     if (rest === 'pages.js') {

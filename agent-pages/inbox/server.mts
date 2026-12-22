@@ -7,8 +7,8 @@ import type { Page } from '../server.mts';
 export type InboxRow = {
   page: 'Brief' | 'Grill';
   title: string;
-  /** The name of the tenant, for an Inbox that shows more than one. */
-  tenant?: string;
+  /** For an Inbox that shows more than one tenant. */
+  tenantName?: string;
   href: string;
   drafts: number;
   open: number;
@@ -20,7 +20,7 @@ function rows(root: string, tenant: string | null) {
   return [...briefRows(root, tenant), ...grillRows(root, tenant)]
     .map((row) => ({
       ...row,
-      tenant: tenant === null ? row.tenant : undefined,
+      tenantName: tenant === null ? row.tenantName : undefined,
       section: row.drafts ? 0 : row.open ? 1 : 2,
     }))
     .sort((a, b) => a.section - b.section || a.oldestAt - b.oldestAt);

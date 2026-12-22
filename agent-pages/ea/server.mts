@@ -191,7 +191,7 @@ export function briefRows(root: string, tenant: string | null): InboxRow[] {
     const source = drafts || open ? join(dir, 'briefs', `${n}.json`) : join(folder, `${replies[0]}.json`);
     return [{
       page: 'Brief', title: brief.title, href: deskHref(root, id, owner),
-      tenant: owner && tenantName(owner),
+      tenantName: owner && tenantName(owner),
       drafts, open, uncollected: replies.length, oldestAt: statSync(source).mtimeMs,
     }];
   });

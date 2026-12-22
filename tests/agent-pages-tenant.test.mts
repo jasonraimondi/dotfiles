@@ -42,22 +42,50 @@ test('a server start gives a session from an older version its tenant, unless it
   }));
   const push = (topic: string) =>
     grill(side, 'round', join(scratch, 'sessions', topic), round, '--topic', topic).match(/http\S+/)![0];
-  const tenantPage = push('kept').split('#')[0];
+  const keptUrl = push('kept');
+  const tenantPage = keptUrl.split('#')[0];
   push('gone');
 
   grill(scratch, 'stop');
   const sessionsFile = join(home, 'sessions.json');
-  const older = JSON.parse(readFileSync(sessionsFile, 'utf8')).map(
-    ({ tenant, ...s }: { tenant: string; topic: string }) =>
-      s.topic === 'gone' ? { ...s, cwd: join(scratch, 'removed') } : s,
-  );
-  writeFileSync(sessionsFile, JSON.stringify(older));
-  grill(scratch, 'open', join(scratch, 'sessions', 'kept'));
+  type Stored = { tenant?: string; topic: string };
+  const stored = (): Stored[] => JSON.parse(readFileSync(sessionsFile, 'utf8'));
+  writeFileSync(sessionsFile, JSON.stringify(stored().map(
+    ({ tenant, ...s }) => (s.topic === 'gone' ? { ...s, cwd: join(scratch, 'removed') } : s),
+  )));
+  assert.equal(grill(scratch, 'open', join(scratch, 'sessions', 'kept')).split('\n')[0], keptUrl);
 
   const topicsAt = async (page: string) =>
     (await (await fetch(`${page}api/sessions`)).json()).map((s: { topic: string }) => s.topic).sort();
   assert.deepEqual(await topicsAt(tenantPage), ['kept']);
   assert.deepEqual(await topicsAt(new URL('../..', tenantPage).href), ['gone', 'kept']);
+  assert.equal(stored().find((s) => s.topic === 'gone')!.tenant, undefined);
+});
+
+test('list shows a session from an older version before any server has started', (t) => {
+  const home = join(scratch, 'list-home');
+  const env = { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` };
+  const grill = (cwd: string, ...args: string[]) => execFileSync(process.execPath, [
+    join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts'), ...args,
+  ], { encoding: 'utf8', cwd, env });
+  t.after(() => grill(scratch, 'stop'));
+  const repo = makeRepo(join(scratch, 'listed'));
+  grill(repo, 'round', join(scratch, 'sessions', 'waits'), join(scratch, 'round.json'), '--topic', 'waits');
+  grill(scratch, 'stop');
+  const sessionsFile = join(home, 'sessions.json');
+  const older = JSON.parse(readFileSync(sessionsFile, 'utf8')).map(({ tenant, ...s }: { tenant: string }) => s);
+  writeFileSync(sessionsFile, JSON.stringify(older));
+
+  assert.match(grill(repo, 'list', '--open'), /^waits\tround 1 open\t/m);
+});
+
+test('a worktree of a bare repository belongs to the bare repository', () => {
+  const bare = join(scratch, 'bare.git');
+  execFileSync('git', ['clone', '--quiet', '--bare', makeRepo(join(scratch, 'bare-source')), bare], { stdio: 'ignore' });
+  const worktree = join(scratch, 'bare-worktree');
+  execFileSync('git', ['worktree', 'add', '--quiet', '-b', 'side', worktree], { cwd: bare, stdio: 'ignore' });
+
+  assert.equal(tenantOf(worktree), bare);
 });
 
 test('a tenant key names the folder and keeps two folders of one name apart', () => {

@@ -20,7 +20,6 @@ export function tenantOf(cwd: string): string {
   return basename(gitDir) === '.git' ? dirname(gitDir) : gitDir;
 }
 
-/** What a page calls a tenant: its folder name. */
 export const tenantName = (tenant: string) => basename(tenant);
 
 /** A tenant in a URL: its name, and a hash that keeps two folders of one name apart. */
@@ -29,9 +28,15 @@ export function tenantKey(tenant: string): string {
   return `${tenantName(tenant).replace(/[^\w.-]+/g, '-')}-${hash}`;
 }
 
+/** The name a key was made from, for a tenant known only by its URL. */
+export const nameOfKey = (key: string) => key.replace(/-[0-9a-f]{6}$/, '');
+
+/** Where the pages of the tenant with this key live below the token. */
+export const keyPath = (key: string) => `t/${key}/`;
+
 /** Where a tenant's pages live below the token. Without a tenant, where the pages show every tenant. */
 export const tenantPath = (tenant: string | undefined) =>
-  tenant ? `t/${tenantKey(tenant)}/` : '';
+  tenant ? keyPath(tenantKey(tenant)) : '';
 
 /** Whether a page asked for under a tenant's key shows what `tenant` owns. Asked for without a key, it shows everything. */
 export const shows = (key: string | null, tenant: string | undefined) =>

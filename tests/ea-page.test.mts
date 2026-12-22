@@ -306,10 +306,9 @@ test('an open brief hears about a grill, but does not count as an open grill pag
 });
 
 test('the Briefs page of a tenant counts and leads to that tenant\'s newest brief', async () => {
+  const blog = makeRepo(join(scratch, 'blog'));
   const shopDesk = await pushIn(makeRepo(join(scratch, 'shop')), join(scratch, 'shop-desk'), workstream());
-  const blogDesk = await pushIn(
-    makeRepo(join(scratch, 'blog')), join(scratch, 'blog-desk'), workstream({ questions: [], concerns: [] }),
-  );
+  const blogDesk = await pushIn(blog, join(scratch, 'blog-desk'), workstream({ questions: [], concerns: [] }));
   assert.match(shopDesk, /\/t\/shop-[0-9a-f]{6}\/ea\/\w+\/$/);
   assert.match(blogDesk, /\/t\/blog-[0-9a-f]{6}\/ea\/\w+\/$/);
 
@@ -322,6 +321,14 @@ test('the Briefs page of a tenant counts and leads to that tenant\'s newest brie
   // Two questions, a concern and an action wait in the shop; one action waits in the blog.
   assert.equal((await briefs(shopDesk)).waiting, 4);
   assert.equal((await briefs(blogDesk)).waiting, 1);
+
+  const [all, ...tenants]: { name: string; waiting: number }[] =
+    await json(new URL('../../../../api/tenants', shopDesk).href);
+  assert.equal(tenants.find((t) => t.name === 'shop')!.waiting, 4);
+  assert.equal(all.waiting, tenants.reduce((sum, t) => sum + t.waiting, 0));
+
+  // A brief the EA pushes from another repository stays on the desk's first tenant.
+  assert.equal(await pushIn(blog, join(scratch, 'shop-desk'), workstream()), shopDesk);
 });
 
 test('a desk saved by an older version opens, and gets its tenant with the next brief', async () => {

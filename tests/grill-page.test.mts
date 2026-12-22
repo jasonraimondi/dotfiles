@@ -740,19 +740,54 @@ test('a session stays with the tenant of its first round', async () => {
   assert.deepEqual(await topicsAt(first.page), ['stays']);
 });
 
-test('a tab of another tenant does not count as open for a new round', async () => {
+/** The first message about a session that an open tab receives. */
+async function firstMessage(tab: ReadableStreamDefaultReader<Uint8Array>) {
+  let heard = '';
+  for (;;) {
+    const { value, done } = await tab.read();
+    if (done) throw new Error('the tab closed before a message came');
+    heard += new TextDecoder().decode(value);
+    const message = heard.match(/^data: (\{"session".*\})$/m);
+    if (message) return JSON.parse(message[1]);
+  }
+}
+
+test('a tab of a tenant counts and hears only the rounds of its tenant', { timeout: 10_000 }, async () => {
   const inA = await pushIn(makeRepo(join(scratch, 'tab-a')), 'tab-a-grill');
   const inB = await pushIn(makeRepo(join(scratch, 'tab-b')), 'tab-b-grill');
-  const tab = new AbortController();
-  const stream = await fetch(`${inB.page}events`, { signal: tab.signal });
-  stream.body?.getReader().read().catch(() => {});
+  const abort = new AbortController();
+  const tabOfB = (await fetch(`${inB.page}events`, { signal: abort.signal })).body!.getReader();
   const openTabsAfterPush = async (dir: string) =>
     (await (await call('api/push', { dir, round: { questions: [question('b')] } })).json()).tabs;
 
   // The tab that shows every tenant, opened before the tests, counts for both.
   assert.equal(await openTabsAfterPush(inA.dir), 1);
   assert.equal(await openTabsAfterPush(inB.dir), 2);
-  tab.abort();
+  const { session, kind } = await firstMessage(tabOfB);
+  assert.deepEqual({ session, kind }, { session: inB.session, kind: 'round' });
+  abort.abort();
+});
+
+test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
+  const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
+  await call('api/submit', { session: emptied.session, round: 1 });
+  await run('done', emptied.dir);
+  assert.equal((await call('api/dismiss', { session: emptied.session })).status, 200);
+
+  const entries = await (await fetch(`${emptied.page}api/tenants`)).json();
+  const current = entries.filter((t: { current: boolean }) => t.current);
+  assert.equal(current.length, 1);
+  assert.equal(current[0].name, 'emptied');
+  assert.equal(new URL(current[0].href, origin).href, `${emptied.page}inbox/`);
+});
+
+test('a tenant URL does not open what only this machine may do', { skip: !otherLoopback }, async () => {
+  const { page } = await pushIn(makeRepo(join(scratch, 'guarded')), 'guarded-grill');
+  const elsewhere = page.replace('127.0.0.1', otherLoopback!);
+  for (const path of ['push', 'done', 'stop']) {
+    const res = await fetch(`${elsewhere}api/${path}`, { method: 'POST', body: '{}' });
+    assert.equal(res.status, 403, path);
+  }
 });
 
 test('the list of tenants names each one, counts what waits there and marks the one of the URL', async () => {
