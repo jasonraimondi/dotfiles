@@ -15,6 +15,7 @@ import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from '../http.
 import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
+import { shows, tenantName, tenantPath } from '../tenant.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, type Workstream } from './brief.mts';
 
 /** What the user has entered for one item: the labels they picked, and a note. */
@@ -35,7 +36,11 @@ export type Submission = { submittedAt: string; notes: string; workstreams: Sent
 
 const MOUNT = 'ea/';
 
-export const deskPath = (dir: string) => `${MOUNT}${deskId(dir)}/`;
+/** The desk's page below the token, among the pages of the tenant the server keeps for it. */
+export const deskPath = (dir: string) => deskHref('', deskId(dir), desks()[deskId(dir)]?.tenant);
+
+const deskHref = (root: string, id: string, tenant: string | undefined) =>
+  `${root}${tenantPath(tenant)}${MOUNT}${id}/`;
 
 /** The numbers of the files `1.json`, `2.json`, … in a folder, in order. */
 function numbered(folder: string): number[] {
@@ -139,10 +144,25 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
 }
 
 const desksPath = () => join(home(), 'desks.json');
-const desks = () => (readJson(desksPath()) as Record<string, string> | null) ?? {};
+type DeskEntry = {
+  dir: string;
+  /** The tenant of the first brief. Desks from older versions lack it and show only where every tenant does. */
+  tenant?: string;
+};
 
-/** The desks that have a brief, the one with the newest brief last. */
-const shownDesks = () => Object.entries(desks()).filter(([, dir]) => hasBrief(dir));
+/** Every desk by id. A desk saved by an older version is only its folder. */
+const desks = (): Record<string, DeskEntry> => {
+  const saved = (readJson(desksPath()) as Record<string, string | DeskEntry> | null) ?? {};
+  return Object.fromEntries(
+    Object.entries(saved).map(([id, desk]) => [id, typeof desk === 'string' ? { dir: desk } : desk]),
+  );
+};
+
+/** The desks of a tenant that have a brief, the one with the newest brief last. */
+const shownDesks = (tenant: string | null) =>
+  Object.entries(desks())
+    .filter(([, desk]) => hasBrief(desk.dir) && shows(tenant, desk.tenant))
+    .map(([id, desk]) => ({ id, ...desk }));
 
 function waitingIn(ws: Workstream, desk: Desk): number {
   return itemsOf(ws).filter(({ kind, item }) => {
@@ -159,8 +179,8 @@ function waitingOn(dir: string): number {
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
 
-export function briefRows(base: string): InboxRow[] {
-  return shownDesks().flatMap(([id, dir]) => {
+export function briefRows(root: string, tenant: string | null): InboxRow[] {
+  return shownDesks(tenant).flatMap(({ id, dir, tenant: owner }) => {
     const { n, brief } = currentBrief(dir)!;
     const desk = readDesk(dir);
     const open = brief.workstreams.reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
@@ -170,20 +190,21 @@ export function briefRows(base: string): InboxRow[] {
     if (!drafts && !open && !replies.length) return [];
     const source = drafts || open ? join(dir, 'briefs', `${n}.json`) : join(folder, `${replies[0]}.json`);
     return [{
-      page: 'Brief', title: brief.title, href: `${base}${MOUNT}${id}/`,
+      page: 'Brief', title: brief.title, href: deskHref(root, id, owner),
+      tenant: owner && tenantName(owner),
       drafts, open, uncollected: replies.length, oldestAt: statSync(source).mtimeMs,
     }];
   });
 }
 
-function waiting(): number | null {
-  const newest = shownDesks().at(-1);
-  return newest ? waitingOn(newest[1]) : null;
+function waiting(tenant: string | null): number | null {
+  const newest = shownDesks(tenant).at(-1);
+  return newest ? waitingOn(newest.dir) : null;
 }
 
 /** The workstreams that list the agent session in a terminal. */
-function related(terminal: string, base: string): Related[] {
-  return shownDesks().reverse().flatMap(([id, dir]) => {
+function related(terminal: string, root: string): Related[] {
+  return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
     const { brief } = currentBrief(dir)!;
     const desk = readDesk(dir);
     return brief.workstreams
@@ -192,7 +213,7 @@ function related(terminal: string, base: string): Related[] {
         const n = waitingIn(ws, desk);
         return {
           title: ws.name,
-          href: `${base}${MOUNT}${id}/#${ws.id}`,
+          href: `${deskHref(root, id, tenant)}#${ws.id}`,
           status: n ? `${n} waiting on you` : 'nothing waits on you',
           open: n > 0,
         };
@@ -212,8 +233,9 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const before = currentBrief(dir);
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
   writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
-  const { [id]: _, ...others } = desks();
-  writeJson(desksPath(), { ...others, [id]: dir });
+  const { [id]: existing, ...others } = desks();
+  const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
+  writeJson(desksPath(), { ...others, [id]: { dir, tenant: existing?.tenant ?? pushed } });
   tabs.send(id, 'changed');
   tabs.linksChanged();
   return { tabs: tabs.count(id) };
@@ -302,18 +324,18 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
   sendText(res, 200, readFileSync(path));
 };
 
-async function handle({ req, res, path, query, site }: Request): Promise<void> {
+async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
   if (req.method === 'POST' && path === 'api/push') return sendJson(res, await push(tabs, req));
   if (req.method === 'GET' && path === '') {
-    const newest = shownDesks().at(-1);
+    const newest = shownDesks(tenant).at(-1);
     if (!newest) return sendText(res, 404, 'no brief yet');
-    res.writeHead(302, { location: `${base}${MOUNT}${newest[0]}/`, 'cache-control': 'no-store' });
+    res.writeHead(302, { location: `${base}${MOUNT}${newest.id}/`, 'cache-control': 'no-store' });
     res.end();
     return;
   }
   const [id, ...rest] = path.split('/');
-  const dir = desks()[id];
+  const dir = desks()[id]?.dir;
   if (!dir || rest.length === 0) return sendText(res, 404, 'no such desk');
   switch (`${req.method} ${rest.join('/')}`) {
     case 'GET ':
@@ -348,6 +370,7 @@ export const eaPage: Page = {
   mount: MOUNT,
   localOnly: ['api/push'],
   waiting,
+  tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   related,
   handle,
 };

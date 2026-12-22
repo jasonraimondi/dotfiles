@@ -1,0 +1,38 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { basename, dirname } from 'node:path';
+
+/**
+ * The tenant an agent in `cwd` works for: the main checkout of its repository,
+ * which every worktree of it shares. Outside a repository, `cwd` itself.
+ */
+export function tenantOf(cwd: string): string {
+  let gitDir: string;
+  try {
+    gitDir = execFileSync(
+      'git',
+      ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim();
+  } catch {
+    return cwd;
+  }
+  return basename(gitDir) === '.git' ? dirname(gitDir) : gitDir;
+}
+
+/** What a page calls a tenant: its folder name. */
+export const tenantName = (tenant: string) => basename(tenant);
+
+/** A tenant in a URL: its name, and a hash that keeps two folders of one name apart. */
+export function tenantKey(tenant: string): string {
+  const hash = createHash('sha256').update(tenant).digest('hex').slice(0, 6);
+  return `${tenantName(tenant).replace(/[^\w.-]+/g, '-')}-${hash}`;
+}
+
+/** Where a tenant's pages live below the token. Without a tenant, where the pages show every tenant. */
+export const tenantPath = (tenant: string | undefined) =>
+  tenant ? `t/${tenantKey(tenant)}/` : '';
+
+/** Whether a page asked for under a tenant's key shows what `tenant` owns. Asked for without a key, it shows everything. */
+export const shows = (key: string | null, tenant: string | undefined) =>
+  key === null || (tenant !== undefined && tenantKey(tenant) === key);

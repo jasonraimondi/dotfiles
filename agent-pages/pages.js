@@ -7,6 +7,15 @@ style.textContent = `
   #pages a:focus-visible { outline-offset: -1px; }
   #pages a[aria-current] { color: var(--text); background: none; border-color: var(--accent); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
+  #pages select { flex: none; align-self: center; max-width: 11rem; margin-inline: 0.75rem 0.25rem; padding: 0.15rem 0.25rem; font: inherit; font-size: var(--small); font-weight: 500; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 4px; text-overflow: ellipsis; }
+  /* A bar too narrow for the menu beside the links, in a sidebar or on a phone, gives the menu a row of its own. */
+  :has(> #pages) { container-type: inline-size; }
+  header:has(> #pages select) { height: auto; min-height: var(--bar); }
+  @container (width < 30rem) {
+    #pages { flex-wrap: wrap; }
+    #pages select { flex: 1 0 calc(100% - 1.5rem); max-width: none; margin-block: 0.4rem 0.1rem; margin-inline-end: 0.5rem; }
+    #pages a { min-height: calc(var(--bar) - 1px); }
+  }
   @media (hover: hover) {
     #pages a:hover { background: var(--hover); }
     #pages a[aria-current]:hover { background: none; }
@@ -14,19 +23,37 @@ style.textContent = `
   @media (pointer: coarse) {
     #pages { margin-inline-start: -0.5rem; }
     #pages a { padding-inline: 0.5rem; }
+    /* A phone zooms the page when a control with smaller text takes focus. */
+    #pages select { min-height: 2.5rem; margin-inline-start: 0.5rem; font-size: 16px; }
   }
 `;
 document.head.append(style);
 
+/** The menu that moves between tenants. An entry opens the first page of its tenant. */
+function tenantMenu(tenants) {
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Tenant');
+  select.append(...tenants.map((t) =>
+    new Option(t.waiting ? `${t.name} (${t.waiting})` : t.name, t.href, t.current, t.current)
+  ));
+  select.addEventListener('change', () => { location.href = select.value; });
+  return select;
+}
+
 export async function refreshPages() {
-  const res = await fetch(new URL('api/pages', import.meta.url));
-  if (!res.ok) return;
-  const pages = await res.json();
+  const [pages, tenants] = await Promise.all(['api/pages', 'api/tenants'].map(async (path) => {
+    const res = await fetch(new URL(path, import.meta.url));
+    return res.ok ? res.json() : null;
+  }));
+  if (!pages || !tenants) return;
   // The grill page is at the root, so the longest match is the page we are on.
   const current = pages
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  document.querySelector('#pages').replaceChildren(...pages.map((p) => {
+  const bar = document.querySelector('#pages');
+  // A menu the user has open stays, because a new one would close it under their finger.
+  const menu = tenants.length > 1 ? [bar.querySelector('select:focus') ?? tenantMenu(tenants)] : [];
+  bar.replaceChildren(...menu, ...pages.map((p) => {
     const a = document.createElement('a');
     a.href = p.href;
     a.textContent = p.name;

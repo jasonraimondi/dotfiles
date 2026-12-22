@@ -8,6 +8,7 @@ import {
 import { join } from 'node:path';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, version, writeJson } from './store.mts';
+import { tenantKey, tenantName, tenantPath } from './tenant.mts';
 
 /** The open tabs of every page. A tab listens on the channel its page names. */
 export class Tabs {
@@ -60,6 +61,8 @@ export type Related = { title: string; href: string; status: string; open: boole
 export type Site = {
   tabs: Tabs;
   /** The path every page is under, which holds the token. */
+  root: string;
+  /** The path the pages of the request are under: `root`, then the tenant if the URL names one. */
   base: string;
   /** What the other pages hold about the agent in a terminal. */
   related(terminal: string | undefined): ({ page: string } & Related)[];
@@ -71,6 +74,8 @@ export type Request = {
   /** The path below the page's own mount. */
   path: string;
   query: URLSearchParams;
+  /** The key of the tenant the URL names, or null for a URL that shows every tenant. */
+  tenant: string | null;
   site: Site;
 };
 
@@ -80,9 +85,12 @@ export type Page = {
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
-  /** How many things wait on the user, or null while the page has nothing to show. */
-  waiting(): number | null;
-  related(terminal: string, base: string): Related[];
+  /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
+  waiting(tenant: string | null): number | null;
+  /** The tenants that own something the page holds. */
+  tenants(): string[];
+  /** Each link starts at `root` and goes to the tenant of what it shows. */
+  related(terminal: string, root: string): Related[];
   handle(request: Request): Promise<void>;
 };
 
@@ -100,9 +108,9 @@ function listen(server: Server, port: number): Promise<number> {
 /**
  * Runs the one server every page and agent session shares. The first page whose
  * mount matches gets the request. It reuses the last port and token so a tab
- * left open reconnects after a restart.
+ * left open reconnects after a restart. `landing` is the page a tenant opens on.
  */
-export async function serve(pages: Page[]): Promise<void> {
+export async function serve(pages: Page[], landing: Page): Promise<void> {
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
@@ -118,7 +126,11 @@ export async function serve(pages: Page[]): Promise<void> {
     if (req.method !== 'GET' && req.headers.origin && !sameOrigin) {
       return sendText(res, 403, 'wrong origin');
     }
-    const rest = url.pathname.slice(prefix.length);
+    const below = url.pathname.slice(prefix.length);
+    const scoped = /^t\/([^/]+)\/(.*)$/s.exec(below);
+    const tenant = scoped ? scoped[1] : null;
+    const rest = scoped ? scoped[2] : below;
+    const base = tenant ? `${prefix}t/${tenant}/` : prefix;
     const local = req.socket.remoteAddress === '127.0.0.1';
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
@@ -127,10 +139,24 @@ export async function serve(pages: Page[]): Promise<void> {
       return sendJson(
         res,
         pages.flatMap(({ name, mount, waiting }) => {
-          const n = waiting();
-          return n === null ? [] : [{ name, href: prefix + mount, waiting: n }];
+          const n = waiting(tenant);
+          return n === null ? [] : [{ name, href: base + mount, waiting: n }];
         }),
       );
+    }
+    if (rest === 'api/tenants') {
+      const entry = (name: string, path: string, key: string | null) => ({
+        name,
+        href: prefix + path + landing.mount,
+        waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
+        current: key === tenant,
+      });
+      const owners = [...new Set(pages.flatMap((p) => p.tenants()))]
+        .sort((a, b) => tenantName(a).localeCompare(tenantName(b)));
+      return sendJson(res, [
+        entry('All tenants', '', null),
+        ...owners.map((t) => entry(tenantName(t), tenantPath(t), tenantKey(t))),
+      ]);
     }
     if (rest === 'pages.js') {
       return sendAsset(res, 'javascript', join(import.meta.dirname, 'pages.js'));
@@ -152,8 +178,8 @@ export async function serve(pages: Page[]): Promise<void> {
       terminal === undefined ? [] : pages
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
-    const site = { tabs, base: prefix, related };
-    await page.handle({ req, res, path, query: url.searchParams, site });
+    const site = { tabs, root: prefix, base, related };
+    await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };
 
   const server = createServer((req, res) => {

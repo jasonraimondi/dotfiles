@@ -39,6 +39,10 @@ _Avoid_: approval prompt, confirmation
 The push, PR and review rules Jason approves once with a fleet plan, which hold for every task in it.
 _Avoid_: per-task approvals, default orders
 
+**Tenant**:
+The repository an agent runs in, which owns every **Grill** and brief that agent shows. Every worktree of a repository belongs to its one tenant, and a folder outside any repository is its own tenant.
+_Avoid_: workspace, space, project
+
 **Agent pane**:
 The terminal pane, in Herdr, Rex or another host, where the agent of a grill-page session runs; the page links back to it.
 _Avoid_: origin, home terminal, source pane

@@ -84,7 +84,7 @@ async function refresh() {
       const link = document.createElement('a');
       link.href = row.href;
       const detail = document.createElement('span');
-      detail.textContent = [row.page, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
+      detail.textContent = [row.page, row.tenant, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
         row.uncollected && `${row.uncollected} uncollected`].filter(Boolean).join(' · ');
       link.append(row.title, detail);
       item.append(link);

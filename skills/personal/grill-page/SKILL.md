@@ -34,7 +34,7 @@ The page is the user's **inbox**: every agent puts each question only Jason can 
 
 If a new question or settled decision arrives while a round is still open, for example when a sub-agent's fact lands, push it with `round` as usual. It is added to the bottom of the open round. Whatever the user has already typed is kept.
 
-`grill-page list --open` prints every session with a round still waiting on the user.
+`grill-page list --open` prints every session of the repository you run it in, worktrees included, with a round still waiting on the user.
 
 ### Round format
 

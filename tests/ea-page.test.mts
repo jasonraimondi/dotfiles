@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lanHost } from '../agent-pages/store.mts';
+import { makeRepo } from './scratch-repo.mts';
 
 const pages = join(import.meta.dirname, '..', 'agent-pages');
 const cli = join(pages, 'ea', 'cli.mts');
@@ -27,8 +28,12 @@ type Run = { code: number; stdout: string; stderr: string };
 const run = (...args: string[]) => runCli(cli, {}, ...args);
 
 function runCli(file: string, extra: Record<string, string>, ...args: string[]): Promise<Run> {
+  return exec(file, { env: { ...env, ...extra } }, args);
+}
+
+function exec(file: string, options: { env: NodeJS.ProcessEnv; cwd?: string }, args: string[]): Promise<Run> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [file, ...args], { env: { ...env, ...extra } }, (err, stdout, stderr) => {
+    execFile(process.execPath, [file, ...args], options, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -54,12 +59,15 @@ const workstream = (extra: Record<string, unknown> = {}) => ({
 });
 
 /** Pushes a brief to a desk and returns the desk's URL. */
-async function push(dir: string, ...workstreams: unknown[]): Promise<string> {
+const push = (dir: string, ...workstreams: unknown[]) => pushIn(undefined, dir, ...workstreams);
+
+/** Pushes a brief as an EA whose working directory is `cwd`. */
+async function pushIn(cwd: string | undefined, dir: string, ...workstreams: unknown[]): Promise<string> {
   const file = join(scratch, 'brief.json');
   writeFileSync(file, JSON.stringify({
     title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams,
   }));
-  const { code, stdout, stderr } = await run('brief', dir, file);
+  const { code, stdout, stderr } = await exec(cli, { env, cwd }, ['brief', dir, file]);
   if (code !== 0) throw new Error(stderr);
   return stdout.split('\n')[0];
 }
@@ -295,4 +303,38 @@ test('an open brief hears about a grill, but does not count as an open grill pag
   assert.match(await grill(join(scratch, 'events-grill'), 't-events'), /Opened the page in a new tab/);
   assert.match(new TextDecoder().decode((await heard).value), /^event: links/);
   abort.abort();
+});
+
+test('the Briefs page of a tenant counts and leads to that tenant\'s newest brief', async () => {
+  const shopDesk = await pushIn(makeRepo(join(scratch, 'shop')), join(scratch, 'shop-desk'), workstream());
+  const blogDesk = await pushIn(
+    makeRepo(join(scratch, 'blog')), join(scratch, 'blog-desk'), workstream({ questions: [], concerns: [] }),
+  );
+  assert.match(shopDesk, /\/t\/shop-[0-9a-f]{6}\/ea\/\w+\/$/);
+  assert.match(blogDesk, /\/t\/blog-[0-9a-f]{6}\/ea\/\w+\/$/);
+
+  const briefs = async (desk: string) =>
+    (await json(new URL('../../api/pages', desk).href)).find((p: { name: string }) => p.name === 'Briefs');
+  const landed = async (desk: string) => (await fetch(new URL((await briefs(desk)).href, desk))).url;
+  // The shop's brief is older, so only its tenant still leads to it.
+  assert.equal(await landed(shopDesk), shopDesk);
+  assert.equal(await landed(blogDesk), blogDesk);
+  // Two questions, a concern and an action wait in the shop; one action waits in the blog.
+  assert.equal((await briefs(shopDesk)).waiting, 4);
+  assert.equal((await briefs(blogDesk)).waiting, 1);
+});
+
+test('a desk saved by an older version opens, and gets its tenant with the next brief', async () => {
+  const dir = join(scratch, 'old-desk');
+  const url = await push(dir, workstream());
+  const everyTenant = new URL('../../../..', url).href;
+  const id = url.split('/').at(-2)!;
+  const desksFile = join(env.AGENT_PAGES_HOME, 'desks.json');
+  const { [id]: desk, ...others } = JSON.parse(readFileSync(desksFile, 'utf8'));
+  writeFileSync(desksFile, JSON.stringify({ ...others, [id]: desk.dir }));
+
+  assert.equal((await view(`${everyTenant}ea/${id}/`)).title, 'Brief');
+  const opened = await run('open', dir);
+  assert.equal(opened.stdout.split('\n')[0], `${everyTenant}ea/${id}/`);
+  assert.equal(await push(dir, workstream()), url);
 });
