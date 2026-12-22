@@ -7,7 +7,7 @@
 
 ## Invocation
 
-`nix/skills.nix` links `vendor-mattpocock/` live with its frontmatter as written, so each skill keeps the invocation choice it has locally. User-invoked skills (`grill-me`, `retro`, `teach`, `to-questionnaire`, `wait-what`, `wizard`) carry `disable-model-invocation: true` in `SKILL.md` and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`. The rest carry neither.
+`nix/skills.nix` links `vendor-mattpocock/` live with its frontmatter as written, so each skill keeps the invocation choice it has locally. User-invoked skills (`ea`, `grill-me`, `retro`, `teach`, `to-questionnaire`, `wait-what`, `wizard`) carry `disable-model-invocation: true` in `SKILL.md` and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`. The rest carry neither.
 
 ## Fetch
 
@@ -43,6 +43,7 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 | `vendor-mattpocock/writing-for-agents` | `skills/productivity/writing-for-agents` | none |
 | `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 4). Step 1, added, greps the notebook for the link, PR or ticket first and treats a found note as a lead to verify |
 | `vendor-mattpocock/retro` | `skills/engineering/retro` | none |
+| `vendor-mattpocock/ea` | `skills/in-progress/ea` | added at `6634aff`, after the last full sync. The wiki is the notebook, reached through the notebook skill, with standing knowledge in the topic `ea`; upstream's search for a shared wiki and its `index.md` and page-layout bullets stay out. The "Large chunks of work" procedure and the `implement-spec` mention in Retro stay out while `to-spec`, `to-tickets` and `implement-spec` are not installed. Retro candidates are offered to the user, where upstream has the agent pursue them itself |
 
 ## Related, not tracked
 
