@@ -83,3 +83,35 @@ test('the Inbox groups live requests and keeps replies until a waiter collects t
   run('ea', 'wait', desk, '--timeout', '0');
   assert.equal((await rows())[1].uncollected, 0);
 });
+
+test('every page imports from the shared script only what it exports', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'inbox-test-'));
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
+    join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+  });
+  t.after(() => {
+    run('ea', 'stop');
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const file = join(scratch, 'input.json');
+  writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
+    { id: 'api', name: 'API', headline: 'Decide', status: 'on-track' },
+  ] }));
+  const brief = run('ea', 'brief', join(scratch, 'desk'), file).split('\n')[0];
+  const root = new URL('../..', brief).href;
+  for (const page of [root, brief, `${root}inbox/`]) {
+    const html = await (await fetch(page)).text();
+    const [, names, specifier] = html.match(/import \{([^}]+)\} from '([^']*pages\.js)'/)!;
+    const script = await fetch(new URL(specifier, page));
+    assert.equal(script.status, 200, `${specifier} from ${page}`);
+    assert.match(script.headers.get('content-type')!, /javascript/);
+    const body = await script.text();
+    for (const name of names.split(',').map((n) => n.trim())) {
+      assert.match(body, new RegExp(`export (async )?function ${name}\\b`), `${name}, imported by ${page}`);
+    }
+  }
+});

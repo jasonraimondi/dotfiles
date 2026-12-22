@@ -36,10 +36,10 @@
     li a:hover, #dark:hover { background: var(--hover); }
   }
   @media (pointer: coarse) {
-    :root { --bar: calc(2.75rem + 1px); }
+    :root { --tap: 2.75rem; --bar: calc(var(--tap) + 1px); }
     header { --small: 14px; --fs-pill: 13px; }
     a, button { touch-action: manipulation; }
-    #dark { min-width: 2.75rem; min-height: 2.75rem; }
+    #dark { min-width: var(--tap); min-height: var(--tap); }
     #dark svg { width: 20px; height: 20px; }
   }
 </style>
