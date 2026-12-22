@@ -1,23 +1,23 @@
 ---
-name: cos-page
-description: Show Jason a status brief across several workstreams on the local chief-of-staff page (`cos-page`), and collect his answers. Use when you act as his EA and relay status, questions, concerns or actions for more than one piece of work.
+name: ea-page
+description: Show Jason a status brief on the local EA page (`ea-page`), and collect his answers. Use when you act as his EA, at the start of the session and whenever you have status, questions, concerns or actions for him.
 ---
 
-# Chief-of-staff page
+# EA page
 
-The page shows one **brief**: where each workstream stands, what only Jason can do, what he must decide, and what worries you. Use `grill-page` instead for a round of questions inside one piece of work, such as a grill, a draft to approve or a check to run.
+The page shows one **brief**: where each workstream stands, what only Jason can do, what he must decide, and what worries you. Everything the EA needs from him goes here, even for one workstream, drafts to approve and gates included. Two things go on `grill-page` instead: an interview, such as a grill, and a check that needs a screenshot from him, because this page takes no attachments. Answer in chat what he asks you in chat.
 
 ## Show a brief
 
-1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, reuse the newest `*-cos-page/` folder if items in its last brief are still open: read `briefs/` and `submissions/` there before you write a new brief. Otherwise make `_bulk/ea/<stamp>-cos-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
-2. **Write the brief** to `<desk>/brief.json` in the format below. Follow "Write each question" in the [grill-page skill](../grill-page/SKILL.md) for every word Jason reads, the headlines and concerns included.
-3. **Push it:** `cos-page brief <desk> <desk>/brief.json`. It prints the URL. An error names the workstream and the field to fix.
-4. **Wait** with `cos-page wait <desk>` in the background if your harness wakes you when a command exits, else `cos-page wait <desk> --timeout 540` between other steps (exit 2: nothing yet). Run one `wait` per desk at a time, because only one of them gets each submission. End each chat message with `N waiting on you: <url>`.
+1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, reuse the newest folder that holds `briefs/` if items in its last brief are still open: read `briefs/` and `submissions/` there before you write a new brief. A submission that answers the last brief may not be acted on yet, so check each of its items. Otherwise make `_bulk/ea/<stamp>-ea-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
+2. **Write the brief** to `<desk>/brief.json` in the format below. Follow "Write each question" in the [grill-page skill](../grill-page/SKILL.md) for every word Jason reads, the headlines and concerns included, and "Gate rounds" there for a start gate, a check or a draft.
+3. **Push it:** `ea-page brief <desk> <desk>/brief.json`. It prints the URL. An error names the workstream and the field to fix.
+4. **Wait** with `ea-page wait <desk>` in the background if your harness wakes you when a command exits, else `ea-page wait <desk> --timeout 540` between other steps (exit 2: nothing yet). Run one `wait` per desk at a time, because only one of them gets each submission. End each chat message with `N waiting on you: <url>`.
 5. **Act on the submission**, then push a brief that shows the result and run `wait` again. Done when every item in the submission is acted on, asked again, or recorded in the brief.
 
 The page finds the active grills of every session in `sessions` by its `terminal`, and shows each one with its open questions and a link. List the session, and do not repeat the questions of its grill in the brief.
 
-If Jason says the page is gone, run `cos-page open <desk>`.
+If Jason says the page is gone, run `ea-page open <desk>`.
 
 A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note stays but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
 
@@ -64,7 +64,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 }
 ```
 
-- **`terminal`:** the id exactly as `hc ls` prints it, or the page cannot find the session's grills.
+- **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: put it in `progress.inFlight`, then in `progress.done`.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns.
 - **`actions`:** only what Jason alone can do. `command` gets a copy button.

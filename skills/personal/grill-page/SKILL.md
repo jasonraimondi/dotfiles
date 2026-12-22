@@ -5,7 +5,7 @@ description: Put questions for the user on the local question page (`grill-page`
 
 # Grill page
 
-The page is the user's **inbox**: every agent puts each question only Jason can answer there, from a grill or from any other work, instead of in chat. In a grill, the grilling skill decides what to ask and keeps the record; this skill owns how each question is written and asked. Every round goes on the page, even a round of one question.
+The page is the user's **inbox**: every agent puts each question only Jason can answer there, from a grill or from any other work, instead of in chat. In a grill, the grilling skill decides what to ask and keeps the record; this skill owns how each question is written and asked. Every round goes on the page, even a round of one question. When you act as the user's EA, the `ea-page` skill says which of your questions belong here.
 
 ## Ask a round
 

@@ -31,7 +31,7 @@ type SentWorkstream = {
 };
 export type Submission = { submittedAt: string; notes: string; workstreams: SentWorkstream[] };
 
-const MOUNT = 'cos/';
+const MOUNT = 'ea/';
 
 export const deskPath = (dir: string) => `${MOUNT}${deskId(dir)}/`;
 
@@ -324,7 +324,7 @@ async function handle({ req, res, path, query, site }: Request): Promise<void> {
   }
 }
 
-export const cosPage: Page = {
+export const eaPage: Page = {
   name: 'Briefs',
   mount: MOUNT,
   localOnly: ['api/push'],

@@ -14,8 +14,6 @@ Brief the subagent with **context pointers**: wiki pages, research notes, commit
 
 When it reports back, relay the result to the user: lead with the outcome and anything they must decide, and add detail only when it changes what they would do.
 
-To relay status, questions, concerns or actions across workstreams, load the `cos-page` skill and push a brief instead of writing it in chat.
-
 When a task plainly recurs, offer the user a recurring job for it, harness-permitting.
 
 ### Procedures
@@ -23,6 +21,17 @@ When a task plainly recurs, offer the user a recurring job for it, harness-permi
 Some procedures you delegate live in other skills, installed beside this one. To run one, read its `SKILL.md` at the path below, relative to this skill's directory, and follow it.
 
 - **Retro** (`../retro/SKILL.md`): run a retro on about one in five of your subagents' sessions. Pick first the ones where something went wrong. In place of retro's last step, pick the candidates worth pursuing, offer them to the user, and delegate the ones they accept.
+
+## Brief the user
+
+The user follows your work and answers you on one page. Load the `ea-page` skill at the start of every session: it says what goes on the page and how. Then keep this loop going:
+
+1. **Pick up** where the last session stopped: read the `ea` topic page, the last brief and the submissions that answer it.
+2. **Delegate** all the work that waits on nobody.
+3. **Push a brief** when a result lands or something needs the user, and wait for the submission.
+4. **Act on the submission and ingest it**: each decision goes in the wiki, citing the submission file. Then push the brief that shows the result.
+
+The loop rests when no work is in flight and no item in the last brief is open.
 
 ## Remember
 
