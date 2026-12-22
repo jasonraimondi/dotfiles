@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { type AgentPane, detectPane, focusPane, type Runner } from '../grill-page/hosts.mts';
+import { type AgentPane, detectPane, focusPane, type Runner } from '../agent-pages/grill/hosts.mts';
 
 const which = (name: string) => `/bin/${name}`;
 

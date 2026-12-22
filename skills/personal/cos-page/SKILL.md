@@ -15,6 +15,8 @@ The page shows one **brief**: where each workstream stands, what only Jason can 
 4. **Wait** with `cos-page wait <desk>` in the background if your harness wakes you when a command exits, else `cos-page wait <desk> --timeout 540` between other steps (exit 2: nothing yet). Run one `wait` per desk at a time, because only one of them gets each submission. End each chat message with `N waiting on you: <url>`.
 5. **Act on the submission**, then push a brief that shows the result and run `wait` again. Done when every item in the submission is acted on, asked again, or recorded in the brief.
 
+The page finds the active grills of every session in `sessions` by its `terminal`, and shows each one with its open questions and a link. List the session, and do not repeat the questions of its grill in the brief.
+
 If Jason says the page is gone, run `cos-page open <desk>`.
 
 A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note stays but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
@@ -62,6 +64,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 }
 ```
 
+- **`terminal`:** the id exactly as `hc ls` prints it, or the page cannot find the session's grills.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns.
 - **`actions`:** only what Jason alone can do. `command` gets a copy button.

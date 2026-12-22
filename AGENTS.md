@@ -29,6 +29,10 @@ nix flake update prezto          # Move another pinned dependency (prezto, dracu
 
 ## Architecture
 
+### Agent Pages
+
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `cos/`) with its own `server.mts` routes, `cli.mts` and `page.html`. To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. All pages share one server, one token and `~/.cache/grill-page/`. The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
+
 ### Profiles
 
 `flake.nix` exposes three profiles, picked with `setup-home.sh -p`. `server` is the shared base: `nix/packages.nix`, `nix/links.nix` and `nix/skills.nix`. `desktop` adds the workstation layer in `nix/desktop/` (apps' config, media and dev tools, `work/` skills) and `nix/launchd.nix`. `default` is `desktop`. Put a new link, package or skill package in the base only if a headless machine needs it.

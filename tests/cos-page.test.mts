@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const cli = join(import.meta.dirname, '..', 'cos-page', 'cli.mts');
+const pages = join(import.meta.dirname, '..', 'agent-pages');
+const cli = join(pages, 'cos', 'cli.mts');
+const grillCli = join(pages, 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'cos-page-test-'));
 const fakeBin = join(scratch, 'bin');
 mkdirSync(fakeBin);
@@ -14,15 +16,17 @@ writeFileSync(join(fakeBin, 'open'), '#!/bin/sh\n');
 chmodSync(join(fakeBin, 'open'), 0o755);
 const env = {
   ...process.env,
-  COS_PAGE_HOME: join(scratch, 'home'),
+  AGENT_PAGES_HOME: join(scratch, 'home'),
   PATH: `${fakeBin}:${process.env.PATH}`,
 };
 
 type Run = { code: number; stdout: string; stderr: string };
 
-function run(...args: string[]): Promise<Run> {
+const run = (...args: string[]) => runCli(cli, {}, ...args);
+
+function runCli(file: string, extra: Record<string, string>, ...args: string[]): Promise<Run> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [cli, ...args], { env }, (err, stdout, stderr) => {
+    execFile(process.execPath, [file, ...args], { env: { ...env, ...extra } }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -189,4 +193,49 @@ test('a brief is taken only from this machine', { skip: !otherLoopback }, async 
   assert.equal((await fetch(`${elsewhere}api/view`)).status, 200);
   const server = new URL('..', elsewhere).href;
   assert.equal(await post(server, 'push', { dir: join(scratch, 'local-only'), brief: {} }), 403);
+});
+
+/** Asks a round of two questions as an agent in a Herdr terminal. */
+async function grill(dir: string, terminal: string): Promise<string> {
+  const file = join(scratch, 'round.json');
+  writeFileSync(file, JSON.stringify({ questions: [question('a'), question('b')] }));
+  const { code, stdout, stderr } = await runCli(grillCli, { HC_TERMINAL_ID: terminal }, 'round', dir, file, '--topic', 'Pick a name');
+  if (code !== 0) throw new Error(stderr);
+  return stdout;
+}
+
+const session = (terminal: string) => ({ terminal, name: terminal });
+
+test('a brief shows the open grill of each session until the grill is done', async () => {
+  const dir = join(scratch, 'linked');
+  const url = await push(dir, workstream({ sessions: [session('t-grill'), session('t-quiet')] }));
+  assert.deepEqual((await view(url)).grills, { 't-grill': [], 't-quiet': [] });
+
+  const grillDir = join(scratch, 'linked-grill');
+  const grillUrl = new URL((await grill(grillDir, 't-grill')).match(/http\S+/)![0]);
+  const id = grillUrl.hash.slice(1);
+  const root = new URL('../..', url).href;
+  assert.equal(root, grillUrl.href.replace(grillUrl.hash, ''));
+
+  await post(root, 'draft', { session: id, round: 1, id: 'a', selected: ['Yes'], notes: '' });
+  assert.deepEqual((await view(url)).grills, {
+    't-grill': [{ id, topic: 'Pick a name', round: 1, status: 'open', unanswered: 1 }],
+    't-quiet': [],
+  });
+
+  await post(root, 'submit', { session: id, round: 1 });
+  assert.equal((await view(url)).grills['t-grill'][0].status, 'submitted');
+  await runCli(grillCli, {}, 'done', grillDir);
+  assert.deepEqual((await view(url)).grills['t-grill'], []);
+});
+
+test('an open brief hears about a grill, but does not count as an open grill page', async () => {
+  const url = await push(join(scratch, 'events'), workstream({ sessions: [session('t-events')] }));
+  const abort = new AbortController();
+  const stream = (await fetch(`${url}events`, { signal: abort.signal })).body!.getReader();
+  await stream.read();
+  const heard = stream.read();
+  assert.match(await grill(join(scratch, 'events-grill'), 't-events'), /Opened the page in a new tab/);
+  assert.match(new TextDecoder().decode((await heard).value), /^data: /);
+  abort.abort();
 });

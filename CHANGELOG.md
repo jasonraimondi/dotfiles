@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-21: `grill-page` and `cos-page` share one server in `agent-pages/`
+
+The code in `grill-page/` moves to `agent-pages/grill/`, and `cos-page` joins it as `agent-pages/cos/`. Both commands keep their names and arguments, and the grill page keeps its URL and sessions. The URL of `cos-page` changes, `AGENT_PAGES_HOME` replaces `GRILL_PAGE_HOME` and `COS_PAGE_HOME`, and the server now listens on every network instead of only `127.0.0.1`.
+
+### Migrating
+
+The next `grill-page round` or `cos-page brief` replaces the running grill server. If `cos-page` ran before this change, stop its old server and push the brief again to get the new URL:
+
+```bash
+bash setup-home.sh -s
+kill "$(jq .pid ~/.cache/cos-page/server.json)"
+cos-page brief <desk> <desk>/brief.json
+```
+
 ## 2026-12-21: The Herdr notebook opens as a popup, and the `notebook-main` layout is removed
 
 `alt-shift-n` opens the notebook over any Herdr layout instead of toggling a column in `notebook-main`, a clone of `main` that no longer got its updates. The vault path comes from `AI_NOTEBOOK_PATH` in the launchd session instead of the layout file, and the popup reopens on the last note and folders. Relinking drops the link to the layout.

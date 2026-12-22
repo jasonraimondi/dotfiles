@@ -1,0 +1,172 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import {
+  announce,
+  call,
+  ensureServer,
+  flag,
+  openPage,
+  poll,
+  positional,
+  readJsonFile,
+  runCli,
+} from '../client.mts';
+import { pageUrl, readServerInfo } from '../store.mts';
+import {
+  allRounds,
+  answersOf,
+  latestRound,
+  markDelivered,
+  readRound,
+  readSessions,
+  roundLog,
+  roundToAwait,
+  sessionId,
+} from './server.mts';
+import { detectPane } from './hosts.mts';
+
+const USAGE = `usage:
+  grill-page round <dir> <file> [--topic text]
+      Show a round of questions in the session <dir>, starting the server if
+      needed. While the session's latest round is still open, the questions
+      are added to the bottom of it.
+  grill-page wait <dir> [--timeout seconds]
+      Print the round's answers as JSON once it is submitted (exit 0). A
+      submitted round that no wait has printed yet comes before a newer one.
+      Exit 2 if the timeout passes first, 3 if the user aborted the round,
+      4 if close ended it.
+  grill-page close <dir> [--note text]
+      Close the latest round as answered in chat. A running wait prints the
+      note and exits 4.
+  grill-page done <dir> [--handoff file]
+      Mark the session finished once its last round is answered. The page
+      says so and links the handoff. A new round reopens the session.
+  grill-page log <dir>
+      Print every submitted or closed round as markdown: each question, the
+      choice, notes, rejected options and the settled decisions.
+  grill-page list [--open]
+      Print one line per session: topic, latest round and URL. With --open,
+      only sessions whose latest round waits on the user.
+  grill-page open <dir>
+      Open the session's page in the browser.
+  grill-page stop
+      Stop the server, which cos-page shares.
+  grill-page serve
+      Run the server in the foreground; round and open start it for you.`;
+
+function git(args: string[]): string | null {
+  try {
+    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function round(args: string[]): Promise<number> {
+  const topic = flag(args, '--topic');
+  const [dirArg, file] = positional(args, 2);
+  const dir = resolve(dirArg);
+  const questions = readJsonFile(file);
+  const info = await ensureServer();
+  const pushed = await call(info, 'api/push', {
+    dir,
+    topic,
+    cwd: process.cwd(),
+    repo: git(['rev-parse', '--show-toplevel']),
+    branch: git(['branch', '--show-current']),
+    agentPane: detectPane(process.env),
+    round: questions,
+  });
+  const where = pushed.appended
+    ? `Added to round ${pushed.round}`
+    : `Round ${pushed.round}`;
+  const path = `#${sessionId(dir)}`;
+  console.log(`${where}: ${pageUrl(info, path)}`);
+  announce(info, path, pushed.tabs, 'The page is already open; it notifies the user.');
+  return 0;
+}
+
+async function wait(args: string[]): Promise<number> {
+  const timeout = flag(args, '--timeout');
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  const n = roundToAwait(dir)?.n;
+  if (n === undefined) throw new Error(`no round in ${dir}`);
+  return await poll(timeout, `round ${n} is still open`, () => {
+    const round = readRound(dir, n);
+    if (round.status === 'submitted') {
+      console.log(JSON.stringify(answersOf(round), null, 2));
+      markDelivered(dir, round);
+      return 0;
+    }
+    if (round.status === 'aborted') {
+      console.log(JSON.stringify({ round: n, aborted: true }));
+      markDelivered(dir, round);
+      return 3;
+    }
+    if (round.status === 'closed') {
+      console.log(JSON.stringify({ round: n, closed: true, note: round.closeNote ?? '' }));
+      return 4;
+    }
+    return undefined;
+  });
+}
+
+async function close(args: string[]): Promise<number> {
+  const note = flag(args, '--note');
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  const latest = latestRound(dir);
+  if (!latest) throw new Error(`no round in ${dir}`);
+  const info = await ensureServer();
+  await call(info, 'api/close', { session: sessionId(dir), round: latest.n, note });
+  console.log(`Closed round ${latest.n}.`);
+  return 0;
+}
+
+async function done(args: string[]): Promise<number> {
+  const handoff = flag(args, '--handoff');
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  if (!existsSync(dir)) throw new Error(`no session in ${dir}`);
+  const info = await ensureServer();
+  await call(info, 'api/done', {
+    session: sessionId(dir),
+    handoff: handoff === undefined ? undefined : resolve(handoff),
+  });
+  console.log('Marked the session done.');
+  return 0;
+}
+
+function log(args: string[]): number {
+  const [dirArg] = positional(args, 1);
+  const done = allRounds(resolve(dirArg))
+    .filter((r) => r.status === 'submitted' || r.status === 'closed');
+  console.log(done.map(roundLog).join('\n'));
+  return 0;
+}
+
+function list(args: string[]): number {
+  const onlyOpen = args[0] === '--open';
+  positional(args, onlyOpen ? 1 : 0);
+  const info = readServerInfo();
+  for (const s of readSessions()) {
+    const latest = latestRound(s.dir);
+    if (!latest || (onlyOpen && latest.status !== 'open')) continue;
+    const where = info ? pageUrl(info, `#${s.id}`) : s.dir;
+    console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
+  }
+  return 0;
+}
+
+async function open(args: string[]): Promise<number> {
+  const [dirArg] = positional(args, 1);
+  const dir = resolve(dirArg);
+  if (!existsSync(dir)) throw new Error(`no session in ${dir}`);
+  await openPage(`#${sessionId(dir)}`);
+  return 0;
+}
+
+await runCli('grill-page', USAGE, { round, wait, close, done, log, list, open });
