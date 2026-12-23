@@ -6,14 +6,23 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { repositoryLinks } from './github.mts';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
+/** How long a tab of an earlier server gets to connect again. Chromium takes about 3 seconds. */
+const RECONNECT_MS = 5_000;
+
 /** The open tabs of every page. A tab listens on the channel its page names. */
 export class Tabs {
   #channels = new Map<ServerResponse, string>();
+  #reconnectBy: number;
+
+  constructor(reconnectBy: number) {
+    this.#reconnectBy = reconnectBy;
+  }
 
   open(req: IncomingMessage, res: ServerResponse, channel: string): void {
     res.writeHead(200, {
@@ -30,8 +39,10 @@ export class Tabs {
     return [...this.#channels].filter(([, on]) => on === channel).map(([res]) => res);
   }
 
-  count(channel: string): number {
-    return this.#on(channel).length;
+  /** Whether any page is open. Says no only once the tabs of an earlier server had time to connect again. */
+  async anyOpen(): Promise<boolean> {
+    while (this.#channels.size === 0 && Date.now() < this.#reconnectBy) await sleep(100);
+    return this.#channels.size > 0;
   }
 
   send(channel: string, message: unknown): void {
@@ -118,7 +129,7 @@ export async function serve(pages: Page[]): Promise<void> {
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
-  const tabs = new Tabs();
+  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0);
   const prefix = `/${token}/`;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
@@ -142,6 +153,7 @@ export async function serve(pages: Page[]): Promise<void> {
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
     if (rest === 'api/ping') return sendJson(res, { version: ownVersion, pid: process.pid });
+    if (rest === 'api/tabs') return sendJson(res, { open: await tabs.anyOpen() });
     if (rest === 'api/pages') {
       return sendJson(
         res,

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { promisify } from 'node:util';
 import { makeRepo } from './scratch-repo.mts';
 
 test('the tenant menu opens the brief of a tenant that has one, else its grills', async (t) => {
@@ -128,4 +130,110 @@ test('a page loads the shared scripts and the library below every tenant, and no
       }
     }
   }
+});
+
+const currentPages = join(import.meta.dirname, '..', 'agent-pages');
+
+/** Agents that push to a server of their own, and the URLs that they opened in a browser. */
+function scratchAgents(t: TestContext, port = 0) {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const opened = join(scratch, 'opened');
+  writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
+  const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
+  const run = async (args: string[], { cwd = scratch, pages = currentPages } = {}) =>
+    (await promisify(execFile)(process.execPath, [join(pages, args[0], 'cli.mts'), ...args.slice(1)], { cwd, env })).stdout;
+  t.after(async () => {
+    await run(['grill', 'stop']);
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const round = join(scratch, 'round.json');
+  writeFileSync(round, JSON.stringify({ questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] }));
+  const brief = join(scratch, 'brief.json');
+  writeFileSync(brief, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
+    { id: 'api', name: 'API', headline: 'Decide', status: 'on-track' },
+  ] }));
+  return {
+    scratch,
+    run,
+    pushRound: (session: string, options = {}) => run(['grill', 'round', join(scratch, session), round], options),
+    pushBrief: (desk: string, options = {}) => run(['ea', 'brief', join(scratch, desk), brief], options),
+    opened: () => existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n') : [],
+  };
+}
+
+const pageOf = (stdout: string) => stdout.match(/http\S+/)![0].split('#')[0];
+
+/** Connects to a page's events, as a browser tab does while it shows the page. */
+async function openTab(page: string) {
+  const abort = new AbortController();
+  const stream = (await fetch(`${page}events`, { signal: abort.signal })).body!.getReader();
+  await stream.read();
+  const ended = (async () => {
+    while (!(await stream.read()).done);
+  })().catch(() => {});
+  return { ended, close: () => abort.abort() };
+}
+
+async function freePort(): Promise<number> {
+  const holder = createServer();
+  await new Promise<void>((resolve) => holder.listen(0, '127.0.0.1', resolve));
+  const { port } = holder.address() as { port: number };
+  await new Promise((resolve) => holder.close(resolve));
+  return port;
+}
+
+/** A copy of the pages whose code differs, so its server is one that a push replaces. */
+function olderPages(scratch: string): string {
+  const older = join(scratch, 'older');
+  cpSync(currentPages, older, { recursive: true });
+  appendFileSync(join(older, 'serve.mts'), '// older\n');
+  return older;
+}
+
+test('a push opens a tab only while no page of any tenant is open', async (t) => {
+  const { scratch, run, pushRound, pushBrief, opened } = scratchAgents(t);
+  const grills = pageOf(await pushRound('first'));
+  assert.equal(opened().length, 1);
+  const brief = pageOf(await pushBrief('desk'));
+  assert.equal(opened().length, 2);
+
+  const onGrills = await openTab(grills);
+  assert.match(await pushBrief('desk'), /A page is already open/);
+  onGrills.close();
+  await onGrills.ended;
+
+  const onBrief = await openTab(brief);
+  assert.match(await pushRound('second'), /A page is already open/);
+  const elsewhere = join(scratch, 'elsewhere');
+  mkdirSync(elsewhere);
+  await pushRound('third', { cwd: elsewhere });
+  await pushBrief('other-desk', { cwd: elsewhere });
+  assert.equal(opened().length, 2);
+
+  await run(['grill', 'open', join(scratch, 'first')]);
+  await run(['ea', 'open', join(scratch, 'desk')]);
+  assert.equal(opened().length, 4);
+  onBrief.close();
+});
+
+test('a push that replaces the server opens no tab when an open one connects again', async (t) => {
+  const { scratch, pushRound, pushBrief, opened } = scratchAgents(t, await freePort());
+  const pages = olderPages(scratch);
+  const grills = pageOf(await pushRound('first', { pages }));
+  const tab = await openTab(grills);
+  const reconnected = tab.ended.then(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    return openTab(grills);
+  });
+
+  assert.match(await pushBrief('desk'), /A page is already open/);
+  assert.equal(opened().length, 1);
+  (await reconnected).close();
+});
+
+test('a push that replaces the server opens a tab when none connects again', async (t) => {
+  const { scratch, pushRound, pushBrief, opened } = scratchAgents(t);
+  await pushRound('first', { pages: olderPages(scratch) });
+  assert.match(await pushBrief('desk'), /Opened the page in a new tab/);
+  assert.equal(opened().length, 2);
 });
