@@ -15,7 +15,7 @@ import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantName, tenantPath } from '../tenant.mts';
-import { type Brief, DONE, type Item, itemsOf, parseBrief, type Workstream } from './brief.mts';
+import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
 import type { DeskFacts } from './next.mts';
 
 /** What the user has entered for one item: the labels they picked, and a note. */
@@ -56,7 +56,10 @@ export const hasBrief = (dir: string) => numbered(join(dir, 'briefs')).length > 
 function currentBrief(dir: string): { n: number; brief: Brief } | null {
   const n = numbered(join(dir, 'briefs')).at(-1);
   if (n === undefined) return null;
-  return { n, brief: JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')) as Brief };
+  const brief = JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')) as Brief;
+  // Briefs from older versions have no tasks.
+  for (const ws of brief.workstreams) ws.tasks ??= [];
+  return { n, brief };
 }
 
 function readDesk(dir: string): Desk {
@@ -112,13 +115,16 @@ export function deskFacts(dir: string): DeskFacts {
   );
   const at = (n: number) => ({ n, path: join(folder, `${n}.json`) });
   const desk = readDesk(dir);
-  const keys = [...itemsByKey(currentBrief(dir)!.brief).keys()];
+  const { brief } = currentBrief(dir)!;
+  const keys = [...itemsByKey(brief).keys()];
+  const after = unfinishedNeeds(brief);
   return {
     unread: all.filter((n) => !claimed.includes(n)).map(at),
     unhandled: unhandled.map(at),
     // Unlike `waitingIn`: a draft can still change, and a note alone decides nothing.
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
     drafts: draftsIn(desk),
+    tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
 }
 
@@ -336,6 +342,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   const at = `${base}${MOUNT}${id}/api/`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
   const links: Links = { draft: post('draft'), note: post('note'), submit: post('submit') };
+  const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
   return {
     n: current.n,
@@ -344,6 +351,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map((ws) => ({
       ...ws,
+      tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
       sources: ws.sources.map((s) => ({
         ...s,
         href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
