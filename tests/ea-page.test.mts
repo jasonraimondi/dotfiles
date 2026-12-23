@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lanHost } from '../agent-pages/store.mts';
-import { makeRepo } from './scratch-repo.mts';
+import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
 const pages = join(import.meta.dirname, '..', 'agent-pages');
 const cli = join(pages, 'ea', 'cli.mts');
@@ -172,7 +172,10 @@ test('only the files a brief lists as sources are served', async () => {
   const secret = join(scratch, 'secret.md');
   writeFileSync(listed, '# Listed');
   writeFileSync(secret, 'secret');
-  const url = await push(dir, workstream({ sources: [{ label: 'Listed', path: listed }] }));
+  const url = await push(dir, workstream({
+    sources: [{ label: 'Listed', path: listed }, { label: 'PR 7', url: 'https://github.com/acme/widgets/pull/7' }],
+  }));
+  assert.equal((await view(url)).workstreams[0].sources[1].href, 'https://github.com/acme/widgets/pull/7');
   const source = (path: string) => fetch(`${url}api/source?path=${encodeURIComponent(path)}`);
   assert.equal(await (await source(listed)).text(), '# Listed');
   assert.equal((await source(secret)).status, 404);
@@ -329,6 +332,65 @@ test('the Briefs page of a tenant counts and leads to that tenant\'s newest brie
 
   // A brief the EA pushes from another repository stays on the desk's first tenant.
   assert.equal(await pushIn(blog, join(scratch, 'shop-desk'), workstream()), shopDesk);
+});
+
+test('the tenant of the URL links to its GitHub repository, whatever form its origin has', async () => {
+  const repo = makeRepo(join(scratch, 'linked'));
+  const desk = await pushIn(repo, join(scratch, 'linked-desk'), workstream());
+  type Entry = { current: boolean; links?: unknown };
+  const tenantsAt = async (path: string): Promise<Entry[]> => json(new URL(path, desk).href);
+  const links = async () => (await tenantsAt('../../api/tenants')).find((t) => t.current)!.links;
+  const widgets = {
+    repository: { href: 'https://github.com/acme/widgets', method: 'GET' },
+    pulls: { href: 'https://github.com/acme/widgets/pulls', method: 'GET' },
+  };
+
+  assert.equal(await links(), undefined);
+  for (const origin of [
+    'git@github.com:acme/widgets.git',
+    'git@github.com:acme/widgets',
+    'ssh://git@github.com/acme/widgets.git',
+    'https://github.com/acme/widgets',
+    'https://github.com/acme/widgets.git',
+    'https://someone:hunter2@github.com/acme/widgets.git',
+  ]) {
+    setOrigin(repo, 'https://example.com/reset');
+    assert.equal(await links(), undefined);
+    setOrigin(repo, origin);
+    assert.deepEqual(await links(), widgets, origin);
+  }
+  assert.ok((await tenantsAt('../../../../api/tenants')).every((t) => t.links === undefined));
+
+  for (const origin of [
+    'git@gitlab.com:acme/widgets.git',
+    'https://github.com.example.com/acme/widgets',
+    'https://example.com/github.com/acme/widgets',
+    'https://example.com/x@github.com/acme/widgets',
+  ]) {
+    setOrigin(repo, origin);
+    assert.equal(await links(), undefined, origin);
+  }
+
+  setOrigin(repo, 'git@github.com:acme/widgets.git');
+  assert.deepEqual(await links(), widgets);
+  rmSync(repo, { recursive: true });
+  assert.equal(await links(), undefined);
+});
+
+test('a brief pushed from a worktree links to the repository, and a folder outside one links to nothing', async () => {
+  const repo = makeRepo(join(scratch, 'rooted'));
+  setOrigin(repo, 'git@github.com:acme/gadgets.git');
+  const loose = join(scratch, 'loose');
+  mkdirSync(loose);
+  const current = async (desk: string) =>
+    (await json(new URL('../../api/tenants', desk).href)).find((t: { current: boolean }) => t.current);
+
+  const side = addWorktree(repo, join(scratch, 'rooted-side'));
+  const fromSide = await current(await pushIn(side, join(scratch, 'side-desk'), workstream()));
+  assert.equal(fromSide.links.repository.href, 'https://github.com/acme/gadgets');
+  const outside = await current(await pushIn(loose, join(scratch, 'loose-desk'), workstream()));
+  assert.equal(outside.name, 'loose');
+  assert.equal(outside.links, undefined);
 });
 
 test('a desk saved by an older version opens, and gets its tenant with the next brief', async () => {

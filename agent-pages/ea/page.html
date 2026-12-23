@@ -102,6 +102,8 @@
   .workstream > header .waiting { margin-inline-start: auto; }
   .workstream > :not(header) { max-width: 58rem; margin: 1rem var(--gutter) 0; }
   .headline { font-size: var(--fs-lead); }
+  .workstream > .links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-block-start: 0.5rem; }
+  .links li { display: flex; overflow-wrap: anywhere; }
   .next { padding: 0.6rem 1rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--ok); border-radius: 6px; }
   .next dl { display: grid; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: calc(var(--fs) * 1.5); }
@@ -238,7 +240,7 @@
     nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     .reference summary { padding-block: 0.7rem; }
-    .related a { padding-block: 0.65rem; }
+    .related a, .links a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
     .option input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
     textarea { min-height: var(--tap); }
@@ -468,6 +470,8 @@ function Item({ answer }) {
   `;
 }
 
+const sourceLink = (s) => html`<a href=${s.href} target="_blank" rel="noreferrer" title=${s.path}>${s.label}</a>`;
+
 function Reference({ ws }) {
   const { done, inFlight, waitingOnOthers } = ws.progress;
   const unasked = waitingOnOthers.filter((w) => !w.asked).length;
@@ -492,8 +496,7 @@ function Reference({ ws }) {
       s.state ? html`<div>${rich(s.state)}</div>` : null,
       s.closeWhen ? html`<div>Close when: ${rich(s.closeWhen)}</div>` : null,
     ])),
-    block('Sources', ws.sources.map((s) =>
-      html`<a href=${s.href} target="_blank" rel="noreferrer" title=${s.path}>${s.label}</a>`)),
+    block('Sources', ws.sources.filter((s) => s.path).map(sourceLink)),
   ].filter(Boolean);
   return blocks.length ? [html`<h3>Reference</h3>`, ...blocks] : null;
 }
@@ -518,6 +521,7 @@ function Workstream({ ws }) {
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
   const related = relatedLists(ws);
+  const links = ws.sources.filter((s) => s.url);
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
   return html`
     <section class="workstream" aria-labelledby=${headingId} hidden=${ws.id !== current}>
@@ -527,6 +531,7 @@ function Workstream({ ws }) {
         <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
       </header>
       <p class="headline">${rich(ws.headline)}</p>
+      ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
       <section class="next" hidden=${!ws.nextStep}>
         ${ws.nextStep ? html`
           <dl>

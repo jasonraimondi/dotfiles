@@ -6,6 +6,9 @@ style.textContent = `
   #pages a { flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-block-end: 2px solid transparent; }
   #pages a:focus-visible { outline-offset: -1px; }
   #pages a[aria-current] { color: var(--text); background: none; border-color: var(--accent); }
+  #pages .external { flex: none; display: flex; }
+  #pages .external a { font-weight: 400; }
+  #pages .external a::after { content: '↗' / ''; }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
   #pages select { flex: none; align-self: center; max-width: 11rem; margin-inline: 0.75rem 0.25rem; padding: 0.15rem 0.25rem; font: inherit; font-size: var(--small); font-weight: 500; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 4px; text-overflow: ellipsis; }
   /* A bar too narrow for the menu beside the links, in a sidebar or on a phone, gives the menu a row of its own. */
@@ -40,6 +43,23 @@ function tenantMenu(tenants) {
   return select;
 }
 
+const EXTERNAL = { repository: 'Repository', pulls: 'Pull requests' };
+
+/** The links that leave the pages, for what the server found of the tenant's repository. */
+function externalLinks(links) {
+  const group = document.createElement('span');
+  group.className = 'external';
+  group.append(...Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, label]) => {
+    const a = document.createElement('a');
+    a.href = links[rel].href;
+    a.target = '_blank';
+    a.rel = 'noreferrer';
+    a.textContent = label;
+    return a;
+  }));
+  return group;
+}
+
 export async function refreshPages() {
   const [pages, tenants] = await Promise.all(['api/pages', 'api/tenants'].map(async (path) => {
     const res = await fetch(new URL(path, import.meta.url));
@@ -55,6 +75,7 @@ export async function refreshPages() {
   const inUse = bar.querySelector('select:focus');
   for (const child of [...bar.children]) if (child !== inUse) child.remove();
   const menu = !inUse && tenants.length > 1 ? [tenantMenu(tenants)] : [];
+  const links = tenants.find((t) => t.current)?.links;
   bar.append(...menu, ...pages.map((p) => {
     const a = document.createElement('a');
     a.href = p.href;
@@ -68,7 +89,7 @@ export async function refreshPages() {
       a.append(n);
     }
     return a;
-  }));
+  }), ...(links ? [externalLinks(links)] : []));
 }
 
 /**
