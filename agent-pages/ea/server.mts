@@ -10,7 +10,8 @@ import {
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { show } from '../excerpt.mts';
-import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
+import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
+import { isEdit } from '../message.mjs';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantPath } from '../tenant.mts';
@@ -18,8 +19,10 @@ import { type Unread, unreadAnswers } from '../unread.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
 import type { DeskFacts } from './next.mts';
 
-/** What the user has entered for one item: the labels they picked, and a note. */
-type Answer = { picked: string[]; notes: string };
+/** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
+type Edit = { text: string; newer: boolean };
+/** What the user has entered for one item: the labels they picked, a note, and their edit of a message. */
+type Answer = { picked: string[]; notes: string; edit?: Edit };
 /** What the page keeps between submissions, keyed "workstream/item". */
 type Desk = {
   notes: string;
@@ -30,11 +33,14 @@ type SentWorkstream = {
   id: string;
   answers: { id: string; escalated: boolean; selected: string[]; notes: string; skipped: false }[];
   concerns: { id: string; response: string | null; notes: string }[];
-  actions: { id: string; done: boolean; notes: string }[];
+  /** `message` is the user's text, only when they edited the agent's. */
+  actions: { id: string; done: boolean; notes: string; message?: string }[];
 };
 export type Submission = { submittedAt: string; notes: string; workstreams: SentWorkstream[] };
 
 const MOUNT = 'ea/';
+/** Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
+const MAX_EDIT_LENGTH = 20_000;
 
 /** The desk's page below the token, among the pages of the tenant the server keeps for it. */
 export const deskPath = (dir: string) => deskHref('', deskId(dir), desks()[deskId(dir)]?.tenant);
@@ -159,9 +165,25 @@ function itemsByKey(brief: Brief): Map<string, Item> {
   );
 }
 
+const messageOf = (item: Item | undefined) => item?.kind === 'action' ? item.item.message : undefined;
+
+/** Whether the only change to an action the user did is that its message is now the text they posted. */
+function tookOver(sent: Answer, before: Item | undefined, after: Item): boolean {
+  if (!sent.edit || !sent.picked.length || before?.kind !== 'action') return false;
+  const message = messageOf(after);
+  return !isEdit(message, sent.edit.text) &&
+    JSON.stringify({ ...before, item: { ...before.item, message } }) === JSON.stringify(after);
+}
+
+function editAfter(edit: Edit | undefined, before: Item | undefined, after: Item): Edit | undefined {
+  const message = messageOf(after);
+  if (!edit || after.kind !== 'action' || !isEdit(message, edit.text)) return undefined;
+  return { text: edit.text, newer: edit.newer || messageOf(before) !== message };
+}
+
 /**
  * Moves the desk to a new brief. A pick answers the exact words it was made on,
- * so only a note survives a change to its item.
+ * so only a note and an edit survive a change to their item.
  */
 function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = itemsByKey(before);
@@ -169,10 +191,15 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   for (const [key, item] of itemsByKey(after)) {
     const same = JSON.stringify(old.get(key)) === JSON.stringify(item);
     const draft = desk.drafts[key];
-    if (draft && (same || draft.notes)) {
-      next.drafts[key] = same ? draft : { picked: [], notes: draft.notes };
+    const edit = editAfter(draft?.edit, old.get(key), item);
+    if (draft && (same || draft.notes || edit)) {
+      next.drafts[key] = same ? draft : { picked: [], notes: draft.notes, ...(edit && { edit }) };
     }
-    if (same && desk.sent[key]) next.sent[key] = desk.sent[key];
+    const sent = desk.sent[key];
+    if (sent && same) next.sent[key] = sent;
+    else if (sent && !draft && tookOver(sent, old.get(key), item)) {
+      next.sent[key] = { picked: sent.picked, notes: sent.notes, at: sent.at };
+    }
   }
   return next;
 }
@@ -183,7 +210,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
     for (const { kind, item } of itemsOf(ws)) {
       const draft = desk.drafts[`${ws.id}/${item.id}`];
       if (!draft) continue;
-      const { picked, notes } = draft;
+      const { picked, notes, edit } = draft;
       const { id } = item;
       switch (kind) {
         case 'question':
@@ -193,7 +220,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
           sent.concerns.push({ id, response: picked[0] ?? null, notes });
           break;
         case 'action':
-          sent.actions.push({ id, done: picked.includes(DONE), notes });
+          sent.actions.push({ id, done: picked.includes(DONE), notes, ...(edit && { message: edit.text }) });
           break;
         default: {
           const _exhaustive: never = kind;
@@ -299,6 +326,18 @@ const briefFor = (dir: string, body: Record<string, unknown>): Brief => {
   return current.brief;
 };
 
+function parseEdit(value: unknown, item: Item): Edit | undefined {
+  if (value === null) return undefined;
+  if (item.kind !== 'action' || !isRecord(value) || typeof value.text !== 'string' || typeof value.newer !== 'boolean') {
+    throw new HttpError(400, '"edit" must be null, or the "text" of an action\'s message and whether there is a "newer" one');
+  }
+  const { text, newer } = value;
+  if (text.length > MAX_EDIT_LENGTH) {
+    throw new HttpError(400, `the message is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`);
+  }
+  return isEdit(messageOf(item), text) ? { text, newer } : undefined;
+}
+
 const saveDraft = (dir: string, body: Record<string, unknown>) => {
   const { key, picked, notes } = body;
   const item = typeof key === 'string' ? itemsByKey(briefFor(dir, body)).get(key) : undefined;
@@ -311,8 +350,18 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   }
   if (typeof notes !== 'string') throw new HttpError(400, '"notes" must be a string');
   const desk = readDesk(dir);
-  if (picked.length === 0 && notes.trim() === '') delete desk.drafts[key];
-  else desk.drafts[key] = { picked, notes };
+  // A page that has not touched the edit, or is older than edits, sends none.
+  const edit = body.edit === undefined
+    ? (desk.drafts[key] ?? desk.sent[key])?.edit
+    : parseEdit(body.edit, item);
+  const sent = desk.sent[key];
+  // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
+  if (body.edit === null && sent?.edit && sent.at === body.reopened) {
+    delete sent.edit;
+    if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
+  }
+  if (picked.length === 0 && notes.trim() === '' && !edit) delete desk.drafts[key];
+  else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
   writeDesk(dir, desk);
 };
 
@@ -321,9 +370,23 @@ const saveNote = (dir: string, body: Record<string, unknown>) => {
   writeDesk(dir, { ...readDesk(dir), notes: body.notes });
 };
 
+/** Refuses a submit from a page that shows another message than it would send. An older page sends no `edits`. */
+const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
+  if (!isRecord(edits)) return;
+  for (const ws of brief.workstreams) {
+    for (const { id } of ws.actions) {
+      const key = `${ws.id}/${id}`;
+      if ((desk.drafts[key] ?? desk.sent[key])?.edit?.text !== edits[key]) {
+        throw new HttpError(409, `a message in ${ws.name} changed on another page. Check it, then submit again.`);
+      }
+    }
+  }
+};
+
 const submit = (dir: string, body: Record<string, unknown>) => {
   const brief = briefFor(dir, body);
   const desk = readDesk(dir);
+  requireShown(brief, desk, body.edits);
   const at = new Date().toISOString();
   const submission = submissionOf(brief, desk, at);
   if (submission.workstreams.length === 0 && submission.notes.trim() === '') {
@@ -345,7 +408,8 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   );
   const at = `${base}${MOUNT}${id}/api/`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
-  const links: Links = { draft: post('draft'), note: post('note'), submit: post('submit') };
+  // A server from before edits drops them, so the page lets the user edit only when it finds `edit`.
+  const links: Links = { draft: post('draft'), edit: post('draft'), note: post('note'), submit: post('submit') };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
   return {

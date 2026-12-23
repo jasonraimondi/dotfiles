@@ -112,7 +112,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
   assert.match(tenantRoot, /\/t\/[^/]+\/$/);
   const root = tenantRoot.replace(/t\/[^/]+\/$/, '');
   for (const base of [root, tenantRoot]) {
-    for (const name of ['pages.js', 'ui.js', 'message.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
+    for (const name of ['pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
       const res = await fetch(base + name);
       assert.equal(res.status, 200, base + name);
       assert.match(res.headers.get('content-type')!, /javascript/);

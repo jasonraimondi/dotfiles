@@ -108,7 +108,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'message.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 function listen(server: Server, port: number): Promise<number> {

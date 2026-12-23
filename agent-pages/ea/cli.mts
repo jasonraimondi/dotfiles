@@ -31,8 +31,9 @@ const USAGE = `usage:
       blocked, "note" for the rest.
   ea-page brief <dir> <file> [--handled N[,N...]]
       Show the brief in <file> as the current brief of the desk <dir>,
-      starting the server if needed. A new brief replaces the last one, and
-      the notes the user has typed stay on every item whose id still exists.
+      starting the server if needed. A new brief replaces the last one, and the
+      notes and message edits the user has typed stay on every item whose id
+      still exists.
       --handled marks submissions you claimed with wait and have acted on.
   ea-page wait <dir> [--timeout seconds]
       Print the oldest submission no other wait has printed, as JSON, once

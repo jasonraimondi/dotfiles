@@ -122,6 +122,12 @@ function plain(node) {
   return tag === 'a' && text !== href ? `${text} (${href})` : text;
 }
 
+const withoutLineEnds = (text) => text.split(/\r\n?|\n/).map((line) => line.trimEnd()).join('\n').trimEnd();
+
+/** Whether `text` is an edit of `message`: not empty, and different in more than the space at line ends. */
+export const isEdit = (message, text) =>
+  text.trim() !== '' && withoutLineEnds(text) !== withoutLineEnds(message ?? '');
+
 /** The text of a message for each type a clipboard holds. */
 export function clipboardTypes(text) {
   const nodes = blocks(text);
