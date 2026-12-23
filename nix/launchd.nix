@@ -8,6 +8,7 @@
 let
   home = config.home.homeDirectory;
   log = "${home}/Library/Logs/herdr-core-serve.log";
+  notebookLog = "${home}/Library/Logs/notebook-sync.log";
   gcLog = "${home}/Library/Logs/nix-gc.log";
   darwinOutsideTests = pkgs.stdenv.hostPlatform.isDarwin && builtins.getEnv "DOTFILES_NO_LAUNCHD" == "";
 in
@@ -44,6 +45,25 @@ in
       LimitLoadToSessionType = "Aqua";
       RunAtLoad = true;
       KeepAlive = false;
+    };
+  };
+
+  # The notebook's location is private, so it comes from the launchd environment
+  # that launchd-env-sync fills in.
+  launchd.agents.notebook-sync = lib.mkIf darwinOutsideTests {
+    enable = true;
+    config = {
+      ProgramArguments = [
+        "/bin/zsh"
+        "-c"
+        ''[[ -n $AI_NOTEBOOK_PATH ]] || exit 0; exec "$AI_NOTEBOOK_PATH/scripts/notebook-sync.sh"''
+      ];
+      EnvironmentVariables.PATH = "/opt/homebrew/bin:/usr/local/bin:${home}/.local/bin:/usr/bin:/bin";
+      LimitLoadToSessionType = "Aqua";
+      StartInterval = 300;
+      ProcessType = "Background";
+      StandardOutPath = notebookLog;
+      StandardErrorPath = notebookLog;
     };
   };
 
