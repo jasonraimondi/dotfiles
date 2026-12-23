@@ -17,24 +17,39 @@ export function recordWaiter(dir: string): void {
   writeJson(path, { startedAt: new Date().toISOString() });
 }
 
-export function hasWaiter(dir: string): boolean {
+/** Linux works a start time out from the boot time, which can put it a second or so late. */
+const START_TOLERANCE_MS = 2_000;
+
+/** The pids of the waits that run on a desk now. */
+export function liveWaiters(dir: string): number[] {
   const folder = waitersOf(dir);
-  return numbered(folder).some((pid) => {
+  return numbered(folder).filter((pid) => {
     const record = readJson(join(folder, `${pid}.json`)) as { startedAt: string } | null;
-    const started = processStart(pid);
+    if (!record || !isAlive(pid)) return false;
     // A process younger than the record has reused the pid of a wait that was killed.
-    return record !== null && started !== null && started <= Date.parse(record.startedAt);
+    const started = processStart(pid);
+    return started === null || started <= Date.parse(record.startedAt) + START_TOLERANCE_MS;
   });
 }
 
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** When a process started, or null where `ps` cannot say, as in a sandbox. */
 function processStart(pid: number): number | null {
   try {
-    const started = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+    const started = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',
       env: { ...process.env, LC_ALL: 'C' },
       stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return Date.parse(started);
+    }));
+    return Number.isNaN(started) ? null : started;
   } catch {
     return null;
   }

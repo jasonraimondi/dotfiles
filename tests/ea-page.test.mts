@@ -549,29 +549,46 @@ test('next knows a live wait, through a symlink too, and is not fooled by a dead
       assert.ok(Date.now() < deadline, 'the wait left no record');
       await new Promise((r) => setTimeout(r, 20));
     }
-    return (signal: NodeJS.Signals) =>
+    const kill = (signal: NodeJS.Signals) =>
       new Promise((resolve) => {
         child.once('exit', resolve);
         child.kill(signal);
       });
+    return { pid: child.pid!, kill };
   };
-  const alive = 'wait 4 open for the user\n';
+  const open = 'wait 4 open for the user\n';
+  const running = (...pids: number[]) =>
+    pids.sort((a, b) => a - b).map((pid) => `note a wait already runs on this desk: pid ${pid}\n`).join('');
 
-  const killFirst = await startWait(link);
-  assert.equal(await next(dir), alive);
-  const killSecond = await startWait(dir);
+  const first = await startWait(link);
+  assert.equal(await next(dir), running(first.pid) + open);
+  const second = await startWait(dir);
   assert.equal((await wait(dir)).code, 2);
-  assert.equal(await next(link), alive);
-  await killSecond('SIGTERM');
+  assert.equal(await next(link), running(first.pid, second.pid) + open);
+  await second.kill('SIGTERM');
   assert.equal(records().length, 1);
-  assert.equal(await next(dir), alive);
-  await killFirst('SIGKILL');
+  assert.equal(await next(dir), running(first.pid) + open);
+
+  const noPs = join(scratch, 'no-ps');
+  mkdirSync(noPs);
+  writeFileSync(join(noPs, 'ps'), '#!/bin/sh\nexit 126\n');
+  chmodSync(join(noPs, 'ps'), 0o755);
+  const nextWithoutPs = async () => (await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'next', dir)).stdout;
+  assert.equal(await nextWithoutPs(), running(first.pid) + open);
+
+  await first.kill('SIGKILL');
   const [left] = records();
-  assert.equal(await next(dir), START_WAIT + alive);
+  assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(await nextWithoutPs(), START_WAIT + open);
 
   // This process is alive, and started after the wait that left the record under its pid.
   writeFileSync(join(waiters, left, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
-  assert.equal(await next(dir), START_WAIT + alive);
+  assert.equal(await next(dir), START_WAIT + open);
+
+  const idle = join(scratch, 'next-waiter-idle');
+  await push(idle, workstream({ actions: [], questions: [], concerns: [] }));
+  const third = await startWait(idle);
+  assert.equal(await next(idle), running(third.pid));
 });
 
 test('on a desk from before the marks, next asks only about the newest claimed submission', async () => {

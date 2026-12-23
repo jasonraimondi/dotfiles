@@ -22,7 +22,7 @@ import {
   markHandled,
   requireClaimed,
 } from './server.mts';
-import { hasWaiter, recordWaiter } from './waiter.mts';
+import { liveWaiters, recordWaiter } from './waiter.mts';
 
 const USAGE = `usage:
   ea-page next <dir>
@@ -61,7 +61,7 @@ function submissionNumbers(list: string | undefined): number[] {
 function next(args: string[]): number {
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
-  console.log(nextLines(deskFacts(dir), hasWaiter(dir)).join('\n'));
+  console.log(nextLines(deskFacts(dir), liveWaiters(dir)).join('\n'));
   return 0;
 }
 
