@@ -8,6 +8,7 @@
 let
   home = config.home.homeDirectory;
   log = "${home}/Library/Logs/herdr-core-serve.log";
+  gcLog = "${home}/Library/Logs/nix-gc.log";
   darwinOutsideTests = pkgs.stdenv.hostPlatform.isDarwin && builtins.getEnv "DOTFILES_NO_LAUNCHD" == "";
 in
 {
@@ -43,6 +44,29 @@ in
       LimitLoadToSessionType = "Aqua";
       RunAtLoad = true;
       KeepAlive = false;
+    };
+  };
+
+  # Every rebuild leaves its predecessor in the Nix store, and nothing else
+  # removes them.
+  launchd.agents.nix-gc = lib.mkIf darwinOutsideTests {
+    enable = true;
+    config = {
+      ProgramArguments = [
+        "/nix/var/nix/profiles/default/bin/nix-collect-garbage"
+        "--delete-older-than"
+        "14d"
+      ];
+      StartCalendarInterval = [
+        {
+          Weekday = 1;
+          Hour = 12;
+          Minute = 0;
+        }
+      ];
+      ProcessType = "Background";
+      StandardOutPath = gcLog;
+      StandardErrorPath = gcLog;
     };
   };
 }
