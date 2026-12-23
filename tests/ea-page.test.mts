@@ -16,7 +16,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blocks, toHtml, toPlain } from '../agent-pages/message.mjs';
+import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
@@ -784,7 +784,10 @@ test('an answer given before actions had messages stays when the same item is pu
   assert.deepEqual((await view(url)).workstreams[0].actions, stored.workstreams[0].actions);
 });
 
-const copies = (text: string) => ({ html: toHtml(blocks(text)), plain: toPlain(blocks(text)) });
+const copies = (text: string) => {
+  const types = clipboardTypes(text);
+  return { html: types['text/html'], plain: types['text/plain'] };
+};
 
 test('a message copies as clean HTML and clean plain text', () => {
   assert.deepEqual(
@@ -856,4 +859,81 @@ test('markup and unsafe links in a message stay text', () => {
     '<p>&lt;img src=x onerror=alert(1)&gt; [x](javascript:alert(1)) ' +
       '<a href="https://example.com/">https://example.com/</a>&quot;onclick=&quot;x</p>',
   );
+});
+
+test('only bold that formats loses its marks', () => {
+  const html = (text: string) => copies(text).html;
+  assert.equal(html('**Use `*.ts` files**'), '<p><strong>Use <code>*.ts</code> files</strong></p>');
+  assert.equal(html('**bold**text'), '<p><strong>bold</strong>text</p>');
+  assert.equal(html('**bold**, (**bold**)'), '<p><strong>bold</strong>, (<strong>bold</strong>)</p>');
+  assert.equal(html('**Name:** text'), '<p><strong>Name:</strong> text</p>');
+  assert.equal(html('**a** and **b**'), '<p><strong>a</strong> and <strong>b</strong></p>');
+  assert.equal(html('**2 * 3** and **/compact**'), '<p><strong>2 * 3</strong> and <strong>/compact</strong></p>');
+  assert.equal(
+    html('**At https://example.com/**'),
+    '<p><strong>At <a href="https://example.com/">https://example.com/</a></strong></p>',
+  );
+});
+
+test('a code block keeps its tabs, its indent and the text on a line that does not close it', () => {
+  assert.deepEqual(copies('```\nall:\n\tmake\n``` not the end\n    x\n```\nAfter'), {
+    html: '<pre><code>all:\n\tmake\n``` not the end\n    x</code></pre><p>After</p>',
+    plain: 'all:\n\tmake\n``` not the end\n    x\n\nAfter',
+  });
+  assert.deepEqual(copies('```\n    x\n```').plain, '    x');
+  assert.deepEqual(copies('-\tOne\n\t- Two\n\n\t```\n\t\tmake\n\t```'), {
+    html: '<ul><li>One<ul><li>Two</li></ul><pre><code>\tmake</code></pre></li></ul>',
+    plain: '• One\n  • Two\n  \tmake',
+  });
+});
+
+test('a numbered list keeps the numbers as typed', () => {
+  assert.deepEqual(copies('1. one\n3. three\n4. four\n4. again'), {
+    html: '<ol><li>one</li><li value="3">three</li><li>four</li><li value="4">again</li></ol>',
+    plain: '1. one\n3. three\n4. four\n4. again',
+  });
+});
+
+test('a bare URL ends before a curly quote and keeps its square brackets', () => {
+  assert.deepEqual(copies('“https://example.com/a” [https://example.com/a[1]]'), {
+    html: '<p>“<a href="https://example.com/a">https://example.com/a</a>” ' +
+      '[<a href="https://example.com/a[1]">https://example.com/a[1]</a>]</p>',
+    plain: '“https://example.com/a” [https://example.com/a[1]]',
+  });
+});
+
+test('a message with Windows line ends copies like any other', () => {
+  assert.deepEqual(copies('Hi\r\nSam\r\n\r\n- One\r\n- Two\r\n\r\n```\r\na\r\nb\r\n```\r\n'), {
+    html: '<p>Hi<br>Sam</p><ul><li>One</li><li>Two</li></ul><pre><code>a\nb</code></pre>',
+    plain: 'Hi\nSam\n\n• One\n• Two\n\na\nb',
+  });
+});
+
+test('a copy loses nothing but the marks that format', () => {
+  const asTyped = [
+    'compare src/**/a.ts and src/**/b.ts',
+    'call f(**args, **kwargs)',
+    'f(**a,**b) and x**2 + y**2, 2**3**4',
+    '2 ** 3 ** 4',
+    'pass **kwargs or x**2',
+    '**/a.ts and lib/**',
+    '{**/a,**/b} --in=**/a --out=**/b',
+    'an open ` tick, an open ** mark and ***three***',
+    'a * b * c, _x_, ~y~, # z, > q, a\\b, 50% & <b>"x"</b>',
+    '[x](javascript:alert(1)) [y] (z) [w](not a link)',
+    '01. zero first\n12345678901. too long to count',
+    '```\nnever closed',
+    '---',
+  ];
+  for (const text of asTyped) assert.equal(copies(text).plain, text);
+
+  const changed: [string, string][] = [
+    ['**a** ** b and `**c**`', 'a ** b and **c**'],
+    ['- a ** b\n  - src/**/c', '• a ** b\n  • src/**/c'],
+    ['[a**b](https://example.com/x_(y))**2', 'a**b (https://example.com/x_(y))**2'],
+    ['```one\ntwo```', 'one\ntwo'],
+    ['```two words```\n```\nx\n```', 'two words\n\nx'],
+    ['0. zero\n2) two', '0. zero\n2. two'],
+  ];
+  for (const [text, plain] of changed) assert.equal(copies(text).plain, plain);
 });

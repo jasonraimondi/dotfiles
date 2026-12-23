@@ -288,7 +288,7 @@
 <script type="module">
 import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
-import { blocks, toHtml, toPlain } from '../../message.mjs';
+import { blocks, clipboardTypes } from '../../message.mjs';
 import { autosave, ContextFigure, CopyButton, elements, follow, html, request, rich } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -341,11 +341,11 @@ const ready = (answer) => !locked(answer) && answered(answer);
 const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
 function Message({ text }) {
-  const nodes = blocks(text);
+  const types = clipboardTypes(text);
   return html`
     <div class="message">
-      <header><span>Message</span><${CopyButton} label="Copy" name="Copy the message" text=${toPlain(nodes)} markup=${toHtml(nodes)} /></header>
-      <div>${elements(nodes)}</div>
+      <header><span>Message</span><${CopyButton} label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} /></header>
+      <div>${elements(blocks(text))}</div>
     </div>
   `;
 }

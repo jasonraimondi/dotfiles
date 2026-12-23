@@ -77,12 +77,12 @@ export function autosave({ link, body, show }) {
   };
 }
 
-/** Copies `text`, and with it the same content as `markup` when a paste should keep its formatting. */
-export function CopyButton({ label, text, markup, name }) {
+/** Copies `text`, or `types`, the same content for each type a paste may ask for. */
+export function CopyButton({ label, text, types, name }) {
   const [result, setResult] = useState(null);
   async function copy() {
     try {
-      await copyText(text, markup);
+      await copyText(text, types);
       setResult('Copied');
     } catch (err) {
       setResult('Failed: ' + err.message);

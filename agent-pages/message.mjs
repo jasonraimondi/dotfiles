@@ -1,16 +1,22 @@
 // Reads the Markdown an agent may write into nodes, `{ tag, children, ...attributes }` or a string, and
 // writes them as the two kinds of text a clipboard holds. It uses no browser API, so Node can test it.
 
-const WEB_URL = 'https?://(?:[^\\s<>"`()]|\\([^\\s<>"`()]*\\))+';
-const MARKS = '`[^`]+`|\\*\\*[^*]+\\*\\*|\\[[^\\]\\n]+\\]\\(' + WEB_URL + '\\)';
-const PROSE = new RegExp(`(${MARKS})`, 'i');
-const PROSE_AND_URLS = new RegExp(`(${MARKS}|${WEB_URL}(?<![.,;:!?'*\\]]))`, 'i');
+const URL_CHARACTER = '[^\\s<>"“”‘’`()[\\]]';
+const WEB_URL = String.raw`https?://(?:${URL_CHARACTER}|\(${URL_CHARACTER}*\)|\[${URL_CHARACTER}*\])+`;
+const CODE = '```[^`]+```|`[^`]+`';
+// Close to CommonMark, but in doubt the marks stay: `src/**/a`, `f(**args)` and `2**3` are not bold.
+const IN_BOLD = String.raw`(?:${CODE}|(?!${CODE}|\*\*)[^])`;
+const BOLD_OPENS = String.raw`(?<![\p{L}\p{N}_/.*\\)\]])\*\*(?![\s*]|/${IN_BOLD}*/\*\*)`;
+const BOLD_CLOSES = String.raw`(?<!\s)\*\*(?![*\p{N}]|(?<=[\p{P}\p{S}]\*\*)[\p{L}_/])`;
+const MARKS = String.raw`${CODE}|${BOLD_OPENS}${IN_BOLD}+${BOLD_CLOSES}|\[[^\]\n]+\]\(${WEB_URL}\)`;
+const PROSE = new RegExp(`(${MARKS})`, 'iu');
+const PROSE_AND_URLS = new RegExp(`(${MARKS}|${WEB_URL}(?<![.,;:!?'*]))`, 'iu');
 
 /** Reads code, bold and links, and bare URLs too when `urls` is set. */
 export function inline(text, urls = false) {
   return text.split(urls ? PROSE_AND_URLS : PROSE).flatMap((part, i) => {
     if (i % 2 === 0) return part || [];
-    if (part.startsWith('`')) return { tag: 'code', children: [part.slice(1, -1)] };
+    if (part.startsWith('`')) return { tag: 'code', children: [part.replace(/^`+|`+$/g, '')] };
     if (part.startsWith('**')) return { tag: 'strong', children: inline(part.slice(2, -2), urls) };
     if (!part.startsWith('[')) return { tag: 'a', href: part, children: [part] };
     const end = part.indexOf('](');
@@ -18,47 +24,61 @@ export function inline(text, urls = false) {
   });
 }
 
-const FENCE = /^\s*```[^`]*$/;
-const ITEM = /^(\s*)(?:[-*+•]|(\d+)[.)])\s+(.*)$/;
-const indentOf = (line) => line.search(/\S/);
+const FENCE = /^\s*```\s*[^\s`]*\s*$/;
+const FENCE_END = /^\s*```\s*$/;
+const ITEM = /^(\s*)(?:[-*+•]|(0|[1-9]\d{0,8})[.)])\s+(.*)$/;
+const TAB = 4;
+const indentOf = (line) => /^\s*/.exec(line)[0].replaceAll('\t', ' '.repeat(TAB)).length;
 
-function dedent(lines) {
-  const least = Math.min(...lines.filter((l) => l.trim()).map(indentOf));
-  return lines.map((l) => l.slice(least));
+/** Takes up to `width` columns of white space off the start of a line. */
+function dedent(line, width) {
+  let i = 0;
+  for (let column = 0; column < width && /\s/.test(line.charAt(i)); i++) column += line[i] === '\t' ? TAB : 1;
+  return line.slice(i);
 }
 
 /** Reads a whole message: paragraphs, nested lists and code blocks. */
-export const blocks = (text) => blocksOf(text.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n'));
+export const blocks = (text) => blocksOf(text.split(/\r\n?|\n/));
 
 function blocksOf(lines) {
   const found = [];
   let i = 0;
+  let number = 0;
   const take = (belongs) => {
     const start = i;
     while (i < lines.length && belongs(lines[i])) i++;
     return lines.slice(start, i);
   };
+  /** The line that closes a code block opened on line `at`. Marks that nothing closes are text. */
+  const fenceEnd = (at) => (FENCE.test(lines[at]) ? lines.findIndex((l, n) => n > at && FENCE_END.test(l)) : -1);
   while (i < lines.length) {
     const item = ITEM.exec(lines[i]);
+    const end = fenceEnd(i);
     if (!lines[i].trim()) {
       i++;
-    } else if (FENCE.test(lines[i])) {
-      i++;
-      const code = take((l) => !FENCE.test(l));
-      i++;
-      found.push({ tag: 'pre', children: [{ tag: 'code', children: [dedent(code).join('\n')] }] });
+    } else if (end !== -1) {
+      const code = lines.slice(i + 1, end).map((l) => dedent(l, indentOf(lines[i])));
+      i = end + 1;
+      found.push({ tag: 'pre', children: [{ tag: 'code', children: [code.join('\n')] }] });
     } else if (item) {
-      const [, indent, number, first] = item;
+      const [, indent, typed, first] = item;
       i++;
-      const rest = take((l) => !l.trim() || indentOf(l) > indent.length);
-      const [lead, ...others] = blocksOf([first, ...dedent(rest)]);
-      const li = { tag: 'li', children: lead?.tag === 'p' ? [...lead.children, ...others] : lead ? [lead, ...others] : [] };
-      const tag = number ? 'ol' : 'ul';
-      const list = found.at(-1);
-      if (list?.tag === tag) list.children.push(li);
-      else found.push({ tag, ...(number && number !== '1' ? { start: Number(number) } : {}), children: [li] });
+      const rest = take((l) => !l.trim() || indentOf(l) > indentOf(indent));
+      const width = Math.min(...rest.filter((l) => l.trim()).map(indentOf));
+      const [lead, ...others] = blocksOf([first, ...rest.map((l) => dedent(l, width))]);
+      const children = lead?.tag === 'p' ? [...lead.children, ...others] : lead ? [lead, ...others] : [];
+      const tag = typed ? 'ol' : 'ul';
+      const list = found.at(-1)?.tag === tag ? found.at(-1) : null;
+      // The page and a paste count by themselves, so a number is written only where the count breaks.
+      const expected = list ? number + 1 : 1;
+      number = Number(typed);
+      const counted = !typed || number === expected;
+      const li = { tag: 'li', ...(list && !counted ? { value: number } : {}), children };
+      if (list) list.children.push(li);
+      else found.push({ tag, ...(counted ? {} : { start: number }), children: [li] });
     } else {
-      const paragraph = take((l) => l.trim() && !FENCE.test(l) && !ITEM.test(l));
+      const start = i;
+      const paragraph = take((l) => i === start || (l.trim() && !ITEM.test(l) && fenceEnd(i) === -1));
       found.push({ tag: 'p', children: inline(paragraph.map((l) => l.trim()).join('\n'), true) });
     }
   }
@@ -68,7 +88,7 @@ function blocksOf(lines) {
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ESCAPES[c]);
 
-export function toHtml(nodes, breaks = true) {
+function toHtml(nodes, breaks = true) {
   return nodes.map((node) => {
     if (typeof node === 'string') return breaks ? escape(node).replaceAll('\n', '<br>') : escape(node);
     const { tag, children, ...attributes } = node;
@@ -80,7 +100,7 @@ export function toHtml(nodes, breaks = true) {
 const BLOCKS = ['p', 'pre', 'ul', 'ol'];
 
 /** Writes nodes without marks. `gap` goes between blocks: a blank line, except inside a list. */
-export function toPlain(nodes, gap = '\n\n') {
+function toPlain(nodes, gap = '\n\n') {
   return nodes.map((node, i) => {
     const before = i > 0 && BLOCKS.includes(node.tag) ? gap : '';
     return before + plain(node);
@@ -91,11 +111,19 @@ function plain(node) {
   if (typeof node === 'string') return node;
   const { tag, children, href, start = 1 } = node;
   if (tag === 'ul' || tag === 'ol') {
-    return children.map((li, i) => {
-      const marker = tag === 'ul' ? '• ' : `${start + i}. `;
+    let number = start - 1;
+    return children.map((li) => {
+      number = li.value ?? number + 1;
+      const marker = tag === 'ul' ? '• ' : `${number}. `;
       return marker + toPlain(li.children, '\n').replaceAll('\n', '\n' + ' '.repeat(marker.length));
     }).join('\n');
   }
   const text = toPlain(children);
   return tag === 'a' && text !== href ? `${text} (${href})` : text;
+}
+
+/** The text of a message for each type a clipboard holds. */
+export function clipboardTypes(text) {
+  const nodes = blocks(text);
+  return { 'text/html': toHtml(nodes), 'text/plain': toPlain(nodes) };
 }
