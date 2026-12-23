@@ -193,7 +193,19 @@ test('a write is taken from the address the page was served on, and from no othe
         .end('{"notes":"hi"}');
     });
   assert.equal(await note({ host: '192.168.1.20:62000', origin: 'http://192.168.1.20:62000' }), 200);
+  assert.equal(await note({ host: 'pages.example', origin: 'https://pages.example' }), 200);
   assert.equal(await note({ origin: 'http://evil.example' }), 403);
+  assert.equal(await note({ host: 'pages.example', origin: 'https://evil.example' }), 403);
+  assert.equal(await note({ host: 'pages.example', origin: 'null' }), 403);
+});
+
+test('a request that came through a proxy on this machine may not push a brief or stop the server', async () => {
+  const url = await push(join(scratch, 'proxied'), workstream());
+  const root = new URL('../../../..', url).href;
+  const proxied = { method: 'POST', headers: { 'x-forwarded-for': '192.0.2.10' }, body: '{}' };
+  assert.equal((await fetch(`${root}ea/api/push`, proxied)).status, 403);
+  assert.equal((await fetch(`${root}api/stop`, proxied)).status, 403);
+  assert.equal((await fetch(`${url}api/view`, { headers: proxied.headers })).status, 200);
 });
 
 // Only an address other than 127.0.0.1 shows the refusal, and a connection to the
