@@ -13,7 +13,9 @@ import {
   runCli,
 } from '../client.mts';
 import { lanHost, pageUrl, readServerInfo } from '../store.mts';
+import { shows, tenantKey, tenantOf } from '../tenant.mts';
 import {
+  adoptSessions,
   allRounds,
   answersOf,
   latestRound,
@@ -22,6 +24,7 @@ import {
   readSessions,
   roundLog,
   roundToAwait,
+  sessionHref,
   sessionId,
 } from './server.mts';
 import { detectPane } from './hosts.mts';
@@ -46,8 +49,9 @@ const USAGE = `usage:
       Print every submitted or closed round as markdown: each question, the
       choice, notes, rejected options and the settled decisions.
   grill-page list [--open]
-      Print one line per session: topic, latest round and URL. With --open,
-      only sessions whose latest round waits on the user.
+      Print one line per session of this tenant, the repository the command
+      runs in: topic, latest round and URL. With --open, only sessions whose
+      latest round waits on the user.
   grill-page open <dir>
       Open the session's page in the browser.
   grill-page stop
@@ -64,6 +68,12 @@ function git(args: string[]): string | null {
   }
 }
 
+/** The session's page below the token, among the pages of the tenant the server keeps for it. */
+function sessionPath(dir: string): string {
+  const id = sessionId(dir);
+  return sessionHref('', { id, tenant: readSessions().find((s) => s.id === id)?.tenant });
+}
+
 async function round(args: string[]): Promise<number> {
   const topic = flag(args, '--topic');
   const [dirArg, file] = positional(args, 2);
@@ -76,13 +86,14 @@ async function round(args: string[]): Promise<number> {
     cwd: process.cwd(),
     repo: git(['rev-parse', '--show-toplevel']),
     branch: git(['branch', '--show-current']),
+    tenant: tenantOf(process.cwd()),
     agentPane: detectPane(process.env),
     round: questions,
   });
   const where = pushed.appended
     ? `Added to round ${pushed.round}`
     : `Round ${pushed.round}`;
-  const path = `#${sessionId(dir)}`;
+  const path = sessionPath(dir);
   console.log(`${where}: ${pageUrl(info, path, await lanHost())}`);
   announce(info, path, pushed.tabs, 'The page is already open; it notifies the user.');
   return 0;
@@ -153,10 +164,13 @@ async function list(args: string[]): Promise<number> {
   positional(args, onlyOpen ? 1 : 0);
   const info = readServerInfo();
   const host = await lanHost();
-  for (const s of readSessions()) {
+  // A server from before tenants may still run, and only a new server adopts on its own.
+  adoptSessions();
+  const key = tenantKey(tenantOf(process.cwd()));
+  for (const s of readSessions().filter((s) => shows(key, s.tenant))) {
     const latest = latestRound(s.dir);
     if (!latest || (onlyOpen && latest.status !== 'open')) continue;
-    const where = info ? pageUrl(info, `#${s.id}`, host) : s.dir;
+    const where = info ? pageUrl(info, sessionHref('', s), host) : s.dir;
     console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
   }
   return 0;
@@ -166,7 +180,8 @@ async function open(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
   const dir = resolve(dirArg);
   if (!existsSync(dir)) throw new Error(`no session in ${dir}`);
-  await openPage(`#${sessionId(dir)}`);
+  adoptSessions();
+  await openPage(sessionPath(dir));
   return 0;
 }
 

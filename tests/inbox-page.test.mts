@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { makeRepo } from './scratch-repo.mts';
 
 test('the Inbox groups live requests and keeps replies until a waiter collects them', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'inbox-test-'));
@@ -114,4 +115,52 @@ test('every page imports from the shared script only what it exports', async (t)
       assert.match(body, new RegExp(`export (async )?function ${name}\\b`), `${name}, imported by ${page}`);
     }
   }
+});
+
+test('the Inbox of a tenant shows its rows, and the Inbox of every tenant names the tenant of each row', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'inbox-test-'));
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
+    join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
+  ], {
+    encoding: 'utf8',
+    cwd,
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+  });
+  t.after(() => {
+    runIn(scratch, 'grill', 'stop');
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const round = join(scratch, 'round.json');
+  writeFileSync(round, JSON.stringify({
+    questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }],
+  }));
+  const grill = (cwd: string, topic: string) =>
+    runIn(cwd, 'grill', 'round', join(scratch, 'sessions', topic), round, '--topic', topic).match(/http\S+/)![0];
+  const shopLink = grill(makeRepo(join(scratch, 'shop')), 'Shop design');
+  const blogLink = grill(makeRepo(join(scratch, 'blog')), 'Blog design');
+  const brief = join(scratch, 'brief.json');
+  writeFileSync(brief, JSON.stringify({ title: 'Notes brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
+    { id: 'api', name: 'API', headline: 'Decide', status: 'waiting-on-you', questions: [
+      { id: 'a', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] },
+    ] },
+  ] }));
+  runIn(makeRepo(join(scratch, 'notes')), 'ea', 'brief', join(scratch, 'desk'), brief);
+  const shopPages = shopLink.split('#')[0];
+  const everyTenant = new URL('../..', shopPages).href;
+  const rows = async (pages: string) => (await fetch(`${pages}inbox/api/rows`)).json();
+
+  const ofShop = await rows(shopPages);
+  assert.deepEqual(ofShop.map((r: { title: string }) => r.title), ['Shop design']);
+  assert.equal(ofShop[0].tenantName, undefined);
+
+  const ofAll = await rows(everyTenant);
+  assert.deepEqual(
+    ofAll.map((r: { title: string; tenantName: string }) => [r.title, r.tenantName]),
+    [['Shop design', 'shop'], ['Blog design', 'blog'], ['Notes brief', 'notes']],
+  );
+  assert.equal(new URL(ofAll[1].href, everyTenant).href, blogLink);
+
+  const menu = await (await fetch(`${everyTenant}api/tenants`)).json();
+  assert.deepEqual(menu.map((t: { name: string }) => t.name), ['All tenants', 'blog', 'notes', 'shop']);
 });

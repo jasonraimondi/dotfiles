@@ -20,6 +20,7 @@ bash tests/setup-home.test.sh    # Activate into throwaway homes and check the l
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
+node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories and worktrees
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
 mise install --yes && mise reshim # Install/update language versions
@@ -31,7 +32,7 @@ nix flake update prezto          # Move another pinned dependency (prezto, dracu
 
 ### Agent Pages
 
-`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`. To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link. All pages share one server, one token and `~/.cache/grill-page/`. The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`. To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link. All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips an optional `t/<tenant>/` after the token before it routes, so every page, API route and shared file answers at both depths and a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, or everything when it is null, and builds each link to an item from `Site.root` and that item's own tenant. The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
 ### Profiles
 

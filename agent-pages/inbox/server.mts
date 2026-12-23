@@ -7,6 +7,8 @@ import type { Page } from '../server.mts';
 export type InboxRow = {
   page: 'Brief' | 'Grill';
   title: string;
+  /** For an Inbox that shows more than one tenant. */
+  tenantName?: string;
   href: string;
   drafts: number;
   open: number;
@@ -14,9 +16,13 @@ export type InboxRow = {
   oldestAt: number;
 };
 
-function rows(base: string) {
-  return [...briefRows(base), ...grillRows(base)]
-    .map((row) => ({ ...row, section: row.drafts ? 0 : row.open ? 1 : 2 }))
+function rows(root: string, tenant: string | null) {
+  return [...briefRows(root, tenant), ...grillRows(root, tenant)]
+    .map((row) => ({
+      ...row,
+      tenantName: tenant === null ? row.tenantName : undefined,
+      section: row.drafts ? 0 : row.open ? 1 : 2,
+    }))
     .sort((a, b) => a.section - b.section || a.oldestAt - b.oldestAt);
 }
 
@@ -25,11 +31,12 @@ export const inboxPage: Page = {
   mount: 'inbox/',
   localOnly: [],
   waiting: () => 0,
+  tenants: () => [],
   related: () => [],
-  async handle({ req, res, path, site }) {
+  async handle({ req, res, path, tenant, site }) {
     if (req.method === 'GET') {
       if (path === '') return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
-      if (path === 'api/rows') return sendJson(res, rows(site.base));
+      if (path === 'api/rows') return sendJson(res, rows(site.root, tenant));
       if (path === 'events') return site.tabs.open(req, res, 'inbox');
     }
     sendText(res, 404, 'not found');

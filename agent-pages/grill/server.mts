@@ -14,6 +14,7 @@ import {
 import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
+import { shows, tenantKey, tenantName, tenantOf, tenantPath } from '../tenant.mts';
 import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
 export { sessionId };
@@ -81,6 +82,8 @@ export type Session = {
   cwd: string;
   repo: string | null;
   branch: string | null;
+  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it, and shows only where every tenant does. */
+  tenant?: string;
   agentPane: AgentPane | null;
   updated: number;
   /** Set by `grill-page done`; a new round clears it. */
@@ -89,8 +92,13 @@ export type Session = {
   group?: Group;
 };
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
-/** Open grill pages. */
+/** Open grill pages that show every tenant. */
 const PAGE = 'grill';
+/** Open grill pages of the URL a request came to. */
+const channel = (tenant: string | null) => (tenant === null ? PAGE : `${PAGE}:${tenant}`);
+/** The open grill pages that list a session. */
+const channelsOf = ({ tenant }: Pick<Session, 'tenant'>) =>
+  tenant ? [PAGE, channel(tenantKey(tenant))] : [PAGE];
 
 const sessionsPath = () => join(home(), 'sessions.json');
 
@@ -99,6 +107,14 @@ export function readSessions(): Session[] {
 }
 
 const writeSessions = (sessions: Session[]) => writeJson(sessionsPath(), sessions);
+
+/** Gives each session from an older version the tenant of the folder its agent ran in, if the folder is still there. */
+export function adoptSessions(): void {
+  const orphan = (s: Session) => !s.tenant && existsSync(s.cwd);
+  const sessions = readSessions();
+  if (!sessions.some(orphan)) return;
+  writeSessions(sessions.map((s) => (orphan(s) ? { ...s, tenant: tenantOf(s.cwd) } : s)));
+}
 
 export function latestRound(dir: string): Round | null {
   const roundsDir = join(dir, 'rounds');
@@ -377,8 +393,8 @@ function groupOf(s: Session, open: boolean): Group {
   return GROUPS.find((g) => g === s.group) ?? (s.done ? 'done' : 'active');
 }
 
-const summaries = () =>
-  readSessions().map((s) => {
+const summaries = (tenant: string | null) =>
+  readSessions().filter((s) => shows(tenant, s.tenant)).map((s) => {
     const latest = latestRound(s.dir);
     const open = latest?.status === 'open';
     return {
@@ -391,10 +407,15 @@ const summaries = () =>
 
 type Summary = ReturnType<typeof summaries>[number];
 
-const waiting = (): number => summaries().reduce((sum, s) => sum + s.unanswered, 0);
+const waiting = (tenant: string | null): number =>
+  summaries(tenant).reduce((sum, s) => sum + s.unanswered, 0);
 
-export function grillRows(base: string): InboxRow[] {
-  return readSessions().flatMap(({ dir, id, topic, updated }) => {
+export const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
+  `${root}${tenantPath(s.tenant)}#${s.id}`;
+
+export function grillRows(root: string, tenant: string | null): InboxRow[] {
+  return readSessions().filter((s) => shows(tenant, s.tenant)).flatMap((session) => {
+    const { dir, topic, updated } = session;
     const rounds = allRounds(dir);
     const current = rounds.at(-1);
     const active = current?.status === 'open' ? current : null;
@@ -405,7 +426,8 @@ export function grillRows(base: string): InboxRow[] {
     const vetoes = active?.settled.filter((s) => s.veto.vetoed).length ?? 0;
     const drafts = answers + vetoes + (active?.notes.trim() ? 1 : 0);
     return [{
-      page: 'Grill', title: topic, href: `${base}#${id}`,
+      page: 'Grill', title: topic, href: sessionHref(root, session),
+      tenantName: session.tenant && tenantName(session.tenant),
       drafts, open, uncollected: replies.length,
       oldestAt: active
         ? active.openedAt ?? updated
@@ -421,17 +443,18 @@ const ENDED: Record<Exclude<Status, 'open'>, string> = {
 };
 
 /** The active grills whose agent runs in a terminal, the ones that wait on the user first. */
-function related(terminal: string, base: string): Related[] {
-  return summaries()
+function related(terminal: string, root: string): Related[] {
+  return summaries(null)
     .filter((s) => s.agentPane?.id === terminal && s.group === 'active')
     .sort((a, b) => Number(b.open) - Number(a.open))
-    .flatMap(({ id, dir, topic, open, unanswered }) => {
+    .flatMap((s) => {
+      const { dir, topic, open, unanswered } = s;
       const latest = latestRound(dir);
       if (!latest) return [];
       const progress = latest.status === 'open'
         ? unanswered ? `open, ${unanswered} unanswered` : 'ready to submit'
         : ENDED[latest.status];
-      return [{ title: topic, href: `${base}#${id}`, status: `Round ${latest.n} ${progress}`, open }];
+      return [{ title: topic, href: sessionHref(root, s), status: `Round ${latest.n} ${progress}`, open }];
     });
 }
 
@@ -466,8 +489,8 @@ const attachmentView = (session: string, a: Attachment, base: string) => ({
   href: `${base}api/file?${new URLSearchParams({ session, path: a.path })}`,
 });
 
-const announce = (tabs: Tabs, message: Record<string, unknown>) => {
-  tabs.send(PAGE, message);
+const announce = (tabs: Tabs, session: Session, message: Record<string, unknown>) => {
+  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, ...message });
   tabs.linksChanged();
 };
 
@@ -514,7 +537,7 @@ const close = (tabs: Tabs, body: Record<string, unknown>, status: Status) => {
   if (status === 'submitted') round.submittedAt = Date.now();
   writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote });
   touch(session);
-  announce(tabs, { session: session.id, kind: status });
+  announce(tabs, session, { kind: status });
 };
 
 const push = async (tabs: Tabs, req: Request['req']) => {
@@ -576,13 +599,15 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     cwd: str(body.cwd) ?? existing?.cwd ?? dir,
     repo: str(body.repo),
     branch: str(body.branch),
+    tenant: existing?.tenant ?? str(body.tenant) ?? undefined,
     agentPane,
     updated: Date.now(),
     done: null,
   };
   writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
-  announce(tabs, { session: id, kind: 'round', topic: session.topic });
-  return { round: round.n, appended, tabs: tabs.count(PAGE) };
+  announce(tabs, session, { kind: 'round', topic: session.topic });
+  const open = channelsOf(session).reduce((n, pages) => n + tabs.count(pages), 0);
+  return { round: round.n, appended, tabs: open };
 };
 
 const saveDraft = async (tabs: Tabs, req: Request['req']) => {
@@ -689,7 +714,7 @@ const finish = async (tabs: Tabs, req: Request['req']) => {
       s.id === session.id ? { ...s, updated: at, done: { handoff, at }, group: undefined } : s
     ),
   );
-  announce(tabs, { session: session.id, kind: 'done' });
+  announce(tabs, session, { kind: 'done' });
 };
 
 const move = async (tabs: Tabs, req: Request['req']) => {
@@ -701,7 +726,7 @@ const move = async (tabs: Tabs, req: Request['req']) => {
     throw new HttpError(409, 'a session with an open round stays active');
   }
   writeSessions(readSessions().map((s) => s.id === session.id ? { ...s, group } : s));
-  announce(tabs, { session: session.id, kind: 'moved' });
+  announce(tabs, session, { kind: 'moved' });
 };
 
 const sendHandoff = (res: ServerResponse, query: URLSearchParams) => {
@@ -731,7 +756,7 @@ const sendFile = (res: ServerResponse, query: URLSearchParams) => {
 };
 
 const sessionView = (id: string | null, { base, related }: Site) => {
-  const session = summaries().find((s) => s.id === id);
+  const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
   const rounds = allRounds(session.dir).map((round) => ({
     ...round,
@@ -756,15 +781,15 @@ const sessionView = (id: string | null, { base, related }: Site) => {
   };
 };
 
-async function handle({ req, res, path, query, site }: Request): Promise<void> {
+async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
   switch (`${req.method} ${path}`) {
     case 'GET ':
       return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET events':
-      return tabs.open(req, res, PAGE);
+      return tabs.open(req, res, channel(tenant));
     case 'GET api/sessions':
-      return sendJson(res, summaries().map((s) => ({ ...s, links: sessionLinks(s, base) })));
+      return sendJson(res, summaries(tenant).map((s) => ({ ...s, links: sessionLinks(s, base) })));
     case 'GET api/session':
       return sendJson(res, sessionView(query.get('id'), site));
     case 'GET api/file':
@@ -810,7 +835,7 @@ async function handle({ req, res, path, query, site }: Request): Promise<void> {
         throw new HttpError(409, 'only a done session can be removed');
       }
       writeSessions(readSessions().filter((s) => s.id !== session.id));
-      announce(tabs, { session: session.id, kind: 'dismissed' });
+      announce(tabs, session, { kind: 'dismissed' });
       return sendJson(res, { ok: true });
     }
     default:
@@ -823,6 +848,7 @@ export const grillPage: Page = {
   mount: '',
   localOnly: ['api/push', 'api/done'],
   waiting,
+  tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   related,
   handle,
 };

@@ -5,6 +5,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'grill-page-test-'));
@@ -26,8 +27,17 @@ function run(...args: string[]): Promise<Run> {
 }
 
 function runWith(extra: Record<string, string>, ...args: string[]): Promise<Run> {
+  return exec({ env: { ...env, ...extra } }, args);
+}
+
+/** Runs the command as an agent whose working directory is `cwd`. */
+function runIn(cwd: string, ...args: string[]): Promise<Run> {
+  return exec({ env, cwd }, args);
+}
+
+function exec(options: { env: NodeJS.ProcessEnv; cwd?: string }, args: string[]): Promise<Run> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [cli, ...args], { env: { ...env, ...extra } }, (err, stdout, stderr) => {
+    execFile(process.execPath, [cli, ...args], options, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
       resolve({ code, stdout, stderr });
     });
@@ -538,7 +548,7 @@ test('list --open shows only sessions with an open round', async () => {
 
   const open = await run('list', '--open');
   assert.equal(open.code, 0, open.stderr);
-  assert.match(open.stdout, /^list-open\tround 1 open\thttp:\/\/127\.0\.0\.1:\d+\/\w+\/#\w+$/m);
+  assert.match(open.stdout, /^list-open\tround 1 open\thttp:\/\/127\.0\.0\.1:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
   assert.doesNotMatch(open.stdout, /list-done/);
 
   const all = await run('list');
@@ -550,10 +560,10 @@ test('round and list give the address other devices use', async () => {
   const pushed = await runWith(
     elsewhere, 'round', join(scratch, 'lan'), roundFile('lan.json', [question('a')]), '--topic', 'lan',
   );
-  assert.match(pushed.stdout, /^Round 1: http:\/\/192\.0\.2\.7:\d+\/\w+\/#\w+$/m);
+  assert.match(pushed.stdout, /^Round 1: http:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
 
   const listed = await runWith(elsewhere, 'list', '--open');
-  assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/#\w+$/m);
+  assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
 });
 
 test('the settled heading names the panel only when the round has panel answers', async () => {
@@ -666,4 +676,142 @@ test('the server links only to what is allowed now', async () => {
 
   await run('done', dir);
   assert.ok((await links()).session.includes('dismiss'));
+});
+
+/** Pushes a one-question round as an agent in `cwd` and returns the tenant's page and the session. */
+async function pushIn(cwd: string, topic: string, id = 'a') {
+  const dir = join(scratch, 'sessions', topic);
+  const pushed = await runIn(cwd, 'round', dir, roundFile(`${topic}.json`, [question(id)]), '--topic', topic);
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const [page, session] = pushed.stdout.match(/http\S+/)![0].split('#');
+  return { dir, page, session };
+}
+
+const topicsAt = async (page: string) =>
+  (await (await fetch(`${page}api/sessions`)).json()).map((s: { topic: string }) => s.topic).sort();
+
+test('each tenant lists only its own grills, and a worktree belongs to its repository', async () => {
+  const shop = makeRepo(join(scratch, 'shop'));
+  const blog = makeRepo(join(scratch, 'blog'));
+  const side = addWorktree(shop, join(scratch, 'worktrees', 'shop-side'));
+
+  const inShop = await pushIn(shop, 'shop-main');
+  const inSide = await pushIn(side, 'shop-worktree');
+  const inBlog = await pushIn(blog, 'blog-main');
+
+  assert.match(inShop.page, /^http:\/\/127\.0\.0\.1:\d+\/\w+\/t\/shop-[0-9a-f]{6}\/$/);
+  assert.equal(inSide.page, inShop.page);
+  assert.notEqual(inBlog.page, inShop.page);
+
+  assert.deepEqual(await topicsAt(inShop.page), ['shop-main', 'shop-worktree']);
+  assert.deepEqual(await topicsAt(inBlog.page), ['blog-main']);
+  const everywhere = await topicsAt(base);
+  assert.ok(everywhere.includes('shop-main') && everywhere.includes('blog-main'));
+});
+
+test('the page bar counts only what waits in the tenant of the URL', async () => {
+  const inOne = await pushIn(makeRepo(join(scratch, 'count-one')), 'count-one-grill');
+  const two = makeRepo(join(scratch, 'count-two'));
+  await pushIn(two, 'count-two-first');
+  const inTwo = await pushIn(two, 'count-two-second');
+
+  const grills = async (page: string) =>
+    (await (await fetch(`${page}api/pages`)).json()).find((p: { name: string }) => p.name === 'Grills');
+  assert.equal((await grills(inOne.page)).waiting, 1);
+  assert.equal((await grills(inTwo.page)).waiting, 2);
+  assert.equal(new URL((await grills(inOne.page)).href, origin).href, inOne.page);
+});
+
+test('list prints only the sessions of the repository it runs in', async () => {
+  const here = makeRepo(join(scratch, 'list-here'));
+  await pushIn(here, 'listed-here');
+  await pushIn(makeRepo(join(scratch, 'list-there')), 'listed-there');
+
+  const listed = await runIn(here, 'list');
+  assert.match(listed.stdout, /^listed-here\tround 1 open\t/m);
+  assert.doesNotMatch(listed.stdout, /listed-there/);
+});
+
+test('a session stays with the tenant of its first round', async () => {
+  const first = await pushIn(makeRepo(join(scratch, 'stay-first')), 'stays');
+  const second = await pushIn(makeRepo(join(scratch, 'stay-second')), 'stays', 'b');
+
+  assert.equal(second.page, first.page);
+  assert.deepEqual(await topicsAt(first.page), ['stays']);
+});
+
+/** The first message about a session that an open tab receives. */
+async function firstMessage(tab: ReadableStreamDefaultReader<Uint8Array>) {
+  let heard = '';
+  for (;;) {
+    const { value, done } = await tab.read();
+    if (done) throw new Error('the tab closed before a message came');
+    heard += new TextDecoder().decode(value);
+    const message = heard.match(/^data: (\{"session".*\})$/m);
+    if (message) return JSON.parse(message[1]);
+  }
+}
+
+test('a tab of a tenant counts and hears only the rounds of its tenant', { timeout: 10_000 }, async () => {
+  const inA = await pushIn(makeRepo(join(scratch, 'tab-a')), 'tab-a-grill');
+  const inB = await pushIn(makeRepo(join(scratch, 'tab-b')), 'tab-b-grill');
+  const abort = new AbortController();
+  const tabOfB = (await fetch(`${inB.page}events`, { signal: abort.signal })).body!.getReader();
+  const openTabsAfterPush = async (dir: string) =>
+    (await (await call('api/push', { dir, round: { questions: [question('b')] } })).json()).tabs;
+
+  // The tab that shows every tenant, opened before the tests, counts for both.
+  assert.equal(await openTabsAfterPush(inA.dir), 1);
+  assert.equal(await openTabsAfterPush(inB.dir), 2);
+  const { session, kind } = await firstMessage(tabOfB);
+  assert.deepEqual({ session, kind }, { session: inB.session, kind: 'round' });
+  abort.abort();
+});
+
+test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
+  const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
+  await call('api/submit', { session: emptied.session, round: 1 });
+  await run('done', emptied.dir);
+  assert.equal((await call('api/dismiss', { session: emptied.session })).status, 200);
+
+  const entries = await (await fetch(`${emptied.page}api/tenants`)).json();
+  const current = entries.filter((t: { current: boolean }) => t.current);
+  assert.equal(current.length, 1);
+  assert.equal(current[0].name, 'emptied');
+  assert.equal(new URL(current[0].href, origin).href, `${emptied.page}inbox/`);
+});
+
+test('a tenant URL does not open what only this machine may do', { skip: !otherLoopback }, async () => {
+  const { page } = await pushIn(makeRepo(join(scratch, 'guarded')), 'guarded-grill');
+  const elsewhere = page.replace('127.0.0.1', otherLoopback!);
+  for (const path of ['push', 'done', 'stop']) {
+    const res = await fetch(`${elsewhere}api/${path}`, { method: 'POST', body: '{}' });
+    assert.equal(res.status, 403, path);
+  }
+});
+
+test('the list of tenants names each one, counts what waits there and marks the one of the URL', async () => {
+  const inOne = await pushIn(makeRepo(join(scratch, 'menu-one')), 'menu-one-grill');
+  await pushIn(makeRepo(join(scratch, 'menu-two')), 'menu-two-grill');
+  type Entry = { name: string; href: string; waiting: number; current: boolean };
+  const tenants = async (page: string): Promise<Entry[]> =>
+    (await (await fetch(`${page}api/tenants`)).json())
+      .map((t: Entry) => ({ ...t, href: new URL(t.href, origin).href }));
+
+  const fromOne = await tenants(inOne.page);
+  assert.deepEqual(
+    { ...fromOne[0], waiting: 0 },
+    { name: 'All tenants', href: `${base}inbox/`, waiting: 0, current: false },
+  );
+  assert.deepEqual(
+    fromOne.find((t) => t.name === 'menu-one'),
+    { name: 'menu-one', href: `${inOne.page}inbox/`, waiting: 1, current: true },
+  );
+  assert.equal(fromOne.find((t) => t.name === 'menu-two')!.current, false);
+
+  const [all, ...others] = await tenants(base);
+  assert.equal(all.current, true);
+  assert.ok(all.waiting >= 2);
+  const names = others.map((t) => t.name);
+  assert.ok(names.indexOf('menu-one') < names.indexOf('menu-two'));
 });
