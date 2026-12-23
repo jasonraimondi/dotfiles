@@ -59,51 +59,74 @@
   <section hidden><h2>Open requests</h2><ul></ul></section>
   <section hidden><h2>Uncollected replies</h2><ul></ul></section>
 </main>
+<script type="importmap">
+{ "imports": { "preact": "../vendor/preact.mjs", "preact/hooks": "../vendor/hooks.mjs", "htm": "../vendor/htm.mjs" } }
+</script>
 <script type="module">
+import { render } from 'preact';
+import { useEffect, useState } from 'preact/hooks';
 import { darkToggle, refreshPages } from '../pages.js';
+import { html } from '../ui.js';
 
 darkToggle(document.querySelector('#dark'));
 
-const status = document.querySelector('[role=status]');
-const lists = document.querySelectorAll('ul');
-let previous;
-let busy = false;
-async function refresh() {
-  if (document.hidden || busy) return;
-  busy = true;
-  try {
-    const res = await fetch('api/rows', { signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error();
-    const rows = await res.json();
-    status.textContent = rows.length ? '' : 'No requests or replies to collect.';
-    const snapshot = JSON.stringify(rows);
-    if (snapshot === previous) return;
-    for (const list of lists) list.replaceChildren();
-    for (const row of rows) {
-      const item = document.createElement('li');
-      const link = document.createElement('a');
-      link.href = row.href;
-      const detail = document.createElement('span');
-      detail.textContent = [row.page, row.tenantName, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
-        row.uncollected && `${row.uncollected} uncollected`].filter(Boolean).join(' · ');
-      link.append(row.title, detail);
-      item.append(link);
-      lists[row.section].append(item);
+const SECTIONS = ['Unsent drafts', 'Open requests', 'Uncollected replies'];
+
+const detail = (row) =>
+  [row.page, row.tenantName, row.drafts && `${row.drafts} unsent`, row.open && `${row.open} open`,
+    row.uncollected && `${row.uncollected} uncollected`].filter(Boolean).join(' · ');
+
+function Inbox() {
+  const [rows, setRows] = useState(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    let busy = false;
+    async function refresh() {
+      if (document.hidden || busy) return;
+      busy = true;
+      try {
+        const res = await fetch('api/rows', { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error();
+        setRows(await res.json());
+        setFailed(false);
+      } catch {
+        setFailed(true);
+      } finally {
+        busy = false;
+      }
     }
-    for (const list of lists) list.parentElement.hidden = !list.childElementCount;
-    previous = snapshot;
-  } catch {
-    status.textContent = 'Cannot refresh the Inbox. Retrying…';
-  } finally {
-    busy = false;
-  }
+    function update() { refreshPages(); refresh(); }
+    const events = new EventSource('events');
+    events.addEventListener('open', update);
+    events.addEventListener('links', update);
+    document.addEventListener('visibilitychange', update);
+    setInterval(refresh, 5000);
+  }, []);
+
+  const status = failed ? 'Cannot refresh the Inbox. Retrying…'
+    : rows === null ? 'Loading…'
+    : rows.length ? '' : 'No requests or replies to collect.';
+  return html`
+    <h1>Inbox</h1>
+    <p role="status">${status}</p>
+    ${SECTIONS.map((title, section) => {
+      const shown = (rows ?? []).filter((row) => row.section === section);
+      return html`
+        <section hidden=${!shown.length}>
+          <h2>${title}</h2>
+          <ul>
+            ${shown.map((row) => html`
+              <li key=${row.href}><a href=${row.href}>${row.title}<span>${detail(row)}</span></a></li>
+            `)}
+          </ul>
+        </section>
+      `;
+    })}
+  `;
 }
-const events = new EventSource('events');
-function update() { refreshPages(); refresh(); }
-events.addEventListener('open', update);
-events.addEventListener('links', update);
-document.addEventListener('visibilitychange', update);
-setInterval(refresh, 5000);
+
+render(html`<${Inbox} />`, document.querySelector('main'));
 </script>
 </body>
 </html>
