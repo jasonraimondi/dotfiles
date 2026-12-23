@@ -157,10 +157,18 @@
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
-  .message > header { display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.5rem 0.25rem 0.75rem; font-size: var(--small); color: var(--muted); background: var(--panel); border-block-end: 1px solid var(--line-soft); }
+  .message > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; padding: 0.25rem 0.5rem 0.25rem 0.75rem; font-size: var(--small); color: var(--muted); background: var(--panel); border-block-end: 1px solid var(--line-soft); }
   .message > header button { color: var(--text); }
-  .message > div { display: grid; gap: 0.6rem; padding: 0.6rem 0.75rem; }
-  .message > div > * { min-width: 0; margin: 0; }
+  .message > header label { margin-inline-end: auto; }
+  .message .formatted { display: grid; gap: 0.6rem; padding: 0.6rem 0.75rem; }
+  .message .formatted > * { min-width: 0; margin: 0; }
+  .message .newer { border-block-end: 1px solid var(--line-soft); font-size: var(--fs-note); background: var(--hit); }
+  .message .newer > :is(summary, span) { display: flex; gap: 0.5rem; padding: 0.3rem 0.75rem; }
+  .message .newer summary { cursor: pointer; }
+  .message .newer .formatted { background: var(--editor); border-block-start: 1px solid var(--line-soft); }
+  .message textarea { margin: 0; padding: 0.6rem 0.75rem; border: 0; border-radius: 0 0 var(--radius) var(--radius); }
+  .message textarea:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+  .message .saved { padding: 0 0.75rem 0.3rem; }
   .message li { white-space: pre-wrap; }
   .message :is(ul, ol) { margin: 0; padding-inline-start: 1.5rem; }
   .message ul { list-style: disc; }
@@ -291,7 +299,7 @@
 <script type="module">
 import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
-import { blocks, clipboardTypes } from '../../message.mjs';
+import { blocks, clipboardTypes, isEdit } from '../../message.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -339,16 +347,57 @@ const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
 
 const locked = (answer) => answer.mode !== 'open';
-const answered = (answer) => answer.picked.length > 0 || answer.notes.trim() !== '';
+const edited = (answer) => answer.edit != null && isEdit(answer.item.message, answer.edit.text);
+const answered = (answer) => answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 const ready = (answer) => !locked(answer) && answered(answer);
 const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
-function Message({ text }) {
+function Message({ answer }) {
+  const { key, item, edit, editing } = answer;
+  const isEdited = edited(answer);
+  const text = isEdited ? edit.text : item.message ?? '';
   const types = clipboardTypes(text);
+  const newer = isEdited && edit.newer && !locked(answer);
+  const field = `${key}/message`;
+  const toggle = `${key}/edit`;
+  const empty = editing && edit?.text.trim() === '';
+
+  function change(next, delay) {
+    answer.edit = next;
+    answer.editTouched = true;
+    changed(answer, delay);
+  }
+  function toggleField() {
+    answer.editing = !editing;
+    if (!isEdited) answer.edit = null;
+    draw();
+    if (answer.editing) document.getElementById(field).focus();
+  }
+  function undo() {
+    change(null, 0);
+    document.getElementById(toggle)?.focus();
+  }
+
   return html`
     <div class="message">
-      <header><span>Message</span><${CopyButton} label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} /></header>
-      <div>${elements(blocks(text))}</div>
+      <header>
+        <label for=${editing ? field : null}>${isEdited ? 'Message, edited by you' : empty ? 'Empty, so the agent’s text stays' : 'Message'}</label>
+        ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && item.message ? 'Use newer' : 'Undo edits'}</button>` : null}
+        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
+        <${CopyButton} key="copy" label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} />
+      </header>
+      ${newer && item.message ? html`
+        <details class="newer">
+          <summary>The agent has a newer version of this message</summary>
+          <div class="formatted">${elements(blocks(item.message))}</div>
+        </details>
+      ` : null}
+      ${newer && !item.message ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
+      ${editing ? html`
+        <textarea key="field" id=${field} rows=${text.split('\n').length} value=${edit?.text ?? text}
+          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${answer.draft.save}></textarea>
+        <div class="saved" aria-live="polite">${answer.saved}</div>
+      ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
     </div>
   `;
 }
@@ -378,11 +427,11 @@ const PARTS = {
     across: true,
     todo: 'To answer',
   }),
-  action: (a) => ({
+  action: (a, key, answer) => ({
     title: rich(a.text),
     body: [
       a.detail ? html`<p>${rich(a.detail)}</p>` : null,
-      a.message ? html`<${Message} text=${a.message} />` : null,
+      a.message || answer?.edit ? html`<${Message} answer=${answer} />` : null,
       a.command
         ? html`<div class="command"><pre>${a.command}</pre><${CopyButton} label="Copy" name="Copy the command" text=${a.command} /></div>`
         : null,
@@ -393,20 +442,25 @@ const PARTS = {
   }),
 };
 
-function makeAnswer({ key, kind, item, signature, mode, values, badge }) {
+function makeAnswer({ key, kind, item, signature, mode, values, badge, editing, editTouched }) {
   const labels = PARTS[kind](item, key).choices.map((c) => c.label);
   const answer = {
-    key, kind, item, signature, mode, badge,
+    key, kind, item, signature, mode, badge, editing, editTouched,
     // A replaced answer gets a new number, and with it new elements on the page.
     n: ++made,
     opened: mode === 'open',
     picked: labels.filter((label) => values.picked.includes(label)),
     notes: values.notes,
+    edit: values.edit ?? null,
     saved: '',
   };
   answer.draft = autosave({
     link: () => view.links.draft,
-    body: () => ({ brief: view.n, key, picked: answer.picked, notes: answer.notes }),
+    body: () => ({
+      brief: view.n, key, picked: answer.picked, notes: answer.notes,
+      // Left out until the user edits here, so this page never undoes an edit made on another one.
+      ...(answer.editTouched ? { edit: edited(answer) ? answer.edit : null } : {}),
+    }),
     show(text) {
       answer.saved = text;
       draw();
@@ -422,15 +476,25 @@ function updateAnswer(key, kind, item) {
   const draft = view.drafts[key];
   const sent = draft ? undefined : view.sent[key];
   const mode = sent ? sent.at : 'open';
-  if (old?.signature === signature && (old.mode === mode || old.draft.pending())) return;
+  if (old?.signature === signature && (old.mode === mode || old.draft.pending())) {
+    if (!old.editTouched) old.edit = (draft ?? sent)?.edit ?? null;
+    return;
+  }
 
   const reworded = old && old.signature !== signature;
-  const typed = reworded && old.mode === 'open' ? old.notes : null;
-  const values = sent ?? (typed === null ? draft : { picked: [], notes: typed }) ?? { picked: [], notes: '' };
+  const typing = reworded && old.mode === 'open';
+  const editTouched = typing && old.editTouched;
+  const edit = editTouched
+    ? old.edit && { text: old.edit.text, newer: old.edit.newer || old.item.message !== item.message }
+    : draft?.edit;
+  const values = sent ?? (typing ? { picked: [], notes: old.notes, edit } : draft) ?? { picked: [], notes: '' };
   const badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
   old?.draft.cancel();
-  const answer = makeAnswer({ key, kind, item, signature, mode, values, badge });
-  if (typed) answer.draft.changed(0);
+  const answer = makeAnswer({
+    key, kind, item, signature, mode, values, badge,
+    editing: typing && old.editing, editTouched,
+  });
+  if (typing && (old.notes || editTouched)) answer.draft.changed(0);
   answers.set(key, answer);
 }
 
@@ -444,10 +508,10 @@ function changed(answer, delay) {
 
 function Item({ answer }) {
   const { key, kind, item } = answer;
-  const parts = PARTS[kind](item, key);
+  const parts = PARTS[kind](item, key, answer);
   const isLocked = locked(answer);
   const state = isLocked ? 'sent' : answered(answer) ? 'ready' : 'open';
-  const sent = 'Sent: ' + [...answer.picked, answer.notes.trim()].filter(Boolean).join(' · ');
+  const sent = 'Sent: ' + [...answer.picked, edited(answer) ? 'Edited message' : '', answer.notes.trim()].filter(Boolean).join(' · ');
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
 
   function pick(e, choice) {
@@ -504,7 +568,7 @@ function Item({ answer }) {
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
       <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
-      <div class="saved" aria-live="polite">${answer.saved}</div>
+      <div class="saved" aria-live="polite">${answer.editing ? '' : answer.saved}</div>
     </details>
   `;
 }

@@ -20,7 +20,7 @@ The page finds the active grills of every session in `sessions` by its `terminal
 
 If Jason says the page is gone, run `ea-page open <desk>`.
 
-A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note stays but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
+A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note and his unsent edit of its message stay but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
 
 ## Read a submission
 
@@ -31,7 +31,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
     "id": "search",
     "answers": [{ "id": "start-prototype", "escalated": true, "selected": ["Start the prototype now"], "notes": "", "skipped": false }],
     "concerns": [{ "id": "slow-query", "response": "Do it", "notes": "" }],
-    "actions": [{ "id": "send-message", "done": true, "notes": "" }]
+    "actions": [{ "id": "send-message", "done": true, "notes": "", "message": "Hi Sam, the **index** is ready." }]
   }]
 }
 ```
@@ -39,7 +39,8 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - It holds only what Jason answered this time. Everything else is still open: an absent question is undecided, and does not mean "go with the recommendation".
 - Notes can refine or override a pick. A question or concern with a note and no pick is still undecided: reply to the note, then ask again.
 - **Only a selected option on an `escalated` question authorizes an action**, and only the action its words name. `Do it` on a concern agrees with the proposal as a plan. If the proposal sends, creates, merges, closes or starts something, ask for that as an `escalated` question in the next brief.
-- `done: true` means Jason did the action himself. `done: false` with a note means it is still open.
+- `done: true` means Jason did the action himself. `done: false` with a note or a `message` means it is still open.
+- **`message` on an action is Jason's edit of your message**, and is there only when he changed it. With `done: true` it is what he posted. His text replaces yours, word for word, in the next brief and anywhere else you use the message. It does not authorize you to send it.
 - The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`).
 
 ## Brief format
@@ -74,7 +75,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns. A task's `id` is unique among the tasks of the whole brief.
 - **`sources`:** put each workstream's PRs, tickets and other useful pages here with a `url`, because the page shows those links at the top of the card. A `path` goes in the reference block at the bottom.
-- **`actions`:** only what Jason alone can do. A message for him to send goes in `message`, the exact text and nothing else, and `detail` holds the explanation. `message` and `command` get a copy button, and a message pastes with its formatting. Write it in Markdown: paragraphs, bold, links, bare URLs, nested lists, `code` and code blocks. When his notes ask for a tweak, push a new brief with the changed `message`.
+- **`actions`:** only what Jason alone can do. A message for him to send goes in `message`, the exact text and nothing else, and `detail` holds the explanation. `message` and `command` get a copy button, and a message pastes with its formatting. Write it in Markdown: paragraphs, bold, links, bare URLs, nested lists, `code` and code blocks. He can edit it on the page. When his notes ask you for a change, make it in his text if he edited it, and push a new brief.
 - **`questions`:** the question format of the grill-page skill, without `panel`. Set `escalated: true` on every question whose answer lets you act.
 - **Optional:** `nextStep`, `freeze`, `detail`, `message`, `command`, and every list.
 - Backticks, `**bold**` and `[label](https://...)` links work in all prose.

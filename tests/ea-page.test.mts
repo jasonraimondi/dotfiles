@@ -1041,3 +1041,136 @@ test('a brief still shows when its submissions cannot be read', async () => {
   writeFileSync(join(dir, 'submissions'), 'not a folder');
   assert.equal((await view(url)).title, 'Brief');
 });
+
+const sending = (message?: string, extra: Record<string, unknown> = {}) =>
+  workstream({ questions: [], concerns: [], actions: [{ id: 'send', text: 'Send it.', message, ...extra }] });
+
+const edited = (text: string, extra: Record<string, unknown> = {}) =>
+  ({ brief: 1, key: 'api/send', picked: [], notes: '', edit: { text, newer: false }, ...extra });
+
+const sentActions = async (dir: string) =>
+  JSON.parse((await wait(dir)).stdout).workstreams.flatMap((ws: { actions: unknown[] }) => ws.actions);
+
+test('an edited message is kept, and reaches the agent as a field of its own', async () => {
+  const dir = join(scratch, 'edit');
+  const url = await push(dir, sending('Hi Sam, it is ready.'));
+  assert.equal(await post(url, 'draft', edited('Hey Sam, it is *nearly* ready. ')), 200);
+  await run('stop');
+  const [reopened] = (await run('open', dir)).stdout.split('\n');
+  const kept = { picked: [], notes: '', edit: { text: 'Hey Sam, it is *nearly* ready. ', newer: false } };
+  assert.deepEqual((await view(reopened)).drafts, { 'api/send': kept });
+
+  assert.equal(await post(reopened, 'submit', { brief: 1 }), 200);
+  assert.deepEqual(await sentActions(dir), [
+    { id: 'send', done: false, notes: '', message: 'Hey Sam, it is *nearly* ready. ' },
+  ]);
+  const { at, ...sent } = (await view(reopened)).sent['api/send'];
+  assert.deepEqual(sent, kept);
+  assert.equal(await next(dir), 'do act on submission 1, claimed but not marked handled: ' +
+    `${join(dir, 'submissions', '1.json')}\n${START_WAIT}wait 1 open for the user\n`);
+
+  await post(reopened, 'draft', edited('Hey Sam.', { picked: ['Done'], notes: 'posted it' }));
+  await post(reopened, 'submit', { brief: 1 });
+  assert.deepEqual(await sentActions(dir), [
+    { id: 'send', done: true, notes: 'posted it', message: 'Hey Sam.' },
+  ]);
+});
+
+test('a text that differs only in the space at line ends, or is empty, is no edit', async () => {
+  const dir = join(scratch, 'edit-same');
+  const url = await push(dir, sending('Hi Sam,\r\n\r\n- One\r\n'));
+  for (const text of ['Hi Sam,\n\n- One', 'Hi Sam,  \n\n- One\n\n', '', ' \n ']) {
+    await post(url, 'draft', edited('Real'));
+    assert.equal(await post(url, 'draft', edited(text)), 200);
+    assert.deepEqual((await view(url)).drafts, {}, JSON.stringify(text));
+  }
+  assert.equal(await post(url, 'submit', { brief: 1 }), 400);
+
+  await post(url, 'draft', edited('Hi Sam,\n\n - One', { picked: ['Done'] }));
+  await post(url, 'draft', edited('', { picked: ['Done'] }));
+  await post(url, 'submit', { brief: 1 });
+  assert.deepEqual(await sentActions(dir), [{ id: 'send', done: true, notes: '' }]);
+});
+
+test('an edit is a draft on an open action', async () => {
+  const dir = join(scratch, 'edit-next');
+  const url = await push(dir, sending('Hi'));
+  await answer(url, 1, 'api/send', ['Done']);
+  await wait(dir);
+  await pushHandled(dir, '1');
+  assert.equal(await next(dir), 'note nothing to do\n');
+  await post(url, 'draft', edited('Hello', { brief: 2 }));
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 1 draft not sent\n`);
+});
+
+test('a push keeps an edit, and marks it when the agent has a newer text', async () => {
+  const dir = join(scratch, 'edit-push');
+  const url = await push(dir, sending('One'));
+  const draft = async () => (await view(url)).drafts['api/send'];
+  await post(url, 'draft', edited('Mine', { picked: ['Done'] }));
+  await push(dir, sending('One'));
+  assert.deepEqual(await draft(), { picked: ['Done'], notes: '', edit: { text: 'Mine', newer: false } });
+  await push(dir, sending('One', { detail: 'Soon.' }));
+  assert.deepEqual(await draft(), { picked: [], notes: '', edit: { text: 'Mine', newer: false } });
+  await push(dir, sending('Two'));
+  assert.deepEqual(await draft(), { picked: [], notes: '', edit: { text: 'Mine', newer: true } });
+  await push(dir, sending('Two', { detail: 'Later.' }));
+  assert.deepEqual(await draft(), { picked: [], notes: '', edit: { text: 'Mine', newer: true } });
+  await push(dir, sending());
+  assert.deepEqual(await draft(), { picked: [], notes: '', edit: { text: 'Mine', newer: true } });
+  await push(dir, sending('Mine\n'));
+  assert.equal(await draft(), undefined);
+
+  await post(url, 'draft', edited('Yours', { brief: 7, notes: 'softer' }));
+  await push(dir, sending('Yours'));
+  assert.deepEqual(await draft(), { picked: [], notes: 'softer' });
+});
+
+test('a done action stays done when the next brief takes over the text he posted, and only then', async () => {
+  const dir = join(scratch, 'edit-taken');
+  const url = await push(dir, sending('One'));
+  await post(url, 'draft', edited('Mine', { picked: ['Done'] }));
+  await post(url, 'submit', { brief: 1 });
+  await push(dir, sending('Mine'));
+  const { at, ...sent } = (await view(url)).sent['api/send'];
+  assert.deepEqual(sent, { picked: ['Done'], notes: '' });
+  await push(dir, sending('Mine', { text: 'Send it again.' }));
+  assert.deepEqual((await view(url)).sent, {});
+
+  await post(url, 'draft', edited('Ours', { brief: 3 }));
+  await post(url, 'submit', { brief: 3 });
+  await push(dir, sending('Ours', { text: 'Send it again.' }));
+  assert.deepEqual((await view(url)).sent, {});
+});
+
+test('a page from before edits loses none, and a page learns from a link that the server keeps them', async () => {
+  const dir = join(scratch, 'edit-old-page');
+  const url = await push(dir, sending('One'));
+  assert.equal((await view(url)).links.edit.method, 'POST');
+  await post(url, 'draft', edited('Mine'));
+  const old = { brief: 1, key: 'api/send', picked: [], notes: '' };
+  await post(url, 'draft', old);
+  assert.equal((await view(url)).drafts['api/send'].edit.text, 'Mine');
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', { ...old, picked: ['Done'] });
+  await post(url, 'submit', { brief: 1 });
+  await wait(dir);
+  assert.deepEqual(await sentActions(dir), [{ id: 'send', done: true, notes: '', message: 'Mine' }]);
+  await post(url, 'draft', { ...old, notes: 'x', edit: null });
+  assert.deepEqual((await view(url)).drafts['api/send'], { picked: [], notes: 'x' });
+});
+
+test('an edit that is not one, is too long or is not on an action is refused, and the last one stays', async () => {
+  const dir = join(scratch, 'edit-bad');
+  const url = await push(dir, workstream({ actions: [{ id: 'send', text: 'Send it.', message: 'One' }] }));
+  assert.equal(await post(url, 'draft', edited('x'.repeat(20_000))), 200);
+  const bad = [
+    edited('x'.repeat(20_001)),
+    { ...edited(''), edit: 'Mine' },
+    { ...edited(''), edit: { text: 'Mine' } },
+    { ...edited(''), edit: { text: 1, newer: false } },
+    edited('Mine', { key: 'api/risk' }),
+  ];
+  for (const body of bad) assert.equal(await post(url, 'draft', body), 400);
+  assert.equal((await view(url)).drafts['api/send'].edit.text.length, 20_000);
+});
