@@ -155,6 +155,17 @@
   .error { color: var(--error); padding: 0.4rem 0.75rem; }
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+  .message > header { display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.5rem 0.25rem 0.75rem; font-size: var(--small); color: var(--muted); background: var(--panel); border-block-end: 1px solid var(--line-soft); }
+  .message > header button { color: var(--text); }
+  .message > div { display: grid; gap: 0.6rem; padding: 0.6rem 0.75rem; }
+  .message > div > * { min-width: 0; margin: 0; }
+  .message li { white-space: pre-wrap; }
+  .message :is(ul, ol) { margin: 0; padding-inline-start: 1.5rem; }
+  .message ul { list-style: disc; }
+  .message ul ul { list-style: circle; }
+  .message pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
+  .message pre code { padding: 0; font: inherit; background: none; overflow-wrap: normal; }
 
   fieldset { border: 0; padding: 0; margin: 0 0 0.5rem; display: grid; gap: 0.25rem; min-width: 0; }
   fieldset.across { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
@@ -277,7 +288,8 @@
 <script type="module">
 import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
-import { autosave, ContextFigure, CopyButton, follow, html, request, rich } from '../../ui.js';
+import { blocks, clipboardTypes } from '../../message.mjs';
+import { autosave, ContextFigure, CopyButton, elements, follow, html, request, rich } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -328,6 +340,16 @@ const answered = (answer) => answer.picked.length > 0 || answer.notes.trim() !==
 const ready = (answer) => !locked(answer) && answered(answer);
 const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
+function Message({ text }) {
+  const types = clipboardTypes(text);
+  return html`
+    <div class="message">
+      <header><span>Message</span><${CopyButton} label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} /></header>
+      <div>${elements(blocks(text))}</div>
+    </div>
+  `;
+}
+
 /** What differs between the three kinds of item: the summary line, the text, and what can be picked. */
 const PARTS = {
   question: (q, key) => ({
@@ -357,6 +379,7 @@ const PARTS = {
     title: rich(a.text),
     body: [
       a.detail ? html`<p>${rich(a.detail)}</p>` : null,
+      a.message ? html`<${Message} text=${a.message} />` : null,
       a.command
         ? html`<div class="command"><pre>${a.command}</pre><${CopyButton} label="Copy" name="Copy the command" text=${a.command} /></div>`
         : null,

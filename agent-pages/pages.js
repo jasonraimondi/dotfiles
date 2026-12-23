@@ -156,15 +156,22 @@ export function darkToggle(button) {
 /**
  * Puts text on the clipboard. `navigator.clipboard` exists only on a secure origin, and another
  * device reaches these pages over plain HTTP, so there the copy goes through a selection instead.
+ * So does a copy with `types`, on every origin: its `copy` event takes each type as it is.
  */
-export async function copyText(text) {
-  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+export async function copyText(text, types) {
+  if (navigator.clipboard && !types) return navigator.clipboard.writeText(text);
   const focused = document.activeElement;
   const area = document.createElement('textarea');
   area.value = text;
   // Read-only keeps a phone's keyboard closed, and a fixed box keeps the page from scrolling to it.
   area.readOnly = true;
   area.style.cssText = 'position: fixed; inset-block-start: 0; opacity: 0;';
+  if (types) {
+    area.addEventListener('copy', (e) => {
+      e.preventDefault();
+      for (const [type, data] of Object.entries(types)) e.clipboardData.setData(type, data);
+    });
+  }
   document.body.append(area);
   area.select();
   area.setSelectionRange(0, text.length);

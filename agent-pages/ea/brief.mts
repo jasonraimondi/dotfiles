@@ -26,7 +26,14 @@ export type Concern = {
   detail: string;
   proposal: string;
 };
-export type Action = { id: string; text: string; detail: string; command: string };
+export type Action = {
+  id: string;
+  text: string;
+  detail: string;
+  command: string;
+  /** Left out when there is none, so an action stored before messages existed still compares equal. */
+  message?: string;
+};
 export type Task = {
   id: string;
   text: string;
@@ -215,6 +222,7 @@ function parseAction(value: unknown, at: string): Action {
     text: text(a, 'text', where),
     detail: optionalText(a, 'detail', where),
     command: optionalText(a, 'command', where),
+    ...(a.message === undefined ? {} : { message: text(a, 'message', where) }),
   };
 }
 
