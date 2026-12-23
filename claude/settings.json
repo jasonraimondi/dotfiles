@@ -56,6 +56,7 @@
     ],
     "defaultMode": "auto"
   },
+  "model": "opus",
   "hooks": {
     "SessionStart": [
       {
@@ -199,6 +200,5 @@
   },
   "__disableClaudeAiConnectors": true,
   "__disableWorkflows": true,
-  "disableArtifacts": true,
-  "model": "opus"
+  "disableArtifacts": true
 }
