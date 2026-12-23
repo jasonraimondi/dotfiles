@@ -13,7 +13,7 @@ test('the Inbox groups live requests and keeps replies until a waiter collects t
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
     encoding: 'utf8',
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     run('ea', 'stop');
@@ -92,7 +92,7 @@ test('every page imports from the shared script only what it exports', async (t)
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
     encoding: 'utf8',
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     run('ea', 'stop');
@@ -125,7 +125,7 @@ test('the Inbox of a tenant shows its rows, and the Inbox of every tenant names 
   ], {
     encoding: 'utf8',
     cwd,
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     runIn(scratch, 'grill', 'stop');
@@ -172,7 +172,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
     encoding: 'utf8',
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     run('ea', 'stop');

@@ -53,6 +53,9 @@ export function dirId(dir: string): string {
   return createHash('sha256').update(realpathSync(dir)).digest('hex').slice(0, 12);
 }
 
+/** Fixed, so a reverse proxy can name it, and below the ports the OS hands to other programs. `AGENT_PAGES_PORT` overrides it, and 0 takes any free port. */
+export const serverPort = () => Number(process.env.AGENT_PAGES_PORT ?? 7420);
+
 type Address = Pick<ServerInfo, 'port' | 'token'>;
 
 export const pageUrl = (info: Address, path: string, host = LOOPBACK) =>

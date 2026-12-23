@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-22: the agent pages move to port 7420
+
+The Grill, Brief and Inbox pages now always use port 7420, so a reverse proxy can name it. Before, the server kept whatever free port it got first. If another program has the port, the server does not start and `~/.cache/grill-page/serve.log` says so. Set `AGENT_PAGES_PORT` to use another one.
+
+### Migrating
+
+The next `grill-page` or `ea-page` command that needs the server restarts it on the new port. Tabs on the old port stop working, so open each page again:
+
+```bash
+ea-page open <desk>
+grill-page open <dir>
+```
+
 ## 2026-12-22: `node` skill removed, `best-practices-stripe` is now `stripe`
 
 The `node` skill was removed: agents almost never loaded it. The `best-practices-stripe` skill is now `stripe`, so call it by the new name.

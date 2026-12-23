@@ -8,7 +8,7 @@ import {
 import { join } from 'node:path';
 import { repositoryLinks } from './github.mts';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
-import { readServerInfo, type ServerInfo, serverInfoPath, version, writeJson } from './store.mts';
+import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
 /** The open tabs of every page. A tab listens on the channel its page names. */
@@ -111,8 +111,8 @@ function listen(server: Server, port: number): Promise<number> {
 
 /**
  * Runs the one server every page and agent session shares. The first page whose
- * mount matches gets the request. It reuses the last port and token so a tab
- * left open reconnects after a restart. `landing` is the page a tenant opens on.
+ * mount matches gets the request. It reuses the last token so a tab left open
+ * reconnects after a restart. `landing` is the page a tenant opens on.
  */
 export async function serve(pages: Page[], landing: Page): Promise<void> {
   const saved = readServerInfo();
@@ -211,13 +211,7 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
       sendText(res, 500, (err as Error).message);
     });
   });
-  let port: number;
-  try {
-    port = await listen(server, saved?.port ?? 0);
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw err;
-    port = await listen(server, 0);
-  }
+  const port = await listen(server, serverPort());
   setInterval(() => tabs.keepAlive(), 25_000);
   writeJson(serverInfoPath(), {
     port,
