@@ -1174,3 +1174,18 @@ test('an edit that is not one, is too long or is not on an action is refused, an
   for (const body of bad) assert.equal(await post(url, 'draft', body), 400);
   assert.equal((await view(url)).drafts['api/send'].edit.text.length, 20_000);
 });
+
+test('an edit, a pick or a note that is cleared after it was sent does not come back', async () => {
+  const dir = join(scratch, 'clear-sent');
+  const url = await push(dir, sending('One'));
+  const cleared = { brief: 1, key: 'api/send', picked: [], notes: '', edit: null };
+  for (const sent of [edited('Mine'), { ...cleared, picked: ['Done'] }, { ...cleared, notes: 'softer' }]) {
+    await post(url, 'draft', sent);
+    assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+    assert.deepEqual(Object.keys((await view(url)).sent), ['api/send']);
+    await post(url, 'draft', cleared);
+    const { drafts, sent: left } = await view(url);
+    assert.deepEqual({ drafts, left }, { drafts: {}, left: {} });
+  }
+  assert.match(await next(dir), /^wait 1 open for the user$/m);
+});

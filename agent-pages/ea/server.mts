@@ -354,8 +354,11 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   const edit = body.edit === undefined
     ? (desk.drafts[key] ?? desk.sent[key])?.edit
     : parseEdit(body.edit, item);
-  if (picked.length === 0 && notes.trim() === '' && !edit) delete desk.drafts[key];
-  else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
+  if (picked.length === 0 && notes.trim() === '' && !edit) {
+    delete desk.drafts[key];
+    // Without a draft the page would show the sent answer again, which the user has just cleared.
+    delete desk.sent[key];
+  } else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
   writeDesk(dir, desk);
 };
 

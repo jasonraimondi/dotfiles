@@ -1,0 +1,320 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
+import assert from 'node:assert/strict';
+import {
+  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, toSave, unsaved,
+} from '../agent-pages/answer.mjs';
+
+const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
+const edit = (text: string, newer = false) => ({ text, newer });
+
+type View = { item: ReturnType<typeof action>; draft?: unknown; sent?: unknown };
+
+/** An answer as the page holds it after a first view, asked for at time 1. */
+function shown(view: View) {
+  const answer = emptyAnswer();
+  arrive(answer, view, 1);
+  return answer;
+}
+
+const arrive = (answer: ReturnType<typeof emptyAnswer>, view: View, asked: number) =>
+  void Object.assign(answer, merge(answer, view, asked));
+
+function save(answer: ReturnType<typeof emptyAnswer>, now: number) {
+  confirmSaved(answer, toSave(answer), now);
+}
+
+const state = (answer: ReturnType<typeof emptyAnswer>) => ({
+  locked: locked(answer), field: answer.editing, text: messageText(answer), edited: edited(answer), picked: answer.picked,
+});
+
+test('an item the agent took over closes its field when all is saved, and stays open for a text that is not', () => {
+  const sent = { picked: ['Done'], notes: '', edit: edit('Mine'), at: '10:00' };
+  const taken = { item: action('Mine'), sent: { picked: ['Done'], notes: '', at: '10:00' } };
+  const reopened = () => {
+    const answer = shown({ item: action('One'), sent });
+    enter(answer, { picked: ['Done'], notes: '', edit: edit('Mine') });
+    answer.editing = true;
+    save(answer, 2);
+    return answer;
+  };
+
+  const saved = reopened();
+  arrive(saved, taken, 3);
+  assert.deepEqual(state(saved), { locked: true, field: false, text: 'Mine', edited: false, picked: ['Done'] });
+
+  const typing = reopened();
+  enter(typing, { edit: edit('Mine and more') });
+  arrive(typing, taken, 3);
+  assert.deepEqual(state(typing), { locked: false, field: true, text: 'Mine and more', edited: true, picked: [] });
+  assert.equal(typing.edit.newer, true);
+});
+
+test('a text typed back to the agent\'s own gives way to a newer one, and an emptied field stays empty', () => {
+  for (const isSaved of [true, false]) {
+    const answer = shown({ item: action('One') });
+    answer.editing = true;
+    enter(answer, { edit: edit('One') });
+    if (isSaved) save(answer, 2);
+    arrive(answer, { item: action('Two') }, 3);
+    assert.deepEqual(state(answer), { locked: false, field: true, text: 'Two', edited: false, picked: [] });
+    assert.equal(answer.edit, null);
+
+    enter(answer, { edit: edit('') });
+    arrive(answer, { item: action('Three') }, 4);
+    assert.deepEqual(answer.edit, { text: '', newer: true });
+    assert.equal(edited(answer), false);
+  }
+});
+
+test('a saved text follows the server, and one the server cannot have shown yet does not', () => {
+  const answer = shown({ item: action('One') });
+  enter(answer, { edit: edit('Older'), notes: 'older' });
+  save(answer, 2);
+  const newer = { picked: [], notes: 'newer', edit: edit('Newer') };
+  arrive(answer, { item: action('One', 'Soon.'), draft: newer }, 3);
+  assert.equal(messageText(answer), 'Newer');
+  assert.equal(answer.notes, 'newer');
+  assert.equal(unsaved(answer), false);
+  assert.deepEqual(toSave(answer), { picked: [], notes: 'newer' });
+
+  enter(answer, { edit: edit('Newest') });
+  save(answer, 5);
+  arrive(answer, { item: action('One', 'Soon.'), draft: newer }, 4);
+  assert.equal(messageText(answer), 'Newest');
+});
+
+test('a letter typed while a save runs stays unsaved', () => {
+  const answer = shown({ item: action('One') });
+  enter(answer, { edit: edit('Mine') });
+  const sent = toSave(answer);
+  enter(answer, { edit: edit('Mine!') });
+  confirmSaved(answer, sent, 2);
+  arrive(answer, { item: action('One'), draft: { picked: [], notes: '', edit: edit('Mine') } }, 3);
+  assert.equal(messageText(answer), 'Mine!');
+  assert.deepEqual(toSave(answer).edit, { text: 'Mine!', newer: false });
+});
+
+test('an edit that was undone and not saved does not come back', () => {
+  const answer = shown({ item: action('One'), sent: { picked: [], notes: '', edit: edit('Mine'), at: '10:00' } });
+  enter(answer, { picked: [], notes: '', edit: edit('Mine') });
+  enter(answer, { edit: null });
+  arrive(answer, { item: action('One'), sent: { picked: [], notes: '', edit: edit('Mine'), at: '10:00' } }, 2);
+  assert.deepEqual(state(answer), { locked: false, field: false, text: 'One', edited: false, picked: [] });
+});
+
+const scratch = mkdtempSync(join(tmpdir(), 'ea-answer-test-'));
+const cli = join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts');
+writeFileSync(join(scratch, 'open'), '#!/bin/sh\n');
+chmodSync(join(scratch, 'open'), 0o755);
+const env = {
+  ...process.env,
+  AGENT_PAGES_HOME: join(scratch, 'home'),
+  AGENT_PAGES_HOST: '127.0.0.1',
+  AGENT_PAGES_PORT: '0',
+  PATH: `${scratch}:${process.env.PATH}`,
+};
+const ea = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
+after(() => {
+  ea('stop');
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+const brief = (item: ReturnType<typeof action>) => ({
+  title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.',
+  workstreams: [{ id: 'api', name: 'API', status: 'on-track', headline: 'It waits.', actions: [item.detail ? item : { ...item, detail: undefined }] }],
+});
+
+function generator(seed: number) {
+  let s = seed;
+  return (n: number) => {
+    s = Math.imul(s ^ (s >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+    return ((s ^ (s >>> 13)) >>> 0) % n;
+  };
+}
+
+/** What the page does around `merge`, with each request cut into its steps so they can come late. */
+class Tab {
+  answer = emptyAnswer();
+  n = 0;
+  dirty = false;
+  saving: { body: Record<string, unknown>; ok?: boolean } | null = null;
+  loading: { asked: number; view?: any } | null = null;
+  /** The texts typed here that no save has confirmed, kept apart from the answer to check it. */
+  typed: { edit?: string; notes?: string } = {};
+  url: string;
+  tick: () => number;
+  constructor(url: string, tick: () => number) {
+    this.url = url;
+    this.tick = tick;
+  }
+
+  type(values: Record<string, any>) {
+    enter(this.answer, values);
+    this.dirty = true;
+    if ('edit' in values) this.typed.edit = edited(this.answer) ? values.edit.text : undefined;
+    if ('notes' in values) this.typed.notes = values.notes;
+  }
+  async post(path: string, body: unknown) {
+    return (await fetch(`${this.url}api/${path}`, { method: 'POST', body: JSON.stringify(body) })).ok;
+  }
+  async stepSave() {
+    if (!this.saving) {
+      if (!this.dirty) return;
+      this.dirty = false;
+      this.saving = { body: { brief: this.n, key: 'api/send', ...toSave(this.answer) } };
+    } else if (this.saving.ok === undefined) {
+      this.saving.ok = await this.post('draft', this.saving.body);
+    } else {
+      const { ok, body } = this.saving;
+      this.saving = null;
+      if (!ok) return void (this.dirty = true);
+      confirmSaved(this.answer, body, this.tick());
+      const sent = body as { notes: string; edit?: { text: string } | null };
+      if (sent.notes === this.typed.notes) delete this.typed.notes;
+      // A text that is the agent's own by now is saved as no edit.
+      if (sent.edit !== undefined && (sent.edit?.text ?? this.answer.item.message) === this.typed.edit) delete this.typed.edit;
+    }
+  }
+  async stepLoad() {
+    if (!this.loading) this.loading = { asked: this.tick() };
+    else if (!this.loading.view) this.loading.view = await (await fetch(`${this.url}api/view`)).json();
+    else {
+      const { asked, view } = this.loading;
+      this.loading = null;
+      const seen = { item: view.workstreams[0].actions[0], draft: view.drafts['api/send'], sent: view.sent['api/send'] };
+      Object.assign(this.answer, merge(this.answer, seen, asked));
+      if (this.n !== view.n && unsaved(this.answer)) this.dirty = true;
+      if (locked(this.answer)) this.dirty = false;
+      this.n = view.n;
+    }
+  }
+  async load() {
+    while (this.loading) await this.stepLoad();
+    for (let i = 0; i < 3; i++) await this.stepLoad();
+  }
+  async flush() {
+    while (this.saving || this.dirty) {
+      await this.stepSave();
+      if (this.saving?.ok === false) await this.load();
+    }
+  }
+  shows() {
+    const { mode, picked, notes } = this.answer;
+    return { mode, picked, notes, text: messageText(this.answer), edited: edited(this.answer) };
+  }
+}
+
+test('no typed text is lost and nothing reads as sent that was not, whatever comes late', async () => {
+  let clock = 0;
+  const tick = () => ++clock;
+  const counts: Record<string, number> = {};
+  const file = join(scratch, 'brief.json');
+  writeFileSync(file, JSON.stringify(brief(action('One'))));
+  const root = ea('brief', join(scratch, 'first'), file).split('\n')[0].replace(/(t\/[^/]+\/)?ea\/.*/, '');
+  for (let seed = 1; seed <= 80; seed++) {
+    const pick = generator(seed);
+    const dir = join(scratch, `desk-${seed}`);
+    let item = action('One');
+    const push = async () => {
+      const res = await fetch(`${root}ea/api/push`, { method: 'POST', body: JSON.stringify({ dir, brief: brief(item) }) });
+      assert.equal(res.status, 200);
+    };
+    await push();
+    const { url } = await fetch(`${root}ea/`);
+    const open = async () => {
+      const tab = new Tab(url, tick);
+      await tab.load();
+      return tab;
+    };
+    // An odd seed has one tab, where a submission must be exactly what that tab showed.
+    const tabs = seed % 2 ? [await open()] : [await open(), await open()];
+    const submissions = () => readdirSync(join(dir, 'submissions')).filter((f) => f.endsWith('.json')).length;
+    const submitted: { done: boolean; notes: string; message: string }[] = [];
+    const log: string[] = [];
+    let words = 0;
+
+    for (let step = 0; step < 70; step++) {
+      const at = pick(tabs.length);
+      const tab = tabs[at];
+      const { answer } = tab;
+      const free = !locked(answer);
+      const ops: Record<string, () => unknown> = {
+        save: () => tab.stepSave(),
+        save2: () => tab.stepSave(),
+        load: () => tab.stepLoad(),
+        load2: () => tab.stepLoad(),
+        push: async () => {
+          const texts = [item.message, `Agent ${++words}`, messageText(answer)];
+          item = action(texts[pick(3)], pick(4) ? item.detail : `Detail ${++words}`);
+          await push();
+        },
+        reload: async () => {
+          if (tab.dirty) await tab.post('draft', { brief: tab.n, key: 'api/send', ...toSave(answer) });
+          tabs[at] = await open();
+        },
+        ...(free
+          ? {
+            edit: () => { answer.editing = true; tab.type({ edit: edit(`${messageText(answer)} w${++words}`, answer.edit?.newer) }); },
+            retype: () => { answer.editing = true; tab.type({ edit: edit(item.message) }); },
+            undo: () => tab.type({ edit: null }),
+            finish: () => { answer.editing = false; if (!edited(answer)) answer.edit = null; },
+            notes: () => tab.type({ notes: pick(3) ? `note ${++words}` : '' }),
+            done: () => tab.type({ picked: answer.picked.length ? [] : ['Done'] }),
+            submit: async () => {
+              await tab.flush();
+              const before = tab.shows();
+              if (!answered(answer) || locked(answer)) return;
+              if (!await tab.post('submit', { brief: tab.n })) return;
+              const { submission } = JSON.parse(readFileSync(join(dir, 'submissions', `${submissions()}.json`), 'utf8'));
+              const [sent] = submission.workstreams[0].actions;
+              submitted.push({ done: sent.done, notes: sent.notes, message: sent.message ?? item.message });
+              if (tabs.length === 1) {
+                assert.deepEqual(submitted.at(-1), { done: before.picked.length > 0, notes: before.notes, message: before.text }, log.join(' '));
+              }
+              await tab.load();
+            },
+          }
+          : {
+            change: () => { enter(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit }); tab.dirty = true; },
+          }),
+      };
+      const name = Object.keys(ops)[pick(Object.keys(ops).length)];
+      counts[name] = (counts[name] ?? 0) + 1;
+      log.push(`${at}:${name}`);
+      await ops[name]();
+
+      for (const { answer, typed } of tabs) {
+        const why = `seed ${seed}: ${log.join(' ')}`;
+        if (typed.edit !== undefined) assert.equal(messageText(answer), typed.edit, why);
+        if (typed.notes !== undefined) assert.equal(answer.notes, typed.notes, why);
+        if (typed.edit !== undefined || typed.notes !== undefined) assert.equal(locked(answer), false, why);
+        if (locked(answer)) {
+          assert.equal(answer.editing, false, why);
+          const shown = { done: answer.picked.length > 0, notes: answer.notes, message: messageText(answer) };
+          assert.ok(submitted.some((s) => isDeepStrictEqual(s, shown)), `${JSON.stringify(shown)} ${why}`);
+        }
+      }
+    }
+
+    if (tabs.length === 1) {
+      const [tab] = tabs;
+      await tab.load();
+      await tab.flush();
+      const before = tab.shows();
+      await tab.load();
+      assert.deepEqual(tab.shows(), before, `seed ${seed}: ${log.join(' ')}`);
+    }
+    for (const tab of tabs) await tab.flush();
+    const fresh = await open();
+    for (const tab of tabs) {
+      await tab.load();
+      assert.deepEqual(tab.shows(), fresh.shows(), `seed ${seed}: ${log.join(' ')}`);
+    }
+  }
+  for (const [name, n] of Object.entries(counts)) assert.ok(n > 20, `${name} ran only ${n} times`);
+});

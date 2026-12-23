@@ -299,7 +299,10 @@
 <script type="module">
 import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
-import { blocks, clipboardTypes, isEdit } from '../../message.mjs';
+import { blocks, clipboardTypes } from '../../message.mjs';
+import {
+  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, toSave, unsaved,
+} from '../../answer.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -336,26 +339,24 @@ let lastSent = null;
 let problem = null;
 let refused = null;
 let sending = false;
-// What this browser holds for each item, keyed "workstream/item". An answer is replaced only when its
-// item changes or is sent, so whatever the user is typing survives updates.
+// What this browser holds for each item, keyed "workstream/item".
 const answers = new Map();
 let made = 0;
+// Counts views asked for and saves confirmed, to tell which came first.
+let clock = 0;
 const overall = { notes: '', saved: '' };
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
 
-const locked = (answer) => answer.mode !== 'open';
-const edited = (answer) => answer.edit != null && isEdit(answer.item.message, answer.edit.text);
-const answered = (answer) => answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 const ready = (answer) => !locked(answer) && answered(answer);
 const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
   const isEdited = edited(answer);
-  const text = isEdited ? edit.text : item.message ?? '';
+  const text = messageText(answer);
   const types = clipboardTypes(text);
   const newer = isEdited && edit.newer && !locked(answer);
   const field = `${key}/message`;
@@ -363,9 +364,7 @@ function Message({ answer }) {
   const empty = editing && edit?.text.trim() === '';
 
   function change(next, delay) {
-    answer.edit = next;
-    answer.editTouched = true;
-    changed(answer, delay);
+    changed(answer, { edit: next }, delay);
   }
   function toggleField() {
     answer.editing = !editing;
@@ -442,25 +441,12 @@ const PARTS = {
   }),
 };
 
-function makeAnswer({ key, kind, item, signature, mode, values, badge, editing, editTouched }) {
-  const labels = PARTS[kind](item, key).choices.map((c) => c.label);
-  const answer = {
-    key, kind, item, signature, mode, badge, editing, editTouched,
-    // A replaced answer gets a new number, and with it new elements on the page.
-    n: ++made,
-    opened: mode === 'open',
-    picked: labels.filter((label) => values.picked.includes(label)),
-    notes: values.notes,
-    edit: values.edit ?? null,
-    saved: '',
-  };
+function makeAnswer(key, kind) {
+  const answer = { ...emptyAnswer(), key, kind };
   answer.draft = autosave({
     link: () => view.links.draft,
-    body: () => ({
-      brief: view.n, key, picked: answer.picked, notes: answer.notes,
-      // Left out until the user edits here, so this page never undoes an edit made on another one.
-      ...(answer.editTouched ? { edit: edited(answer) ? answer.edit : null } : {}),
-    }),
+    body: () => ({ brief: view.n, key, ...toSave(answer) }),
+    confirmed: (sent) => confirmSaved(answer, sent, ++clock),
     show(text) {
       answer.saved = text;
       draw();
@@ -469,36 +455,28 @@ function makeAnswer({ key, kind, item, signature, mode, values, badge, editing, 
   return answer;
 }
 
-/** Keeps, replaces or makes the answer of one item for the view just loaded. */
-function updateAnswer(key, kind, item) {
-  const signature = JSON.stringify(item);
+/** Brings the answer of one item up to the view just loaded, which was asked for at time `asked`. */
+function updateAnswer(key, kind, item, asked, newBrief) {
   const old = answers.get(key);
-  const draft = view.drafts[key];
-  const sent = draft ? undefined : view.sent[key];
-  const mode = sent ? sent.at : 'open';
-  if (old?.signature === signature && (old.mode === mode || old.draft.pending())) {
-    if (!old.editTouched) old.edit = (draft ?? sent)?.edit ?? null;
-    return;
-  }
-
-  const reworded = old && old.signature !== signature;
-  const typing = reworded && old.mode === 'open';
-  const editTouched = typing && old.editTouched;
-  const edit = editTouched
-    ? old.edit && { text: old.edit.text, newer: old.edit.newer || old.item.message !== item.message }
-    : draft?.edit;
-  const values = sent ?? (typing ? { picked: [], notes: old.notes, edit } : draft) ?? { picked: [], notes: '' };
-  const badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
-  old?.draft.cancel();
-  const answer = makeAnswer({
-    key, kind, item, signature, mode, values, badge,
-    editing: typing && old.editing, editTouched,
-  });
-  if (typing && (old.notes || editTouched)) answer.draft.changed(0);
+  const answer = old ?? makeAnswer(key, kind);
+  const { item: before, mode } = answer;
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key] }, asked));
   answers.set(key, answer);
+  const reworded = old && JSON.stringify(before) !== JSON.stringify(item);
+  if (!old || reworded || mode !== answer.mode) {
+    // The new number gives the item new elements on the page.
+    answer.n = ++made;
+    answer.opened = !locked(answer);
+    answer.saved = '';
+    answer.badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
+  }
+  if (locked(answer)) answer.draft.cancel();
+  // The server refuses a save made on the brief before this one.
+  else if (newBrief && unsaved(answer)) answer.draft.changed(0);
 }
 
-function changed(answer, delay) {
+function changed(answer, values, delay) {
+  enter(answer, values);
   // An updated item has lost its pick, so the badge stays until there is a new one.
   if (answer.badge === 'New' || answer.picked.length > 0) answer.badge = null;
   answer.draft.changed(delay);
@@ -521,22 +499,18 @@ function Item({ answer }) {
     answer.pressed = null;
     const others = parts.many ? answer.picked.filter((label) => label !== choice.label) : [];
     const chosen = on ? [...others, choice.label] : others;
-    answer.picked = parts.choices.map((c) => c.label).filter((label) => chosen.includes(label));
-    changed(answer, 0);
+    changed(answer, { picked: parts.choices.map((c) => c.label).filter((label) => chosen.includes(label)) }, 0);
   }
   function clear() {
-    answer.picked = [];
-    changed(answer, 0);
+    changed(answer, { picked: [] }, 0);
     focusFirst();
   }
   function change() {
-    answer.mode = 'open';
-    changed(answer, 0);
+    changed(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit }, 0);
     focusFirst();
   }
   function type(e) {
-    answer.notes = e.currentTarget.value;
-    changed(answer, 600);
+    changed(answer, { notes: e.currentTarget.value }, 600);
   }
 
   return html`
@@ -810,16 +784,17 @@ const overallDraft = autosave({
   },
 });
 
-function show(next) {
+function show(next, asked) {
   const focused = document.activeElement;
   const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const newBrief = view !== null && next.n !== view.n;
   view = next;
   const keys = new Set();
   for (const ws of view.workstreams) {
     for (const group of GROUPS) {
       for (const item of group.items(ws)) {
         keys.add(keyOf(ws, item));
-        updateAnswer(keyOf(ws, item), group.kind, item);
+        updateAnswer(keyOf(ws, item), group.kind, item, asked, newBrief);
       }
     }
   }
@@ -836,7 +811,7 @@ function show(next) {
   refused = null;
   select();
   draw();
-  // A save the server refused because it named the brief before this one.
+  // A save the server refused, or one made on the brief before this one.
   for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
@@ -861,7 +836,8 @@ const askUnreadLater = askLater(async () => {
 function load() {
   loading = loading.then(async () => {
     try {
-      show(await request('api/view'));
+      const asked = ++clock;
+      show(await request('api/view'), asked);
       askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
       if (loaded) throw err;

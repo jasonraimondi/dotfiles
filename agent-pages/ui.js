@@ -37,9 +37,10 @@ export const beacon = (link, body) =>
 
 /**
  * Saves a Draft after a pause, one request at a time, so a submit can wait for the last one.
- * `link` and `body` are read when a save starts, and `show` gets each line that says how the save went.
+ * `link` and `body` are read when a save starts, `show` gets each line that says how the save went,
+ * and `confirmed` the body the server has taken.
  */
-export function autosave({ link, body, show }) {
+export function autosave({ link, body, show, confirmed = () => {} }) {
   let timer = null;
   let dirty = false;
   let queue = Promise.resolve();
@@ -50,7 +51,9 @@ export function autosave({ link, body, show }) {
       dirty = false;
       show('Saving…');
       try {
-        await follow(link(), body());
+        const sent = body();
+        await follow(link(), sent);
+        confirmed(sent);
         show('Saved');
       } catch (err) {
         dirty = true;
