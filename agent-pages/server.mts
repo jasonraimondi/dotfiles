@@ -124,10 +124,11 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     if (!url.pathname.startsWith(prefix)) return sendText(res, 404, 'not found');
-    // A page is reached by loopback or a LAN address, so a write must come from a
-    // page this server served: the origin has to be the host that was asked.
-    const sameOrigin = req.headers.origin === `http://${req.headers.host}`;
-    if (req.method !== 'GET' && req.headers.origin && !sameOrigin) {
+    // A page is reached by loopback, a LAN address or a proxy that adds TLS, so a write must
+    // come from a page this server served: the origin has to be the host that was asked.
+    const { host, origin } = req.headers;
+    const sameOrigin = origin === `http://${host}` || origin === `https://${host}`;
+    if (req.method !== 'GET' && origin && !sameOrigin) {
       return sendText(res, 403, 'wrong origin');
     }
     const below = url.pathname.slice(prefix.length);
@@ -135,7 +136,9 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
     const tenant = scoped ? scoped[1] : null;
     const rest = scoped ? scoped[2] : below;
     const base = tenant ? prefix + keyPath(tenant) : prefix;
-    const local = req.socket.remoteAddress === '127.0.0.1';
+    // A proxy on this machine connects from loopback for every device it serves.
+    const proxied = req.headers['x-forwarded-for'] !== undefined;
+    const local = req.socket.remoteAddress === '127.0.0.1' && !proxied;
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
     if (rest === 'api/ping') return sendJson(res, { version: ownVersion, pid: process.pid });
