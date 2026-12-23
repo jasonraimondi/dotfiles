@@ -33,7 +33,7 @@ function runCli(file: string, extra: Record<string, string>, ...args: string[]):
   return exec(file, { env: { ...env, ...extra } }, args);
 }
 
-function exec(file: string, options: { env: NodeJS.ProcessEnv; cwd?: string }, args: string[]): Promise<Run> {
+function exec(file: string, options: { env: NodeJS.ProcessEnv; cwd?: string; timeout?: number }, args: string[]): Promise<Run> {
   return new Promise((resolve) => {
     execFile(process.execPath, [file, ...args], options, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === 'number' ? err.code : 1) : 0;
@@ -436,7 +436,8 @@ test('the server takes the port it is given, and does not start elsewhere when t
   const fixed = { AGENT_PAGES_HOME: home, AGENT_PAGES_PORT: String(port) };
   const info = join(home, 'server.json');
 
-  const refused = await runCli(cli, fixed, 'serve');
+  // A server that starts after all never exits, so it is stopped here.
+  const refused = await exec(cli, { env: { ...env, ...fixed }, timeout: 5_000 }, ['serve']);
   assert.notEqual(refused.code, 0);
   assert.match(refused.stderr, new RegExp(`EADDRINUSE.*:${port}`));
   assert.ok(!existsSync(info));
