@@ -1,5 +1,10 @@
 // What the pages share: the bar that moves between them, which shows whatever pages the server lists,
-// the drawer and the dark-mode button.
+// the circles that move between tenants, the drawer and the dark-mode button.
+import { h, render } from 'preact';
+import htm from 'htm';
+
+const html = htm.bind(h);
+
 const style = document.createElement('style');
 style.textContent = `
   #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
@@ -10,37 +15,63 @@ style.textContent = `
   #pages .external a { font-weight: 400; }
   #pages .external a::after { content: '↗' / ''; }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  #pages select { flex: none; align-self: center; max-width: 11rem; margin-inline: 0.75rem 0.25rem; padding: 0.15rem 0.25rem; font: inherit; font-size: var(--small); font-weight: 500; color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 4px; text-overflow: ellipsis; }
-  /* A bar too narrow for the menu beside the links, in a sidebar or on a phone, gives the menu a row of its own. */
   :has(> #pages) { container-type: inline-size; }
-  header:has(> #pages select) { height: auto; min-height: var(--bar); }
-  @container (width < 30rem) {
+  /* The bar of the sidebar is too narrow for every link, so there they wrap. On a phone the links scroll sideways. */
+  header:has(> #pages) { height: auto; min-height: var(--bar); }
+  @container (width < 17rem) {
     #pages { flex-wrap: wrap; }
-    #pages select { flex: 1 0 calc(100% - 1.5rem); max-width: none; margin-block: 0.4rem 0.1rem; margin-inline-end: 0.5rem; }
     #pages a { min-height: calc(var(--bar) - 1px); }
+  }
+  /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
+  #tenants[hidden] { display: none; }
+  #tenants a { position: relative; flex: none; display: grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); background: none; text-decoration: none; anchor-name: --tenant; anchor-scope: --tenant; }
+  #tenants a:first-child { box-shadow: 1px 0 var(--line); }
+  #tenants a:focus-visible { outline: 0; }
+  #tenants a:focus-visible .circle { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #tenants a[aria-current]::before { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--text); }
+  #tenants .circle { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 1; background: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0))); }
+  #tenants .n { position: absolute; inset-block-start: 0; inset-inline-end: 1px; padding: 0 0.3rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.4; background: var(--accent); box-shadow: 0 0 0 2px var(--chrome); }
+  /* Fixed, because the column clips what leaves it. */
+  #tenants .name { display: none; position: fixed; position-anchor: --tenant; position-area: block-end; z-index: 3; margin: 0.25rem; padding: 0.2rem 0.5rem; max-width: 16rem; overflow-wrap: anywhere; font-size: var(--small); font-weight: 500; color: var(--editor); background: var(--text); border-radius: 4px; pointer-events: none; }
+  #tenants a:focus-visible .name { display: block; }
+  /* Where a page puts its list beside the content, the circles are a column. */
+  @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    #tenants a:first-child { box-shadow: 0 1px var(--line); }
+    #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; width: 4px; height: auto; border-radius: 0 4px 4px 0; }
+    #tenants .name { position-area: inline-end; }
   }
   @media (hover: hover) {
     #pages a:hover { background: var(--hover); }
     #pages a[aria-current]:hover { background: none; }
+    #tenants a:hover .name { display: block; }
   }
   @media (pointer: coarse) {
     #pages { margin-inline-start: -0.5rem; }
     #pages a { padding-inline: 0.5rem; }
-    /* A phone zooms the page when a control with smaller text takes focus. */
-    #pages select { min-height: 2.5rem; margin-inline-start: 0.5rem; font-size: 16px; }
   }
 `;
 document.head.append(style);
 
-/** The menu that moves between tenants. An entry opens the first page of its tenant. */
-function tenantMenu(tenants) {
-  const select = document.createElement('select');
-  select.setAttribute('aria-label', 'Tenant');
-  select.append(...tenants.map((t) =>
-    new Option(t.waiting ? `${t.name} (${t.waiting})` : t.name, t.href, t.current, t.current)
-  ));
-  select.addEventListener('change', () => { location.href = select.value; });
-  return select;
+/** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
+function tenantCircle({ name, href, waiting, current }, index) {
+  // The key ends in a hash of the tenant's folder, so its colour stays, and two names with the same letters differ.
+  const key = href.match(/\/t\/([^/]+)\//)?.[1];
+  const hue = key && (parseInt(key.slice(-6), 16) % 360 || 0);
+  return html`<a key=${key ?? ''} href=${href} aria-current=${current ? 'true' : null}
+    aria-label=${waiting ? `${name}, ${waiting} waiting on you` : name}>
+    <span class="circle" style=${key && { '--chroma-hue': `0.12 ${hue}` }}>${index ? [...name].slice(0, 2).join('').toUpperCase() : 'All'}</span>
+    ${waiting > 0 && html`<span class="n">${waiting}</span>`}
+    <span class="name">${name}</span>
+  </a>`;
+}
+
+function showTenants(tenants) {
+  const nav = document.querySelector('#tenants');
+  const first = !nav.hasChildNodes();
+  nav.hidden = tenants.length < 2;
+  render(tenants.map(tenantCircle), nav);
+  const current = nav.querySelector('[aria-current]');
+  if (first) nav.scrollTo(current.offsetLeft - nav.clientWidth / 2, current.offsetTop - nav.clientHeight / 2);
 }
 
 const EXTERNAL = { repository: 'Repository', pulls: 'Pull requests' };
@@ -70,13 +101,9 @@ export async function refreshPages() {
   const current = pages
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  const bar = document.querySelector('#pages');
-  // A menu the user is in stays in the page untouched: taking it out, even to put it back, closes it.
-  const inUse = bar.querySelector('select:focus');
-  for (const child of [...bar.children]) if (child !== inUse) child.remove();
-  const menu = !inUse && tenants.length > 1 ? [tenantMenu(tenants)] : [];
   const links = tenants.find((t) => t.current)?.links;
-  bar.append(...menu, ...pages.map((p) => {
+  showTenants(tenants);
+  document.querySelector('#pages').replaceChildren(...pages.map((p) => {
     const a = document.createElement('a');
     a.href = p.href;
     a.textContent = p.name;
