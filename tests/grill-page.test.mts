@@ -779,7 +779,7 @@ test('a tenant that owns nothing any more is still the current entry of its own 
   const current = entries.filter((t: { current: boolean }) => t.current);
   assert.equal(current.length, 1);
   assert.equal(current[0].name, 'emptied');
-  assert.equal(new URL(current[0].href, origin).href, `${emptied.page}inbox/`);
+  assert.equal(new URL(current[0].href, origin).href, emptied.page);
 });
 
 test('a tenant URL does not open what only this machine may do', { skip: !otherLoopback }, async () => {
@@ -802,11 +802,11 @@ test('the list of tenants names each one, counts what waits there and marks the 
   const fromOne = await tenants(inOne.page);
   assert.deepEqual(
     { ...fromOne[0], waiting: 0 },
-    { name: 'All tenants', href: `${base}inbox/`, waiting: 0, current: false },
+    { name: 'All tenants', href: base, waiting: 0, current: false },
   );
   assert.deepEqual(
     fromOne.find((t) => t.name === 'menu-one'),
-    { name: 'menu-one', href: `${inOne.page}inbox/`, waiting: 1, current: true },
+    { name: 'menu-one', href: inOne.page, waiting: 1, current: true },
   );
   assert.equal(fromOne.find((t) => t.name === 'menu-two')!.current, false);
 

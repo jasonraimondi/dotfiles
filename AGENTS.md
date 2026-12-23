@@ -20,6 +20,7 @@ bash tests/setup-home.test.sh    # Activate into throwaway homes and check the l
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
+node --test tests/agent-pages-server.test.mts  # The tenant menu and the scripts every page shares
 node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories and worktrees
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
