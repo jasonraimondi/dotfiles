@@ -1,6 +1,7 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -20,6 +21,7 @@ const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),
   AGENT_PAGES_HOST: '127.0.0.1',
+  AGENT_PAGES_PORT: '0',
   PATH: `${fakeBin}:${process.env.PATH}`,
 };
 
@@ -422,4 +424,29 @@ test('a desk saved by an older version opens, and gets its tenant with the next 
   const opened = await run('open', dir);
   assert.equal(opened.stdout.split('\n')[0], `${everyTenant}ea/${id}/`);
   assert.equal(await push(dir, workstream()), url);
+});
+
+test('the server takes the port it is given, and does not start elsewhere when that port is taken', async (t) => {
+  const holder = createServer();
+  const port = await new Promise<number>((resolve) => {
+    holder.listen(0, '0.0.0.0', () => resolve((holder.address() as { port: number }).port));
+  });
+  t.after(() => holder.close());
+  const home = join(scratch, 'fixed-port');
+  const fixed = { AGENT_PAGES_HOME: home, AGENT_PAGES_PORT: String(port) };
+  const info = join(home, 'server.json');
+
+  const refused = await runCli(cli, fixed, 'serve');
+  assert.notEqual(refused.code, 0);
+  assert.match(refused.stderr, new RegExp(`EADDRINUSE.*:${port}`));
+  assert.ok(!existsSync(info));
+
+  await new Promise((resolve) => holder.close(resolve));
+  const dir = join(scratch, 'fixed-desk');
+  const file = join(scratch, 'fixed-brief.json');
+  writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'One.', workstreams: [workstream()] }));
+  const pushed = await runCli(cli, fixed, 'brief', dir, file);
+  t.after(() => runCli(cli, fixed, 'stop'));
+  assert.equal(pushed.code, 0, pushed.stderr);
+  assert.equal(new URL(pushed.stdout.split('\n')[0]).port, String(port));
 });

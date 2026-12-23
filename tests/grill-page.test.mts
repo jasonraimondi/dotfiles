@@ -13,6 +13,7 @@ const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),
   AGENT_PAGES_HOST: '127.0.0.1',
+  AGENT_PAGES_PORT: '0',
 };
 
 let server: ChildProcess;
