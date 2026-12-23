@@ -4,6 +4,7 @@ import { type Context, parseContext } from '../excerpt.mts';
 import { InputError, isRecord } from '../http.mts';
 
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
+export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
 export const LEVELS = ['high', 'medium', 'low'] as const;
 export const RESPONSES = ['Do it', 'Leave it', 'Talk it through'];
 export const DONE = 'Done';
@@ -26,6 +27,16 @@ export type Concern = {
   proposal: string;
 };
 export type Action = { id: string; text: string; detail: string; command: string };
+export type Task = {
+  id: string;
+  text: string;
+  state: typeof TASK_STATES[number];
+  /** Ids of tasks in any workstream. */
+  needs: string[];
+  /** A wait that is not a task, such as a person or a check. */
+  waitsOn: string;
+  url: string;
+};
 type Waiting = { who: string; text: string; asked: boolean };
 type AgentSession = {
   terminal: string;
@@ -42,6 +53,7 @@ export type Workstream = {
   status: typeof STATUSES[number];
   headline: string;
   nextStep: { goal: string; doneWhen: string; freeze: string } | null;
+  tasks: Task[];
   progress: { done: string[]; inFlight: string[]; waitingOnOthers: Waiting[] };
   actions: Action[];
   concerns: Concern[];
@@ -68,6 +80,16 @@ export function itemsOf(ws: Workstream): Item[] {
     })),
     ...ws.concerns.map((item): Item => ({ kind: 'concern', item, choices: RESPONSES, many: false })),
   ];
+}
+
+/** Finds the texts of the tasks a task still comes after. A dropped task holds nothing up. */
+export function unfinishedNeeds(brief: Brief): (task: Task) => string[] {
+  const unfinished = new Map(
+    brief.workstreams.flatMap((ws) => ws.tasks)
+      .filter((t) => t.state === 'todo' || t.state === 'doing')
+      .map((t) => [t.id, t.text]),
+  );
+  return (task) => task.needs.flatMap((id) => unfinished.get(id) ?? []);
 }
 
 function record(value: unknown, at: string): Record<string, unknown> {
@@ -196,17 +218,61 @@ function parseAction(value: unknown, at: string): Action {
   };
 }
 
+function parseTask(value: unknown, at: string): Task {
+  const t = record(value, at);
+  const id = parseId(t, `${at}.`);
+  const where = `${at} ("${id}").`;
+  return {
+    id,
+    text: text(t, 'text', where),
+    state: oneOf(t, 'state', TASK_STATES, where),
+    needs: list(t, 'needs', where, line),
+    waitsOn: optionalText(t, 'waitsOn', where),
+    url: t.url === undefined ? '' : webUrl(t, where),
+  };
+}
+
+/** Refuses an order of tasks that cannot be followed. Ids and needs cross workstreams. */
+function checkTasks(workstreams: Workstream[]): void {
+  const tasks = new Map<string, { ws: string; at: string; needs: string[] }>();
+  for (const ws of workstreams) {
+    for (const [i, { id, needs }] of ws.tasks.entries()) {
+      const at = `workstream "${ws.id}": tasks[${i}] ("${id}").`;
+      const first = tasks.get(id);
+      if (first) throw new InputError(`${at}id is already used in workstream "${first.ws}"`);
+      tasks.set(id, { ws: ws.id, at, needs });
+    }
+  }
+  const checked = new Set<string>();
+  const follow = (id: string, path: string[]): void => {
+    if (checked.has(id)) return;
+    const { at, needs } = tasks.get(id)!;
+    if (path.includes(id)) {
+      const loop = [...path.slice(path.indexOf(id)), id].join(' needs ');
+      throw new InputError(`${at}needs: a loop, ${loop}`);
+    }
+    for (const need of needs) {
+      if (!tasks.has(need)) throw new InputError(`${at}needs: no task "${need}"`);
+      follow(need, [...path, id]);
+    }
+    checked.add(id);
+  };
+  for (const id of tasks.keys()) follow(id, []);
+}
+
+function webUrl(from: Record<string, unknown>, at: string): string {
+  const url = text(from, 'url', at);
+  if (!/^https?:\/\//i.test(url)) throw new InputError(`${at}url must start with http(s)://`);
+  return url;
+}
+
 function parseSource(value: unknown, at: string): Source {
   const s = record(value, at);
   const label = text(s, 'label', `${at}.`);
   if ((s.path === undefined) === (s.url === undefined)) {
     throw new InputError(`${at} needs either "path" or "url"`);
   }
-  if (s.url !== undefined) {
-    const url = text(s, 'url', `${at}.`);
-    if (!/^https?:\/\//i.test(url)) throw new InputError(`${at}.url must start with http(s)://`);
-    return { label, url };
-  }
+  if (s.url !== undefined) return { label, url: webUrl(s, `${at}.`) };
   const path = text(s, 'path', `${at}.`);
   if (!isAbsolute(path)) throw new InputError(`${at}.path must be absolute`);
   if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
@@ -231,6 +297,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
       doneWhen: text(next, 'doneWhen', `${at}nextStep.`),
       freeze: optionalText(next, 'freeze', `${at}nextStep.`),
     },
+    tasks: list(w, 'tasks', at, parseTask),
     progress: {
       done: list(progress, 'done', `${at}progress.`, line),
       inFlight: list(progress, 'inFlight', `${at}progress.`, line),
@@ -270,5 +337,6 @@ export function parseBrief(input: unknown): Brief {
   const workstreams = list(b, 'workstreams', '', parseWorkstream);
   if (workstreams.length === 0) throw new InputError('workstreams needs at least one workstream');
   refuseDuplicates(workstreams.map((w) => w.id), 'workstreams: ');
+  checkTasks(workstreams);
   return { title: text(b, 'title', ''), asOf, summary: text(b, 'summary', ''), workstreams };
 }

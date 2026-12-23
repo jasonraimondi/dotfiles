@@ -27,8 +27,8 @@ import { liveWaiters, recordWaiter } from './waiter.mts';
 const USAGE = `usage:
   ea-page next <dir>
       Print what to do on the desk <dir>, most urgent first, from its files
-      alone: "do" lines for you, "wait" for what is open for the user, "note"
-      for the rest.
+      alone: "do" lines for you, "wait" for what is open for the user or
+      blocked, "note" for the rest.
   ea-page brief <dir> <file> [--handled N[,N...]]
       Show the brief in <file> as the current brief of the desk <dir>,
       starting the server if needed. A new brief replaces the last one, and

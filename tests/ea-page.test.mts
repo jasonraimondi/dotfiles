@@ -643,3 +643,116 @@ test('next leaves the desk as it is and starts no server', async () => {
   assert.deepEqual(readdirSync(dir, { recursive: true }), before);
   assert.ok(!existsSync(home));
 });
+
+const quiet = (extra: Record<string, unknown>) =>
+  workstream({ status: 'in-progress', actions: [], questions: [], concerns: [], ...extra });
+const task = (id: string, extra: Record<string, unknown> = {}) =>
+  ({ id, text: `Task ${id}`, state: 'todo', ...extra });
+
+test('a task list that cannot be followed is refused with the workstream and field, and the old brief stays', async () => {
+  const dir = join(scratch, 'tasks-invalid');
+  const url = await push(dir, quiet({ tasks: [task('a')] }));
+  const refused = (message: string, api: unknown[], web: unknown[] = []) =>
+    assert.rejects(push(dir, quiet({ tasks: api }), quiet({ id: 'web', tasks: web })), (err: Error) => {
+      assert.equal(err.message, `ea-page: ${message}\n`);
+      return true;
+    });
+  await refused('workstream "web": tasks[0] ("a").id is already used in workstream "api"', [task('a')], [task('a')]);
+  await refused('workstream "web": tasks[1] ("c").needs: no task "x"', [task('a')], [task('b'), task('c', { needs: ['a', 'x'] })]);
+  await refused('workstream "api": tasks[0] ("a").needs: a loop, a needs a', [task('a', { needs: ['a'] })]);
+  await refused(
+    'workstream "api": tasks[1] ("b").needs: a loop, b needs c needs d needs b',
+    [task('a', { needs: ['b'] }), task('b', { needs: ['c'] })],
+    [task('c', { needs: ['d'] }), task('d', { needs: ['b'] })],
+  );
+  await refused('workstream "api": tasks[0] ("a").state must be one of todo, doing, done, dropped', [task('a', { state: 'later' })]);
+  await refused('workstream "api": tasks[0] ("a").url must start with http(s)://', [task('a', { url: 'javascript:alert(1)' })]);
+  assert.equal((await view(url)).n, 1);
+});
+
+test('next names the tasks to start, those in work and what blocks the rest', async () => {
+  const dir = join(scratch, 'tasks-next');
+  const tasks = (api: string, old: string) => [
+    quiet({
+      tasks: [
+        task('api', { state: api }),
+        task('docs', { needs: ['api', 'page'], waitsOn: 'the review from Sam' }),
+        task('ship', { needs: ['old', 'base'] }),
+      ],
+    }),
+    quiet({
+      id: 'web',
+      tasks: [
+        task('page', { needs: ['api'] }),
+        task('old', { state: old }),
+        task('base', { state: 'done', needs: ['old'] }),
+        task('news', { waitsOn: 'the green light' }),
+      ],
+    }),
+  ];
+  await push(dir, ...tasks('doing', 'todo'));
+  assert.equal(await next(dir), [
+    'do start task old: Task old',
+    'wait task docs: Task docs (after "Task api", "Task page"; waits on the review from Sam)',
+    'wait task ship: Task ship (after "Task old")',
+    'wait task page: Task page (after "Task api")',
+    'wait task news: Task news (waits on the green light)',
+    'note task api is in work: Task api',
+    '',
+  ].join('\n'));
+
+  await push(dir, ...tasks('done', 'dropped'));
+  assert.equal(await next(dir), [
+    'do start task ship: Task ship',
+    'do start task page: Task page',
+    'wait task docs: Task docs (after "Task page"; waits on the review from Sam)',
+    'wait task news: Task news (waits on the green light)',
+    '',
+  ].join('\n'));
+
+  await push(dir, quiet({ tasks: [task('a', { state: 'done' }), task('b', { state: 'dropped', needs: ['a'] })] }));
+  assert.equal(await next(dir), 'note nothing to do\n');
+});
+
+test('next puts a submission before the tasks, and a task is nothing to answer', async () => {
+  const dir = join(scratch, 'tasks-order');
+  const url = await push(dir, workstream({ questions: [], tasks: [task('a')] }));
+  await answer(url, 1, 'api/send', ['Done']);
+  const submission = join(dir, 'submissions', '1.json');
+  assert.equal(await next(dir), [
+    `do read submission 1, which no wait has claimed (ea-page wait claims it): ${submission}`,
+    'do start task a: Task a',
+    'do start a wait: items are open and no wait is running',
+    'wait 1 open for the user',
+    '',
+  ].join('\n'));
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/a', picked: ['Done'], notes: '' }), 404);
+});
+
+test('the page gets the names of the unfinished tasks each task comes after', async () => {
+  const url = await push(
+    join(scratch, 'tasks-view'),
+    quiet({ tasks: [task('a', { state: 'done' }), task('b', { needs: ['a', 'c'], url: 'https://github.com/acme/widgets/pull/7' })] }),
+    quiet({ id: 'web', tasks: [task('c')] }),
+  );
+  assert.deepEqual((await view(url)).workstreams[0].tasks, [
+    { id: 'a', text: 'Task a', state: 'done', needs: [], waitsOn: '', url: '', after: [] },
+    {
+      id: 'b', text: 'Task b', state: 'todo', needs: ['a', 'c'], waitsOn: '',
+      url: 'https://github.com/acme/widgets/pull/7', after: ['Task c'],
+    },
+  ]);
+});
+
+test('a brief stored before there were tasks still shows, and takes the next brief', async () => {
+  const dir = join(scratch, 'tasks-old');
+  const url = await push(dir, quiet({}));
+  const file = join(dir, 'briefs', '1.json');
+  const brief = JSON.parse(readFileSync(file, 'utf8'));
+  delete brief.workstreams[0].tasks;
+  writeFileSync(file, JSON.stringify(brief));
+  assert.equal((await view(url)).workstreams[0].name, 'API');
+  assert.equal(await next(dir), 'note nothing to do\n');
+  await push(dir, quiet({ tasks: [task('a')] }));
+  assert.equal(await next(dir), 'do start task a: Task a\n');
+});

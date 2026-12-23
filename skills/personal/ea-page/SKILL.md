@@ -9,7 +9,7 @@ The page shows one **brief**: where each workstream stands, what only Jason can 
 
 ## Show a brief
 
-1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, run `ea-page next <desk>` on the newest folder that holds `briefs/`, before anything else. Unless it prints `note nothing to do`, reuse that desk: read its last brief, then do each `do read` and `do act` line in order. The wait it asks for is step 4, after your brief is pushed. If it names a wait that this session did not start, another live session holds the desk: leave its submissions and its wait to it. Only if the session that started that wait is gone, stop the pid, then carry on and start your own in step 4. A submission it tells you to act on may be partly done, or done and not marked, so check each item against the last brief first. Otherwise make `_bulk/ea/<stamp>-ea-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
+1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, run `ea-page next <desk>` on the newest folder that holds `briefs/`, before anything else. Unless it prints `note nothing to do`, reuse that desk: read its last brief, then do each `do read` and `do act` line in order, then each `do start task` line. The wait it asks for is step 4, after your brief is pushed; if your harness waits in the background, start it before the tasks. Check that each task it notes as in work still has someone on it. If it names a wait that this session did not start, another live session holds the desk: leave its submissions, its tasks and its wait to it. Only if the session that started that wait is gone, stop the pid, then carry on and start your own in step 4. A submission it tells you to act on may be partly done, or done and not marked, so check each item against the last brief first. Otherwise make `_bulk/ea/<stamp>-ea-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
 2. **Write the brief** to `<desk>/brief.json` in the format below. Follow "Write each question" in the [grill-page skill](../grill-page/SKILL.md) for every word Jason reads, the headlines and concerns included, and "Gate rounds" there for a start gate, a check or a draft.
 3. **Push it:** `ea-page brief <desk> <desk>/brief.json`. It prints the URL. An error names the workstream and the field to fix.
 4. **Wait** with `ea-page wait <desk>`. Use the background only if your harness wakes you when the command exits. In Pi, send `N waiting on you: <url>` as a progress message, then wait in the foreground without a timeout. On exit 2, wait again. If the tool stops the wait, run `ea-page next <desk>` and do all its `do` lines before you end the turn. Run one `wait` per desk at a time, because only one of them gets each submission.
@@ -54,6 +54,10 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
     "status": "waiting-on-you",
     "headline": "Where it stands, in one or two sentences.",
     "nextStep": { "goal": "…", "doneWhen": "…", "freeze": "No merge is necessary." },
+    "tasks": [
+      { "id": "index", "text": "Build the index", "state": "doing", "url": "https://…" },
+      { "id": "release", "text": "Release the page", "state": "todo", "needs": ["index"], "waitsOn": "your answer on the release" }
+    ],
     "actions": [{ "id": "send-message", "text": "Send the message to Sam.", "detail": "…", "command": "hc read --lines 200 t12" }],
     "questions": [],
     "concerns": [{ "id": "slow-query", "level": "high", "title": "…", "detail": "…", "proposal": "What you will do if he picks Do it." }],
@@ -64,9 +68,10 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 }
 ```
 
-- **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: put it in `progress.inFlight`, then in `progress.done`.
+- **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: make it a task.
+- **`tasks`:** the order of work, in the order you will do it. This is its one place: the headline says where the workstream stands, and `inFlight` holds only work that is not a task. `state` is `todo`, `doing`, `done` or `dropped`. `needs` lists tasks of any workstream that must be done or dropped first. `waitsOn` names any other wait in words that follow "waits on"; remove it when the wait is over. `ea-page next` says to start every `todo` task with neither, so give a task that needs Jason's go-ahead a `waitsOn` until his answer authorizes it.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
-- **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns.
+- **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns. A task's `id` is unique among the tasks of the whole brief.
 - **`sources`:** put each workstream's PRs, tickets and other useful pages here with a `url`, because the page shows those links at the top of the card. A `path` goes in the reference block at the bottom.
 - **`actions`:** only what Jason alone can do. `command` gets a copy button.
 - **`questions`:** the question format of the grill-page skill, without `panel`. Set `escalated: true` on every question whose answer lets you act.

@@ -108,6 +108,12 @@
   .next dl { display: grid; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: calc(var(--fs) * 1.5); }
   .next dd { margin: 0 0 0.25rem; }
+  .tasks ul, .tasks ol { display: grid; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+  .tasks > ol { margin-block-start: 0.35rem; }
+  .tasks li { display: grid; grid-template-columns: 5.5em minmax(0, 1fr); gap: 0 0.75rem; overflow-wrap: anywhere; }
+  .tasks li .status { align-self: start; line-height: calc(var(--fs) * 1.5); }
+  .tasks .after { font-size: var(--small); color: var(--muted); }
+  .tasks details { margin-block-start: 0.5rem; font-size: var(--fs-note); color: var(--muted); }
   .related { padding-block-start: 0.5rem; }
   .related ul { display: grid; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
   .related li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; overflow-wrap: anywhere; }
@@ -168,9 +174,9 @@
 
   .reference { padding-block-start: 0.5rem; font-size: var(--fs-note); color: var(--muted); }
   .reference h3 { font-size: var(--fs-note); margin-block-end: 0.3rem; }
-  .reference details { border-block-start: 1px solid var(--line-soft); }
-  .reference summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; cursor: pointer; }
-  .reference details ul { display: grid; gap: 0.4rem; padding: 0.2rem 0.5rem 0.75rem 1.4rem; }
+  .reference details, .tasks details { border-block-start: 1px solid var(--line-soft); }
+  .reference summary, .tasks summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; cursor: pointer; }
+  .reference details ul, .tasks details ul { display: grid; gap: 0.4rem; padding: 0.2rem 0.5rem 0.75rem 1.4rem; }
   .reference strong { color: var(--text); font-weight: 600; }
 
   .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; }
@@ -239,8 +245,8 @@
     #dark svg { width: 20px; height: 20px; }
     nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
-    .reference summary { padding-block: 0.7rem; }
-    .related a, .links a { padding-block: 0.65rem; }
+    .reference summary, .tasks summary { padding-block: 0.7rem; }
+    .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
     .option input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
     textarea { min-height: var(--tap); }
@@ -281,6 +287,13 @@ const STATUS = {
   blocked: 'Blocked',
   'on-track': 'On track',
   done: 'Done',
+};
+// The status whose dot each task state borrows.
+const TASK_STATES = {
+  todo: { label: 'To do' },
+  doing: { label: 'Doing', status: 'in-progress' },
+  done: { label: 'Done', status: 'done' },
+  dropped: { label: 'Dropped' },
 };
 const GROUPS = [
   { kind: 'action', title: 'Your actions', one: 'action', many: 'actions', items: (ws) => ws.actions },
@@ -501,6 +514,37 @@ function Reference({ ws }) {
   return blocks.length ? [html`<h3>Reference</h3>`, ...blocks] : null;
 }
 
+function Tasks({ tasks }) {
+  const finished = tasks.filter((t) => t.state === 'done' || t.state === 'dropped');
+  const left = tasks.filter((t) => !finished.includes(t));
+  const dropped = finished.filter((t) => t.state === 'dropped').length;
+  const done = finished.length - dropped;
+  const row = (t, reasons) => html`
+    <li key=${t.id}>
+      <span class="status" data-status=${TASK_STATES[t.state].status}>${TASK_STATES[t.state].label}</span>
+      <div>
+        ${rich(t.text)}
+        ${t.url ? html` <a href=${t.url} target="_blank" rel="noreferrer" aria-label=${`Link: ${t.text}`}>Link</a>` : null}
+        ${reasons.map((reason) => html`<div class="after">${reason}</div>`)}
+      </div>
+    </li>
+  `;
+  // The key keeps the element of the fold, so it stays open across updates.
+  return html`
+    <h3>Tasks<span>${left.length ? `${left.length} left` : 'none left'}</span></h3>
+    ${left.length ? html`<ol key="left">${left.map((t) => row(t, [
+      t.after.length ? ['after ', t.after.map((text, i) => [i ? ' · ' : '', rich(text)])] : null,
+      t.waitsOn ? ['waits on ', rich(t.waitsOn)] : null,
+    ].filter(Boolean)))}</ol>` : null}
+    ${finished.length ? html`
+      <details key="finished">
+        <summary>${[done ? `${done} done` : '', dropped ? `${dropped} dropped` : ''].filter(Boolean).join(', ')}</summary>
+        <ul>${finished.map((t) => row(t, []))}</ul>
+      </details>
+    ` : null}
+  `;
+}
+
 /** What the other pages hold about the sessions of a workstream, under one heading per page. */
 function relatedLists(ws) {
   const found = ws.sessions.flatMap((s) => view.related[s.terminal].map((r) => ({ ...r, by: s.name })));
@@ -541,6 +585,7 @@ function Workstream({ ws }) {
           </dl>
         ` : null}
       </section>
+      <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} tasks=${ws.tasks} /></section>
       <section class="related" hidden=${related.length === 0}>${related}</section>
       ${GROUPS.map((group) => {
         const mine = own.filter((answer) => answer.kind === group.kind);
