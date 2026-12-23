@@ -28,11 +28,17 @@ function originOf(tenant: string): string {
   }
 }
 
-/** When the git config of a tenant last changed, or undefined for a folder that is gone or is no repository. */
+function changedAt(file: string): number | undefined {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
+/** When the git config of a tenant last changed, or undefined for a folder that is gone, unreadable or no repository. */
 const configChangedAt = (tenant: string) =>
-  ['.git/config', 'config']
-    .map((file) => statSync(join(tenant, file), { throwIfNoEntry: false })?.mtimeMs)
-    .find((at) => at !== undefined);
+  changedAt(join(tenant, '.git/config')) ?? changedAt(join(tenant, 'config'));
 
 const found = new Map<string, { at: number; links: Links | undefined }>();
 

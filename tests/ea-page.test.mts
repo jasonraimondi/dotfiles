@@ -377,6 +377,22 @@ test('the tenant of the URL links to its GitHub repository, whatever form its or
   assert.equal(await links(), undefined);
 });
 
+test('a repository the server may not read has no links, and the bar still loads', async () => {
+  const repo = makeRepo(join(scratch, 'sealed'));
+  setOrigin(repo, 'git@github.com:acme/widgets.git');
+  const desk = await pushIn(repo, join(scratch, 'sealed-desk'), workstream());
+  chmodSync(repo, 0o000);
+  try {
+    const res = await fetch(new URL('../../api/tenants', desk));
+    assert.equal(res.status, 200);
+    const current = (await res.json()).find((t: { current: boolean }) => t.current);
+    assert.equal(current.name, 'sealed');
+    assert.equal(current.links, undefined);
+  } finally {
+    chmodSync(repo, 0o755);
+  }
+});
+
 test('a brief pushed from a worktree links to the repository, and a folder outside one links to nothing', async () => {
   const repo = makeRepo(join(scratch, 'rooted'));
   setOrigin(repo, 'git@github.com:acme/gadgets.git');
