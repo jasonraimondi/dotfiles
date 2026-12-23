@@ -164,3 +164,46 @@ test('the Inbox of a tenant shows its rows, and the Inbox of every tenant names 
   const menu = await (await fetch(`${everyTenant}api/tenants`)).json();
   assert.deepEqual(menu.map((t: { name: string }) => t.name), ['All tenants', 'blog', 'notes', 'shop']);
 });
+
+test('a page loads the shared scripts and the library below every tenant, and no other file', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'inbox-test-'));
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
+    join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
+  ], {
+    encoding: 'utf8',
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', PATH: `${scratch}:${process.env.PATH}` },
+  });
+  t.after(() => {
+    run('ea', 'stop');
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const file = join(scratch, 'input.json');
+  writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
+    { id: 'api', name: 'API', headline: 'Decide', status: 'on-track' },
+  ] }));
+  const brief = run('ea', 'brief', join(scratch, 'desk'), file).split('\n')[0];
+  const tenantRoot = new URL('../..', brief).href;
+  assert.match(tenantRoot, /\/t\/[^/]+\/$/);
+  const root = tenantRoot.replace(/t\/[^/]+\/$/, '');
+  for (const base of [root, tenantRoot]) {
+    for (const name of ['pages.js', 'ui.js', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
+      const res = await fetch(base + name);
+      assert.equal(res.status, 200, base + name);
+      assert.match(res.headers.get('content-type')!, /javascript/);
+      assert.match(await res.text(), /export\b/, `${name} is a module`);
+    }
+    for (const name of ['server.mts', 'store.mts', 'vendor/LICENSE-preact', 'vendor/README.md', 'vendor/preact.mjs.map']) {
+      assert.equal((await fetch(base + name)).status, 404, base + name);
+    }
+    for (const page of [base, `${base}inbox/`, base + brief.slice(tenantRoot.length)]) {
+      const html = await (await fetch(page)).text();
+      const map: Record<string, string> = JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1]).imports;
+      assert.deepEqual(Object.keys(map).sort(), ['htm', 'preact', 'preact/hooks']);
+      const ui = html.match(/from '([^']*ui\.js)'/)![1];
+      for (const target of [...Object.values(map), ui]) {
+        assert.equal((await fetch(new URL(target, page))).status, 200, `${target} from ${page}`);
+      }
+    }
+  }
+});

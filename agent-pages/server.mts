@@ -94,6 +94,9 @@ export type Page = {
   handle(request: Request): Promise<void>;
 };
 
+/** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
+const SHARED_SCRIPTS = new Set(['pages.js', 'ui.js', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']);
+
 function listen(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -171,8 +174,8 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
         ...owners,
       ]);
     }
-    if (rest === 'pages.js') {
-      return sendAsset(res, 'javascript', join(import.meta.dirname, 'pages.js'));
+    if (SHARED_SCRIPTS.has(rest)) {
+      return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
     }
     if (rest === 'api/stop' && req.method === 'POST') {
       if (!local) return refuse();
