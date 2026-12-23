@@ -9,11 +9,11 @@ The page shows one **brief**: where each workstream stands, what only Jason can 
 
 ## Show a brief
 
-1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, reuse the newest folder that holds `briefs/` if items in its last brief are still open: read `briefs/` and `submissions/` there before you write a new brief. A submission that answers the last brief may not be acted on yet, so check each of its items. Otherwise make `_bulk/ea/<stamp>-ea-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
+1. **Find the desk**, the folder that holds one page's briefs and submissions. In `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/`, run `ea-page next <desk>` on the newest folder that holds `briefs/`, before anything else. Unless it prints `note nothing to do`, reuse that desk: read its last brief, then do each `do read` and `do act` line in order. The wait it asks for is step 4, after your brief is pushed. If it names a wait that this session did not start, another live session holds the desk: leave its submissions and its wait to it. Only if the session that started that wait is gone, stop the pid, then carry on and start your own in step 4. A submission it tells you to act on may be partly done, or done and not marked, so check each item against the last brief first. Otherwise make `_bulk/ea/<stamp>-ea-page/`, where `<stamp>` is the time now as `YYYY-MM-DD-HHMM`. Use one desk for the whole EA session.
 2. **Write the brief** to `<desk>/brief.json` in the format below. Follow "Write each question" in the [grill-page skill](../grill-page/SKILL.md) for every word Jason reads, the headlines and concerns included, and "Gate rounds" there for a start gate, a check or a draft.
 3. **Push it:** `ea-page brief <desk> <desk>/brief.json`. It prints the URL. An error names the workstream and the field to fix.
-4. **Wait** with `ea-page wait <desk>`. Use the background only if your harness wakes you when the command exits. In Pi, send `N waiting on you: <url>` as a progress message, then wait in the foreground without a timeout. On exit 2, wait again. If the tool stops the wait, check for a claimed but unread submission as described below. Recover it or resume the wait for the same desk before you end the turn. Run one `wait` per desk at a time, because only one of them gets each submission.
-5. **Act on the submission**, then push a brief that shows the result and run `wait` again. Done when every item in the submission is acted on, asked again, or recorded in the brief.
+4. **Wait** with `ea-page wait <desk>`. Use the background only if your harness wakes you when the command exits. In Pi, send `N waiting on you: <url>` as a progress message, then wait in the foreground without a timeout. On exit 2, wait again. If the tool stops the wait, run `ea-page next <desk>` and do all its `do` lines before you end the turn. Run one `wait` per desk at a time, because only one of them gets each submission.
+5. **Act on the submission**, then push the brief that shows the result with `--handled N`, and run `wait` again. `ea-page next <desk>` gives the number N; mark several as `--handled 3,4`. Done when every item in the submission is acted on, asked again, or recorded in the brief.
 
 The page finds the active grills of every session in `sessions` by its `terminal`, and shows each one with its open questions and a link. List the session, and do not repeat the questions of its grill in the brief.
 
@@ -39,7 +39,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - Notes can refine or override a pick. A question or concern with a note and no pick is still undecided: reply to the note, then ask again.
 - **Only a selected option on an `escalated` question authorizes an action**, and only the action its words name. `Do it` on a concern agrees with the proposal as a plan. If the proposal sends, creates, merges, closes or starts something, ask for that as an `escalated` question in the next brief.
 - `done: true` means Jason did the action himself. `done: false` with a note means it is still open.
-- The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`). Look there if a `wait` was killed.
+- The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`).
 
 ## Brief format
 
