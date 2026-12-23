@@ -8,6 +8,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { request } from 'node:http';
@@ -936,4 +937,107 @@ test('a copy loses nothing but the marks that format', () => {
     ['0. zero\n2) two', '0. zero\n2. two'],
   ];
   for (const [text, plain] of changed) assert.equal(copies(text).plain, plain);
+});
+
+/** What the page gets about the answers no agent has read. */
+const unread = async (url: string) => (await fetch(`${url}api/unread`)).json();
+
+/** Makes a submission as old as if it had been sent that many seconds ago. */
+function ageSubmission(dir: string, n: number, seconds: number) {
+  const at = Date.now() / 1000 - seconds;
+  utimesSync(join(dir, 'submissions', `${n}.json`), at, at);
+}
+
+test('a submission is unread after 5 seconds, until the command in the message reads it', async () => {
+  const dir = join(scratch, "Sam's late desk");
+  const url = await push(dir, workstream(), workstream({ id: 'other' }));
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'a secret note' });
+  assert.equal(await unread(url), null);
+  await post(url, 'submit', { brief: 1 });
+
+  const fresh = await unread(url);
+  assert.deepEqual([fresh.late, fresh.workstreams], [[], []]);
+  assert.ok(fresh.askAgainIn > 3_000 && fresh.askAgainIn <= 5_000, String(fresh.askAgainIn));
+  ageSubmission(dir, 1, 4);
+  assert.deepEqual((await unread(url)).late, []);
+  const tabNumbers = await (await fetch(new URL('../../api/pages', url))).json();
+  ageSubmission(dir, 1, 6);
+  const { late, workstreams, message } = await unread(url);
+  assert.deepEqual([late, workstreams], [[1], ['api']]);
+  assert.deepEqual((await view(url)).unread.workstreams, ['api']);
+  assert.doesNotMatch(message, /secret|\bNo\b/);
+  assert.deepEqual(await (await fetch(new URL('../../api/pages', url))).json(), tabNumbers);
+
+  const command = message.split('\n').find((line: string) => line.startsWith('ea-page '));
+  const PATH = `${join(pages, '..', 'bin')}:${process.env.PATH}`;
+  const printed = execFileSync('sh', ['-c', command], { env: { ...env, PATH }, encoding: 'utf8' });
+  assert.equal(JSON.parse(printed).workstreams[0].answers[0].notes, 'a secret note');
+  assert.equal(await unread(url), null);
+});
+
+test('each unread submission marks its workstreams through a new brief, until a wait reads it', async () => {
+  const dir = join(scratch, 'two-unread');
+  const url = await push(dir, workstream(), workstream({ id: 'other' }));
+  await post(url, 'note', { notes: 'only a note' });
+  await post(url, 'submit', { brief: 1 });
+  ageSubmission(dir, 1, 60);
+  const noteOnly = await unread(url);
+  assert.deepEqual([noteOnly.late, noteOnly.workstreams], [[1], []]);
+
+  for (const [n, id] of [[2, 'api'], [3, 'other']] as const) {
+    await post(url, 'draft', { brief: 1, key: `${id}/send`, picked: ['Done'], notes: '' });
+    await post(url, 'submit', { brief: 1 });
+    if (n === 2) ageSubmission(dir, n, 60);
+  }
+  assert.deepEqual((await unread(url)).workstreams, ['api']);
+  ageSubmission(dir, 3, 60);
+  await push(dir, workstream(), workstream({ id: 'other' }));
+  assert.deepEqual((await unread(url)).workstreams, ['api', 'other']);
+
+  await wait(dir);
+  await wait(dir);
+  const last = await unread(url);
+  assert.deepEqual([last.late, last.workstreams], [[3], ['other']]);
+});
+
+test('a submission a live wait takes is not unread', async () => {
+  const dir = join(scratch, 'live-wait');
+  const url = await push(dir, workstream());
+  const waiting = run('wait', dir);
+  await post(url, 'note', { notes: 'hello' });
+  await post(url, 'submit', { brief: 1 });
+  assert.equal((await waiting).code, 0);
+  assert.equal(await unread(url), null);
+});
+
+test('the message for two unread submissions says how often to run the command, and that reads both', async () => {
+  const dir = join(scratch, 'read-both');
+  const url = await push(dir, workstream());
+  for (const notes of ['first', 'second']) {
+    await post(url, 'note', { notes });
+    await post(url, 'submit', { brief: 1 });
+  }
+  assert.match((await unread(url)).message, /Run this command 2 times/);
+  assert.equal(JSON.parse((await wait(dir)).stdout).notes, 'first');
+  assert.doesNotMatch((await unread(url)).message, /times/);
+  assert.equal(JSON.parse((await wait(dir)).stdout).notes, 'second');
+  assert.equal(await unread(url), null);
+});
+
+test('a brief still shows when its submissions cannot be read', async () => {
+  const dir = join(scratch, 'broken-submission');
+  const url = await push(dir, workstream());
+  await post(url, 'note', { notes: 'hello' });
+  await post(url, 'submit', { brief: 1 });
+  const path = join(dir, 'submissions', '1.json');
+  for (const content of ['{"brief": 1,', '{}', '{"submission": {}}']) {
+    writeFileSync(path, content);
+    ageSubmission(dir, 1, 60);
+    const shown = await view(url);
+    assert.deepEqual([shown.title, shown.unread], ['Brief', null], content);
+    assert.equal(await unread(url), null);
+  }
+  rmSync(join(dir, 'submissions'), { recursive: true });
+  writeFileSync(join(dir, 'submissions'), 'not a folder');
+  assert.equal((await view(url)).title, 'Brief');
 });

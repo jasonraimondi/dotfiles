@@ -124,7 +124,13 @@ function openInBrowser(url: string): boolean {
 
 /** Opens a page the agent just changed, unless a tab already shows any page. */
 export async function announce(info: ServerInfo, path: string): Promise<void> {
-  const { open } = await call(info, 'api/tabs');
+  let open: unknown;
+  try {
+    ({ open } = await call(info, 'api/tabs'));
+  } catch {
+    console.log('The push is saved, but the server did not say whether a page is open, so no new tab.');
+    return;
+  }
   if (open) console.log('A page is already open, so no new tab. It may show something else.');
   else if (openInBrowser(pageUrl(info, path))) console.log('Opened the page in a new tab.');
   else console.log("Couldn't open a browser: ask the user to open the URL.");

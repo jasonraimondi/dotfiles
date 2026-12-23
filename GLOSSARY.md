@@ -15,6 +15,10 @@ One set of questions in a **Grill**: every decision that can be asked now.
 An answer Jason typed on a page and has not submitted. The page keeps it, so a reload does not lose it.
 _Avoid_: unsent answer, unsaved input
 
+**Unread answer**:
+An answer Jason submitted on a page that no agent session has received yet. Once a session receives it, it is read, which does not mean the agent has acted on it.
+_Avoid_: uncollected reply, undelivered, pending answer
+
 **Grill note**:
 The notebook note that records the decisions of a **Grill** and their reasons. It is the record; the page's own files are not.
 _Avoid_: decision log file, transcript

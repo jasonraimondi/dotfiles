@@ -14,6 +14,7 @@ import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from '../http.
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantPath } from '../tenant.mts';
+import { type Unread, unreadAnswers } from '../unread.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -125,6 +126,29 @@ export function deskFacts(dir: string): DeskFacts {
     drafts: draftsIn(desk),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
+}
+
+/**
+ * The submissions no `wait` has printed, and the workstreams the late ones answer. A note alone answers none.
+ * A submission that cannot be read must not take the brief with it.
+ */
+function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
+  const folder = join(dir, 'submissions');
+  const path = (n: number) => join(folder, `${n}.json`);
+  try {
+    const files = numbered(folder)
+      .filter((n) => !existsSync(join(folder, `${n}.delivered`)))
+      .map((n) => ({ n, path: path(n) }));
+    const unread = unreadAnswers(files, { where: 'the brief', command: 'ea-page wait', dir });
+    if (!unread) return null;
+    const workstreams = unread.late.flatMap((n) => {
+      const { submission } = readJson(path(n)) as { submission: Submission };
+      return submission.workstreams.map((ws) => ws.id);
+    });
+    return { ...unread, workstreams: [...new Set(workstreams)] };
+  } catch {
+    return null;
+  }
 }
 
 function itemsByKey(brief: Brief): Map<string, Item> {
@@ -338,6 +362,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
       })),
     })),
     links,
+    unread: unreadIn(dir),
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
   };
 };
@@ -374,6 +399,8 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return tabs.open(req, res, id);
     case 'GET api/view':
       return sendJson(res, view(id, dir, site));
+    case 'GET api/unread':
+      return sendJson(res, unreadIn(dir));
     case 'GET api/source':
       return sendSource(res, dir, query);
     case 'POST api/draft': {
