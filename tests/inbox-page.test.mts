@@ -196,7 +196,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
     for (const name of ['server.mts', 'store.mts', 'vendor/LICENSE-preact', 'vendor/README.md', 'vendor/preact.mjs.map']) {
       assert.equal((await fetch(base + name)).status, 404, base + name);
     }
-    for (const page of [`${base}inbox/`, base + brief.slice(tenantRoot.length)]) {
+    for (const page of [base, `${base}inbox/`, base + brief.slice(tenantRoot.length)]) {
       const html = await (await fetch(page)).text();
       const map: Record<string, string> = JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1]).imports;
       assert.deepEqual(Object.keys(map).sort(), ['htm', 'preact', 'preact/hooks']);

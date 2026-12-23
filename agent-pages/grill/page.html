@@ -300,100 +300,219 @@
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
 <button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
+<script type="importmap">
+{ "imports": { "preact": "./vendor/preact.mjs", "preact/hooks": "./vendor/hooks.mjs", "htm": "./vendor/htm.mjs" } }
+</script>
 <script type="module">
-import { copyText, darkToggle, drawer, refreshPages } from './pages.js';
+import { render } from 'preact';
+import { useRef, useState } from 'preact/hooks';
+import { darkToggle, drawer, refreshPages } from './pages.js';
+import { autosave, ContextFigure, CopyButton, follow, html, request, rich } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
-function h(tag, attrs = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    if (value == null || value === false) continue;
-    if (key === 'class') el.className = value;
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else el.setAttribute(key, value === true ? '' : value);
-  }
-  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
-  return el;
-}
-
-function rich(text) {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/i).map((part, i) => {
-    if (i % 2 === 0) return part;
-    if (part.startsWith('`')) return h('code', {}, part.slice(1, -1));
-    if (part.startsWith('**')) return h('strong', {}, part.slice(2, -2));
-    const end = part.indexOf('](');
-    return h('a', { href: part.slice(end + 2, -1), target: '_blank', rel: 'noreferrer' }, part.slice(1, end));
-  });
-}
-
-async function request(href, init) {
-  const res = await fetch(href, init);
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
-}
-
-/** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
-const follow = (link, body) =>
-  request(link.href, {
-    method: link.method,
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-
-const beacon = (link, body) =>
-  navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
+const GROUP_NAMES = { active: 'Active', done: 'Done' };
+const STATUS = {
+  open: 'Waiting on you',
+  submitted: 'Submitted',
+  aborted: 'Aborted',
+  closed: 'Answered in chat',
+};
 
 let sessions = [];
 let current = null;
-// One entry per question card or settled row on screen, keyed
-// "round/kind/id". Each is built once and never rebuilt, so whatever the user
-// is typing survives updates.
+// The session on the page as the server last sent it, or the line that says why there is none.
+let shown = null;
+let empty = 'No session yet.';
+// What this browser holds for each question, settled row and round note of that session, keyed
+// "round/kind/id". A card is made once, so whatever the user is typing survives updates.
 const cards = new Map();
-
-function goButton(session) {
-  if (!session.links.focus) return null;
-  const label = 'Go to session';
-  const button = h('button', { class: 'go', type: 'button', title: `Go to ${session.agentPane.label}` }, label);
-  button.addEventListener('click', async () => {
-    try {
-      const { result } = await follow(session.links.focus, { session: session.id });
-      if (result === 'gone') button.textContent = 'That pane is gone';
-    } catch (err) {
-      button.textContent = 'Failed: ' + err.message;
-    }
-    setTimeout(() => { button.textContent = label; }, 4000);
-  });
-  return button;
-}
-
 let dragged = null;
 
-function renderSessions() {
-  // Replacing the row under the pointer would cancel the drag; dragend renders again.
-  if (dragged) return;
-  const waiting = sessions.filter((s) => s.open).length;
-  document.title = waiting ? `(${waiting}) Grills` : 'Grills';
-  const rowsIn = (group) => sessions.filter((s) => s.group === group).map(sessionRow);
-  for (const zone of document.querySelectorAll('nav [data-group]')) {
-    const { group } = zone.dataset;
-    const rows = rowsIn(group);
-    $('ul', zone).replaceChildren(...rows);
-    $('.group-name', zone).textContent = `${GROUP_NAMES[group]} (${rows.length})`;
-  }
-  const shown = sessions.find((s) => s.id === current);
-  $('#drawer-toggle .current').textContent = shown?.topic ?? 'Sessions';
-  const badge = $('#drawer-toggle .waiting');
-  badge.hidden = !shown?.open;
-  badge.textContent = shown?.open ? waitingLabel(shown) : '';
-  // Without this the button's name is only the session, and nothing says that it opens the list.
-  if (shown) $('#drawer-toggle').setAttribute('aria-label', ['Sessions: ' + shown.topic, badge.textContent].filter(Boolean).join(', '));
-  else $('#drawer-toggle').removeAttribute('aria-label');
+// ---- Cards ----
+
+const isOpen = (round) => round.status === 'open';
+const questionKey = (round, q) => `${round.n}/q/${q.id}`;
+const settledKey = (round, s) => `${round.n}/s/${s.id}`;
+const noteKey = (round) => `${round.n}/r/notes`;
+const questionId = (round, q) => `q-${round.n}-${q.id}`;
+
+/** An open card shows this browser's input, and a locked one what the server holds, unless some input never reached it. */
+const showsInput = (round, card) => isOpen(round) || card.draft.pending();
+
+const answered = ({ selected, notes, unclear }) => selected.length > 0 || notes.trim() !== '' || unclear;
+
+/** `input` holds the fields a save sends, and `extra` what else the card needs. */
+function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
+  const card = { input, saved: '', ...extra };
+  card.draft = autosave({
+    link: () => link,
+    body: () => ({ session, round: round.n, id, ...card.input }),
+    show(text) {
+      card.saved = savedText(text);
+      draw();
+    },
+  });
+  return card;
 }
+
+const makeQuestion = (session, round, q, joinsShownRound) => {
+  const { selected, notes, unclear, attachments } = q.draft;
+  return makeCard({
+    session, round, id: q.id, link: round.links.draft,
+    input: { selected, notes, unclear },
+    attachments: [...attachments],
+    attach: round.links.attach,
+    // The server reads the file again for each load, and an excerpt must not change while the user answers.
+    context: q.context,
+    isNew: joinsShownRound && !answered(q.draft),
+  });
+};
+
+const makeSettled = (session, round, s) =>
+  makeCard({
+    session, round, id: s.id, link: round.links.veto,
+    input: { ...s.veto },
+    savedText: (text) => (text === 'Saved' ? '' : ' ' + text),
+  });
+
+const makeNote = (session, round) =>
+  makeCard({ session, round, link: round.links.note, input: { notes: round.notes } });
+
+function changed(card, input, delay) {
+  Object.assign(card.input, input);
+  if (card.isNew && answered(card.input)) card.isNew = false;
+  card.draft.changed(delay);
+  draw();
+}
+
+/** Makes the cards the session lacks. Returns the element id of the first new question. */
+function updateCards(data) {
+  let firstNew = null;
+  for (const round of data.rounds) {
+    const joinsShownRound = shown?.rounds.some((r) => r.n === round.n) ?? false;
+    const keep = (key, make) => {
+      if (cards.has(key)) return false;
+      cards.set(key, make());
+      return true;
+    };
+    for (const s of round.settled) keep(settledKey(round, s), () => makeSettled(data.id, round, s));
+    for (const q of round.questions) {
+      const made = keep(questionKey(round, q), () => makeQuestion(data.id, round, q, joinsShownRound));
+      if (made) firstNew ??= questionId(round, q);
+    }
+    if (isOpen(round) || round.notes) keep(noteKey(round), () => makeNote(data.id, round));
+  }
+  return firstNew;
+}
+
+const unansweredIn = (round) =>
+  round.questions.filter((q) => !answered(cards.get(questionKey(round, q)).input));
+
+// ---- The session list ----
 
 const waitingLabel = (s) => (s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit');
 
-const GROUP_NAMES = { active: 'Active', done: 'Done' };
+function GoButton({ session }) {
+  const [result, setResult] = useState(null);
+  if (!session.links.focus) return null;
+  async function go() {
+    try {
+      const { result } = await follow(session.links.focus, { session: session.id });
+      if (result === 'gone') setResult('That pane is gone');
+    } catch (err) {
+      setResult('Failed: ' + err.message);
+    }
+    setTimeout(() => setResult(null), 4000);
+  }
+  return html`
+    <button class="go" type="button" title=${`Go to ${session.agentPane.label}`} onClick=${go}>${result ?? 'Go to session'}</button>
+  `;
+}
+
+function moveTo({ id, links }, group) {
+  sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
+  follow(links.move, { session: id, group }).catch(refresh);
+}
+
+/** The way to move a session without a drag, which a finger cannot do. */
+function MoveButton({ s }) {
+  const group = s.group === 'active' ? 'done' : 'active';
+  const label = `Move to ${GROUP_NAMES[group]}`;
+  function move() {
+    moveTo(s, group);
+    draw();
+    // The row is a new one, so focus follows the session to its new group, or to the heading of a closed shelf.
+    const link = $(`nav a[href="#${s.id}"]`);
+    const shelf = link.closest('details:not([open])');
+    (shelf ? $('summary', shelf) : link).focus();
+  }
+  return html`<button class="move" type="button" aria-label=${`${label}: ${s.topic}`} onClick=${move}>${label}</button>`;
+}
+
+function SessionRow({ s }) {
+  const { move, focus, dismiss } = s.links;
+  const stays = 'Stays in Active until you submit the round';
+  function start(e) {
+    dragged = s;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('application/x-grill-session', s.id);
+    e.currentTarget.classList.add('dragging');
+  }
+  function end(e) {
+    dragged = null;
+    e.currentTarget.classList.remove('dragging');
+    markDropTarget(null);
+    draw();
+  }
+  return html`
+    <li draggable=${Boolean(move)} title=${move ? undefined : stays} onDragStart=${start} onDragEnd=${end}>
+      <div class="entry">
+        <a href=${'#' + s.id} draggable=${false} aria-current=${s.id === current ? 'page' : null}>
+          ${s.open ? html`<span class="waiting">${waitingLabel(s)}</span>` : null}
+          ${s.topic}
+          <div class="where">
+            ${[(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · ')}
+          </div>
+        </a>
+        ${move ? null : html`<div class="stays">${stays}</div>`}
+        ${focus || move ? html`
+          <div class="row-actions">
+            <${GoButton} session=${s} />
+            ${move ? html`<${MoveButton} s=${s} />` : null}
+          </div>
+        ` : null}
+      </div>
+      ${dismiss ? html`
+        <button class="dismiss" type="button" title="Remove from the list"
+          onClick=${() => follow(dismiss, { session: s.id })}>×</button>
+      ` : null}
+    </li>
+  `;
+}
+
+function drawSessions() {
+  // Moving the row under the pointer would cancel the drag; dragend draws again.
+  if (dragged) return;
+  const session = sessions.find((s) => s.id === current);
+  const round = shown?.rounds.find(isOpen);
+  if (session?.open && round) session.unanswered = unansweredIn(round).length;
+  const waiting = sessions.filter((s) => s.open).length;
+  document.title = waiting ? `(${waiting}) Grills` : 'Grills';
+  for (const zone of document.querySelectorAll('nav [data-group]')) {
+    const { group } = zone.dataset;
+    const rows = sessions.filter((s) => s.group === group);
+    render(rows.map((s) => html`<${SessionRow} key=${s.id} s=${s} />`), $('ul', zone));
+    $('.group-name', zone).textContent = `${GROUP_NAMES[group]} (${rows.length})`;
+  }
+  $('#drawer-toggle .current').textContent = session?.topic ?? 'Sessions';
+  const badge = $('#drawer-toggle .waiting');
+  badge.hidden = !session?.open;
+  badge.textContent = session?.open ? waitingLabel(session) : '';
+  // Without this the button's name is only the session, and nothing says that it opens the list.
+  if (session) $('#drawer-toggle').setAttribute('aria-label', ['Sessions: ' + session.topic, badge.textContent].filter(Boolean).join(', '));
+  else $('#drawer-toggle').removeAttribute('aria-label');
+}
 
 const nav = $('nav');
 
@@ -422,490 +541,264 @@ nav.addEventListener('drop', (e) => {
   moveTo(dragged, zone.dataset.group);
 });
 
-function moveTo({ id, links }, group) {
-  sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
-  follow(links.move, { session: id, group }).catch(refresh);
+// ---- The session ----
+
+function finalAnswer(round, q) {
+  const { selected, notes, unclear } = q.draft;
+  const parts = [...selected, unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean);
+  if (parts.length) return parts.join(' · ');
+  if (round.status === 'closed') return 'Answered in chat';
+  const recommended = q.options.filter((o) => o.recommended).map((o) => o.label);
+  return round.status === 'submitted' && !q.escalated && recommended.length
+    ? `Skipped, went with: ${recommended.join(' · ')}`
+    : 'Not answered';
 }
 
-/** The way to move a session without a drag, which a finger cannot do. */
-function moveButton(s) {
-  const group = s.group === 'active' ? 'done' : 'active';
-  const label = `Move to ${GROUP_NAMES[group]}`;
-  return h('button', {
-    class: 'move', type: 'button', 'aria-label': `${label}: ${s.topic}`,
-    onclick: () => {
-      moveTo(s, group);
-      renderSessions();
-      // The rows were rebuilt, so focus follows the session to its new group, or to the heading of a closed shelf.
-      const link = $(`nav a[href="#${s.id}"]`);
-      const shelf = link.closest('details:not([open])');
-      (shelf ? $('summary', shelf) : link).focus();
-    },
-  }, label);
-}
+function Question({ round, q, number }) {
+  const card = cards.get(questionKey(round, q));
+  const id = questionId(round, q);
+  const open = isOpen(round);
+  const showInput = showsInput(round, card);
+  const { selected, notes, unclear } = showInput ? card.input : q.draft;
+  const { attachments } = showInput ? card : q.draft;
+  const [state, label] = !open ? ['past', finalAnswer(round, q)]
+    : answered(card.input) ? ['answered', '✓ Answered']
+    : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
+  const [dropping, setDropping] = useState(false);
+  const field = useRef(null);
+  const picker = useRef(null);
 
-function sessionRow(s) {
-  return h('li', {
-    draggable: String(Boolean(s.links.move)),
-    title: !s.links.move ? 'Stays in Active until you submit the round' : null,
-    ondragstart: (e) => {
-      dragged = s;
-      e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('application/x-grill-session', s.id);
-      e.currentTarget.classList.add('dragging');
-    },
-    ondragend: () => {
-      dragged = null;
-      markDropTarget(null);
-      renderSessions();
-    },
-  },
-    h('div', { class: 'entry' },
-      h('a', { href: '#' + s.id, draggable: 'false', 'aria-current': s.id === current ? 'page' : null },
-        s.open ? h('span', { class: 'waiting' }, waitingLabel(s)) : null,
-        s.topic,
-        h('div', { class: 'where' },
-          [(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · '))),
-      !s.links.move ? h('div', { class: 'stays' }, 'Stays in Active until you submit the round') : null,
-      s.links.focus || s.links.move
-        ? h('div', { class: 'row-actions' }, goButton(s), s.links.move ? moveButton(s) : null)
-        : null),
-    !s.links.dismiss ? null : h('button', {
-      class: 'dismiss', type: 'button', title: 'Remove from the list',
-      onclick: () => follow(s.links.dismiss, { session: s.id }),
-    }, '×'));
-}
-
-function contextFigure(c) {
-  return h('figure', {},
-    h('figcaption', {}, c.caption),
-    c.error
-      ? h('div', { class: 'error' }, c.error)
-      : h('pre', {}, c.rows.map((row) =>
-          h('span', { class: row.hit ? 'ln hit' : 'ln', 'data-n': row.n }, row.text))));
-}
-
-function questionCard(sessionId, round, q, number, isNew) {
-  const name = `q-${round.n}-${q.id}`;
-  const draft = q.draft;
-  const inputs = q.options.map((o) =>
-    h('input', {
-      type: q.multiSelect ? 'checkbox' : 'radio',
-      name,
-      value: o.label,
-      checked: draft.selected.includes(o.label),
-    }));
-  const notes = h('textarea', { id: name + '-notes' });
-  notes.value = draft.notes;
-  const explain = h('button', {
-    type: 'button', class: 'explain', 'aria-pressed': String(draft.unclear),
-    title: 'Mark this question as unclear, so the agent explains it and asks again next round',
-  }, 'Explain this');
-  const clear = h('button', { type: 'button', class: 'clear' }, 'Clear selection');
-  const picker = h('input', { type: 'file', multiple: true, hidden: true });
-  const attach = h('button', { type: 'button', class: 'attach', onclick: () => picker.click() }, 'Attach');
-  const chips = h('div', { class: 'chips' });
-  const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
-  const stateLabel = h('span', { class: 'state' });
-  let status = null;
-  let timer = null;
-  let dirty = false;
-
-  const state = () => ({
-    session: sessionId,
-    round: round.n,
-    id: q.id,
-    selected: inputs.filter((i) => i.checked).map((i) => i.value),
-    notes: notes.value,
-    unclear: explain.getAttribute('aria-pressed') === 'true',
-  });
-
-  async function save() {
-    clearTimeout(timer);
-    if (!dirty) return;
-    dirty = false;
-    saved.textContent = 'Saving…';
-    try {
-      await follow(round.links.draft, state());
-      saved.textContent = 'Saved';
-    } catch (err) {
-      dirty = true;
-      saved.textContent = 'Not saved: ' + err.message;
-    }
+  function pick(e, option) {
+    const input = e.currentTarget;
+    // A second click on the chosen radio clears it, so a question can go back to skipped.
+    const on = input.checked && !(input.type === 'radio' && card.pressed === option.label);
+    card.pressed = null;
+    const others = q.multiSelect ? selected.filter((l) => l !== option.label) : [];
+    const chosen = on ? [...others, option.label] : others;
+    changed(card, { selected: q.options.map((o) => o.label).filter((l) => chosen.includes(l)) }, 0);
   }
-
-  function changed(delay) {
-    dirty = true;
-    clearTimeout(timer);
-    timer = setTimeout(save, delay);
-    renderChips();
-    renderState();
-    updateCount(round.n);
+  function clear(e) {
+    $('input', e.currentTarget.closest('.question')).focus();
+    changed(card, { selected: [] }, 0);
   }
-
-  const answered = () => inputs.some((i) => i.checked) || notes.value.trim() !== '' ||
-    explain.getAttribute('aria-pressed') === 'true';
-
-  function finalAnswer() {
-    const { selected, notes: note, unclear } = state();
-    const parts = [...selected, unclear ? 'Asked to explain' : '', note.trim()].filter(Boolean);
-    if (parts.length) return parts.join(' · ');
-    if (status === 'closed') return 'Answered in chat';
-    const recommended = q.options.filter((o) => o.recommended).map((o) => o.label);
-    return status === 'submitted' && !q.escalated && recommended.length
-      ? `Skipped, went with: ${recommended.join(' · ')}`
-      : 'Not answered';
-  }
-
-  function renderState() {
-    clear.hidden = status !== 'open' || !inputs.some((i) => i.checked);
-    if (status !== 'open') {
-      el.dataset.state = 'past';
-      stateLabel.textContent = stateLabel.title = finalAnswer();
-      return;
-    }
-    if (answered()) isNew = false;
-    el.dataset.state = answered() ? 'answered' : isNew ? 'new' : 'unanswered';
-    stateLabel.textContent = answered() ? '✓ Answered' : isNew ? 'New' : 'To answer';
-    stateLabel.title = '';
-  }
-
-  function renderChips() {
-    chips.replaceChildren(...draft.attachments
-      .filter((a) => notes.value.includes(a.marker))
-      .map((a) => h('span', { class: 'chip' },
-        a.kind === 'image'
-          ? h('img', { alt: '', src: a.href })
-          : null,
-        a.marker)));
-  }
-
   async function upload(file) {
-    saved.textContent = `Uploading ${file.name || 'file'}…`;
+    // The user can leave the session before the upload ends, and the answer still gets its marker.
+    const textarea = field.current;
+    const say = (text) => { card.saved = text; draw(); };
+    say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({
-      session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
+      session: shown.id, round: round.n, id: q.id, name: file.name || 'pasted',
     });
     try {
-      const res = await fetch(`${round.links.attach.href}?${query}`, {
-        method: round.links.attach.method,
+      const attachment = await request(`${card.attach.href}?${query}`, {
+        method: card.attach.method,
         headers: { 'content-type': file.type || 'application/octet-stream' },
         body: file,
       });
-      if (!res.ok) throw new Error(await res.text());
-      const attachment = await res.json();
-      draft.attachments.push(attachment);
-      notes.setRangeText(attachment.marker + ' ', notes.selectionStart, notes.selectionEnd, 'end');
-      changed(0);
+      card.attachments.push(attachment);
+      textarea.setRangeText(attachment.marker + ' ', textarea.selectionStart, textarea.selectionEnd, 'end');
+      changed(card, { notes: textarea.value }, 0);
     } catch (err) {
-      saved.textContent = 'Upload failed: ' + err.message;
+      say('Upload failed: ' + err.message);
     }
   }
-
-  for (const input of inputs) {
-    // A second click on the chosen radio clears it, so a question can go back to skipped.
-    let wasChecked = false;
-    input.addEventListener('pointerdown', () => { wasChecked = input.checked; });
-    input.addEventListener('click', () => {
-      if (input.type === 'radio' && wasChecked) input.checked = false;
-      wasChecked = false;
-      changed(0);
-    });
-  }
-  clear.addEventListener('click', () => {
-    for (const input of inputs) input.checked = false;
-    inputs[0].focus();
-    changed(0);
-  });
-  explain.addEventListener('click', () => {
-    explain.setAttribute('aria-pressed', String(explain.getAttribute('aria-pressed') !== 'true'));
-    changed(0);
-  });
-  notes.addEventListener('input', () => changed(600));
-  notes.addEventListener('blur', save);
-  notes.addEventListener('paste', (e) => {
+  function paste(e) {
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
     e.preventDefault();
     files.forEach(upload);
-  });
-  notes.addEventListener('dragover', (e) => {
-    if (notes.readOnly || dragged) return;
+  }
+  function dragOver(e) {
+    if (!open || dragged) return;
     e.preventDefault();
-    notes.classList.add('dropping');
-  });
-  picker.addEventListener('change', () => {
-    [...picker.files].forEach(upload);
-    picker.value = '';
-  });
-  notes.addEventListener('dragleave', () => notes.classList.remove('dropping'));
-  notes.addEventListener('drop', (e) => {
-    notes.classList.remove('dropping');
+    setDropping(true);
+  }
+  function drop(e) {
+    setDropping(false);
     const files = [...(e.dataTransfer?.files ?? [])];
-    if (files.length === 0 || notes.readOnly) return;
+    if (files.length === 0 || !open) return;
     e.preventDefault();
     files.forEach(upload);
-  });
-
-  const el = h('details', { class: 'question', id: name },
-    h('summary', {},
-      h('span', { class: 'n' }, `Q${number}`),
-      h('h3', {}, rich(q.header || q.question),
-        q.escalated ? h('span', { class: 'escalated' }, 'Your call') : null),
-      stateLabel),
-    h('p', { class: 'text' }, rich(q.question)),
-    q.context.map(contextFigure),
-    q.panel.length
-      ? h('ul', { class: 'panel' }, q.panel.map((p) =>
-          h('li', {},
-            h('strong', {}, p.name),
-            p.confidence ? h('span', { class: `conf ${p.confidence}` }, p.confidence) : ' ',
-            rich(p.answer),
-            p.reason ? h('span', { class: 'why' }, ' — ', rich(p.reason)) : null,
-            p.evidence.map((e) => [' ', h('code', {}, e)]))))
-      : null,
-    h('fieldset', {},
-      h('legend', {}, q.multiSelect ? 'Pick any' : 'Pick one'),
-      q.options.map((o, i) =>
-        h('label', { class: 'option' },
-          inputs[i],
-          h('span', {}, o.label,
-            o.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null,
-            q.panel.filter((p) => p.answer === o.label).map((p) => h('span', { class: 'peer' }, p.name))),
-          o.description ? h('span', { class: 'desc' }, rich(o.description)) : null))),
-    h('div', { class: 'question-tools' },
-      h('label', { class: 'notes', for: notes.id },
-        'Notes', h('span', { class: 'drop-hint' }, ' (paste or drop screenshots and files here)')),
-      clear,
-      explain,
-      attach,
-      picker),
-    notes,
-    chips,
-    saved);
-  renderChips();
-
-  return {
-    el,
-    kind: 'question',
-    escalated: q.escalated,
-    save,
-    pending: () => dirty,
-    answered,
-    setStatus(next) {
-      if (next === status) return;
-      status = next;
-      const open = status === 'open';
-      el.open = open;
-      renderState();
-      for (const input of inputs) input.disabled = !open;
-      explain.disabled = !open;
-      attach.disabled = !open;
-      notes.readOnly = !open;
-      if (!open) saved.textContent = '';
-    },
-    beacon() {
-      if (!dirty) return;
-      beacon(round.links.draft, state());
-    },
-  };
-}
-
-function settledRow(sessionId, round, s) {
-  const box = h('input', { type: 'checkbox', checked: s.veto.vetoed });
-  const reason = h('input', {
-    type: 'text', class: 'veto-reason', placeholder: 'Why veto it? (optional)', hidden: !s.veto.vetoed,
-  });
-  reason.value = s.veto.reason;
-  const saved = h('span', { class: 'saved', 'aria-live': 'polite' });
-  let timer = null;
-  let dirty = false;
-
-  const state = () => ({
-    session: sessionId, round: round.n, id: s.id, vetoed: box.checked, reason: reason.value,
-  });
-
-  async function save() {
-    clearTimeout(timer);
-    if (!dirty) return;
-    dirty = false;
-    saved.textContent = ' Saving…';
-    try {
-      await follow(round.links.veto, state());
-      saved.textContent = '';
-    } catch (err) {
-      dirty = true;
-      saved.textContent = ' Not saved: ' + err.message;
-    }
+  }
+  function choose() {
+    [...picker.current.files].forEach(upload);
+    picker.current.value = '';
   }
 
-  function changed(delay) {
-    dirty = true;
-    clearTimeout(timer);
-    timer = setTimeout(save, delay);
-    reason.hidden = !box.checked;
-    updateCount(round.n);
-  }
-
-  box.addEventListener('change', () => {
-    changed(0);
-    if (box.checked) reason.focus();
-  });
-  reason.addEventListener('input', () => changed(600));
-  reason.addEventListener('blur', save);
-
-  return {
-    el: h('li', {},
-      h('label', { class: 'veto' }, box, 'Veto'),
-      h('div', {},
-        h('span', { class: 'decision' }, h('strong', {}, s.id), ' ', rich(s.decision)),
-        s.reason ? h('span', { class: 'why' }, ' — ', rich(s.reason)) : null,
-        saved),
-      reason),
-    kind: 'settled',
-    save,
-    pending: () => dirty,
-    vetoed: () => box.checked,
-    setOpen(open) {
-      box.disabled = !open;
-      reason.readOnly = !open;
-    },
-    beacon() {
-      if (!dirty) return;
-      beacon(round.links.veto, state());
-    },
-  };
+  return html`
+    <details class="question" id=${id} open=${open} data-state=${state}>
+      <summary>
+        <span class="n">${`Q${number}`}</span>
+        <h3>${rich(q.header || q.question)}${q.escalated ? html`<span class="escalated">Your call</span>` : null}</h3>
+        <span class="state" title=${open ? '' : label}>${label}</span>
+      </summary>
+      <p class="text">${rich(q.question)}</p>
+      ${card.context.map((c) => html`<${ContextFigure} context=${c} />`)}
+      ${q.panel.length ? html`
+        <ul class="panel">${q.panel.map((p) => html`
+          <li>
+            <strong>${p.name}</strong>
+            ${p.confidence ? html`<span class=${`conf ${p.confidence}`}>${p.confidence}</span>` : ' '}
+            ${rich(p.answer)}
+            ${p.reason ? html`<span class="why">${' — '}${rich(p.reason)}</span>` : null}
+            ${p.evidence.map((e) => [' ', html`<code>${e}</code>`])}
+          </li>
+        `)}</ul>
+      ` : null}
+      <fieldset>
+        <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>
+        ${q.options.map((o) => html`
+          <label class="option">
+            <input type=${q.multiSelect ? 'checkbox' : 'radio'} name=${id} value=${o.label}
+              checked=${selected.includes(o.label)} disabled=${!open}
+              onPointerDown=${(e) => { card.pressed = e.currentTarget.checked ? o.label : null; }}
+              onClick=${(e) => pick(e, o)} />
+            <span>
+              ${o.label}
+              ${o.recommended ? html`<span class="recommended">Recommended</span>` : null}
+              ${q.panel.filter((p) => p.answer === o.label).map((p) => html`<span class="peer">${p.name}</span>`)}
+            </span>
+            ${o.description ? html`<span class="desc">${rich(o.description)}</span>` : null}
+          </label>
+        `)}
+      </fieldset>
+      <div class="question-tools">
+        <label class="notes" for=${`${id}-notes`}>
+          Notes<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>
+        </label>
+        <button type="button" class="clear" hidden=${!open || selected.length === 0} onClick=${clear}>Clear selection</button>
+        <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
+          title="Mark this question as unclear, so the agent explains it and asks again next round"
+          onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
+        <button type="button" class="attach" disabled=${!open} onClick=${() => picker.current.click()}>Attach</button>
+        <input type="file" multiple hidden ref=${picker} onChange=${choose} />
+      </div>
+      <textarea id=${`${id}-notes`} class=${dropping ? 'dropping' : undefined} ref=${field} value=${notes} readOnly=${!open}
+        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${card.draft.save}
+        onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
+      <div class="chips">
+        ${attachments.filter((a) => notes.includes(a.marker)).map((a) => html`
+          <span class="chip" key=${a.marker}>${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}${a.marker}</span>
+        `)}
+      </div>
+      <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+    </details>
+  `;
 }
 
-function roundNote(sessionId, round) {
+function Settled({ round, s }) {
+  const card = cards.get(settledKey(round, s));
+  const open = isOpen(round);
+  const showInput = showsInput(round, card);
+  const { vetoed, reason } = showInput ? card.input : s.veto;
+  const field = useRef(null);
+  function toggle(e) {
+    changed(card, { vetoed: e.currentTarget.checked }, 0);
+    if (card.input.vetoed) field.current.focus();
+  }
+  return html`
+    <li>
+      <label class="veto"><input type="checkbox" checked=${vetoed} disabled=${!open} onChange=${toggle} />Veto</label>
+      <div>
+        <span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>
+        ${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}
+        <span class="saved" aria-live="polite">${showInput ? card.saved : ''}</span>
+      </div>
+      <input type="text" class="veto-reason" placeholder="Why veto it? (optional)" ref=${field}
+        hidden=${!vetoed} value=${reason} readOnly=${!open}
+        onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${card.draft.save} />
+    </li>
+  `;
+}
+
+function RoundNote({ round }) {
+  const card = cards.get(noteKey(round));
+  if (!card) return null;
   const id = `round-${round.n}-notes`;
-  const notes = h('textarea', { id });
-  notes.value = round.notes;
-  const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
-  let timer = null;
-  let dirty = false;
-
-  const state = () => ({ session: sessionId, round: round.n, notes: notes.value });
-
-  async function save() {
-    clearTimeout(timer);
-    if (!dirty) return;
-    dirty = false;
-    saved.textContent = 'Saving…';
-    try {
-      await follow(round.links.note, state());
-      saved.textContent = 'Saved';
-    } catch (err) {
-      dirty = true;
-      saved.textContent = 'Not saved: ' + err.message;
-    }
-  }
-
-  notes.addEventListener('input', () => {
-    dirty = true;
-    clearTimeout(timer);
-    timer = setTimeout(save, 600);
-  });
-  notes.addEventListener('blur', save);
-
-  const el = h('div', { class: 'round-note' },
-    h('label', { class: 'notes', for: id }, 'Note on the whole round'),
-    notes,
-    saved);
-
-  return {
-    el,
-    kind: 'note',
-    save,
-    pending: () => dirty,
-    setOpen(open) {
-      notes.readOnly = !open;
-      el.hidden = !open && notes.value.trim() === '';
-      if (!open) saved.textContent = '';
-    },
-    beacon() {
-      if (!dirty) return;
-      beacon(round.links.note, state());
-    },
-  };
+  const open = isOpen(round);
+  const showInput = showsInput(round, card);
+  const { notes } = showInput ? card.input : round;
+  return html`
+    <div class="round-note" hidden=${!showInput && notes.trim() === ''}>
+      <label class="notes" for=${id}>Note on the whole round</label>
+      <textarea id=${id} value=${notes} readOnly=${!open}
+        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${card.draft.save}></textarea>
+      <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+    </div>
+  `;
 }
 
-const STATUS = {
-  open: 'Waiting on you',
-  submitted: 'Submitted',
-  aborted: 'Aborted',
-  closed: 'Answered in chat',
-};
-
-const roundCards = (n) =>
-  [...cards.entries()].filter(([key]) => key.startsWith(n + '/')).map(([, card]) => card);
-
-function updateCount(n) {
-  const count = $(`section[data-round="${n}"] .count`);
-  if (!count) return;
-  const questions = roundCards(n).filter((c) => c.kind === 'question');
-  const answered = questions.filter((c) => c.answered()).length;
-  const unanswered = questions.length - answered;
-  const session = sessions.find((s) => s.id === current);
-  if (session?.open && session.unanswered !== unanswered) {
-    session.unanswered = unanswered;
-    renderSessions();
-  }
-  const waiting = (escalated) =>
-    questions.filter((c) => c.escalated === escalated && !c.answered()).length;
-  const vetoed = roundCards(n).filter((c) => c.kind === 'settled' && c.vetoed()).length;
-  // A narrow bar keeps only the tally, and the page shows the rest above the bar.
-  const tally = `${answered} of ${questions.length} answered.`;
-  const hint = [
-    waiting(false) ? 'Unanswered questions go with the recommendation.' : '',
-    waiting(true) ? 'Unanswered “your call” questions come back next round.' : '',
-    vetoed ? `${vetoed} vetoed.` : '',
-  ].filter(Boolean).join(' ');
-  count.replaceChildren(
-    h('span', { class: 'short' }, tally),
-    h('span', { class: 'full' }, [tally, hint].filter(Boolean).join(' ')));
-  $(`section[data-round="${n}"] .submit-hint`).textContent = hint;
-}
-
-function actionsFor(sessionId, round) {
-  let confirming = false;
-  const abort = h('button', { class: 'danger', type: 'button' }, 'Abort');
-  abort.addEventListener('click', async () => {
-    if (!confirming) {
-      confirming = true;
-      abort.dataset.confirm = '';
-      abort.textContent = 'Click again to abort the grill';
-      setTimeout(() => { confirming = false; delete abort.dataset.confirm; abort.textContent = 'Abort'; }, 4000);
+function Actions({ round, tally, hint }) {
+  const [confirming, setConfirming] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [failed, setFailed] = useState(null);
+  const body = { session: shown.id, round: round.n };
+  async function abort() {
+    if (confirming) {
+      await follow(round.links.abort, body);
       return;
     }
-    await follow(round.links.abort, { session: sessionId, round: round.n });
-  });
-  const submit = h('button', { class: 'primary', type: 'button' }, 'Submit');
-  submit.addEventListener('click', async () => {
-    submit.disabled = true;
+    setConfirming(true);
+    setTimeout(() => setConfirming(false), 4000);
+  }
+  async function submit() {
+    setSubmitting(true);
+    const drafts = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card.draft);
     try {
-      await Promise.all(roundCards(round.n).map((c) => c.save()));
-      if (roundCards(round.n).some((c) => c.pending())) throw new Error('some answers did not save');
-      await follow(round.links.submit, { session: sessionId, round: round.n });
+      await Promise.all(drafts.map((d) => d.save()));
+      if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
+      await follow(round.links.submit, body);
     } catch (err) {
-      submit.disabled = false;
-      submit.textContent = 'Submit (failed: ' + err.message + ')';
+      setSubmitting(false);
+      setFailed(err.message);
     }
-  });
-  return [h('span', { class: 'count' }), abort, submit];
+  }
+  return html`
+    <span class="count">
+      <span class="short">${tally}</span>
+      <span class="full">${[tally, hint].filter(Boolean).join(' ')}</span>
+    </span>
+    <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
+      ${confirming ? 'Click again to abort the grill' : 'Abort'}
+    </button>
+    <button class="primary" type="button" disabled=${submitting} onClick=${submit}>
+      ${failed === null ? 'Submit' : `Submit (failed: ${failed})`}
+    </button>
+  `;
 }
 
-function copyButton(label, text) {
-  const button = h('button', { type: 'button' }, label);
-  button.addEventListener('click', async () => {
-    try {
-      await copyText(text);
-      button.textContent = 'Copied';
-    } catch (err) {
-      button.textContent = 'Failed: ' + err.message;
-    }
-    setTimeout(() => { button.textContent = label; }, 2000);
-  });
-  return button;
+function Round({ round, before }) {
+  const open = isOpen(round);
+  const unanswered = open ? unansweredIn(round) : [];
+  const vetoed = round.settled.filter((s) => cards.get(settledKey(round, s)).input.vetoed).length;
+  // A narrow bar keeps only the tally, and the page shows the rest above the bar.
+  const tally = `${round.questions.length - unanswered.length} of ${round.questions.length} answered.`;
+  const hint = open ? [
+    unanswered.some((q) => !q.escalated) ? 'Unanswered questions go with the recommendation.' : '',
+    unanswered.some((q) => q.escalated) ? 'Unanswered “your call” questions come back next round.' : '',
+    vetoed ? `${vetoed} vetoed.` : '',
+  ].filter(Boolean).join(' ') : '';
+  return html`
+    <section class=${open ? 'round' : 'round closed'} data-round=${round.n}>
+      <header>
+        <h2>${rich(round.title)}</h2>
+        <span class="status">
+          ${round.status === 'closed' && round.closeNote ? `${STATUS.closed}: ${round.closeNote}` : STATUS[round.status]}
+        </span>
+      </header>
+      <ul class="settled" data-heading=${round.settledHeading}>
+        ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
+      </ul>
+      <div class="questions">
+        ${round.questions.map((q, i) => html`<${Question} key=${q.id} round=${round} q=${q} number=${before + i + 1} />`)}
+      </div>
+      <div class="note-slot"><${RoundNote} round=${round} /></div>
+      <p class="submit-hint">${hint}</p>
+      <div class="actions">
+        ${open ? html`<${Actions} round=${round} tally=${tally} hint=${hint} />` : null}
+      </div>
+    </section>
+  `;
 }
 
 const handoffPrompt = (data) =>
@@ -913,21 +806,41 @@ const handoffPrompt = (data) =>
 
 Check any state it mentions, such as branches and PRs, before acting on it. If it lists decisions for me, ask me those first, on the grill page.`;
 
-function doneBanner(data) {
-  const handoff = data.done.handoff;
-  return h('section', { class: 'done-banner' },
-    h('h2', {}, 'Grill finished'),
-    h('p', {}, 'Nothing more is waiting on you in this session.'),
-    handoff
-      ? [
-          h('p', {},
-            h('a', { href: data.links.handoff.href, target: '_blank' }, 'Read the handoff'),
-            ' ', h('code', {}, handoff)),
-          h('div', { class: 'handoff-actions' },
-            copyButton('Copy file path', handoff),
-            copyButton('Copy prompt for next agent', handoffPrompt(data))),
-        ]
-      : null);
+function DoneBanner() {
+  const { handoff } = shown.done;
+  return html`
+    <section class="done-banner">
+      <h2>Grill finished</h2>
+      <p>Nothing more is waiting on you in this session.</p>
+      ${handoff ? html`
+        <p><a href=${shown.links.handoff.href} target="_blank">Read the handoff</a>${' '}<code>${handoff}</code></p>
+        <div class="handoff-actions">
+          <${CopyButton} label="Copy file path" text=${handoff} />
+          <${CopyButton} label="Copy prompt for next agent" text=${handoffPrompt(shown)} />
+        </div>
+      ` : null}
+    </section>
+  `;
+}
+
+function Session() {
+  if (!shown) return empty && html`<p class="empty">${empty}</p>`;
+  const { rounds, related, agentPane, done } = shown;
+  return html`
+    <div class="session-bar">
+      ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
+      ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} session=${shown} /></span>` : null}
+    </div>
+    ${rounds.map((round, i) => html`
+      <${Round} key=${round.n} round=${round} before=${rounds.slice(0, i).reduce((n, r) => n + r.questions.length, 0)} />
+    `)}
+    ${done ? html`<${DoneBanner} />` : null}
+  `;
+}
+
+function draw() {
+  render(html`<${Session} />`, $('#main'));
+  drawSessions();
 }
 
 const newBelow = $('#new-below');
@@ -940,117 +853,62 @@ function updateNewBelow() {
   newBelow.hidden = !waiting;
 }
 
-function renderSession(data, initial) {
-  const main = $('#main');
-  $('.empty', main)?.remove();
-  let bar = $('.session-bar', main);
-  if (!bar) {
-    bar = h('div', { class: 'session-bar' });
-    main.prepend(bar);
-  }
-  bar.replaceChildren(...[
-    ...data.related.map((r) => h('span', {}, `${r.page}: `, h('a', { href: r.href }, r.title), ` · ${r.status}`)),
-    data.agentPane ? h('span', { class: 'pane' }, `Agent pane: ${data.agentPane.label}`, goButton(data)) : null,
-  ].filter(Boolean));
-  let number = 0;
-  let firstNew = null;
-  for (const round of data.rounds) {
-    let section = $(`section[data-round="${round.n}"]`, main);
-    const joinsShownRound = section !== null;
-    if (!section) {
-      section = h('section', { class: 'round', 'data-round': round.n },
-        h('header', {}, h('h2', {}, rich(round.title)), h('span', { class: 'status' })),
-        h('ul', { class: 'settled', 'data-heading': round.settledHeading }),
-        h('div', { class: 'questions' }),
-        h('div', { class: 'note-slot' }),
-        h('p', { class: 'submit-hint' }),
-        h('div', { class: 'actions' }));
-      main.append(section);
-    }
-    const open = round.status === 'open';
-    section.classList.toggle('closed', !open);
-    $('.settled', section).dataset.heading = round.settledHeading;
-    $('.status', section).textContent = round.status === 'closed' && round.closeNote
-      ? `${STATUS.closed}: ${round.closeNote}`
-      : STATUS[round.status];
-    for (const s of round.settled) {
-      const key = `${round.n}/s/${s.id}`;
-      if (!cards.has(key)) {
-        const row = settledRow(data.id, round, s);
-        cards.set(key, row);
-        $('.settled', section).append(row.el);
-      }
-      cards.get(key).setOpen(open);
-    }
-    for (const q of round.questions) {
-      number++;
-      const key = `${round.n}/q/${q.id}`;
-      if (!cards.has(key)) {
-        const card = questionCard(data.id, round, q, number, joinsShownRound);
-        cards.set(key, card);
-        $('.questions', section).append(card.el);
-        firstNew ??= card.el;
-      }
-      cards.get(key).setStatus(round.status);
-    }
-    const noteKey = `${round.n}/r/notes`;
-    if (!cards.has(noteKey) && (open || round.notes)) {
-      const note = roundNote(data.id, round);
-      cards.set(noteKey, note);
-      $('.note-slot', section).append(note.el);
-    }
-    cards.get(noteKey)?.setOpen(open);
-    const actions = $('.actions', section);
-    if (actions.dataset.status !== round.status) {
-      actions.dataset.status = round.status;
-      actions.replaceChildren(...(open ? actionsFor(data.id, round) : []));
-    }
-    updateCount(round.n);
-  }
-  const shown = $('.done-banner', main);
-  shown?.remove();
+function show(data, initial) {
+  const hadBanner = $('.done-banner') !== null;
+  const firstNew = updateCards(data);
+  shown = data;
+  draw();
   if (data.done) {
     updateNewBelow();
-    const banner = doneBanner(data);
-    main.append(banner);
-    if (!shown) banner.scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
+    if (!hadBanner) $('.done-banner').scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
     return;
   }
   if (initial) {
-    const open = data.rounds.find((r) => r.status === 'open');
-    if (open) $(`section[data-round="${open.n}"]`, main).scrollIntoView();
+    const open = data.rounds.find(isOpen);
+    if (open) $(`section[data-round="${open.n}"]`).scrollIntoView();
   } else {
-    newQuestion = firstNew ?? newQuestion;
+    if (firstNew) newQuestion = document.getElementById(firstNew);
     updateNewBelow();
   }
 }
+
+/** Takes the session off the page. */
+function clear(line) {
+  cards.clear();
+  shown = null;
+  empty = line;
+}
+
+let loads = 0;
+let newestShown = 0;
 
 async function loadSession() {
   const id = location.hash.slice(1) || null;
   const initial = id !== current;
   if (initial) {
-    await Promise.all([...cards.values()].map((c) => c.save()));
+    await Promise.all([...cards.values()].map((card) => card.draft.save()));
     current = id;
-    cards.clear();
-    $('#main').replaceChildren();
-    updateNewBelow();
+    clear(null);
   }
-  renderSessions();
-  if (!id) {
-    $('#main').replaceChildren(h('p', { class: 'empty' }, 'No session yet.'));
-    return;
-  }
+  if (!id) clear('No session yet.');
+  draw();
+  if (initial) updateNewBelow();
+  if (!id) return;
+  const load = ++loads;
   let data;
   try {
     data = await request(sessions.find((s) => s.id === id).links.self.href);
   } catch {
-    if (id === current) {
-      cards.clear();
-      $('#main').replaceChildren(h('p', { class: 'empty' }, 'This session is gone.'));
+    if (id === current && load === loads) {
+      clear('This session is gone.');
+      draw();
     }
     return;
   }
-  if (id === current) renderSession(data, initial && cards.size === 0);
+  // An older answer that arrives late lacks the newest questions, and would take their cards off the page.
+  if (id !== current || load < newestShown) return;
+  newestShown = load;
+  show(data, initial && cards.size === 0);
 }
 
 async function refresh() {
@@ -1074,6 +932,8 @@ function notify(message) {
 
 darkToggle($('#dark'));
 drawer($('#drawer-toggle'), $('#drawer'));
+// Preact takes over the line in the markup, which it can remove only once it has drawn it.
+render(html`<${Session} />`, $('#main'));
 
 const notifyButton = $('#notify');
 if ('Notification' in window && Notification.permission === 'default') {
@@ -1088,7 +948,7 @@ newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior:
 addEventListener('scroll', updateNewBelow, { passive: true });
 addEventListener('resize', updateNewBelow);
 addEventListener('hashchange', loadSession);
-addEventListener('pagehide', () => { for (const card of cards.values()) card.beacon(); });
+addEventListener('pagehide', () => { for (const card of cards.values()) card.draft.beacon(); });
 
 const events = new EventSource('events');
 events.addEventListener('open', () => { refresh(); refreshPages(); });
@@ -1097,7 +957,7 @@ events.addEventListener('message', async (e) => {
   const message = JSON.parse(e.data);
   sessions = await request('api/sessions');
   if (message.session === current) await loadSession();
-  else renderSessions();
+  else draw();
   if (message.kind === 'round' || message.kind === 'done') notify(message);
 });
 </script>
