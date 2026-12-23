@@ -1,12 +1,11 @@
 import {
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
+  writeFileSync,
 } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
@@ -17,6 +16,7 @@ import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantName, tenantPath } from '../tenant.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, type Workstream } from './brief.mts';
+import type { DeskFacts } from './next.mts';
 
 /** What the user has entered for one item: the labels they picked, and a note. */
 type Answer = { picked: string[]; notes: string };
@@ -43,7 +43,7 @@ const deskHref = (root: string, id: string, tenant: string | undefined) =>
   `${root}${tenantPath(tenant)}${MOUNT}${id}/`;
 
 /** The numbers of the files `1.json`, `2.json`, … in a folder, in order. */
-function numbered(folder: string): number[] {
+export function numbered(folder: string): number[] {
   if (!existsSync(folder)) return [];
   return readdirSync(folder)
     .filter((f) => /^\d+\.json$/.test(f))
@@ -63,14 +63,19 @@ function readDesk(dir: string): Desk {
   return readJson(join(dir, 'desk.json')) as Desk | null ?? { notes: '', drafts: {}, sent: {} };
 }
 
+const draftsIn = (desk: Desk) => Object.keys(desk.drafts).length + (desk.notes.trim() ? 1 : 0);
+
 const writeDesk = (dir: string, desk: Desk) => writeJson(join(dir, 'desk.json'), desk);
 
-/** Takes the oldest submission no `wait` has printed. Creating the marker file lets only one `wait` win. */
+/**
+ * Takes the oldest submission no `wait` has printed. Creating the marker file lets only one `wait` win.
+ * Older versions left the marker empty, and `deskFacts` tells their claims apart by that.
+ */
 export function claimSubmission(dir: string): Submission | null {
   const folder = join(dir, 'submissions');
   for (const n of numbered(folder)) {
     try {
-      closeSync(openSync(join(folder, `${n}.delivered`), 'wx'));
+      writeFileSync(join(folder, `${n}.delivered`), `${new Date().toISOString()}\n`, { flag: 'wx' });
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
       throw err;
@@ -81,6 +86,40 @@ export function claimSubmission(dir: string): Submission | null {
     return stored.submission;
   }
   return null;
+}
+
+/** Throws unless a `wait` has claimed submission `n`. */
+export function requireClaimed(dir: string, n: number): void {
+  const folder = join(dir, 'submissions');
+  if (!existsSync(join(folder, `${n}.json`))) throw new Error(`no submission ${n} in ${dir}`);
+  if (!existsSync(join(folder, `${n}.delivered`))) {
+    throw new Error(`submission ${n} was never claimed: run ea-page wait ${dir} first`);
+  }
+}
+
+export const markHandled = (dir: string, n: number) =>
+  writeFileSync(join(dir, 'submissions', `${n}.handled`), '');
+
+export function deskFacts(dir: string): DeskFacts {
+  const folder = join(dir, 'submissions');
+  const marker = (n: number, kind: 'delivered' | 'handled') => join(folder, `${n}.${kind}`);
+  const all = numbered(folder);
+  const claimed = all.filter((n) => existsSync(marker(n, 'delivered')));
+  // A claim from before the handled marks says nothing about the work, so only the newest is asked about.
+  const unhandled = claimed.filter((n) =>
+    !existsSync(marker(n, 'handled')) &&
+    (n === claimed.at(-1) || statSync(marker(n, 'delivered')).size > 0)
+  );
+  const at = (n: number) => ({ n, path: join(folder, `${n}.json`) });
+  const desk = readDesk(dir);
+  const keys = [...itemsByKey(currentBrief(dir)!.brief).keys()];
+  return {
+    unread: all.filter((n) => !claimed.includes(n)).map(at),
+    unhandled: unhandled.map(at),
+    // Unlike `waitingIn`: a draft can still change, and a note alone decides nothing.
+    open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
+    drafts: draftsIn(desk),
+  };
 }
 
 function itemsByKey(brief: Brief): Map<string, Item> {
@@ -184,7 +223,7 @@ export function briefRows(root: string, tenant: string | null): InboxRow[] {
     const { n, brief } = currentBrief(dir)!;
     const desk = readDesk(dir);
     const open = brief.workstreams.reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
-    const drafts = Object.keys(desk.drafts).length + (desk.notes.trim() ? 1 : 0);
+    const drafts = draftsIn(desk);
     const folder = join(dir, 'submissions');
     const replies = numbered(folder).filter((i) => !existsSync(join(folder, `${i}.delivered`)));
     if (!drafts && !open && !replies.length) return [];

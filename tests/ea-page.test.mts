@@ -1,5 +1,15 @@
-import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
@@ -462,4 +472,157 @@ test('the server takes the port it is given, and does not start elsewhere when t
   t.after(() => runCli(cli, fixed, 'stop'));
   assert.equal(pushed.code, 0, pushed.stderr);
   assert.equal(new URL(pushed.stdout.split('\n')[0]).port, String(port));
+});
+
+const START_WAIT = 'do start a wait: items are open and no wait is running\n';
+
+async function next(dir: string): Promise<string> {
+  const { code, stdout, stderr } = await run('next', dir);
+  assert.equal(code, 0, stderr);
+  return stdout;
+}
+
+/** Sends one answer as a submission of its own. */
+async function answer(url: string, brief: number, key: string, picked: string[], notes = ''): Promise<void> {
+  assert.equal(await post(url, 'draft', { brief, key, picked, notes }), 200);
+  assert.equal(await post(url, 'submit', { brief }), 200);
+}
+
+const pushHandled = (dir: string, handled: string) =>
+  run('brief', dir, join(scratch, 'brief.json'), '--handled', handled);
+
+test('next follows a submission from unread, to claimed, to handled', async () => {
+  const dir = join(scratch, 'next-submissions');
+  const url = await push(dir, workstream({ questions: [], concerns: [] }));
+  const file = (n: number) => join(dir, 'submissions', `${n}.json`);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\n`);
+
+  await answer(url, 1, 'api/send', ['Done']);
+  const unread = `do read submission 1, which no wait has claimed (ea-page wait claims it): ${file(1)}\n`;
+  assert.equal(await next(dir), unread);
+  assert.equal(await next(dir), unread);
+  assert.equal((await wait(dir)).code, 0);
+  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n`);
+
+  await push(dir, workstream({ questions: [], concerns: [] }));
+  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n`);
+  await answer(url, 2, 'api/send', ['Done'], 'again');
+  await wait(dir);
+  await answer(url, 2, 'api/send', ['Done'], 'and again');
+  await wait(dir);
+  assert.equal((await pushHandled(dir, '1,3')).code, 0);
+  assert.equal(await next(dir), `do act on submission 2, claimed but not marked handled: ${file(2)}\n`);
+  assert.equal((await pushHandled(dir, '2')).code, 0);
+  assert.equal(await next(dir), 'note nothing to do\n');
+});
+
+test('next counts an item as open until a pick on it is sent', async () => {
+  const dir = join(scratch, 'next-open');
+  const url = await push(dir, workstream());
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'note', { notes: 'half a thought' });
+  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 2 drafts not sent\n`);
+
+  await post(url, 'note', { notes: '' });
+  await answer(url, 1, 'api/risk', [], 'why?');
+  await wait(dir);
+  await pushHandled(dir, '1');
+  assert.equal(await next(dir), `${START_WAIT}wait 3 open for the user\n`);
+
+  await post(url, 'draft', { brief: 2, key: 'api/gate', picked: ['No'], notes: '' });
+  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 1 draft not sent\n`);
+});
+
+test('next knows a live wait, through a symlink too, and is not fooled by a dead one', async (t) => {
+  const dir = join(scratch, 'next-waiter');
+  await push(dir, workstream());
+  const link = join(scratch, 'next-waiter-link');
+  symlinkSync(dir, link);
+  const waiters = join(env.AGENT_PAGES_HOME, 'waiters');
+  const records = () => readdirSync(waiters, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json'));
+  const startWait = async (at: string) => {
+    const before = existsSync(waiters) ? records().length : 0;
+    const child = spawn(process.execPath, [cli, 'wait', at], { env, stdio: 'ignore' });
+    t.after(() => child.kill('SIGKILL'));
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(waiters) || records().length === before) {
+      assert.ok(Date.now() < deadline, 'the wait left no record');
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return (signal: NodeJS.Signals) =>
+      new Promise((resolve) => {
+        child.once('exit', resolve);
+        child.kill(signal);
+      });
+  };
+  const alive = 'wait 4 open for the user\n';
+
+  const killFirst = await startWait(link);
+  assert.equal(await next(dir), alive);
+  const killSecond = await startWait(dir);
+  assert.equal((await wait(dir)).code, 2);
+  assert.equal(await next(link), alive);
+  await killSecond('SIGTERM');
+  assert.equal(records().length, 1);
+  assert.equal(await next(dir), alive);
+  await killFirst('SIGKILL');
+  const [left] = records();
+  assert.equal(await next(dir), START_WAIT + alive);
+
+  // This process is alive, and started after the wait that left the record under its pid.
+  writeFileSync(join(waiters, left, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
+  assert.equal(await next(dir), START_WAIT + alive);
+});
+
+test('on a desk from before the marks, next asks only about the newest claimed submission', async () => {
+  const dir = join(scratch, 'next-old');
+  const url = await push(dir, workstream({ questions: [], concerns: [] }));
+  const file = (n: number) => join(dir, 'submissions', `${n}.json`);
+  for (const n of [1, 2, 3]) {
+    await answer(url, 1, 'api/send', ['Done'], `${n}`);
+    writeFileSync(join(dir, 'submissions', `${n}.delivered`), '');
+  }
+  assert.equal(await next(dir), `do act on submission 3, claimed but not marked handled: ${file(3)}\n`);
+  await answer(url, 1, 'api/send', ['Done'], '4');
+  await wait(dir);
+  assert.equal(await next(dir), `do act on submission 4, claimed but not marked handled: ${file(4)}\n`);
+});
+
+test('a bad --handled is refused before the brief is pushed or anything is marked', async () => {
+  const dir = join(scratch, 'next-bad');
+  const url = await push(dir, workstream());
+  await answer(url, 1, 'api/gate', ['Yes']);
+  await wait(dir);
+  await answer(url, 1, 'api/risk', ['Do it']);
+  for (const [handled, message] of [
+    ['1,2', `ea-page: submission 2 was never claimed: run ea-page wait ${dir} first\n`],
+    ['1,9', `ea-page: no submission 9 in ${dir}\n`],
+  ]) {
+    const { code, stderr } = await pushHandled(dir, handled);
+    assert.equal(code, 1);
+    assert.equal(stderr, message);
+  }
+  for (const handled of ['one', '1,', '']) {
+    const { code, stderr } = await pushHandled(dir, handled);
+    assert.equal(code, 64);
+    assert.match(stderr, /^ea-page: --handled takes submission numbers, such as 3 or 3,4\n/);
+  }
+  assert.equal((await view(url)).n, 1);
+  assert.match(await next(dir), /^do act on submission 1,/m);
+
+  writeFileSync(join(scratch, 'brief.json'), '{}');
+  assert.equal((await pushHandled(dir, '1')).code, 1);
+  assert.match(await next(dir), /^do act on submission 1,/m);
+});
+
+test('next leaves the desk as it is and starts no server', async () => {
+  const dir = join(scratch, 'next-files');
+  await push(dir, workstream());
+  const home = join(scratch, 'next-files-home');
+  const before = readdirSync(dir, { recursive: true });
+  const { code, stdout } = await runCli(cli, { AGENT_PAGES_HOME: home }, 'next', dir);
+  assert.equal(code, 0);
+  assert.equal(stdout, `${START_WAIT}wait 4 open for the user\n`);
+  assert.deepEqual(readdirSync(dir, { recursive: true }), before);
+  assert.ok(!existsSync(home));
 });
