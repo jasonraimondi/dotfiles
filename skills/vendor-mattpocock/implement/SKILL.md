@@ -13,7 +13,7 @@ Run typechecking regularly, single test files regularly, and the full test suite
 
 Once done, commit your work to the current branch.
 
-Then ask the user in the inbox whether to run the final review: one question on the grill page with the grill-page skill (in chat when `grill-page` is not on PATH). Options: run `deep-review-code` in `quick` mode, in `full` mode, or skip it. Recommend from the size and risk of the change: `full` when it is large, crosses module boundaries, or touches auth, data, migrations or a public API; `quick` for a smaller change with real risk; skip for a small, low-risk one. Keep working while the question waits.
+Then ask the user on the grill page whether to run the final review: one question with the grill-page skill (in chat when `grill-page` is not on PATH). Options: run `deep-review-code` in `quick` mode, in `full` mode, or skip it. Recommend from the size and risk of the change: `full` when it is large, crosses module boundaries, or touches auth, data, migrations or a public API; `quick` for a smaller change with real risk; skip for a small, low-risk one. Keep working while the question waits.
 
 If the user picks a mode, read `~/.claude/skills/deep-review-code/SKILL.md` and follow it in that mode, passing the spec or ticket path if you have one. Fix every Blocker and Major finding, re-run the affected tests, and commit the fixes on top.
 

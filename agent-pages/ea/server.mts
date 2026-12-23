@@ -11,10 +11,9 @@ import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { show } from '../excerpt.mts';
 import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
-import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantName, tenantPath } from '../tenant.mts';
+import { shows, tenantPath } from '../tenant.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -222,24 +221,6 @@ function waitingOn(dir: string): number {
   const desk = readDesk(dir);
   return (currentBrief(dir)?.brief.workstreams ?? [])
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
-}
-
-export function briefRows(root: string, tenant: string | null): InboxRow[] {
-  return shownDesks(tenant).flatMap(({ id, dir, tenant: owner }) => {
-    const { n, brief } = currentBrief(dir)!;
-    const desk = readDesk(dir);
-    const open = brief.workstreams.reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
-    const drafts = draftsIn(desk);
-    const folder = join(dir, 'submissions');
-    const replies = numbered(folder).filter((i) => !existsSync(join(folder, `${i}.delivered`)));
-    if (!drafts && !open && !replies.length) return [];
-    const source = drafts || open ? join(dir, 'briefs', `${n}.json`) : join(folder, `${replies[0]}.json`);
-    return [{
-      page: 'Brief', title: brief.title, href: deskHref(root, id, owner),
-      tenantName: owner && tenantName(owner),
-      drafts, open, uncollected: replies.length, oldestAt: statSync(source).mtimeMs,
-    }];
-  });
 }
 
 function waiting(tenant: string | null): number | null {

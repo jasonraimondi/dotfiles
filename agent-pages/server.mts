@@ -112,9 +112,9 @@ function listen(server: Server, port: number): Promise<number> {
 /**
  * Runs the one server every page and agent session shares. The first page whose
  * mount matches gets the request. It reuses the last token so a tab left open
- * reconnects after a restart. `landing` is the page a tenant opens on.
+ * reconnects after a restart.
  */
-export async function serve(pages: Page[], landing: Page): Promise<void> {
+export async function serve(pages: Page[]): Promise<void> {
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
@@ -152,9 +152,11 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
       );
     }
     if (rest === 'api/tenants') {
+      // A tenant opens on the first page that has something to show: its brief, else its grills.
+      const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
       const entry = (name: string, key: string) => ({
         name,
-        href: prefix + keyPath(key) + landing.mount,
+        href: prefix + keyPath(key) + landing(key),
         waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
         current: key === tenant,
       });
@@ -173,9 +175,9 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
       return sendJson(res, [
         {
           name: 'All tenants',
-          href: prefix + landing.mount,
-          // The sum of the entries below, which the pages of every tenant can fall short of:
-          // the Briefs page counts only its newest brief.
+          href: prefix + landing(null),
+          // The sum of the entries below. The Briefs tab it opens can show less, because it
+          // counts only the newest brief of all tenants, and an entry counts the newest of its own.
           waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
           current: tenant === null,
         },

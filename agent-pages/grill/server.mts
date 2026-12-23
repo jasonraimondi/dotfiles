@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { type Context, parseContext, show } from '../excerpt.mts';
@@ -11,10 +11,9 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
-import type { InboxRow } from '../inbox/server.mts';
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantKey, tenantName, tenantOf, tenantPath } from '../tenant.mts';
+import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
 import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
 export { sessionId };
@@ -63,8 +62,6 @@ export type Round = {
   n: number;
   title: string;
   status: Status;
-  openedAt?: number;
-  submittedAt?: number;
   notes: string;
   /** Set by `grill-page close`, when the round was answered in chat. */
   closeNote?: string;
@@ -413,29 +410,6 @@ const waiting = (tenant: string | null): number =>
 export const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
   `${root}${tenantPath(s.tenant)}#${s.id}`;
 
-export function grillRows(root: string, tenant: string | null): InboxRow[] {
-  return readSessions().filter((s) => shows(tenant, s.tenant)).flatMap((session) => {
-    const { dir, topic, updated } = session;
-    const rounds = allRounds(dir);
-    const current = rounds.at(-1);
-    const active = current?.status === 'open' ? current : null;
-    const replies = rounds.filter((r) => r.status === 'submitted' && r.delivered === false);
-    if (!active && !replies.length) return [];
-    const open = active?.questions.filter(skipped).length ?? 0;
-    const answers = (active?.questions.length ?? 0) - open;
-    const vetoes = active?.settled.filter((s) => s.veto.vetoed).length ?? 0;
-    const drafts = answers + vetoes + (active?.notes.trim() ? 1 : 0);
-    return [{
-      page: 'Grill', title: topic, href: sessionHref(root, session),
-      tenantName: session.tenant && tenantName(session.tenant),
-      drafts, open, uncollected: replies.length,
-      oldestAt: active
-        ? active.openedAt ?? updated
-        : replies[0].submittedAt ?? statSync(roundPath(dir, replies[0].n)).mtimeMs,
-    }];
-  });
-}
-
 const ENDED: Record<Exclude<Status, 'open'>, string> = {
   submitted: 'answered',
   aborted: 'aborted',
@@ -534,7 +508,6 @@ const close = (tabs: Tabs, body: Record<string, unknown>, status: Status) => {
   const closeNote = status === 'closed' && typeof body.note === 'string'
     ? { closeNote: body.note }
     : {};
-  if (status === 'submitted') round.submittedAt = Date.now();
   writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote });
   touch(session);
   announce(tabs, session, { kind: status });
@@ -580,7 +553,6 @@ const push = async (tabs: Tabs, req: Request['req']) => {
       n,
       title: incoming.title ?? `Round ${n}`,
       status: 'open',
-      openedAt: Date.now(),
       notes: '',
       delivered: false,
       settled: incoming.settled,

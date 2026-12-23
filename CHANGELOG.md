@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-23: the Inbox page is removed
+
+The Inbox tab and its page at `inbox/` are gone, so a bookmark of it answers 404. The tenant menu now opens the newest brief of a tenant, or its grills when it has no brief. "All tenants" does the same.
+
+### Migrating
+
+Replace a bookmark of the Inbox: delete `inbox/` from the end of its URL to open Grills, or change it to `ea/` to open the newest brief. The next `grill-page` or `ea-page` command that needs the server restarts it without the Inbox.
+
 ## 2026-12-22: the agent pages move to port 7420
 
 The Grill, Brief and Inbox pages now always use port 7420, so a reverse proxy can name it. Before, the server kept whatever free port it got first. If the server cannot take the port, it does not start and writes the error to `~/.cache/grill-page/serve.log`. On macOS, a program that holds the port only on `127.0.0.1` causes no error: the server starts, but requests to that address reach the other program. To see what holds the port, run `lsof -nP -iTCP:7420 -sTCP:LISTEN`.
