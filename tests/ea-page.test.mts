@@ -321,13 +321,13 @@ test('the list of pages counts what waits, and leads to the newest brief', async
   assert.equal(await landed(), older);
 });
 
-test('an open brief hears about a grill, but does not count as an open grill page', async () => {
+test('an open brief hears about a grill', async () => {
   const url = await push(join(scratch, 'events'), workstream({ sessions: [session('t-events')] }));
   const abort = new AbortController();
   const stream = (await fetch(`${url}events`, { signal: abort.signal })).body!.getReader();
   await stream.read();
   const heard = stream.read();
-  assert.match(await grill(join(scratch, 'events-grill'), 't-events'), /Opened the page in a new tab/);
+  await grill(join(scratch, 'events-grill'), 't-events');
   assert.match(new TextDecoder().decode((await heard).value), /^event: links/);
   abort.abort();
 });

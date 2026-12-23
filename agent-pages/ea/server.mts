@@ -264,7 +264,6 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   writeJson(desksPath(), { ...others, [id]: { dir, tenant: existing?.tenant ?? pushed } });
   tabs.send(id, 'changed');
   tabs.linksChanged();
-  return { tabs: tabs.count(id) };
 };
 
 /** Refuses a request made on a brief that a newer one has replaced. */
@@ -354,7 +353,10 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
 
 async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
-  if (req.method === 'POST' && path === 'api/push') return sendJson(res, await push(tabs, req));
+  if (req.method === 'POST' && path === 'api/push') {
+    await push(tabs, req);
+    return sendJson(res, { ok: true });
+  }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
     if (!newest) return sendText(res, 404, 'no brief yet');

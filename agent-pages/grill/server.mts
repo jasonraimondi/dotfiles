@@ -578,8 +578,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   };
   writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
   announce(tabs, session, { kind: 'round', topic: session.topic });
-  const open = channelsOf(session).reduce((n, pages) => n + tabs.count(pages), 0);
-  return { round: round.n, appended, tabs: open };
+  return { round: round.n, appended };
 };
 
 const saveDraft = async (tabs: Tabs, req: Request['req']) => {

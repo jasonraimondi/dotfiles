@@ -72,14 +72,14 @@ async function brief(args: string[]): Promise<number> {
   for (const n of handled) requireClaimed(dir, n);
   const content = readJsonFile(file);
   const info = await ensureServer();
-  const { tabs } = await call(info, 'ea/api/push', {
+  await call(info, 'ea/api/push', {
     dir,
     tenant: tenantOf(process.cwd()),
     brief: content,
   });
   for (const n of handled) markHandled(dir, n);
   console.log(pageUrl(info, deskPath(dir), await lanHost()));
-  announce(info, deskPath(dir), tabs, 'The page is already open; it shows the new brief.');
+  await announce(info, deskPath(dir));
   return 0;
 }
 

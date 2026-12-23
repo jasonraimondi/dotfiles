@@ -753,17 +753,14 @@ async function firstMessage(tab: ReadableStreamDefaultReader<Uint8Array>) {
   }
 }
 
-test('a tab of a tenant counts and hears only the rounds of its tenant', { timeout: 10_000 }, async () => {
+test('a tab of a tenant hears only the rounds of its tenant', { timeout: 10_000 }, async () => {
   const inA = await pushIn(makeRepo(join(scratch, 'tab-a')), 'tab-a-grill');
   const inB = await pushIn(makeRepo(join(scratch, 'tab-b')), 'tab-b-grill');
   const abort = new AbortController();
   const tabOfB = (await fetch(`${inB.page}events`, { signal: abort.signal })).body!.getReader();
-  const openTabsAfterPush = async (dir: string) =>
-    (await (await call('api/push', { dir, round: { questions: [question('b')] } })).json()).tabs;
-
-  // The tab that shows every tenant, opened before the tests, counts for both.
-  assert.equal(await openTabsAfterPush(inA.dir), 1);
-  assert.equal(await openTabsAfterPush(inB.dir), 2);
+  for (const { dir } of [inA, inB]) {
+    await call('api/push', { dir, round: { questions: [question('b')] } });
+  }
   const { session, kind } = await firstMessage(tabOfB);
   assert.deepEqual({ session, kind }, { session: inB.session, kind: 'round' });
   abort.abort();

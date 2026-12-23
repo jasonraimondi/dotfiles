@@ -95,7 +95,7 @@ async function round(args: string[]): Promise<number> {
     : `Round ${pushed.round}`;
   const path = sessionPath(dir);
   console.log(`${where}: ${pageUrl(info, path, await lanHost())}`);
-  announce(info, path, pushed.tabs, 'The page is already open; it notifies the user.');
+  await announce(info, path);
   return 0;
 }
 
