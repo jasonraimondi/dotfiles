@@ -130,10 +130,16 @@ export function allRounds(dir: string): Round[] {
   return rounds;
 }
 
-/** The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest. */
+/**
+ * The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest.
+ * An abort tells the agent to stop, so it no longer counts once the user has submitted a later round.
+ */
 export function roundToAwait(dir: string): Round | null {
-  const unread = allRounds(dir).find((r) =>
-    (r.status === 'submitted' || r.status === 'aborted') && r.delivered === false
+  const rounds = allRounds(dir);
+  const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
+  const unread = rounds.find((r) =>
+    r.delivered === false &&
+    (r.status === 'submitted' || (r.status === 'aborted' && r.n > lastSubmitted))
   );
   return unread ?? latestRound(dir);
 }
@@ -405,13 +411,20 @@ const summaries = (tenant: string | null) =>
 
 type Summary = ReturnType<typeof summaries>[number];
 
-/** The submitted rounds of a grill no `wait` has printed. A finished grill needs no agent to read them. */
+/**
+ * The submitted rounds of a grill no `wait` has printed. A finished grill needs no agent to read them.
+ * A round that cannot be read must not take the list of every other grill with it.
+ */
 function unreadIn({ dir, done, group }: Summary): Unread | null {
   if (done || group === 'done') return null;
-  const files = allRounds(dir)
-    .filter((r) => r.status === 'submitted' && r.delivered === false)
-    .map(({ n }) => ({ n, path: roundPath(dir, n) }));
-  return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
+  try {
+    const files = allRounds(dir)
+      .filter((r) => r.status === 'submitted' && r.delivered === false)
+      .map(({ n }) => ({ n, path: roundPath(dir, n) }));
+    return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
+  } catch {
+    return null;
+  }
 }
 
 const waiting = (tenant: string | null): number =>

@@ -903,3 +903,49 @@ test('a round is not unread with a live wait, when aborted, without the record, 
   await call('api/move', { session: done.session, group: 'active' });
   assert.equal(await done.unread(), null);
 });
+
+test('an abort no wait collected yields to the answers of a later round, for good', async () => {
+  const grill = await startGrill('aborted then answered');
+  await grill.end('abort', 1);
+  await grill.push('two');
+  assert.equal((await run('wait', grill.dir)).code, 3, 'the later round is still open');
+
+  const lost = await startGrill('answered after an abort');
+  await lost.end('abort', 1);
+  await lost.push('two');
+  await lost.end('submit', 2);
+  const read = await run('wait', lost.dir);
+  assert.deepEqual([read.code, JSON.parse(read.stdout).round], [0, 2]);
+  await lost.push('three');
+  assert.equal((await run('wait', lost.dir, '--timeout', '0')).code, 2);
+});
+
+test('the message for two unread rounds says how often to run the command, and that reads both', async () => {
+  const grill = await startGrill('read both');
+  await grill.end('submit', 1);
+  grill.age(1, 60);
+  await grill.push('two');
+  assert.doesNotMatch((await grill.unread()).message, /times/);
+  await grill.end('submit', 2);
+  grill.age(2, 4);
+  const { late, askAgainIn, message } = await grill.unread();
+  assert.deepEqual(late, [1]);
+  assert.ok(askAgainIn <= 1_000, `asks in time for the second round, not after ${askAgainIn}`);
+  assert.match(message, /Run this command 2 times/);
+  const rounds = [await run('wait', grill.dir), await run('wait', grill.dir)].map((r) => JSON.parse(r.stdout).round);
+  assert.deepEqual(rounds, [1, 2]);
+  assert.equal(await grill.unread(), null);
+});
+
+test('a round that cannot be read costs only its own grill the unread line', async () => {
+  const broken = await startGrill('broken round');
+  await broken.end('submit', 1);
+  await broken.push('two');
+  writeFileSync(broken.roundPath(1), '{"n": 1,');
+  const whole = await startGrill('whole grill');
+  await whole.end('submit', 1);
+  whole.age(1, 60);
+  assert.equal((await call('api/sessions')).status, 200);
+  assert.equal(await broken.unread(), null);
+  assert.deepEqual((await whole.unread()).late, [1]);
+});

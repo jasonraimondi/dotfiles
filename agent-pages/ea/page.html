@@ -784,14 +784,14 @@ function show(next) {
 }
 
 let loading = Promise.resolve();
-const askUnreadLater = askLater(() => {
-  const asked = loading.then(async () => {
-    view.unread = await request('api/unread');
-    draw();
-    askUnreadLater(view.unread?.askAgainIn);
-  });
-  loading = asked.catch(() => {});
-  return asked;
+const askUnreadLater = askLater(async () => {
+  const asked = view;
+  const unread = await request('api/unread');
+  // A view that loaded in the meantime is newer and has planned the next request.
+  if (view !== asked) return;
+  view.unread = unread;
+  draw();
+  askUnreadLater(unread?.askAgainIn);
 });
 
 function load() {

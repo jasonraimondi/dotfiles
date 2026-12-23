@@ -26,11 +26,13 @@ export function unreadAnswers(
   const now = Date.now();
   const answers = files.map(({ n, path }) => ({ n, age: now - Math.floor(statSync(path).mtimeMs) }));
   const late = answers.filter(({ age }) => age >= GRACE_MS).map(({ n }) => n);
-  const oldest = Math.max(...answers.map(({ age }) => age));
+  const run = files.length === 1
+    ? 'Run this command to read them:'
+    : `Run this command ${files.length} times to read them, because each run reads only one of my ${files.length} submissions:`;
   return {
     late,
-    askAgainIn: late.length ? ASK_AGAIN_MS : GRACE_MS - oldest,
-    message: `I submitted answers on ${where}, and no agent has read them yet. Run this command to read them:
+    askAgainIn: Math.min(...answers.map(({ age }) => age >= GRACE_MS ? ASK_AGAIN_MS : GRACE_MS - age)),
+    message: `I submitted answers on ${where}, and no agent has read them yet. ${run}
 
 ${command} ${shellQuote(dir)}
 

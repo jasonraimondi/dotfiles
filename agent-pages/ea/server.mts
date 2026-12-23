@@ -128,20 +128,27 @@ export function deskFacts(dir: string): DeskFacts {
   };
 }
 
-/** The submissions no `wait` has printed, and the workstreams the late ones answer. A note alone answers none. */
+/**
+ * The submissions no `wait` has printed, and the workstreams the late ones answer. A note alone answers none.
+ * A submission that cannot be read must not take the brief with it.
+ */
 function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
   const folder = join(dir, 'submissions');
   const path = (n: number) => join(folder, `${n}.json`);
-  const files = numbered(folder)
-    .filter((n) => !existsSync(join(folder, `${n}.delivered`)))
-    .map((n) => ({ n, path: path(n) }));
-  const unread = unreadAnswers(files, { where: 'the brief', command: 'ea-page wait', dir });
-  if (!unread) return null;
-  const workstreams = unread.late.flatMap((n) => {
-    const { submission } = readJson(path(n)) as { submission: Submission };
-    return submission.workstreams.map((ws) => ws.id);
-  });
-  return { ...unread, workstreams: [...new Set(workstreams)] };
+  try {
+    const files = numbered(folder)
+      .filter((n) => !existsSync(join(folder, `${n}.delivered`)))
+      .map((n) => ({ n, path: path(n) }));
+    const unread = unreadAnswers(files, { where: 'the brief', command: 'ea-page wait', dir });
+    if (!unread) return null;
+    const workstreams = unread.late.flatMap((n) => {
+      const { submission } = readJson(path(n)) as { submission: Submission };
+      return submission.workstreams.map((ws) => ws.id);
+    });
+    return { ...unread, workstreams: [...new Set(workstreams)] };
+  } catch {
+    return null;
+  }
 }
 
 function itemsByKey(brief: Brief): Map<string, Item> {

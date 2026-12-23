@@ -1009,3 +1009,35 @@ test('a submission a live wait takes is not unread', async () => {
   assert.equal((await waiting).code, 0);
   assert.equal(await unread(url), null);
 });
+
+test('the message for two unread submissions says how often to run the command, and that reads both', async () => {
+  const dir = join(scratch, 'read-both');
+  const url = await push(dir, workstream());
+  for (const notes of ['first', 'second']) {
+    await post(url, 'note', { notes });
+    await post(url, 'submit', { brief: 1 });
+  }
+  assert.match((await unread(url)).message, /Run this command 2 times/);
+  assert.equal(JSON.parse((await wait(dir)).stdout).notes, 'first');
+  assert.doesNotMatch((await unread(url)).message, /times/);
+  assert.equal(JSON.parse((await wait(dir)).stdout).notes, 'second');
+  assert.equal(await unread(url), null);
+});
+
+test('a brief still shows when its submissions cannot be read', async () => {
+  const dir = join(scratch, 'broken-submission');
+  const url = await push(dir, workstream());
+  await post(url, 'note', { notes: 'hello' });
+  await post(url, 'submit', { brief: 1 });
+  const path = join(dir, 'submissions', '1.json');
+  for (const content of ['{"brief": 1,', '{}', '{"submission": {}}']) {
+    writeFileSync(path, content);
+    ageSubmission(dir, 1, 60);
+    const shown = await view(url);
+    assert.deepEqual([shown.title, shown.unread], ['Brief', null], content);
+    assert.equal(await unread(url), null);
+  }
+  rmSync(join(dir, 'submissions'), { recursive: true });
+  writeFileSync(join(dir, 'submissions'), 'not a folder');
+  assert.equal((await view(url)).title, 'Brief');
+});
