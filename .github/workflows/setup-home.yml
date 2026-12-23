@@ -1,0 +1,31 @@
+name: setup-home
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - nix/**
+      - setup-home.sh
+      - tests/setup-home.test.sh
+      - .github/workflows/setup-home.yml
+
+permissions:
+  contents: read
+
+jobs:
+  setup-home:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Install tools
+        run: |
+          brew install bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+
+      - run: bash tests/setup-home.test.sh
