@@ -2,20 +2,21 @@
 import { h } from 'preact';
 import { useState } from 'preact/hooks';
 import htm from 'htm';
+import { inline } from './message.mjs';
 import { copyText } from './pages.js';
 
 export const html = htm.bind(h);
 
-/** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
-export function rich(text) {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/i).map((part, i) => {
-    if (i % 2 === 0) return part;
-    if (part.startsWith('`')) return html`<code>${part.slice(1, -1)}</code>`;
-    if (part.startsWith('**')) return html`<strong>${part.slice(2, -2)}</strong>`;
-    const end = part.indexOf('](');
-    return html`<a href=${part.slice(end + 2, -1)} target="_blank" rel="noreferrer">${part.slice(1, end)}</a>`;
+/** Turns the nodes of message.mjs into elements. */
+export const elements = (nodes) =>
+  nodes.map((node) => {
+    if (typeof node === 'string') return node;
+    const { tag, children, ...attributes } = node;
+    return h(tag, tag === 'a' ? { ...attributes, target: '_blank', rel: 'noreferrer' } : attributes, elements(children));
   });
-}
+
+/** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
+export const rich = (text) => elements(inline(text));
 
 export async function request(href, init) {
   const res = await fetch(href, init);
@@ -76,11 +77,12 @@ export function autosave({ link, body, show }) {
   };
 }
 
-export function CopyButton({ label, text, name }) {
+/** Copies `text`, and with it the same content as `markup` when a paste should keep its formatting. */
+export function CopyButton({ label, text, markup, name }) {
   const [result, setResult] = useState(null);
   async function copy() {
     try {
-      await copyText(text);
+      await copyText(text, markup);
       setResult('Copied');
     } catch (err) {
       setResult('Failed: ' + err.message);

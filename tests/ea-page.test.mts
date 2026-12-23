@@ -16,6 +16,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { blocks, toHtml, toPlain } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
@@ -755,4 +756,104 @@ test('a brief stored before there were tasks still shows, and takes the next bri
   assert.equal(await next(dir), 'note nothing to do\n');
   await push(dir, quiet({ tasks: [task('a')] }));
   assert.equal(await next(dir), 'do start task a: Task a\n');
+});
+
+test('the message of an action reaches the page, and a change to it reopens the action', async () => {
+  const dir = join(scratch, 'message');
+  const actions = (message: unknown) => workstream({ actions: [{ id: 'send', text: 'Send it.', message }] });
+  await assert.rejects(push(dir, actions('')), /actions\[0\] \("send"\)\.message must be a non-empty string/);
+
+  const url = await push(dir, actions('**Hi** Sam'));
+  assert.equal((await view(url)).workstreams[0].actions[0].message, '**Hi** Sam');
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: 'softer' });
+  await push(dir, actions('**Hi** Sam'));
+  assert.deepEqual((await view(url)).drafts['api/send'], { picked: ['Done'], notes: 'softer' });
+  await post(url, 'submit', { brief: 2 });
+  await push(dir, actions('**Hi** Sam'));
+  assert.deepEqual(Object.keys((await view(url)).sent), ['api/send']);
+  await push(dir, actions('**Hello** Sam'));
+  assert.deepEqual((await view(url)).sent, {});
+});
+
+test('an answer given before actions had messages stays when the same item is pushed again', async () => {
+  const dir = join(scratch, 'message-old');
+  const url = await push(dir, workstream());
+  const stored = JSON.parse(readFileSync(join(dir, 'briefs', '1.json'), 'utf8'));
+  // The page also compares items by their JSON, so the shape of an old item must not grow a key.
+  assert.deepEqual(stored.workstreams[0].actions, [{ id: 'send', text: 'Send it.', detail: '', command: '' }]);
+  assert.deepEqual((await view(url)).workstreams[0].actions, stored.workstreams[0].actions);
+});
+
+const copies = (text: string) => ({ html: toHtml(blocks(text)), plain: toPlain(blocks(text)) });
+
+test('a message copies as clean HTML and clean plain text', () => {
+  assert.deepEqual(
+    copies([
+      'Hi Sam,',
+      'the **`widgets` index** is [ready](https://example.com/a?b=1&c=2).',
+      '',
+      '- One',
+      '  - Two **bold**',
+      '    - Three',
+      '- Four',
+      '',
+      'Steps:',
+      '1. First',
+      '   - Inner',
+      '2. Second',
+      '```sh',
+      'run  <x>',
+      '',
+      '  **raw**',
+      '```',
+    ].join('\n')),
+    {
+      html: '<p>Hi Sam,<br>the <strong><code>widgets</code> index</strong> is <a href="https://example.com/a?b=1&amp;c=2">ready</a>.</p>' +
+        '<ul><li>One<ul><li>Two <strong>bold</strong><ul><li>Three</li></ul></li></ul></li><li>Four</li></ul>' +
+        '<p>Steps:</p><ol><li>First<ul><li>Inner</li></ul></li><li>Second</li></ol>' +
+        '<pre><code>run  &lt;x&gt;\n\n  **raw**</code></pre>',
+      plain: [
+        'Hi Sam,',
+        'the widgets index is ready (https://example.com/a?b=1&c=2).',
+        '',
+        '• One',
+        '  • Two bold',
+        '    • Three',
+        '• Four',
+        '',
+        'Steps:',
+        '',
+        '1. First',
+        '   • Inner',
+        '2. Second',
+        '',
+        'run  <x>',
+        '',
+        '  **raw**',
+      ].join('\n'),
+    },
+  );
+});
+
+test('a list item keeps its own lines, and a list that starts later keeps its number', () => {
+  assert.deepEqual(copies('3. Three\n   more\n\n   ```\n   a\n     b\n   ```\n\n4. Four\nAfter'), {
+    html: '<ol start="3"><li>Three<br>more<pre><code>a\n  b</code></pre></li><li>Four</li></ol><p>After</p>',
+    plain: '3. Three\n   more\n   a\n     b\n4. Four\n\nAfter',
+  });
+});
+
+test('a bare URL is a link without the punctuation around it', () => {
+  assert.deepEqual(copies('See https://example.com/a_(b), (https://example.com/c). `https://example.com/d`'), {
+    html: '<p>See <a href="https://example.com/a_(b)">https://example.com/a_(b)</a>, ' +
+      '(<a href="https://example.com/c">https://example.com/c</a>). <code>https://example.com/d</code></p>',
+    plain: 'See https://example.com/a_(b), (https://example.com/c). https://example.com/d',
+  });
+});
+
+test('markup and unsafe links in a message stay text', () => {
+  assert.equal(
+    copies('<img src=x onerror=alert(1)> [x](javascript:alert(1)) https://example.com/"onclick="x').html,
+    '<p>&lt;img src=x onerror=alert(1)&gt; [x](javascript:alert(1)) ' +
+      '<a href="https://example.com/">https://example.com/</a>&quot;onclick=&quot;x</p>',
+  );
 });
