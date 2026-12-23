@@ -6,6 +6,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { join } from 'node:path';
+import { repositoryLinks } from './github.mts';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, version, writeJson } from './store.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
@@ -156,7 +157,11 @@ export async function serve(pages: Page[], landing: Page): Promise<void> {
       });
       const owners = [...new Set(pages.flatMap((p) => p.tenants()))]
         .sort((a, b) => tenantName(a).localeCompare(tenantName(b)))
-        .map((t) => entry(tenantName(t), tenantKey(t)));
+        .map((t) => {
+          const shown = entry(tenantName(t), tenantKey(t));
+          const links = shown.current ? repositoryLinks(t) : undefined;
+          return links ? { ...shown, links } : shown;
+        });
       // The tenant of the URL stays in the list after its last session or brief is gone,
       // so the menu still names the pages the user is on.
       if (tenant !== null && !owners.some((o) => o.current)) {

@@ -16,6 +16,10 @@ export function makeRepo(path: string): string {
   return path;
 }
 
+export function setOrigin(repo: string, url: string): void {
+  git(repo, 'config', 'remote.origin.url', url);
+}
+
 export function addWorktree(repo: string, path: string): string {
   git(repo, 'worktree', 'add', '--quiet', '-b', 'side', path);
   return path;

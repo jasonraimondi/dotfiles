@@ -67,6 +67,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: put it in `progress.inFlight`, then in `progress.done`.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns.
+- **`sources`:** put each workstream's PRs, tickets and other useful pages here with a `url`, because the page shows those links at the top of the card. A `path` goes in the reference block at the bottom.
 - **`actions`:** only what Jason alone can do. `command` gets a copy button.
 - **`questions`:** the question format of the grill-page skill, without `panel`. Set `escalated: true` on every question whose answer lets you act.
 - **Optional:** `nextStep`, `freeze`, `detail`, `command`, and every list.
