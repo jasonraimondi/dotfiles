@@ -848,6 +848,8 @@ function load() {
 }
 
 async function submit() {
+  // Taken before the saves, because a save can load a text from another tab that he has not seen.
+  const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
   sending = true;
   refused = null;
   draw();
@@ -856,7 +858,6 @@ async function submit() {
   try {
     await Promise.all(drafts.map((d) => d.save()));
     if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-    const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
     await follow(view.links.submit, { brief: view.n, edits });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
