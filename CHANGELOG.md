@@ -2,7 +2,9 @@
 
 ## 2026-12-22: the agent pages move to port 7420
 
-The Grill, Brief and Inbox pages now always use port 7420, so a reverse proxy can name it. Before, the server kept whatever free port it got first. If another program has the port, the server does not start and `~/.cache/grill-page/serve.log` says so. Set `AGENT_PAGES_PORT` to use another one.
+The Grill, Brief and Inbox pages now always use port 7420, so a reverse proxy can name it. Before, the server kept whatever free port it got first. If the server cannot take the port, it does not start and writes the error to `~/.cache/grill-page/serve.log`. On macOS, a program that holds the port only on `127.0.0.1` causes no error: the server starts, but requests to that address reach the other program. To see what holds the port, run `lsof -nP -iTCP:7420 -sTCP:LISTEN`.
+
+Set `AGENT_PAGES_PORT` to use another port. A server that is already running keeps its port, so run `ea-page stop` first.
 
 ### Migrating
 
