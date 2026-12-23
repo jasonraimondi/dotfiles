@@ -67,7 +67,7 @@
   nav a:not([href]) { --status: var(--muted); color: var(--muted); }
   nav a:focus-visible { outline-offset: -1px; }
   .waiting { padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
-  .waiting.quiet { color: var(--muted); background: color-mix(in srgb, var(--muted) 16%, transparent); }
+  .waiting.quiet { color: var(--text); background: color-mix(in srgb, var(--muted) 16%, transparent); }
   nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
   .status { display: flex; align-items: center; gap: 0.35rem; font-size: var(--small); }
   .status::before { content: ''; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--status); }
@@ -256,6 +256,7 @@ let busy = false;
 async function refresh() {
   if (document.hidden || busy) return;
   busy = true;
+  const loading = rows === null;
   try {
     rows = await request('api/rows', { signal: AbortSignal.timeout(15000) });
     failed = false;
@@ -265,6 +266,8 @@ async function refresh() {
     busy = false;
   }
   draw();
+  // The browser looked for the group in the URL before there were rows to show it.
+  if (loading && rows) document.getElementById(location.hash.slice(1))?.scrollIntoView();
 }
 
 function update() {
