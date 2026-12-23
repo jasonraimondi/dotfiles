@@ -262,62 +262,16 @@
 </div>
 <main>
   <p id="empty" class="empty">Loading the brief…</p>
-  <header id="top" class="top" hidden></header>
-  <div id="workstreams"></div>
-  <div id="overall" class="overall" hidden>
-    <label class="notes" for="overall-notes">Note to your EA on this whole submission</label>
-    <textarea id="overall-notes"></textarea>
-    <div class="saved" aria-live="polite"></div>
-  </div>
-  <p id="send-hint" class="send-hint" aria-live="polite" hidden></p>
-  <div id="send" class="send" hidden>
-    <span class="count" aria-live="polite"></span>
-    <button class="primary" type="button">Submit</button>
-  </div>
 </main>
+<script type="importmap">
+{ "imports": { "preact": "../../vendor/preact.mjs", "preact/hooks": "../../vendor/hooks.mjs", "htm": "../../vendor/htm.mjs" } }
+</script>
 <script type="module">
-import { copyText, darkToggle, drawer, refreshPages } from '../../pages.js';
+import { render } from 'preact';
+import { darkToggle, drawer, refreshPages } from '../../pages.js';
+import { autosave, ContextFigure, CopyButton, follow, html, request, rich } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
-
-function h(tag, attrs = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(attrs)) {
-    if (value == null || value === false) continue;
-    if (key === 'class') el.className = value;
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else el.setAttribute(key, value === true ? '' : value);
-  }
-  el.append(...children.flat(Infinity).filter((c) => c != null && c !== false));
-  return el;
-}
-
-function rich(text) {
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/i).map((part, i) => {
-    if (i % 2 === 0) return part;
-    if (part.startsWith('`')) return h('code', {}, part.slice(1, -1));
-    if (part.startsWith('**')) return h('strong', {}, part.slice(2, -2));
-    const end = part.indexOf('](');
-    return h('a', { href: part.slice(end + 2, -1), target: '_blank', rel: 'noreferrer' }, part.slice(1, end));
-  });
-}
-
-async function request(href, init) {
-  const res = await fetch(href, init);
-  if (!res.ok) throw new Error(await res.text());
-  return res.json();
-}
-
-/** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
-const follow = (link, body) =>
-  request(link.href, {
-    method: link.method,
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-
-const beacon = (link, body) =>
-  navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
 const STATUS = {
   'waiting-on-you': 'Waiting on you',
@@ -341,92 +295,43 @@ let view = null;
 let current = null;
 let loaded = false;
 let lastSent = null;
-// One card per item, keyed "workstream/item". A card is rebuilt only when its
+let problem = null;
+let refused = null;
+let sending = false;
+// What this browser holds for each item, keyed "workstream/item". An answer is replaced only when its
 // item changes or is sent, so whatever the user is typing survives updates.
-const cards = new Map();
-const sections = new Map();
+const answers = new Map();
+let made = 0;
+const overall = { notes: '', saved: '' };
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const keyOf = (ws, item) => `${ws.id}/${item.id}`;
+const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
 
-/** Saves an edited field after a pause, one request at a time, so Submit can wait for the last one. */
-function autosave(rel, body, saved) {
-  let timer = null;
-  let dirty = false;
-  let queue = Promise.resolve();
-  function save() {
-    clearTimeout(timer);
-    queue = queue.then(async () => {
-      if (!dirty) return;
-      dirty = false;
-      saved.textContent = 'Saving…';
-      try {
-        await follow(view.links[rel], body());
-        saved.textContent = 'Saved';
-      } catch (err) {
-        dirty = true;
-        saved.textContent = 'Not saved: ' + err.message;
-      }
-    });
-    return queue;
-  }
-  return {
-    save,
-    pending: () => dirty,
-    changed(delay) {
-      dirty = true;
-      clearTimeout(timer);
-      timer = setTimeout(save, delay);
-    },
-    cancel() {
-      dirty = false;
-      clearTimeout(timer);
-    },
-    beacon() {
-      if (dirty) beacon(view.links[rel], body());
-    },
-  };
-}
-
-function copyButton(text) {
-  const label = 'Copy';
-  const button = h('button', { type: 'button', 'aria-label': 'Copy the command' }, label);
-  button.addEventListener('click', async () => {
-    try {
-      await copyText(text);
-      button.textContent = 'Copied';
-    } catch (err) {
-      button.textContent = 'Failed: ' + err.message;
-    }
-    setTimeout(() => { button.textContent = label; }, 2000);
-  });
-  return button;
-}
-
-function contextFigure(c) {
-  return h('figure', {},
-    h('figcaption', {}, c.caption),
-    c.error
-      ? h('div', { class: 'error' }, c.error)
-      : h('pre', {}, c.rows.map((row) =>
-          h('span', { class: row.hit ? 'ln hit' : 'ln', 'data-n': row.n }, row.text))));
-}
+const locked = (answer) => answer.mode !== 'open';
+const answered = (answer) => answer.picked.length > 0 || answer.notes.trim() !== '';
+const ready = (answer) => !locked(answer) && answered(answer);
+const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
 /** What differs between the three kinds of item: the summary line, the text, and what can be picked. */
 const PARTS = {
   question: (q, key) => ({
-    title: [rich(q.header || q.question), q.escalated ? h('span', { class: 'tag escalated' }, 'Your call') : null],
-    body: [h('p', {}, rich(q.question)), (view.contexts[key] ?? []).map(contextFigure)],
+    title: [rich(q.header || q.question), q.escalated ? html`<span class="tag escalated">Your call</span>` : null],
+    body: [
+      html`<p>${rich(q.question)}</p>`,
+      (view.contexts[key] ?? []).map((c) => html`<${ContextFigure} context=${c} />`),
+    ],
     legend: q.multiSelect ? 'Pick any' : 'Pick one',
     choices: q.options,
     many: q.multiSelect,
     todo: 'To answer',
   }),
   concern: (c) => ({
-    before: h('span', { class: `tag ${c.level}` }, c.level[0].toUpperCase() + c.level.slice(1)),
+    before: html`<span class=${`tag ${c.level}`}>${c.level[0].toUpperCase() + c.level.slice(1)}</span>`,
     title: rich(c.title),
     body: [
-      c.detail ? h('p', {}, rich(c.detail)) : null,
-      h('p', { class: 'proposal' }, h('span', { class: 'label' }, 'Proposal'), rich(c.proposal)),
+      c.detail ? html`<p>${rich(c.detail)}</p>` : null,
+      html`<p class="proposal"><span class="label">Proposal</span>${rich(c.proposal)}</p>`,
     ],
     legend: 'Your response',
     choices: RESPONSES,
@@ -436,8 +341,10 @@ const PARTS = {
   action: (a) => ({
     title: rich(a.text),
     body: [
-      a.detail ? h('p', {}, rich(a.detail)) : null,
-      a.command ? h('div', { class: 'command' }, h('pre', {}, a.command), copyButton(a.command)) : null,
+      a.detail ? html`<p>${rich(a.detail)}</p>` : null,
+      a.command
+        ? html`<div class="command"><pre>${a.command}</pre><${CopyButton} label="Copy" name="Copy the command" text=${a.command} /></div>`
+        : null,
     ],
     choices: [{ label: 'Done' }],
     many: true,
@@ -445,340 +352,352 @@ const PARTS = {
   }),
 };
 
-function itemCard({ key, kind, item, signature, mode, values, badge }) {
-  const parts = PARTS[kind](item, key);
-  const locked = () => card.mode !== 'open';
-  const inputs = parts.choices.map((c) => h('input', {
-    type: parts.many ? 'checkbox' : 'radio',
-    name: key,
-    id: `${key}/${c.label}`,
-    value: c.label,
-    checked: values.picked.includes(c.label),
-  }));
-  const notes = h('textarea', { id: `${key}/notes` });
-  notes.value = values.notes;
-  const clear = h('button', { type: 'button' }, 'Clear selection');
-  const change = h('button', { type: 'button' }, 'Change');
-  const saved = h('div', { class: 'saved', 'aria-live': 'polite' });
-  const state = h('span', { class: 'state' });
-
-  const picked = () => inputs.filter((i) => i.checked).map((i) => i.value);
-  const draft = autosave('draft', () => ({ brief: view.n, key, picked: picked(), notes: notes.value }), saved);
-  const answered = () => picked().length > 0 || notes.value.trim() !== '';
-
-  function render() {
-    const kindOfState = locked() ? 'sent' : answered() ? 'ready' : 'open';
-    el.dataset.state = kindOfState;
-    if (kindOfState === 'sent') {
-      state.textContent = state.title = 'Sent: ' + [...picked(), notes.value.trim()].filter(Boolean).join(' · ');
-    } else {
-      state.textContent = badge ?? (kindOfState === 'ready' ? '✓ Ready to submit' : parts.todo);
-      state.title = '';
-    }
-    state.classList.toggle('fresh', kindOfState !== 'sent' && badge != null);
-    for (const input of inputs) input.disabled = locked();
-    notes.readOnly = locked();
-    clear.hidden = locked() || kind === 'action' || picked().length === 0;
-    change.hidden = !locked();
-  }
-
-  function changed(delay) {
-    // An updated item has lost its pick, so the badge stays until there is a new one.
-    if (badge === 'New' || picked().length > 0) badge = null;
-    draft.changed(delay);
-    render();
-    renderCounts();
-  }
-
-  for (const input of inputs) {
-    // A second click on the chosen radio clears it.
-    let wasChecked = false;
-    input.addEventListener('pointerdown', () => { wasChecked = input.checked; });
-    input.addEventListener('click', () => {
-      if (input.type === 'radio' && wasChecked) input.checked = false;
-      wasChecked = false;
-      changed(0);
-    });
-  }
-  clear.addEventListener('click', () => {
-    for (const input of inputs) input.checked = false;
-    inputs[0].focus();
-    changed(0);
-  });
-  change.addEventListener('click', () => {
-    card.mode = 'open';
-    changed(0);
-    inputs[0].focus();
-  });
-  notes.addEventListener('input', () => changed(600));
-  notes.addEventListener('blur', draft.save);
-
-  const el = h('details', { class: 'item', open: mode === 'open' },
-    h('summary', { id: `${key}/summary` }, parts.before, h('h4', {}, parts.title), state),
-    parts.body,
-    h('fieldset', { class: parts.across ? 'across' : null },
-      parts.legend ? h('legend', {}, parts.legend) : null,
-      parts.choices.map((c, i) =>
-        h('label', { class: 'option' },
-          inputs[i],
-          h('span', {}, c.label,
-            c.recommended ? h('span', { class: 'recommended' }, 'Recommended') : null),
-          c.description ? h('span', { class: 'desc' }, rich(c.description)) : null))),
-    h('div', { class: 'tools' },
-      h('label', { class: 'notes', for: notes.id }, 'Notes'),
-      clear,
-      change),
-    notes,
-    saved);
-
-  const card = {
-    el, kind, signature, mode, draft, answered,
-    notes: () => notes.value,
-    ready: () => !locked() && answered(),
-    waiting: () => (kind === 'action' ? picked().length === 0 : !answered()),
+function makeAnswer({ key, kind, item, signature, mode, values, badge }) {
+  const labels = PARTS[kind](item, key).choices.map((c) => c.label);
+  const answer = {
+    key, kind, item, signature, mode, badge,
+    // A replaced answer gets a new number, and with it new elements on the page.
+    n: ++made,
+    opened: mode === 'open',
+    picked: labels.filter((label) => values.picked.includes(label)),
+    notes: values.notes,
+    saved: '',
   };
-  render();
-  return card;
+  answer.draft = autosave({
+    link: () => view.links.draft,
+    body: () => ({ brief: view.n, key, picked: answer.picked, notes: answer.notes }),
+    show(text) {
+      answer.saved = text;
+      draw();
+    },
+  });
+  return answer;
 }
 
-/** Keeps, rebuilds or creates the card of one item for the view just loaded. */
-function updateCard(key, kind, item) {
+/** Keeps, replaces or makes the answer of one item for the view just loaded. */
+function updateAnswer(key, kind, item) {
   const signature = JSON.stringify(item);
-  const old = cards.get(key);
+  const old = answers.get(key);
   const draft = view.drafts[key];
   const sent = draft ? undefined : view.sent[key];
   const mode = sent ? sent.at : 'open';
-  if (old?.signature === signature && (old.mode === mode || old.draft.pending())) return old;
+  if (old?.signature === signature && (old.mode === mode || old.draft.pending())) return;
 
   const reworded = old && old.signature !== signature;
-  const typed = reworded && old.mode === 'open' ? old.notes() : null;
+  const typed = reworded && old.mode === 'open' ? old.notes : null;
   const values = sent ?? (typed === null ? draft : { picked: [], notes: typed }) ?? { picked: [], notes: '' };
   const badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
   old?.draft.cancel();
-  const card = itemCard({ key, kind, item, signature, mode, values, badge });
-  if (typed) card.draft.changed(0);
-  cards.set(key, card);
-  return card;
+  const answer = makeAnswer({ key, kind, item, signature, mode, values, badge });
+  if (typed) answer.draft.changed(0);
+  answers.set(key, answer);
 }
 
-/** Puts the children in order while leaving every child already in place alone, so focus stays. */
-function arrange(parent, children) {
-  for (const child of [...parent.children]) if (!children.includes(child)) child.remove();
-  children.forEach((child, i) => {
-    if (parent.children[i] !== child) parent.insertBefore(child, parent.children[i] ?? null);
-  });
+function changed(answer, delay) {
+  // An updated item has lost its pick, so the badge stays until there is a new one.
+  if (answer.badge === 'New' || answer.picked.length > 0) answer.badge = null;
+  answer.draft.changed(delay);
+  refused = null;
+  draw();
 }
 
-function reference(ws) {
+function Item({ answer }) {
+  const { key, kind, item } = answer;
+  const parts = PARTS[kind](item, key);
+  const isLocked = locked(answer);
+  const state = isLocked ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const sent = 'Sent: ' + [...answer.picked, answer.notes.trim()].filter(Boolean).join(' · ');
+  const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
+
+  function pick(e, choice) {
+    const input = e.currentTarget;
+    // A second click on the chosen radio clears it.
+    const on = input.checked && !(input.type === 'radio' && answer.pressed === choice.label);
+    answer.pressed = null;
+    const others = parts.many ? answer.picked.filter((label) => label !== choice.label) : [];
+    const chosen = on ? [...others, choice.label] : others;
+    answer.picked = parts.choices.map((c) => c.label).filter((label) => chosen.includes(label));
+    changed(answer, 0);
+  }
+  function clear() {
+    answer.picked = [];
+    changed(answer, 0);
+    focusFirst();
+  }
+  function change() {
+    answer.mode = 'open';
+    changed(answer, 0);
+    focusFirst();
+  }
+  function type(e) {
+    answer.notes = e.currentTarget.value;
+    changed(answer, 600);
+  }
+
+  return html`
+    <details class="item" open=${answer.opened} data-state=${state}>
+      <summary id=${`${key}/summary`}>
+        ${parts.before}
+        <h4>${parts.title}</h4>
+        <span class=${state !== 'sent' && answer.badge != null ? 'state fresh' : 'state'} title=${state === 'sent' ? sent : ''}>
+          ${state === 'sent' ? sent : answer.badge ?? (state === 'ready' ? '✓ Ready to submit' : parts.todo)}
+        </span>
+      </summary>
+      ${parts.body}
+      <fieldset class=${parts.across ? 'across' : null}>
+        ${parts.legend ? html`<legend>${parts.legend}</legend>` : null}
+        ${parts.choices.map((c) => html`
+          <label class="option">
+            <input type=${parts.many ? 'checkbox' : 'radio'} name=${key} id=${`${key}/${c.label}`} value=${c.label}
+              checked=${answer.picked.includes(c.label)} disabled=${isLocked}
+              onPointerDown=${(e) => { answer.pressed = e.currentTarget.checked ? c.label : null; }}
+              onClick=${(e) => pick(e, c)} />
+            <span>${c.label}${c.recommended ? html`<span class="recommended">Recommended</span>` : null}</span>
+            ${c.description ? html`<span class="desc">${rich(c.description)}</span>` : null}
+          </label>
+        `)}
+      </fieldset>
+      <div class="tools">
+        <label class="notes" for=${`${key}/notes`}>Notes</label>
+        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} onClick=${clear}>Clear selection</button>
+        <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
+      </div>
+      <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
+      <div class="saved" aria-live="polite">${answer.saved}</div>
+    </details>
+  `;
+}
+
+function Reference({ ws }) {
   const { done, inFlight, waitingOnOthers } = ws.progress;
   const unasked = waitingOnOthers.filter((w) => !w.asked).length;
-  const block = (title, rows, extra) => rows.length === 0 ? null : h('details', { 'data-block': title },
-    h('summary', {}, `${title} (${rows.length})`, extra),
-    h('ul', {}, rows.map((row) => h('li', {}, row))));
+  // The key keeps a block's element, so a block the user opened stays open across updates.
+  const block = (title, rows, extra) => rows.length === 0 ? null : html`
+    <details key=${title} data-block=${title}>
+      <summary>${`${title} (${rows.length})`}${extra}</summary>
+      <ul>${rows.map((row) => html`<li>${row}</li>`)}</ul>
+    </details>
+  `;
   const blocks = [
     block('Waiting on others', waitingOnOthers.map((w) => [
-      h('strong', {}, w.who), ' ',
-      w.asked ? null : [h('span', { class: 'tag unasked' }, 'Not asked yet'), ' '],
+      html`<strong>${w.who}</strong>`, ' ',
+      w.asked ? null : [html`<span class="tag unasked">Not asked yet</span>`, ' '],
       rich(w.text),
-    ]), unasked ? h('span', { class: 'tag unasked' }, `${unasked} not asked yet`) : null),
+    ]), unasked ? html`<span class="tag unasked">${`${unasked} not asked yet`}</span>` : null),
     block('In flight', inFlight.map(rich)),
     block('Done', done.map(rich)),
     block('Sessions', ws.sessions.map((s) => [
-      h('strong', {}, s.name), ' ', h('code', {}, s.terminal),
+      html`<strong>${s.name}</strong>`, ' ', html`<code>${s.terminal}</code>`,
       [s.agent, s.worktree].filter(Boolean).map((x) => ` · ${x}`),
-      s.state ? h('div', {}, rich(s.state)) : null,
-      s.closeWhen ? h('div', {}, 'Close when: ', rich(s.closeWhen)) : null,
+      s.state ? html`<div>${rich(s.state)}</div>` : null,
+      s.closeWhen ? html`<div>Close when: ${rich(s.closeWhen)}</div>` : null,
     ])),
     block('Sources', ws.sources.map((s) =>
-      h('a', { href: s.href, target: '_blank', rel: 'noreferrer', title: s.path }, s.label))),
+      html`<a href=${s.href} target="_blank" rel="noreferrer" title=${s.path}>${s.label}</a>`)),
   ].filter(Boolean);
-  return blocks.length ? [h('h3', {}, 'Reference'), ...blocks] : [];
+  return blocks.length ? [html`<h3>Reference</h3>`, ...blocks] : null;
 }
 
 /** What the other pages hold about the sessions of a workstream, under one heading per page. */
 function relatedLists(ws) {
   const found = ws.sessions.flatMap((s) => view.related[s.terminal].map((r) => ({ ...r, by: s.name })));
   return [...Map.groupBy(found, (r) => r.page)].flatMap(([page, rows]) => [
-    h('h3', {}, page),
-    h('ul', {}, rows.map((r) => h('li', {},
-      h('a', { id: `${ws.id}/${r.href}`, href: r.href }, r.title),
-      h('span', { class: 'status', 'data-status': r.open ? 'waiting-on-you' : 'done' }, r.status),
-      h('span', { class: 'by' }, r.by)))),
+    html`<h3>${page}</h3>`,
+    html`<ul>${rows.map((r) => html`
+      <li>
+        <a id=${`${ws.id}/${r.href}`} href=${r.href}>${r.title}</a>
+        <span class="status" data-status=${r.open ? 'waiting-on-you' : 'done'}>${r.status}</span>
+        <span class="by">${r.by}</span>
+      </li>
+    `)}</ul>`,
   ]);
 }
 
-function makeSection(id) {
-  const headingId = `${id}/heading`;
-  const section = {
-    el: null,
-    name: h('h2', { id: headingId, tabindex: '-1' }),
-    status: h('span', { class: 'status' }),
-    waiting: h('span', { class: 'waiting' }),
-    headline: h('p', { class: 'headline' }),
-    next: h('section', { class: 'next' }),
-    related: h('section', { class: 'related' }),
-    groups: GROUPS.map((group) => {
-      const count = h('span');
-      const list = h('div');
-      return { ...group, count, list, el: h('section', { class: 'group' }, h('h3', {}, group.title, count), list) };
-    }),
-    reference: h('section', { class: 'reference' }),
-    keys: [],
-  };
-  section.el = h('section', { class: 'workstream', 'aria-labelledby': headingId },
-    h('header', {}, section.name, section.status, section.waiting),
-    section.headline, section.next, section.related, section.groups.map((g) => g.el), section.reference);
-  return section;
-}
-
-function renderSection(ws) {
-  if (!sections.has(ws.id)) sections.set(ws.id, makeSection(ws.id));
-  const section = sections.get(ws.id);
-  section.name.textContent = ws.name;
-  section.status.dataset.status = ws.status;
-  section.status.textContent = STATUS[ws.status];
-  section.headline.replaceChildren(...rich(ws.headline));
-  section.next.hidden = !ws.nextStep;
-  if (ws.nextStep) {
-    const { goal, doneWhen, freeze } = ws.nextStep;
-    const row = (label, text) => [h('dt', {}, label), h('dd', {}, rich(text))];
-    section.next.replaceChildren(h('dl', {},
-      row('Next step', goal), row('Done when', doneWhen), freeze ? row('Code freeze', freeze) : null));
-  }
+function Workstream({ ws }) {
+  const headingId = `${ws.id}/heading`;
+  const own = answersOf(ws);
+  const open = own.filter(waiting).length;
   const related = relatedLists(ws);
-  section.related.hidden = related.length === 0;
-  section.related.replaceChildren(...related);
-  section.keys = [];
-  for (const group of section.groups) {
-    const keys = group.items(ws).map((item) => `${ws.id}/${item.id}`);
-    arrange(group.list, group.items(ws).map((item, i) => updateCard(keys[i], group.kind, item).el));
-    group.el.hidden = keys.length === 0;
-    section.keys.push(...keys);
-  }
-  const open = new Set([...section.reference.querySelectorAll('details[open]')].map((d) => d.dataset.block));
-  section.reference.replaceChildren(...reference(ws));
-  for (const d of section.reference.querySelectorAll('details')) d.open = open.has(d.dataset.block);
-  return section.el;
+  const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
+  return html`
+    <section class="workstream" aria-labelledby=${headingId} hidden=${ws.id !== current}>
+      <header>
+        <h2 id=${headingId} tabindex="-1">${ws.name}</h2>
+        <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+        <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
+      </header>
+      <p class="headline">${rich(ws.headline)}</p>
+      <section class="next" hidden=${!ws.nextStep}>
+        ${ws.nextStep ? html`
+          <dl>
+            ${row('Next step', ws.nextStep.goal)}
+            ${row('Done when', ws.nextStep.doneWhen)}
+            ${ws.nextStep.freeze ? row('Code freeze', ws.nextStep.freeze) : null}
+          </dl>
+        ` : null}
+      </section>
+      <section class="related" hidden=${related.length === 0}>${related}</section>
+      ${GROUPS.map((group) => {
+        const mine = own.filter((answer) => answer.kind === group.kind);
+        const n = mine.filter(waiting).length;
+        return html`
+          <section class="group" hidden=${mine.length === 0}>
+            <h3>${group.title}<span>${n ? `${n} open` : 'none open'}</span></h3>
+            <div>${mine.map((answer) => html`<${Item} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}</div>
+          </section>
+        `;
+      })}
+      <section class="reference"><${Reference} ws=${ws} /></section>
+    </section>
+  `;
 }
 
-function renderTabs() {
-  $('#tabs').replaceChildren(...view.workstreams.map((ws) =>
-    h('li', {},
-      h('a', { href: '#' + ws.id, id: `${ws.id}/tab`, 'data-id': ws.id },
-        h('span', { class: 'waiting' }),
-        ws.name,
-        h('span', { class: 'status', 'data-status': ws.status }, STATUS[ws.status])))));
+function Tabs() {
+  return view.workstreams.map((ws) => {
+    const open = answersOf(ws).filter(waiting).length;
+    return html`
+      <li key=${ws.id}>
+        <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
+          <span class="waiting" hidden=${open === 0}>${open}</span>
+          ${ws.name}
+          <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+        </a>
+      </li>
+    `;
+  });
 }
 
-function renderCounts() {
-  const all = [...cards.values()];
-  const waiting = all.filter((c) => c.waiting());
-  const ready = all.filter((c) => c.ready());
-  document.title = (waiting.length ? `(${waiting.length}) ` : '') + view.title;
-
-  $('#top .waiting').textContent = waiting.length ? `${waiting.length} waiting on you` : 'Nothing waits on you';
-  $('#top .parts').textContent = GROUPS
-    .map((g) => [waiting.filter((c) => c.kind === g.kind).length, g])
+function Brief() {
+  const all = [...answers.values()];
+  const open = all.filter(waiting);
+  const done = all.filter(ready).length;
+  const noted = overall.notes.trim() !== '';
+  // A narrow bar keeps only the first sentence, and the page shows the second above the bar.
+  const [tally, hint] = done || noted
+    ? [
+        [done ? plural(done, 'answer', 'answers') : '', noted ? 'your note' : ''].filter(Boolean).join(' and ') + ' ready to submit.',
+        open.length ? `You can leave the other ${open.length} open.` : '',
+      ]
+    : lastSent ? [lastSent, ''] : ['Answer what you can and submit.', 'The rest stays open.'];
+  const parts = GROUPS
+    .map((g) => [open.filter((answer) => answer.kind === g.kind).length, g])
     .filter(([n]) => n > 0)
     .map(([n, g]) => plural(n, g.one, g.many))
     .join(', ');
 
-  $('#tabs').querySelectorAll('a').forEach((a) => {
-    const open = sections.get(a.dataset.id).keys.filter((k) => cards.get(k).waiting()).length;
-    $('.waiting', a).textContent = open;
-    $('.waiting', a).hidden = open === 0;
-  });
-  for (const section of sections.values()) {
-    const own = section.keys.map((k) => cards.get(k));
-    const open = own.filter((c) => c.waiting()).length;
-    section.waiting.textContent = `${open} waiting on you`;
-    section.waiting.hidden = open === 0;
-    for (const group of section.groups) {
-      const n = own.filter((c) => c.kind === group.kind && c.waiting()).length;
-      group.count.textContent = n ? `${n} open` : 'none open';
-    }
+  function type(e) {
+    overall.notes = e.currentTarget.value;
+    overallDraft.changed(600);
+    refused = null;
+    draw();
   }
 
-  const noted = $('#overall-notes').value.trim() !== '';
-  $('#send button').disabled = ready.length === 0 && !noted;
-  // A narrow bar keeps only the first sentence, and the page shows the second above the bar.
-  const [tally, hint] = ready.length || noted
-    ? [
-        [ready.length ? plural(ready.length, 'answer', 'answers') : '', noted ? 'your note' : ''].filter(Boolean).join(' and ') + ' ready to submit.',
-        waiting.length ? `You can leave the other ${waiting.length} open.` : '',
-      ]
-    : lastSent ? [lastSent, ''] : ['Answer what you can and submit.', 'The rest stays open.'];
-  $('#send .count').replaceChildren(
-    h('span', { class: 'short' }, tally),
-    h('span', { class: 'full' }, [tally, hint].filter(Boolean).join(' ')));
-  $('#send-hint').textContent = hint;
-  renderToggle();
+  return html`
+    <p id="empty" class="empty" hidden=${view !== null}>
+      ${problem ? 'This desk cannot be shown: ' + problem : 'Loading the brief…'}
+    </p>
+    <header id="top" class="top" hidden=${view === null}>
+      ${view ? html`
+        <h1>${rich(view.title)}</h1>
+        <time datetime=${view.asOf}>
+          ${'As of ' + new Date(view.asOf).toLocaleString(undefined, {
+            weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+          })}
+        </time>
+        <p class="summary">${rich(view.summary)}</p>
+        <div class="tally">
+          <span class="waiting">${open.length ? `${open.length} waiting on you` : 'Nothing waits on you'}</span>
+          <span class="parts">${parts}</span>
+        </div>
+      ` : null}
+    </header>
+    <div id="workstreams">
+      ${view?.workstreams.map((ws) => html`<${Workstream} key=${ws.id} ws=${ws} />`)}
+    </div>
+    <div id="overall" class="overall" hidden=${view === null}>
+      <label class="notes" for="overall-notes">Note to your EA on this whole submission</label>
+      <textarea id="overall-notes" value=${overall.notes} onInput=${type} onBlur=${overallDraft.save}></textarea>
+      <div class="saved" aria-live="polite">${overall.saved}</div>
+    </div>
+    <p id="send-hint" class="send-hint" aria-live="polite" hidden=${view === null}>${hint}</p>
+    <div id="send" class="send" hidden=${view === null}>
+      <span class="count" aria-live="polite">
+        ${refused
+          ? 'Not submitted: ' + refused
+          : html`<span class="short">${tally}</span><span class="full">${[tally, hint].filter(Boolean).join(' ')}</span>`}
+      </span>
+      <button class="primary" type="button" disabled=${sending || (done === 0 && !noted)} onClick=${submit}>Submit</button>
+    </div>
+  `;
 }
 
-function renderToggle() {
-  const section = sections.get(current);
-  const open = section.keys.filter((k) => cards.get(k).waiting()).length;
-  $('#drawer-toggle .current').textContent = section.name.textContent;
+/** The button that opens the workstream list on a narrow screen. Its markup is in the page, for `drawer`. */
+function drawToggle() {
+  const ws = view.workstreams.find((w) => w.id === current);
+  const open = answersOf(ws).filter(waiting).length;
+  $('#drawer-toggle .current').textContent = ws.name;
   const badge = $('#drawer-toggle .waiting');
   badge.textContent = `${open} waiting`;
   badge.hidden = open === 0;
   // Without this the button's name is only the workstream, and nothing says that it opens the list.
   $('#drawer-toggle').setAttribute('aria-label',
-    ['Workstreams: ' + section.name.textContent, open ? badge.textContent : ''].filter(Boolean).join(', '));
+    ['Workstreams: ' + ws.name, open ? badge.textContent : ''].filter(Boolean).join(', '));
+}
+
+function draw() {
+  render(html`<${Brief} />`, $('main'));
+  if (!view) return;
+  render(html`<${Tabs} />`, $('#tabs'));
+  const open = [...answers.values()].filter(waiting).length;
+  document.title = (open ? `(${open}) ` : '') + view.title;
+  drawToggle();
 }
 
 /** Shows the workstream the address names, or the first one. */
 function select() {
   const id = decodeURIComponent(location.hash.slice(1));
-  current = sections.has(id) ? id : view.workstreams[0].id;
-  for (const [key, section] of sections) section.el.hidden = key !== current;
-  for (const a of $('#tabs').querySelectorAll('a')) {
-    if (a.dataset.id === current) a.setAttribute('aria-current', 'page');
-    else a.removeAttribute('aria-current');
-  }
+  current = view.workstreams.some((ws) => ws.id === id) ? id : view.workstreams[0].id;
 }
 
-const overall = $('#overall-notes');
-const overallDraft = autosave('note', () => ({ notes: overall.value }), $('#overall .saved'));
-overall.addEventListener('input', () => {
-  overallDraft.changed(600);
-  renderCounts();
+const overallDraft = autosave({
+  link: () => view.links.note,
+  body: () => ({ notes: overall.notes }),
+  show(text) {
+    overall.saved = text;
+    draw();
+  },
 });
-overall.addEventListener('blur', overallDraft.save);
 
-function render(next) {
+function show(next) {
   const focused = document.activeElement;
   const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   view = next;
-  $('#empty').hidden = true;
-  for (const id of ['top', 'overall', 'send-hint', 'send']) $('#' + id).hidden = false;
-  $('#top').replaceChildren(
-    h('h1', {}, rich(view.title)),
-    h('time', { datetime: view.asOf }, 'As of ' + new Date(view.asOf).toLocaleString(undefined, {
-      weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
-    })),
-    h('p', { class: 'summary' }, rich(view.summary)),
-    h('div', { class: 'tally' }, h('span', { class: 'waiting' }), h('span', { class: 'parts' })));
-  arrange($('#workstreams'), view.workstreams.map(renderSection));
-
-  const keys = new Set(view.workstreams.flatMap((ws) => sections.get(ws.id).keys));
-  for (const id of [...sections.keys()]) if (!view.workstreams.some((ws) => ws.id === id)) sections.delete(id);
-  for (const [key, card] of [...cards]) {
-    if (keys.has(key)) continue;
-    card.draft.cancel();
-    cards.delete(key);
+  const keys = new Set();
+  for (const ws of view.workstreams) {
+    for (const group of GROUPS) {
+      for (const item of group.items(ws)) {
+        keys.add(keyOf(ws, item));
+        updateAnswer(keyOf(ws, item), group.kind, item);
+      }
+    }
   }
-  renderTabs();
-  if (!overallDraft.pending() && overall.value !== view.notes) {
-    overall.value = view.notes;
-    $('#overall .saved').textContent = '';
+  for (const [key, answer] of [...answers]) {
+    if (keys.has(key)) continue;
+    answer.draft.cancel();
+    answers.delete(key);
+  }
+  if (!overallDraft.pending() && overall.notes !== view.notes) {
+    overall.notes = view.notes;
+    overall.saved = '';
   }
   loaded = true;
+  refused = null;
   select();
-  renderCounts();
+  draw();
   // A save the server refused because it named the brief before this one.
-  for (const card of cards.values()) if (card.draft.pending()) card.draft.save();
+  for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
+  // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
     const again = document.getElementById(focused.id);
     again?.focus({ preventScroll: true });
@@ -790,47 +709,51 @@ let loading = Promise.resolve();
 function load() {
   loading = loading.then(async () => {
     try {
-      render(await request('api/view'));
+      show(await request('api/view'));
     } catch (err) {
       if (loaded) throw err;
-      $('#empty').textContent = 'This desk cannot be shown: ' + err.message;
+      problem = err.message;
+      draw();
     }
   }).catch(console.error);
   return loading;
 }
 
-const submit = $('#send button');
-submit.addEventListener('click', async () => {
-  submit.disabled = true;
-  const drafts = [overallDraft, ...[...cards.values()].map((c) => c.draft)];
-  const ready = [...cards.values()].filter((c) => c.ready()).length;
+async function submit() {
+  sending = true;
+  draw();
+  const drafts = [overallDraft, ...[...answers.values()].map((answer) => answer.draft)];
+  const count = [...answers.values()].filter(ready).length;
   try {
     await Promise.all(drafts.map((d) => d.save()));
     if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
     await follow(view.links.submit, { brief: view.n });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    lastSent = `Sent ${ready ? plural(ready, 'answer', 'answers') : 'your note'} at ${time}.`;
+    lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
+    sending = false;
     await load();
   } catch (err) {
-    submit.disabled = false;
-    $('#send .count').textContent = 'Not submitted: ' + err.message;
+    sending = false;
+    refused = err.message;
+    draw();
   }
-});
+}
 
 darkToggle($('#dark'));
 drawer($('#drawer-toggle'), $('#drawer'));
+draw();
 
 addEventListener('hashchange', () => {
   if (!view) return;
   select();
-  renderToggle();
-  const section = sections.get(current);
-  section.el.scrollIntoView();
-  section.name.focus({ preventScroll: true });
+  draw();
+  const heading = document.getElementById(`${current}/heading`);
+  heading.closest('.workstream').scrollIntoView();
+  heading.focus({ preventScroll: true });
 });
 addEventListener('pagehide', () => {
   overallDraft.beacon();
-  for (const card of cards.values()) card.draft.beacon();
+  for (const answer of answers.values()) answer.draft.beacon();
 });
 
 const events = new EventSource('events');
