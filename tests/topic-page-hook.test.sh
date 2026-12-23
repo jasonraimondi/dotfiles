@@ -59,6 +59,7 @@ run_hook
 echo "PASS: stays quiet when no handoff was read"
 
 transcript Read "$(jq -cn --arg f "$handoff" '{file_path: $f}')"
-output="$(unset AI_NOTEBOOK_PATH; jq -cn --arg p "$tmp/t.jsonl" '{transcript_path: $p, stop_hook_active: false}' | bash "$hook")"
+input="$(jq -cn --arg p "$tmp/t.jsonl" '{transcript_path: $p, stop_hook_active: false}')"
+output="$(unset AI_NOTEBOOK_PATH; bash "$hook" <<<"$input")"
 [ -z "$output" ] || fail "blocked without a notebook"
 echo "PASS: stays quiet when AI_NOTEBOOK_PATH is unset"

@@ -7,16 +7,17 @@ permissions:
 
 jobs:
   lint:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
-      - uses: cachix/install-nix-action@v31
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
 
       - name: Install tools
-        run: |
-          brew install bash shellcheck
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
 
       - name: Shellcheck
         run: |
@@ -29,10 +30,17 @@ jobs:
           done
           exit "$status"
 
-      - name: Tests
+      - name: Shell tests
         run: |
           for t in tests/*.sh; do
-            [ -f "$t" ] || continue
+            # It installs a whole home many times over, so it has a workflow of its own.
+            [ "$t" = tests/setup-home.test.sh ] && continue
             echo "bash $t"
             bash "$t"
           done
+
+      - name: Page tests
+        run: |
+          # The tests of what only this machine may do need a second loopback address, or they skip.
+          sudo ip address add 10.255.255.1/32 dev lo
+          node --test tests/*.test.mts
