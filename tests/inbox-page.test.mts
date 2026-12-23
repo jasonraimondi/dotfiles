@@ -182,7 +182,8 @@ test('a page loads the shared scripts and the library below every tenant, and no
   writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
     { id: 'api', name: 'API', headline: 'Decide', status: 'on-track' },
   ] }));
-  const tenantRoot = new URL('../..', run('ea', 'brief', join(scratch, 'desk'), file).split('\n')[0]).href;
+  const brief = run('ea', 'brief', join(scratch, 'desk'), file).split('\n')[0];
+  const tenantRoot = new URL('../..', brief).href;
   assert.match(tenantRoot, /\/t\/[^/]+\/$/);
   const root = tenantRoot.replace(/t\/[^/]+\/$/, '');
   for (const base of [root, tenantRoot]) {
@@ -195,7 +196,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
     for (const name of ['server.mts', 'store.mts', 'vendor/LICENSE-preact', 'vendor/README.md', 'vendor/preact.mjs.map']) {
       assert.equal((await fetch(base + name)).status, 404, base + name);
     }
-    for (const page of [`${base}inbox/`]) {
+    for (const page of [`${base}inbox/`, base + brief.slice(tenantRoot.length)]) {
       const html = await (await fetch(page)).text();
       const map: Record<string, string> = JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1]).imports;
       assert.deepEqual(Object.keys(map).sort(), ['htm', 'preact', 'preact/hooks']);
