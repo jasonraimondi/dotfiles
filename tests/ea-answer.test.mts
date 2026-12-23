@@ -80,7 +80,7 @@ test('a saved text follows the server, and one the server cannot have shown yet 
   assert.equal(messageText(answer), 'Newer');
   assert.equal(answer.notes, 'newer');
   assert.equal(unsaved(answer), false);
-  assert.deepEqual(toSave(answer), { picked: [], notes: 'newer' });
+  assert.equal('edit' in toSave(answer), false);
 
   enter(answer, { edit: edit('Newest') });
   save(answer, 5);
@@ -105,6 +105,29 @@ test('an edit that was undone and not saved does not come back', () => {
   enter(answer, { edit: null });
   arrive(answer, { item: action('One'), sent: { picked: [], notes: '', edit: edit('Mine'), at: '10:00' } }, 2);
   assert.deepEqual(state(answer), { locked: false, field: false, text: 'One', edited: false, picked: [] });
+});
+
+test('a letter typed right after Submit keeps the pick and the note the page holds', () => {
+  const answer = shown({ item: action('One') });
+  enter(answer, { picked: ['Done'], notes: 'posted' });
+  save(answer, 2);
+  enter(answer, { edit: edit('Mine') });
+  arrive(answer, { item: action('One'), sent: { picked: ['Done'], notes: 'posted', at: '10:00' } }, 3);
+  assert.deepEqual(state(answer), { locked: false, field: false, text: 'Mine', edited: true, picked: ['Done'] });
+  assert.equal(answer.notes, 'posted');
+});
+
+test('a save names the sent answer the user opened again, and no other', () => {
+  const sent = { picked: ['Done'], notes: '', at: '10:00' };
+  const changed = shown({ item: action('One'), sent });
+  enter(changed, { picked: ['Done'] });
+  assert.equal(toSave(changed).reopened, '10:00');
+  assert.equal(toSave(shown({ item: action('One'), draft: sent, sent })).reopened, '10:00');
+
+  const typing = shown({ item: action('One') });
+  enter(typing, { edit: edit('') });
+  arrive(typing, { item: action('One'), sent }, 2);
+  assert.equal(toSave(typing).reopened, undefined);
 });
 
 const scratch = mkdtempSync(join(tmpdir(), 'ea-answer-test-'));
@@ -231,18 +254,38 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       await tab.load();
       return tab;
     };
-    // An odd seed has one tab, where a submission must be exactly what that tab showed.
+    // An odd seed has one tab, where a whole submission must be what that tab showed. With two, the message must.
     const tabs = seed % 2 ? [await open()] : [await open(), await open()];
     const submissions = () => readdirSync(join(dir, 'submissions')).filter((f) => f.endsWith('.json')).length;
     const submitted: { done: boolean; notes: string; message: string }[] = [];
     const log: string[] = [];
     let words = 0;
+    /** An edit undone after it was sent leaves the agent's text beside the pick and note that were sent. */
+    let undone = false;
 
     for (let step = 0; step < 70; step++) {
       const at = pick(tabs.length);
       const tab = tabs[at];
       const { answer } = tab;
       const free = !locked(answer);
+      const submit = async () => {
+        await tab.flush();
+        const before = tab.shows();
+        if (!answered(answer) || locked(answer)) return;
+        const edits = edited(answer) ? { 'api/send': before.text } : {};
+        if (!await tab.post('submit', { brief: tab.n, edits })) {
+          counts.refused = (counts.refused ?? 0) + 1;
+          return void await tab.load();
+        }
+        const { submission } = JSON.parse(readFileSync(join(dir, 'submissions', `${submissions()}.json`), 'utf8'));
+        const [sent] = submission.workstreams[0].actions;
+        submitted.push({ done: sent.done, notes: sent.notes, message: sent.message ?? item.message });
+        assert.equal(submitted.at(-1)!.message, before.text, log.join(' '));
+        if (tabs.length === 1) {
+          assert.deepEqual(submitted.at(-1), { done: before.picked.length > 0, notes: before.notes, message: before.text }, log.join(' '));
+        }
+        await tab.load();
+      };
       const ops: Record<string, () => unknown> = {
         save: () => tab.stepSave(),
         save2: () => tab.stepSave(),
@@ -260,24 +303,24 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
         ...(free
           ? {
             edit: () => { answer.editing = true; tab.type({ edit: edit(`${messageText(answer)} w${++words}`, answer.edit?.newer) }); },
-            retype: () => { answer.editing = true; tab.type({ edit: edit(item.message) }); },
-            undo: () => tab.type({ edit: null }),
+            retype: () => { undone = true; answer.editing = true; tab.type({ edit: edit(item.message) }); },
+            undo: () => { undone = true; tab.type({ edit: null }); },
             finish: () => { answer.editing = false; if (!edited(answer)) answer.edit = null; },
             notes: () => tab.type({ notes: pick(3) ? `note ${++words}` : '' }),
             done: () => tab.type({ picked: answer.picked.length ? [] : ['Done'] }),
-            submit: async () => {
-              await tab.flush();
-              const before = tab.shows();
-              if (!answered(answer) || locked(answer)) return;
-              if (!await tab.post('submit', { brief: tab.n })) return;
-              const { submission } = JSON.parse(readFileSync(join(dir, 'submissions', `${submissions()}.json`), 'utf8'));
-              const [sent] = submission.workstreams[0].actions;
-              submitted.push({ done: sent.done, notes: sent.notes, message: sent.message ?? item.message });
-              if (tabs.length === 1) {
-                assert.deepEqual(submitted.at(-1), { done: before.picked.length > 0, notes: before.notes, message: before.text }, log.join(' '));
-              }
-              await tab.load();
-            },
+            submit,
+            ...(tabs.length === 2 ? {
+              staleSubmit: async () => {
+                const other = tabs[1 - at];
+                await other.load();
+                await other.flush();
+                if (locked(other.answer)) return;
+                undone = true;
+                other.type({ edit: pick(2) ? edit(`other ${++words}`) : null });
+                await other.flush();
+                await submit();
+              },
+            } : {}),
           }
           : {
             change: () => { enter(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit }); tab.dirty = true; },
@@ -296,7 +339,8 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
         if (locked(answer)) {
           assert.equal(answer.editing, false, why);
           const shown = { done: answer.picked.length > 0, notes: answer.notes, message: messageText(answer) };
-          assert.ok(submitted.some((s) => isDeepStrictEqual(s, shown)), `${JSON.stringify(shown)} ${why}`);
+          const matches = (s: typeof shown) => isDeepStrictEqual(undone && !edited(answer) ? { ...s, message: shown.message } : s, shown);
+          assert.ok(submitted.some(matches), `${JSON.stringify(shown)} ${why}`);
         }
       }
     }
@@ -307,7 +351,10 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       await tab.flush();
       const before = tab.shows();
       await tab.load();
-      assert.deepEqual(tab.shows(), before, `seed ${seed}: ${log.join(' ')}`);
+      const why = `seed ${seed}: ${log.join(' ')}`;
+      assert.equal(tab.shows().text, before.text, why);
+      // A cleared pick or note that was sent shows as sent again.
+      if (before.picked.length || before.notes.trim() || before.edited) assert.deepEqual(tab.shows(), before, why);
     }
     for (const tab of tabs) await tab.flush();
     const fresh = await open();

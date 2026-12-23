@@ -7,9 +7,10 @@ const FIELDS = ['picked', 'notes', 'edit'];
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.
  * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
+ * `reopened` is the time of the sent answer that the user opened again to change it.
  */
 export const emptyAnswer = () =>
-  ({ item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, savedAt: {} });
+  ({ item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, savedAt: {} });
 
 export const locked = (answer) => answer.mode !== 'open';
 export const edited = ({ item, edit }) => edit !== null && isEdit(item.message, edit.text);
@@ -20,6 +21,7 @@ export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] 
 
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
+  if (locked(answer)) answer.reopened = answer.mode;
   Object.assign(answer, values, { mode: 'open' });
   for (const field of Object.keys(values)) answer.savedAt[field] = Infinity;
 }
@@ -28,6 +30,7 @@ export function enter(answer, values) {
 export const toSave = (answer) => ({
   picked: answer.picked,
   notes: answer.notes,
+  reopened: answer.reopened,
   ...(answer.savedAt.edit === Infinity ? { edit: edited(answer) ? answer.edit : null } : {}),
 });
 
@@ -60,6 +63,7 @@ export function merge(old, { item, draft, sent }, asked) {
     notes: own('notes') ? old.notes : draft?.notes ?? '',
     edit: mergeEdit(old, item.message, (draft ?? sent)?.edit ?? null, isUnsaved('edit')),
     editing: old.editing,
+    reopened: draft && sent ? sent.at : old.reopened,
   };
 }
 

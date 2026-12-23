@@ -808,7 +808,6 @@ function show(next, asked) {
     overall.saved = '';
   }
   loaded = true;
-  refused = null;
   select();
   draw();
   // A save the server refused, or one made on the brief before this one.
@@ -850,13 +849,15 @@ function load() {
 
 async function submit() {
   sending = true;
+  refused = null;
   draw();
   const drafts = [overallDraft, ...[...answers.values()].map((answer) => answer.draft)];
   const count = [...answers.values()].filter(ready).length;
   try {
     await Promise.all(drafts.map((d) => d.save()));
     if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-    await follow(view.links.submit, { brief: view.n });
+    const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
+    await follow(view.links.submit, { brief: view.n, edits });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
     sending = false;
@@ -864,6 +865,7 @@ async function submit() {
   } catch (err) {
     sending = false;
     refused = err.message;
+    await load();
     draw();
   }
 }

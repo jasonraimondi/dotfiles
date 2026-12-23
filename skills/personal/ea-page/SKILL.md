@@ -20,7 +20,7 @@ The page finds the active grills of every session in `sessions` by its `terminal
 
 If Jason says the page is gone, run `ea-page open <desk>`.
 
-A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note and his unsent edit of its message stay but his pick clears, and an item he already sent opens again. Drop an item once it is settled.
+A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note and his unsent edit of its message stay but his pick clears, and an item he already sent opens again, unless he marked it done and your only change is that `message` is now the text he posted. Drop an item once it is settled.
 
 ## Read a submission
 

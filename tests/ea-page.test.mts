@@ -1175,17 +1175,62 @@ test('an edit that is not one, is too long or is not on an action is refused, an
   assert.equal((await view(url)).drafts['api/send'].edit.text.length, 20_000);
 });
 
-test('an edit, a pick or a note that is cleared after it was sent does not come back', async () => {
-  const dir = join(scratch, 'clear-sent');
+test('an edit undone after it was sent stays undone, and a pick or note sent with it still shows as sent', async () => {
+  const dir = join(scratch, 'undo-sent');
   const url = await push(dir, sending('One'));
-  const cleared = { brief: 1, key: 'api/send', picked: [], notes: '', edit: null };
-  for (const sent of [edited('Mine'), { ...cleared, picked: ['Done'] }, { ...cleared, notes: 'softer' }]) {
-    await post(url, 'draft', sent);
+  const none = { brief: 1, key: 'api/send', picked: [], notes: '', edit: null };
+  const sentWith = async (extra: Record<string, unknown>) => {
+    await post(url, 'draft', edited('Mine', extra));
     assert.equal(await post(url, 'submit', { brief: 1 }), 200);
-    assert.deepEqual(Object.keys((await view(url)).sent), ['api/send']);
-    await post(url, 'draft', cleared);
-    const { drafts, sent: left } = await view(url);
-    assert.deepEqual({ drafts, left }, { drafts: {}, left: {} });
-  }
-  assert.match(await next(dir), /^wait 1 open for the user$/m);
+    return (await view(url)).sent['api/send'].at;
+  };
+  const left = async () => {
+    const { drafts, sent } = await view(url);
+    assert.deepEqual(drafts, {});
+    return sent['api/send'];
+  };
+
+  let at = await sentWith({ picked: ['Done'], notes: 'softer' });
+  await post(url, 'draft', none);
+  assert.deepEqual(await left(), { picked: ['Done'], notes: 'softer', edit: { text: 'Mine', newer: false }, at });
+  await post(url, 'draft', { ...none, picked: ['Done'], reopened: at });
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: [], notes: '' });
+  assert.deepEqual(await left(), { picked: ['Done'], notes: 'softer', at });
+
+  at = await sentWith({});
+  await post(url, 'draft', { ...none, reopened: at });
+  assert.equal(await left(), undefined);
+});
+
+test('a correction of a sent action survives the agent taking over the text he posted', async () => {
+  const dir = join(scratch, 'correct-sent');
+  const url = await push(dir, sending('One'));
+  await post(url, 'draft', edited('Mine', { picked: ['Done'] }));
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', edited('Mine'));
+  await push(dir, sending('Mine'));
+  const { drafts, sent } = await view(url);
+  assert.deepEqual({ drafts, sent }, { drafts: {}, sent: {} });
+});
+
+test('a submit is refused when the page shows another message than it would send', async () => {
+  const dir = join(scratch, 'stale-submit');
+  const url = await push(dir, sending('One'));
+  const submit = async (body: Record<string, unknown>) => {
+    const res = await fetch(`${url}api/submit`, { method: 'POST', body: JSON.stringify({ brief: 1, ...body }) });
+    return [res.status, await res.text()];
+  };
+  const refusal = [409, 'a message in API changed on another page. Check it, then submit again.'];
+  await post(url, 'draft', edited('B text', { picked: ['Done'] }));
+  assert.deepEqual(await submit({ edits: { 'api/send': 'A text' } }), refusal);
+  assert.deepEqual(await submit({ edits: {} }), refusal);
+  await post(url, 'draft', edited('', { picked: ['Done'] }));
+  assert.deepEqual(await submit({ edits: { 'api/send': 'A text' } }), refusal);
+  assert.deepEqual(Object.keys((await view(url)).drafts), ['api/send']);
+
+  assert.equal((await submit({ edits: {} }))[0], 200);
+  await post(url, 'draft', edited('B text'));
+  assert.equal((await submit({ edits: { 'api/send': 'B text' } }))[0], 200);
+  await post(url, 'draft', edited('From an older page'));
+  assert.equal((await submit({}))[0], 200);
 });

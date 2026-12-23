@@ -197,7 +197,7 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
     }
     const sent = desk.sent[key];
     if (sent && same) next.sent[key] = sent;
-    else if (sent && tookOver(sent, old.get(key), item)) {
+    else if (sent && !draft && tookOver(sent, old.get(key), item)) {
       next.sent[key] = { picked: sent.picked, notes: sent.notes, at: sent.at };
     }
   }
@@ -354,11 +354,14 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   const edit = body.edit === undefined
     ? (desk.drafts[key] ?? desk.sent[key])?.edit
     : parseEdit(body.edit, item);
-  if (picked.length === 0 && notes.trim() === '' && !edit) {
-    delete desk.drafts[key];
-    // Without a draft the page would show the sent answer again, which the user has just cleared.
-    delete desk.sent[key];
-  } else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
+  const sent = desk.sent[key];
+  // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
+  if (body.edit === null && sent?.edit && sent.at === body.reopened) {
+    delete sent.edit;
+    if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
+  }
+  if (picked.length === 0 && notes.trim() === '' && !edit) delete desk.drafts[key];
+  else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
   writeDesk(dir, desk);
 };
 
@@ -367,9 +370,23 @@ const saveNote = (dir: string, body: Record<string, unknown>) => {
   writeDesk(dir, { ...readDesk(dir), notes: body.notes });
 };
 
+/** Refuses a submit from a page that shows another message than it would send. An older page sends no `edits`. */
+const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
+  if (!isRecord(edits)) return;
+  for (const ws of brief.workstreams) {
+    for (const { id } of ws.actions) {
+      const key = `${ws.id}/${id}`;
+      if ((desk.drafts[key] ?? desk.sent[key])?.edit?.text !== edits[key]) {
+        throw new HttpError(409, `a message in ${ws.name} changed on another page. Check it, then submit again.`);
+      }
+    }
+  }
+};
+
 const submit = (dir: string, body: Record<string, unknown>) => {
   const brief = briefFor(dir, body);
   const desk = readDesk(dir);
+  requireShown(brief, desk, body.edits);
   const at = new Date().toISOString();
   const submission = submissionOf(brief, desk, at);
   if (submission.workstreams.length === 0 && submission.notes.trim() === '') {
