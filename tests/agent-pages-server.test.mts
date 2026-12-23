@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -154,6 +155,8 @@ function scratchAgents(t: TestContext, port = 0) {
   ] }));
   return {
     scratch,
+    env,
+    brief,
     run,
     pushRound: (session: string, options = {}) => run(['grill', 'round', join(scratch, session), round], options),
     pushBrief: (desk: string, options = {}) => run(['ea', 'brief', join(scratch, desk), brief], options),
@@ -236,4 +239,30 @@ test('a push that replaces the server opens a tab when none connects again', asy
   await pushRound('first', { pages: olderPages(scratch) });
   assert.match(await pushBrief('desk'), /Opened the page in a new tab/);
   assert.equal(opened().length, 2);
+});
+
+test('a closed tab does not count as open', async (t) => {
+  const { pushRound, opened } = scratchAgents(t);
+  const tab = await openTab(pageOf(await pushRound('first')));
+  assert.match(await pushRound('second'), /A page is already open/);
+  tab.close();
+  await tab.ended;
+  assert.match(await pushRound('third'), /Opened the page in a new tab/);
+  assert.equal(opened().length, 2);
+});
+
+test('a saved push succeeds when the server stops before it says whether a page is open', async (t) => {
+  const { scratch, env, brief, pushRound, opened } = scratchAgents(t);
+  await pushRound('first', { pages: olderPages(scratch) });
+  // The new server waits for the tabs of the older one before it answers, which leaves time to stop it.
+  const push = spawn(process.execPath, [join(currentPages, 'ea', 'cli.mts'), 'brief', join(scratch, 'desk'), brief], { cwd: scratch, env });
+  const ended = once(push, 'close');
+  let stdout = '';
+  for await (const chunk of push.stdout) {
+    if (stdout === '') await fetch(new URL('../../../../api/stop', String(chunk).trim()), { method: 'POST' });
+    stdout += chunk;
+  }
+  assert.deepEqual(await ended, [0, null]);
+  assert.match(stdout, /did not say whether a page is open/);
+  assert.equal(opened().length, 1);
 });
