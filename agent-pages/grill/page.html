@@ -85,6 +85,8 @@
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a:focus-visible { outline-offset: -1px; }
   nav .where { color: var(--muted); font-size: var(--small); }
+  nav .not-read { font-size: var(--small); font-weight: 600; }
+  nav .not-read::before { content: ''; display: inline-block; width: 0.5rem; height: 0.5rem; margin-inline-end: 0.35rem; border-radius: 50%; background: var(--warn); }
   nav [aria-current="page"] .where { color: inherit; }
   #notify { flex: none; align-self: start; margin: 1rem 0.75rem; }
   .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
@@ -101,6 +103,8 @@
   .status { color: var(--muted); font-size: var(--small); }
   .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
   .round:not(.closed) .status { color: var(--accent); font-weight: 600; }
+  .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: var(--small); font-weight: 600; }
+  .unread:not(:has(button)) { position: absolute; }
   .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
   .question summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
   .question summary::-webkit-details-marker { display: none; }
@@ -198,6 +202,7 @@
   @container content (width >= 36rem) {
     main > * { --gutter: 1.5rem; }
     .round > header { flex-wrap: nowrap; gap: 0.75rem; }
+    .unread { margin-inline-start: auto; }
     .session-bar { gap: 0.75rem; padding-block: 0; }
     .session-bar .pane { flex-wrap: nowrap; gap: 0.75rem; }
     .question { --pad: 1rem; }
@@ -307,7 +312,7 @@
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { darkToggle, drawer, refreshPages } from './pages.js';
-import { autosave, ContextFigure, CopyButton, follow, html, request, rich } from './ui.js';
+import { askLater, autosave, ContextFigure, CopyButton, follow, html, request, rich, UnreadLine } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -406,6 +411,10 @@ function updateCards(data) {
   return firstNew;
 }
 
+/** What the server says about the unread answers of the session on the page, if it has some. */
+const unread = () => sessions.find((s) => s.id === current)?.unread;
+const isUnread = (round) => unread()?.late.includes(round.n) ?? false;
+
 const unansweredIn = (round) =>
   round.questions.filter((q) => !answered(cards.get(questionKey(round, q)).input));
 
@@ -474,6 +483,7 @@ function SessionRow({ s }) {
           <div class="where">
             ${[(s.repo ?? s.cwd).split('/').pop(), s.branch, s.agentPane?.label].filter(Boolean).join(' · ')}
           </div>
+          ${s.unread?.late.length ? html`<div class="not-read">Answer not read</div>` : null}
         </a>
         ${move ? null : html`<div class="stays">${stays}</div>`}
         ${focus || move ? html`
@@ -785,6 +795,7 @@ function Round({ round, before }) {
         <span class="status">
           ${round.status === 'closed' && round.closeNote ? `${STATUS.closed}: ${round.closeNote}` : STATUS[round.status]}
         </span>
+        ${round.status === 'submitted' ? html`<${UnreadLine} message=${isUnread(round) ? unread().message : null} />` : null}
       </header>
       <ul class="settled" data-heading=${round.settledHeading}>
         ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
@@ -864,8 +875,8 @@ function show(data, initial) {
     return;
   }
   if (initial) {
-    const open = data.rounds.find(isOpen);
-    if (open) $(`section[data-round="${open.n}"]`).scrollIntoView();
+    const target = data.rounds.find(isOpen) ?? data.rounds.find(isUnread);
+    if (target) $(`section[data-round="${target.n}"]`).scrollIntoView();
   } else {
     if (firstNew) newQuestion = document.getElementById(firstNew);
     updateNewBelow();
@@ -911,8 +922,26 @@ async function loadSession() {
   show(data, initial && cards.size === 0);
 }
 
+let lists = 0;
+let newestList = 0;
+
+async function loadSessions() {
+  const list = ++lists;
+  const loaded = await request('api/sessions');
+  // An older answer that arrives late can lack an answer the user has just submitted.
+  if (list < newestList) return;
+  newestList = list;
+  sessions = loaded;
+  askSessionsLater(sessions.map((s) => s.unread?.askAgainIn).filter(Boolean).sort((a, b) => a - b)[0]);
+}
+
+const askSessionsLater = askLater(async () => {
+  await loadSessions();
+  draw();
+});
+
 async function refresh() {
-  sessions = await request('api/sessions');
+  await loadSessions();
   if (!location.hash && sessions.length) {
     location.hash = (sessions.find((s) => s.open && s.group === 'active') ?? sessions[0]).id;
     return; // hashchange loads it
@@ -955,7 +984,7 @@ events.addEventListener('open', () => { refresh(); refreshPages(); });
 events.addEventListener('links', () => { refresh(); refreshPages(); });
 events.addEventListener('message', async (e) => {
   const message = JSON.parse(e.data);
-  sessions = await request('api/sessions');
+  await loadSessions();
   if (message.session === current) await loadSession();
   else draw();
   if (message.kind === 'round' || message.kind === 'done') notify(message);

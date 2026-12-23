@@ -14,6 +14,7 @@ import {
 import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
+import { type Unread, unreadAnswers } from '../unread.mts';
 import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
 export { sessionId };
@@ -404,6 +405,15 @@ const summaries = (tenant: string | null) =>
 
 type Summary = ReturnType<typeof summaries>[number];
 
+/** The submitted rounds of a grill no `wait` has printed. A finished grill needs no agent to read them. */
+function unreadIn({ dir, done, group }: Summary): Unread | null {
+  if (done || group === 'done') return null;
+  const files = allRounds(dir)
+    .filter((r) => r.status === 'submitted' && r.delivered === false)
+    .map(({ n }) => ({ n, path: roundPath(dir, n) }));
+  return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
+}
+
 const waiting = (tenant: string | null): number =>
   summaries(tenant).reduce((sum, s) => sum + s.unanswered, 0);
 
@@ -760,7 +770,11 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET events':
       return tabs.open(req, res, channel(tenant));
     case 'GET api/sessions':
-      return sendJson(res, summaries(tenant).map((s) => ({ ...s, links: sessionLinks(s, base) })));
+      return sendJson(res, summaries(tenant).map((s) => ({
+        ...s,
+        unread: unreadIn(s),
+        links: sessionLinks(s, base),
+      })));
     case 'GET api/session':
       return sendJson(res, sessionView(query.get('id'), site));
     case 'GET api/file':

@@ -38,6 +38,7 @@
     /* Keyboard focus stops above the Submit bar, not behind it. */
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
+  :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 1.5rem + env(safe-area-inset-bottom)); }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body {
@@ -81,7 +82,7 @@
   .status { --status: var(--muted); display: flex; align-items: center; gap: 0.35rem; font-size: var(--small); }
   .status::before { content: ''; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--status); }
   .status[data-status="waiting-on-you"] { --status: var(--accent); }
-  .status[data-status="in-progress"] { --status: var(--warn); }
+  .status[data-status="in-progress"], .status[data-status="unread"] { --status: var(--warn); }
   .status[data-status="blocked"] { --status: var(--error); }
   .status[data-status="on-track"], .status[data-status="done"] { --status: var(--ok); }
 
@@ -194,6 +195,8 @@
   .send-hint { max-width: 58rem; margin: 0 var(--gutter) 0.75rem; font-size: var(--small); }
   .send-hint:empty { display: none; }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
+  .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; flex: 1 1 100%; font-size: var(--small); font-weight: 600; }
+  .unread:not(:has(button)) { position: absolute; }
   .count { flex: 1; font-size: var(--small); }
   .count .full { display: none; }
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
@@ -289,7 +292,7 @@
 import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
-import { autosave, ContextFigure, CopyButton, elements, follow, html, request, rich } from '../../ui.js';
+import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -634,6 +637,7 @@ function Tabs() {
           <span class="waiting" hidden=${open === 0}>${open}</span>
           ${ws.name}
           <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+          ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
         </a>
       </li>
     `;
@@ -694,6 +698,7 @@ function Brief() {
     </div>
     <p id="send-hint" class="send-hint" aria-live="polite" hidden=${view === null}>${hint}</p>
     <div id="send" class="send" hidden=${view === null}>
+      <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
         ${refused
           ? 'Not submitted: ' + refused
@@ -779,10 +784,21 @@ function show(next) {
 }
 
 let loading = Promise.resolve();
+const askUnreadLater = askLater(() => {
+  const asked = loading.then(async () => {
+    view.unread = await request('api/unread');
+    draw();
+    askUnreadLater(view.unread?.askAgainIn);
+  });
+  loading = asked.catch(() => {});
+  return asked;
+});
+
 function load() {
   loading = loading.then(async () => {
     try {
       show(await request('api/view'));
+      askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
       if (loaded) throw err;
       problem = err.message;

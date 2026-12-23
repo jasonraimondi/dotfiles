@@ -92,6 +92,40 @@ export function CopyButton({ label, text, types, name }) {
   return html`<button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>`;
 }
 
+/** Says that no agent has read an answer yet. `message` is what the user gives an agent, or nothing while there is nothing to say. */
+export function UnreadLine({ message }) {
+  // The empty region stays on the page, because a screen reader announces only what arrives in one it knows.
+  return html`
+    <div class="unread">
+      <span role="status">${message ? 'No agent has read this yet' : ''}</span>
+      ${message ? html`<${CopyButton} label="Copy message for an agent" text=${message} />` : null}
+    </div>
+  `;
+}
+
+const RETRY_MS = 3_000;
+
+/**
+ * Returns a function that takes the milliseconds after which to call `ask`, or nothing to stop.
+ * A hidden tab does not ask until the user looks at it.
+ */
+export function askLater(ask) {
+  let delay;
+  let timer;
+  function plan(next) {
+    delay = next;
+    clearTimeout(timer);
+    if (delay !== undefined) timer = setTimeout(run, delay);
+  }
+  function run() {
+    if (!document.hidden) ask().catch(() => plan(RETRY_MS));
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (delay !== undefined) run();
+  });
+  return plan;
+}
+
 export function ContextFigure({ context }) {
   return html`
     <figure>

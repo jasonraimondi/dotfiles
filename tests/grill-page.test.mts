@@ -1,5 +1,5 @@
-import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -812,4 +812,94 @@ test('the list of tenants names each one, counts what waits there and marks the 
   assert.ok(all.waiting >= 2);
   const names = others.map((t) => t.name);
   assert.ok(names.indexOf('menu-one') < names.indexOf('menu-two'));
+});
+
+/** Starts a grill with one round. `unread` is what the page gets about its answers. */
+async function startGrill(topic: string) {
+  const dir = join(scratch, topic);
+  const push = (id: string) => run('round', dir, roundFile('unread.json', [question(id)]), '--topic', topic);
+  await push('one');
+  const row = async () => (await (await call('api/sessions')).json()).find((s: { topic: string }) => s.topic === topic);
+  const { id: session } = await row();
+  const roundPath = (n: number) => join(dir, 'rounds', `${n}.json`);
+  return {
+    dir, session, push, roundPath,
+    unread: async () => (await row()).unread,
+    end: (action: 'submit' | 'abort', round: number) => call(`api/${action}`, { session, round }),
+    /** Makes a round as old as if it had ended that many seconds ago. */
+    age(n: number, seconds: number) {
+      const at = Date.now() / 1000 - seconds;
+      utimesSync(roundPath(n), at, at);
+    },
+  };
+}
+
+test('a submitted round is unread after 5 seconds, until the command in the message reads it', async () => {
+  const grill = await startGrill("Sam's late answers");
+  assert.equal(await grill.unread(), null);
+  await call('api/draft', { session: grill.session, round: 1, id: 'one', selected: ['No'], notes: 'a secret note' });
+  await grill.end('submit', 1);
+
+  const fresh = await grill.unread();
+  assert.deepEqual(fresh.late, []);
+  assert.ok(fresh.askAgainIn > 3_000 && fresh.askAgainIn <= 5_000, String(fresh.askAgainIn));
+  grill.age(1, 4);
+  assert.deepEqual((await grill.unread()).late, []);
+  const tabNumbers = await (await call('api/pages')).json();
+  grill.age(1, 6);
+  const { late, message } = await grill.unread();
+  assert.deepEqual(late, [1]);
+  assert.doesNotMatch(message, /secret|\bNo\b/);
+  assert.deepEqual(await (await call('api/pages')).json(), tabNumbers);
+
+  const command = message.split('\n').find((line: string) => line.startsWith('grill-page '));
+  const PATH = `${join(import.meta.dirname, '..', 'bin')}:${process.env.PATH}`;
+  const printed = execFileSync('sh', ['-c', command], { env: { ...env, PATH }, encoding: 'utf8' });
+  assert.equal(JSON.parse(printed).answers[0].notes, 'a secret note');
+  assert.equal(await grill.unread(), null);
+});
+
+test('each unread round of a grill stays unread until a wait reads that round', async () => {
+  const grill = await startGrill('two unread');
+  await grill.end('submit', 1);
+  grill.age(1, 60);
+  await grill.push('two');
+  assert.deepEqual((await grill.unread()).late, [1]);
+  await grill.end('submit', 2);
+  assert.deepEqual((await grill.unread()).late, [1]);
+  grill.age(2, 60);
+  assert.deepEqual((await grill.unread()).late, [1, 2]);
+  await run('wait', grill.dir);
+  assert.deepEqual((await grill.unread()).late, [2]);
+});
+
+test('a round is not unread with a live wait, when aborted, without the record, or in a done grill', async () => {
+  const waited = await startGrill('waited');
+  const wait = run('wait', waited.dir);
+  await waited.end('submit', 1);
+  assert.equal((await wait).code, 0);
+  assert.equal(await waited.unread(), null);
+
+  const aborted = await startGrill('aborted unread');
+  await aborted.end('abort', 1);
+  assert.equal(await aborted.unread(), null);
+
+  const older = await startGrill('older version');
+  await older.end('submit', 1);
+  const { delivered, ...round } = JSON.parse(readFileSync(older.roundPath(1), 'utf8'));
+  assert.equal(delivered, false);
+  writeFileSync(older.roundPath(1), JSON.stringify(round));
+  assert.equal(await older.unread(), null);
+
+  const moved = await startGrill('moved to done');
+  await moved.end('submit', 1);
+  await call('api/move', { session: moved.session, group: 'done' });
+  assert.equal(await moved.unread(), null);
+
+  const done = await startGrill('done unread');
+  await done.end('submit', 1);
+  await run('done', done.dir);
+  assert.equal(await done.unread(), null);
+  await call('api/move', { session: done.session, group: 'active' });
+  assert.equal(await done.unread(), null);
 });
