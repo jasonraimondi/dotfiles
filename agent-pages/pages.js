@@ -10,7 +10,7 @@ style.textContent = `
   #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
   #pages a { flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-block-end: 2px solid transparent; }
   #pages a:focus-visible { outline-offset: -1px; }
-  #pages a[aria-current] { color: var(--text); background: none; border-color: var(--accent); }
+  #pages a[aria-current] { color: var(--text); background: none; border-color: var(--text); }
   #pages .external { flex: none; display: flex; }
   #pages .external a { font-weight: 400; }
   #pages .external a::after { content: '↗' / ''; }
@@ -28,7 +28,7 @@ style.textContent = `
   #tenants a:first-child { box-shadow: 1px 0 var(--line); }
   #tenants a:focus-visible { outline: 0; }
   #tenants a:focus-visible .circle { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #tenants a[aria-current]::before { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; height: 3px; border-radius: 3px 3px 0 0; background: var(--text); }
+  #tenants a[aria-current]::before { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; border-block-end: 3px solid var(--text); border-radius: 3px 3px 0 0; }
   #tenants .circle { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 1; background: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0))); }
   #tenants .n { position: absolute; inset-block-start: 0; inset-inline-end: 1px; padding: 0 0.3rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.4; background: var(--accent); box-shadow: 0 0 0 2px var(--chrome); }
   /* Fixed, because the column clips what leaves it. */
@@ -37,13 +37,17 @@ style.textContent = `
   /* Where a page puts its list beside the content, the circles are a column. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
     #tenants a:first-child { box-shadow: 0 1px var(--line); }
-    #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; width: 4px; height: auto; border-radius: 0 4px 4px 0; }
+    #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; border-block-end: 0; border-inline-start: 4px solid var(--text); border-radius: 0 4px 4px 0; }
     #tenants .name { position-area: inline-end; }
   }
   @media (hover: hover) {
     #pages a:hover { background: var(--hover); }
     #pages a[aria-current]:hover { background: none; }
     #tenants a:hover .name { display: block; }
+  }
+  /* Forced colors paint a transparent border, which would mark every page as the current one. */
+  @media (forced-colors: active) {
+    #pages a:not([aria-current]) { border-color: Canvas; }
   }
   @media (pointer: coarse) {
     #pages { margin-inline-start: -0.5rem; }

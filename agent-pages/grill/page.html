@@ -17,10 +17,10 @@
     --line-soft: light-dark(#dfdfe0, #363c46);
     --hover: light-dark(#dfdfe0, #363c46);
     --selected: light-dark(#cacaca, #454a56);
-    --accent: light-dark(#3f5ac9, #74ade8);
-    --ok: light-dark(#3f7a33, #a1c181);
+    --accent: light-dark(#3c57c6, #74ade8);
+    --ok: light-dark(#33692a, #a1c181);
     --error: light-dark(#b8412f, #de8388);
-    --warn: light-dark(#a48819, #dec184);
+    --warn: light-dark(#7d6610, #dec184);
     --hit: color-mix(in srgb, var(--warn) 16%, var(--editor));
     --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
     --mono: ".ZedMono", "Zed Mono", "Zed Plex Mono", Lilex, "IBM Plex Mono", ui-monospace, monospace;
@@ -43,7 +43,7 @@
     font: var(--fs)/1.5 var(--sans);
     color: var(--text);
     background: var(--editor);
-    accent-color: var(--accent);
+    accent-color: var(--text);
     display: flex;
     flex-direction: column;
     min-height: 100vh;
@@ -68,7 +68,7 @@
   [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
-  [data-group="active"] { --group: var(--accent); flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  [data-group="active"] { --group: var(--muted); flex: 1; min-height: 0; display: flex; flex-direction: column; }
   [data-group="done"] { --group: var(--ok); }
   .group-name { flex: none; margin: 0; padding: 0.4rem 0.75rem; font-size: var(--small); font-weight: 600; background: color-mix(in srgb, var(--group) 18%, var(--panel)); }
   [data-group="active"] .group-name { border-block-end: 1px solid var(--line); }
@@ -78,16 +78,17 @@
   #shelves [data-group] { border-block-start: 1px solid var(--line); }
   #shelves summary { cursor: pointer; }
   #shelves summary:focus-visible { outline-offset: -1px; }
-  #shelves details:not([open]):has([aria-current="page"]) summary { background: var(--selected); }
+  #shelves details:not([open]):has([aria-current="page"]) summary { position: relative; background: var(--selected); }
   #shelves ul { max-height: 30vh; border-block-start: 1px solid var(--line-soft); }
   #shelves li:last-child { border-block-end: 0; }
   nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
-  nav li:has([aria-current="page"]) { background: var(--selected); }
+  nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
+  nav li:has([aria-current="page"])::before, #shelves details:not([open]):has([aria-current="page"]) summary::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a:focus-visible { outline-offset: -1px; }
   nav .where { color: var(--muted); font-size: var(--small); }
   nav .not-read { font-size: var(--small); font-weight: 600; }
-  nav .not-read::before { content: ''; display: inline-block; width: 0.5rem; height: 0.5rem; margin-inline-end: 0.35rem; border-radius: 50%; background: var(--warn); }
+  nav .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
   nav [aria-current="page"] .where { color: inherit; }
   #notify { flex: none; align-self: start; margin: 1rem 0.75rem; }
   .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
@@ -96,16 +97,26 @@
   .empty { color: var(--muted); padding-inline: var(--gutter); }
   .round { margin-block-end: 2.5rem; }
   /* The first round lands with everything above it still in view. */
-  .session-bar + .round { scroll-margin-block-start: 100vh; }
+  .session-bar + .round, .done-banner { scroll-margin-block-start: 100vh; }
+  .round.folded { margin-block-end: 0; }
   .round:last-child { flex: 1; display: flex; flex-direction: column; margin-block-end: 0; }
   .round > :not(header, .actions) { width: calc(100% - 2 * var(--gutter)); max-width: 58rem; margin-inline: var(--gutter); }
   .round > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
-  .round h2 { margin: 0; font-size: var(--fs); font-weight: 600; }
+  .round h2 { margin: 0; font-size: var(--fs); font-weight: 600; min-width: 0; }
+  .round .fold { min-height: 0; padding: 0; font: inherit; text-align: start; background: none; border: 0; border-radius: 0; }
+  .round .fold::before { content: '▸' / ''; display: inline-block; width: 1.3em; color: var(--muted); }
+  .round .fold[aria-expanded="true"]::before { content: '▾' / ''; }
+  .round .fold::after { content: ''; position: absolute; inset: 0; }
+  .folded .fold { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .folded .status { white-space: nowrap; }
+  .folded .close-note { display: none; }
   .status { color: var(--muted); font-size: var(--small); }
   .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
-  .round:not(.closed) .status { color: var(--accent); font-weight: 600; }
+  .round:not(.closed) .status { color: var(--text); font-weight: 600; }
   .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: var(--small); font-weight: 600; }
   .unread:not(:has(button)) { position: absolute; }
+  .closed .unread { z-index: 1; }
+  .closed .unread:has(button) { position: relative; }
   .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
   .question summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
   .question summary::-webkit-details-marker { display: none; }
@@ -121,8 +132,7 @@
   [data-state="new"] .state { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
   [data-state="unanswered"] .state { color: var(--accent); }
   [data-state="answered"] .state { color: var(--ok); }
-  .closed .question { margin-block: 0.3rem; }
-  .closed .question[open] { margin-block: 0.75rem; }
+  .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
   .closed .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
@@ -138,11 +148,11 @@
   fieldset { border: 0; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.25rem; min-width: 0; }
   legend { padding: 0; font-size: var(--small); color: var(--muted); margin-block-end: 0.3rem; }
   .option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius); cursor: pointer; }
-  .option:has(input:checked) { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
+  .option:has(input:checked) { border-color: var(--muted); background: var(--panel); }
   .option:has(input:disabled) { cursor: default; }
   .option input { margin-block-start: 0.25rem; }
   .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
-  .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 500; color: var(--accent); }
+  .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
   textarea, .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
   textarea { display: block; width: 100%; min-height: 4.5rem; margin-block-start: 0.3rem; padding: 0.4rem 0.6rem; resize: vertical; }
@@ -163,8 +173,9 @@
   .count .full { display: none; }
   button { --tint: transparent; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
-  button.primary, button[aria-pressed="true"] { --tint: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--editor)); }
-  button.primary { background: color-mix(in srgb, var(--tint) 36%, var(--editor)); }
+  button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
+  button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
+  button[aria-pressed="true"]::before { content: '✓ ' / ''; }
   button.danger { color: var(--error); }
   button.dismiss { color: inherit; background: none; border-color: transparent; }
   button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
@@ -174,8 +185,10 @@
   .settled:empty { display: none; }
   .settled::before { content: attr(data-heading); display: block; padding: 0.35rem 1rem; font-size: var(--small); color: var(--muted); background: var(--panel); }
   .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding: 0.35rem 1rem; border-block-start: 1px solid var(--line-soft); }
-  .settled li:has(input:checked) .decision { text-decoration: line-through; }
+  .settled .vetoed .decision { text-decoration: line-through; }
   .veto { font-size: var(--small); color: var(--muted); display: flex; gap: 0.3rem; align-items: center; align-self: start; min-height: 1.5rem; white-space: nowrap; }
+  span.veto { min-width: 4em; }
+  .vetoed span.veto { font-weight: 600; color: var(--text); }
   .veto-reason { grid-column: 2; min-width: 0; margin-block-start: 0.3rem; padding: 0.2rem 0.5rem; }
   .why { color: var(--muted); }
   .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: var(--fs-note); display: grid; gap: 0.25rem; }
@@ -184,7 +197,7 @@
   .conf { margin-inline: 0.4rem; color: var(--muted); }
   .conf.low { color: var(--error); border-color: currentColor; }
   .peer { margin-inline-start: 0.4rem; background: var(--panel); }
-  .escalated { margin-inline-start: 0.5rem; color: var(--error); border-color: currentColor; }
+  .escalated { margin-inline-start: 0.5rem; font-weight: 600; border-color: currentColor; border-radius: 999px; }
   .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
   .question-tools .notes { flex: 1 1 100%; }
   .round-note { margin-block: 0 1rem; }
@@ -193,14 +206,16 @@
   .row-actions:not(:has(.go)) { display: none; }
   .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
+  .session-bar a { color: inherit; }
   .session-bar .pane { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin-inline-start: auto; }
-  .done-banner { max-width: 58rem; margin: 0 var(--gutter) 2.5rem; padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); }
+  .done-banner { max-width: 58rem; margin: 1rem var(--gutter); padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); }
+  .done-banner + .round > header { border-block-start: 1px solid var(--line); }
   .done-banner h2 { margin: 0 0 0.3rem; font-size: var(--fs); font-weight: 600; }
   .done-banner p { margin: 0.3rem 0 0; }
   .done-banner a { font-weight: 500; }
   .done-banner code { overflow-wrap: anywhere; }
   .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.75rem 0.25rem; }
-  #new-below { position: fixed; bottom: calc(4rem + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; padding: 0.3rem 0.8rem; box-shadow: 0 2px 8px #0004; }
+  #new-below { position: fixed; bottom: calc(4rem + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; padding: 0.3rem 0.8rem; color: var(--editor); background: var(--accent); border-color: var(--accent); box-shadow: 0 2px 8px #0004; }
   main:has(.actions [role="status"]:not(:empty)) + #new-below { bottom: calc(8rem + env(safe-area-inset-bottom)); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
@@ -258,13 +273,19 @@
     #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
-    .question summary:hover { background: var(--hover); }
+    .question summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
     .option:has(input:enabled):hover { background: var(--hover); }
-    .option:has(input:checked:enabled):hover { background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
+    .option:has(input:checked:enabled):hover { background: var(--panel); }
     button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
-    button.primary:enabled:hover { background: color-mix(in srgb, var(--tint) 48%, var(--editor)); }
-    button.danger:hover { --tint: var(--error); }
+    .round .fold:enabled:hover { background: none; }
+    button.primary:enabled:hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
+    button.danger:enabled:hover { color: var(--editor); background: var(--error); }
     button.dismiss:hover { color: var(--text); background: var(--line); }
+  }
+
+  /* Paper has no fold to open. The display is for browsers that hide a fold as any hidden element. */
+  @media print {
+    .part[hidden] { display: block; content-visibility: visible; }
   }
 
   /* A finger needs larger text and targets than a mouse, at any width. */
@@ -314,14 +335,14 @@
   </div>
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
-<button id="new-below" class="primary" type="button" hidden>New questions below ↓</button>
+<button id="new-below" type="button" hidden>New questions below ↓</button>
 <script type="importmap">
 { "imports": { "preact": "./vendor/preact.mjs", "preact/hooks": "./vendor/hooks.mjs", "htm": "./vendor/htm.mjs" } }
 </script>
 <script type="module">
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { blankEffect, isBlank, submitLabel } from './blank.mjs';
+import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
 import { askLater, autosave, ContextFigure, CopyButton, follow, html, request, rich, UnreadLine } from './ui.js';
 
@@ -343,6 +364,8 @@ let empty = 'No session yet.';
 // What this browser holds for each question, settled row and round note of that session, keyed
 // "round/kind/id". A card is made once, so whatever the user is typing survives updates.
 const cards = new Map();
+// The numbers of the past rounds that show their questions. The others are folded to one line.
+const unfolded = new Set();
 let dragged = null;
 
 // ---- Cards ----
@@ -354,7 +377,7 @@ const noteKey = (round) => `${round.n}/r/notes`;
 const questionId = (round, q) => `q-${round.n}-${q.id}`;
 
 /** An open card shows this browser's input, and a locked one what the server holds, unless some input never reached it. */
-const showsInput = (round, card) => isOpen(round) || card.draft.pending();
+const showsInput = (round, card) => isOpen(round) || card.draft.unsaved();
 
 const answered = (input) => !isBlank(input);
 
@@ -381,6 +404,8 @@ const makeQuestion = (session, round, q, joinsShownRound) => {
     attach: round.links.attach,
     // The server reads the file again for each load, and an excerpt must not change while the user answers.
     context: q.context,
+    // Whether it starts unfolded. It must not fold by itself when the round closes under the user.
+    open: isOpen(round),
     isNew: joinsShownRound && !answered(q.draft),
   });
 };
@@ -398,6 +423,9 @@ const makeNote = (session, round) =>
 /** The submit that failed last, until the user changes something: the round it was for, and why. */
 let refused = null;
 const submitKey = (round) => `${current}/${round.n}`;
+
+/** The round that the user submits or aborts on this page, from the click on. */
+let endedHere = null;
 
 function changed(card, input, delay) {
   refused = null;
@@ -580,6 +608,9 @@ function finalAnswer(round, q) {
     : 'Not answered';
 }
 
+/** Folded with the browser's own search still able to find the text, where the browser can do that. */
+const FOLDED = 'until-found';
+
 function Question({ round, q, number }) {
   const card = cards.get(questionKey(round, q));
   const id = questionId(round, q);
@@ -588,7 +619,7 @@ function Question({ round, q, number }) {
   const showInput = showsInput(round, card);
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
-  const [state, label] = !open ? ['past', finalAnswer(round, q)]
+  const [state, label] = !open ? ['past', showInput ? 'Not saved' : finalAnswer(round, q)]
     : answered(card.input) ? ['answered', '✓ Answered']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
@@ -653,7 +684,7 @@ function Question({ round, q, number }) {
   }
 
   return html`
-    <details class="question" id=${id} open=${open} data-state=${state}>
+    <details class="question" id=${id} open=${card.open} data-state=${state}>
       <summary>
         <span class="n">${`Q${number}`}</span>
         <h3>${rich(q.header || q.question)}${q.escalated ? html`<span class="escalated">Your call</span>` : null}</h3>
@@ -727,15 +758,18 @@ function Settled({ round, s }) {
     if (card.input.vetoed) field.current.focus();
   }
   return html`
-    <li>
-      <label class="veto"><input type="checkbox" checked=${vetoed} disabled=${!open} onChange=${toggle} />Veto</label>
+    <li class=${vetoed ? 'vetoed' : null}>
+      ${open
+        ? html`<label class="veto"><input type="checkbox" checked=${vetoed} onChange=${toggle} />Veto</label>`
+        : html`<span class="veto">${vetoed ? 'Vetoed' : 'Kept'}</span>`}
       <div>
         <span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>
         ${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}
+        ${!showInput && vetoed && reason ? html`<div>${`Your reason: ${reason}`}</div>` : null}
         <span class="saved" aria-live="polite">${showInput ? card.saved : ''}</span>
       </div>
       <input type="text" class="veto-reason" placeholder="Why veto it? (optional)" ref=${field}
-        hidden=${!vetoed} value=${reason} readOnly=${!open}
+        hidden=${!vetoed || !showInput} value=${reason} readOnly=${!open}
         onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${card.draft.save} />
     </li>
   `;
@@ -762,9 +796,18 @@ function Actions({ round, blank, tally, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const body = { session: shown.id, round: round.n };
+  async function end(link) {
+    endedHere = submitKey(round);
+    try {
+      await follow(link, body);
+    } catch (err) {
+      endedHere = null;
+      throw err;
+    }
+  }
   async function abort() {
     if (confirming) {
-      await follow(round.links.abort, body);
+      await end(round.links.abort);
       return;
     }
     setConfirming(true);
@@ -778,7 +821,7 @@ function Actions({ round, blank, tally, hint }) {
     try {
       await Promise.all(drafts.map((d) => d.save()));
       if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-      await follow(round.links.submit, body);
+      await end(round.links.submit);
     } catch (err) {
       setSubmitting(false);
       refused = { key, why: err.message };
@@ -808,22 +851,41 @@ function Round({ round, before }) {
     unanswered.some((q) => q.escalated) ? 'Unanswered “your call” questions come back next round.' : '',
     vetoed ? `${vetoed} vetoed.` : '',
   ].filter(Boolean).join(' ') : '';
+  const folded = !open && !unfolded.has(round.n);
+  // Input that never reached the server stays in view, because this page is the only place that has it.
+  const hidden = (...keys) => folded && !keys.some((key) => cards.get(key)?.draft.unsaved()) ? FOLDED : null;
+  const past = open ? '' : pastTally(round);
+  function toggle(e) {
+    const button = e.currentTarget;
+    if (folded) unfolded.add(round.n);
+    else unfolded.delete(round.n);
+    draw();
+    button.scrollIntoView({ block: 'nearest' });
+  }
   return html`
-    <section class=${open ? 'round' : 'round closed'} data-round=${round.n}>
+    <section class=${['round', open ? '' : 'closed', folded ? 'folded' : ''].filter(Boolean).join(' ')} data-round=${round.n}>
       <header>
-        <h2>${rich(round.title)}</h2>
-        <span class="status">
-          ${round.status === 'closed' && round.closeNote ? `${STATUS.closed}: ${round.closeNote}` : STATUS[round.status]}
+        <h2>${open ? rich(round.title) : html`
+          <button class="fold" type="button" aria-expanded=${String(!folded)} aria-describedby=${`round-${round.n}-status`} onClick=${toggle}>${rich(round.title)}</button>
+        `}</h2>
+        <span class="status" id=${`round-${round.n}-status`}>
+          ${STATUS[round.status]}${round.closeNote ? html`<span class="close-note">${`: ${round.closeNote}`}</span>` : null}${past ? ` · ${past}` : ''}
         </span>
         ${round.status === 'submitted' ? html`<${UnreadLine} message=${isUnread(round) ? unread().message : null} />` : null}
       </header>
-      <ul class="settled" data-heading=${round.settledHeading}>
-        ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
-      </ul>
-      <div class="questions">
-        ${round.questions.map((q, i) => html`<${Question} key=${q.id} round=${round} q=${q} number=${before + i + 1} />`)}
+      <div class="part" hidden=${hidden(...round.settled.map((s) => settledKey(round, s)))}>
+        <ul class="settled" data-heading=${round.settledHeading}>
+          ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
+        </ul>
       </div>
-      <div class="note-slot"><${RoundNote} round=${round} /></div>
+      <div class="questions">
+        ${round.questions.map((q, i) => html`
+          <div class="part" key=${q.id} hidden=${hidden(questionKey(round, q))}>
+            <${Question} round=${round} q=${q} number=${before + i + 1} />
+          </div>
+        `)}
+      </div>
+      <div class="part" hidden=${hidden(noteKey(round))}><${RoundNote} round=${round} /></div>
       <p class="submit-hint">${hint}</p>
       <div class="actions">
         ${open ? html`<${Actions} round=${round} blank=${unanswered} tally=${tally} hint=${hint} />` : null}
@@ -862,10 +924,10 @@ function Session() {
       ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
       ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} session=${shown} /></span>` : null}
     </div>
+    ${done ? html`<${DoneBanner} />` : null}
     ${rounds.map((round, i) => html`
       <${Round} key=${round.n} round=${round} before=${rounds.slice(0, i).reduce((n, r) => n + r.questions.length, 0)} />
     `)}
-    ${done ? html`<${DoneBanner} />` : null}
   `;
 }
 
@@ -879,16 +941,46 @@ let newQuestion = null;
 
 function updateNewBelow() {
   const waiting = newQuestion?.isConnected && !newQuestion.closest('.closed')
-    && newQuestion.getBoundingClientRect().top > innerHeight;
+    && $('summary', newQuestion).getBoundingClientRect().bottom > innerHeight - $('.actions', newQuestion.closest('.round')).offsetHeight;
   if (!waiting) newQuestion = null;
   newBelow.hidden = !waiting;
+}
+
+/** Keeps what the user looks at in place while `change` alters the page above it. Most browsers do so by themselves. */
+function holdStill(change) {
+  const seen = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const top = seen?.getBoundingClientRect().top;
+  change();
+  if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
+}
+
+/** Folds the round the user has just ended to its line, and takes him there, so a screen reader reads what became of it. */
+function foldEnded(round) {
+  const section = $(`section[data-round="${round.n}"]`);
+  const focused = document.activeElement;
+  for (const q of round.questions) {
+    const card = cards.get(questionKey(round, q));
+    if (!card.draft.unsaved()) card.open = false;
+  }
+  draw();
+  const line = $('.fold', section);
+  line.scrollIntoView({ block: 'nearest' });
+  // On a slow server he can have moved on, to another part of the page or to input that stays in view.
+  const movedOn = focused.isConnected && focused !== document.body && !(section.contains(focused) && focused.closest('[hidden]'));
+  if (!movedOn) line.focus({ preventScroll: true });
 }
 
 function show(data, initial) {
   const hadBanner = $('.done-banner') !== null;
   const firstNew = updateCards(data);
+  const wasOpen = shown?.rounds.find(isOpen);
+  const closed = data.rounds.find((r) => r.n === wasOpen?.n && !isOpen(r));
+  const ended = closed && submitKey(closed) === endedHere;
+  // A round that closes elsewhere while the user looks at it stays as it is, so the page does not move under him.
+  if (closed && !ended) unfolded.add(closed.n);
   shown = data;
-  draw();
+  if (ended) foldEnded(closed);
+  else holdStill(draw);
   if (data.done) {
     updateNewBelow();
     if (!hadBanner) $('.done-banner').scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
@@ -906,6 +998,7 @@ function show(data, initial) {
 /** Takes the session off the page. */
 function clear(line) {
   cards.clear();
+  unfolded.clear();
   shown = null;
   empty = line;
 }
@@ -997,6 +1090,11 @@ newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior:
 addEventListener('scroll', updateNewBelow, { passive: true });
 addEventListener('resize', updateNewBelow);
 addEventListener('hashchange', loadSession);
+// The browser found searched text in a folded round, and shows only the part that holds it.
+addEventListener('beforematch', (e) => {
+  unfolded.add(Number(e.target.closest('.round').dataset.round));
+  draw();
+});
 addEventListener('pagehide', () => { for (const card of cards.values()) card.draft.beacon(); });
 
 const events = new EventSource('events');
