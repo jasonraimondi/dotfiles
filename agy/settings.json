@@ -1,0 +1,42 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/settings.json",
+  "agentMode": "accept-edits",
+  "toolPermission": "request-review",
+  "enableTerminalSandbox": false,
+  "allowNonWorkspaceAccess": false,
+  "permissions": {
+    "allow": [
+      "command(cd)",
+      "command(pwd)",
+      "command(ls)",
+      "command(cat)",
+      "command(head)",
+      "command(tail)",
+      "command(wc)",
+      "command(grep)",
+      "command(stat)",
+      "command(which)",
+      "command(echo)",
+      "command(date)",
+      "command(grill-page)",
+      "command(ea-page)",
+      "read_file(*)",
+      "write_file($AI_NOTEBOOK_PATH/topics)",
+      "write_file($AI_NOTEBOOK_PATH/_bulk)",
+      "write_file($AI_NOTEBOOK_PATH/inbox)",
+      "write_file($AI_NOTEBOOK_PATH/index.md)",
+      "write_file($AI_NOTEBOOK_PATH/backlog.md)"
+    ],
+    "ask": [
+      "command(ea-page stop)",
+      "command(grill-page stop)"
+    ],
+    "deny": [
+      "read_file(~/.pi/agent/auth.json)",
+      "read_file(~/.pi/agent/mcp.json)",
+      "read_file(~/.pi/agent/mcp-auth.json)",
+      "command(regex:(cat|head|tail|grep) .*\\.pi/agent/(auth|mcp|mcp-auth)\\.json.*)",
+      "command(regex:(cat|head|tail|grep) .* .*\\.pi/agent/(auth|mcp|mcp-auth)\\.json.*)"
+    ]
+  }
+}

@@ -1,3 +1,6 @@
 alias sonnet="claude --model sonnet --effort medium"
 alias opus="claude --model opus"
 alias fable="claude --model fable"
+alias neon="agy --model gemini-4-neon-high"
+alias carbon="agy --model gemini-4-carbon-high"
+alias hydrogen="agy --model gemini-4-hydrogen-high"

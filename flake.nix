@@ -72,6 +72,7 @@
       ];
       desktopHome = serverHome ++ [
         ./nix/desktop/links.nix
+        ./nix/desktop/agy.nix
         ./nix/desktop/skills.nix
         ./nix/launchd.nix
       ];
