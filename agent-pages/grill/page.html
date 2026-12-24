@@ -172,7 +172,7 @@
   .count { font-size: var(--small); flex: 1; }
   .count .full { display: none; }
   button { --tint: transparent; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
+  button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
   button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
   button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
   button[aria-pressed="true"]::before { content: '✓ ' / ''; }
@@ -447,6 +447,9 @@ const submitKey = (round) => `${current}/${round.n}`;
 
 /** The round that the user submits or aborts on this page, from the click on. */
 let endedHere = null;
+// Where the page was scrolled at that click, and how far from there the user no longer looks at the same place.
+let endedAt = 0;
+const SCROLLED_PX = 24;
 
 function changed(card, input, delay) {
   refused = null;
@@ -846,8 +849,9 @@ function Actions({ round, blank, tally, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const body = { session: shown.id, round: round.n };
-  async function end(link) {
+  async function end(link, clickedAt) {
     endedHere = submitKey(round);
+    endedAt = clickedAt;
     try {
       await follow(link, body);
     } catch (err) {
@@ -857,13 +861,15 @@ function Actions({ round, blank, tally, hint }) {
   }
   async function abort() {
     if (confirming) {
-      await end(round.links.abort);
+      await end(round.links.abort, scrollY);
       return;
     }
     setConfirming(true);
     setTimeout(() => setConfirming(false), 4000);
   }
   async function submit() {
+    if (submitting) return;
+    const clickedAt = scrollY;
     const key = submitKey(round);
     setSubmitting(true);
     refused = null;
@@ -871,7 +877,7 @@ function Actions({ round, blank, tally, hint }) {
     try {
       await Promise.all(drafts.map((d) => d.save()));
       if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-      await end(round.links.submit);
+      await end(round.links.submit, clickedAt);
     } catch (err) {
       setSubmitting(false);
       refused = { key, why: err.message };
@@ -887,7 +893,7 @@ function Actions({ round, blank, tally, hint }) {
     <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
       ${confirming ? 'Click again to abort the grill' : 'Abort'}
     </button>
-    <button class="primary" type="button" disabled=${submitting} onClick=${submit}>${submitLabel(blank)}</button>
+    <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(blank)}</button>
   `;
 }
 
@@ -996,20 +1002,24 @@ function updateNewBelow() {
   newBelow.hidden = !waiting;
 }
 
-/** Folds the round the user has just ended to its line, and takes him there, so a screen reader reads what became of it. */
+/**
+ * Folds the round the user has just ended to its line, and takes him there, so a screen reader reads what became of it.
+ * On a slow server he can have moved on, to another part of the page or to input that stays in view.
+ */
 function foldEnded(round) {
   const section = $(`section[data-round="${round.n}"]`);
   const focused = document.activeElement;
+  const scrolled = Math.abs(scrollY - endedAt) > SCROLLED_PX;
   for (const q of round.questions) {
     const card = cards.get(questionKey(round, q));
     if (!card.draft.unsaved()) card.open = false;
   }
-  draw();
+  holdStill(draw);
   const line = $('.fold', section);
-  line.scrollIntoView({ block: 'nearest' });
-  // On a slow server he can have moved on, to another part of the page or to input that stays in view.
-  const movedOn = focused.isConnected && focused !== document.body && !(section.contains(focused) && focused.closest('[hidden]'));
-  if (!movedOn) line.focus({ preventScroll: true });
+  const isElsewhere = focused.isConnected && focused !== document.body && !(section.contains(focused) && focused.closest('[hidden]'));
+  if (isElsewhere) return;
+  if (!scrolled) line.scrollIntoView({ block: 'nearest' });
+  line.focus({ preventScroll: true });
 }
 
 function show(data, initial, asked) {

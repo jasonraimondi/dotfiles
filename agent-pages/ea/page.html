@@ -217,7 +217,7 @@
   .count { flex: 1; min-width: 0; font-size: var(--small); }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
+  button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
   button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
@@ -763,7 +763,7 @@ function Brief() {
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
-      <button class="primary" type="button" disabled=${sending || (done === 0 && !noted)} onClick=${submit}>Submit</button>
+      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>Submit</button>
     </div>
   `;
 }
@@ -894,6 +894,7 @@ function load() {
 }
 
 async function submit() {
+  if (sending) return;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
   sending = true;
