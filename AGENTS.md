@@ -21,6 +21,9 @@ node --test tests/grill-page.test.mts  # Drive the grill-page server through its
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
 node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories and worktrees
+node --test tests/agent-pages-server.test.mts  # Shared scripts, tenant routes, and when a push opens a tab
+node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
+node --test tests/grill-blank.test.mts  # What counts as answered in a grill round (agent-pages/blank.mjs)
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
