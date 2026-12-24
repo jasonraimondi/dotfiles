@@ -43,20 +43,24 @@ export const beacon = (link, body) =>
 export function autosave({ link, body, show, confirmed = () => {} }) {
   let timer = null;
   let dirty = false;
+  let saving = false;
   let queue = Promise.resolve();
   function save() {
     clearTimeout(timer);
     queue = queue.then(async () => {
       if (!dirty) return;
       dirty = false;
+      saving = true;
       show('Saving…');
       try {
         const sent = body();
         await follow(link(), sent);
         confirmed(sent);
+        saving = false;
         show('Saved');
       } catch (err) {
         dirty = true;
+        saving = false;
         show('Not saved: ' + err.message);
       }
     });
@@ -65,6 +69,8 @@ export function autosave({ link, body, show, confirmed = () => {} }) {
   return {
     save,
     pending: () => dirty,
+    /** Whether the server may lack the input. Unlike `pending`, it stays true while a save is on its way. */
+    unsaved: () => dirty || saving,
     changed(delay) {
       dirty = true;
       clearTimeout(timer);
