@@ -70,7 +70,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 }
 ```
 
-- **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: make it a task.
+- **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` (Herdr) or `rex block ls --short=false` (Rex) prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: make it a task.
 - **`tasks`:** the order of work, in the order you will do it. This is its one place: the headline says where the workstream stands, and `inFlight` holds only work that is not a task. `state` is `todo`, `doing`, `done` or `dropped`. `needs` lists tasks of any workstream that must be done or dropped first. `waitsOn` names any other wait in words that follow "waits on"; remove it when the wait is over. `ea-page next` says to start every `todo` task with neither, so give a task that needs Jason's go-ahead a `waitsOn` until his answer authorizes it.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns. A task's `id` is unique among the tasks of the whole brief.

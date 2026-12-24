@@ -42,7 +42,7 @@ description: Change Jason's macOS dotfiles in ~/dotfiles. Use when asked to add 
 | Dock app | `setup-dock.sh` | `bash setup-dock.sh` |
 | tmux, vim | `tmux/dot-tmux.conf`, `vim/dot-vimrc` | `tmux source-file`, `vim -c q` |
 | new package | new directory plus its lines in `nix/links.nix` | `bash setup-home.sh -n` |
-| Claude or Pi setting | `claude/`, `pi/` | `bash setup-home.sh -n` |
+| Claude, Pi or Antigravity (`agy`) setting | `claude/`, `pi/`, `agy/` | `bash setup-home.sh -n` |
 | agent skill, global agent instructions | `skills/PACKAGE/NAME/`, `GLOBAL_AGENTS.md`; a new or removed skill is relinked by `bash setup-home.sh -s` | `bash setup-home.sh -n` |
 | prezto or dracula vim theme version | `nix flake update prezto` or `dracula-vim`, which rewrites `flake.lock` | `bash setup-home.sh -n` |
 
