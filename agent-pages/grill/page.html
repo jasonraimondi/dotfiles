@@ -342,6 +342,7 @@
 <script type="module">
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
+import { actualInput, changedInput, confirmInput, enterInput, followInput, inputCard, lostConnection, releaseInput } from './answer.mjs';
 import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
 import { askLater, autosave, ContextFigure, CopyButton, follow, html, request, rich, UnreadLine } from './ui.js';
@@ -367,6 +368,10 @@ const cards = new Map();
 // The numbers of the past rounds that show their questions. The others are folded to one line.
 const unfolded = new Set();
 let dragged = null;
+// Names this page in its saves, so it can tell the news of its own input from that of another page.
+const PAGE = Math.random().toString(36).slice(2);
+// Counts sessions asked for and saves confirmed, to tell which came first.
+let clock = 0;
 
 // ---- Cards ----
 
@@ -375,18 +380,30 @@ const questionKey = (round, q) => `${round.n}/q/${q.id}`;
 const settledKey = (round, s) => `${round.n}/s/${s.id}`;
 const noteKey = (round) => `${round.n}/r/notes`;
 const questionId = (round, q) => `q-${round.n}-${q.id}`;
+const reasonId = (round, s) => `s-${round.n}-${s.id}-reason`;
+const roundNoteId = (round) => `round-${round.n}-notes`;
 
 /** An open card shows this browser's input, and a locked one what the server holds, unless some input never reached it. */
 const showsInput = (round, card) => isOpen(round) || card.draft.unsaved();
 
 const answered = (input) => !isBlank(input);
 
-/** `input` holds the fields a save sends, and `extra` what else the card needs. */
+/** What the user has answered, where another page can have changed the field he is in. */
+const answers = (card) => answered(actualInput(card));
+
+/**
+ * `input` holds the fields a save sends, and `extra` what else the card needs. While the user is in the text field
+ * with the id `field`, the `busy` fields keep what he sees.
+ */
 function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
-  const card = { input, saved: '', ...extra };
+  const card = { ...inputCard(input), saved: '', ...extra };
   card.draft = autosave({
     link: () => link,
-    body: () => ({ session, round: round.n, id, ...card.input }),
+    body: () => ({ session, round: round.n, id, ...card.input, changed: changedInput(card), page: PAGE }),
+    confirmed(sent) {
+      confirmInput(card, sent, ++clock);
+      if (card.unsure) loadSession();
+    },
     show(text) {
       card.saved = savedText(text);
       draw();
@@ -400,6 +417,8 @@ const makeQuestion = (session, round, q, joinsShownRound) => {
   return makeCard({
     session, round, id: q.id, link: round.links.draft,
     input: { selected, notes, unclear },
+    field: `${questionId(round, q)}-notes`,
+    busy: ['notes'],
     attachments: [...attachments],
     attach: round.links.attach,
     // The server reads the file again for each load, and an excerpt must not change while the user answers.
@@ -414,11 +433,13 @@ const makeSettled = (session, round, s) =>
   makeCard({
     session, round, id: s.id, link: round.links.veto,
     input: { ...s.veto },
-    savedText: (text) => (text === 'Saved' ? '' : ' ' + text),
+    field: reasonId(round, s),
+    busy: ['vetoed', 'reason'],
+    savedText: (text) => (text === 'Saved' ? '' : text),
   });
 
 const makeNote = (session, round) =>
-  makeCard({ session, round, link: round.links.note, input: { notes: round.notes } });
+  makeCard({ session, round, link: round.links.note, input: { notes: round.notes }, field: roundNoteId(round), busy: ['notes'] });
 
 /** The submit that failed last, until the user changes something: the round it was for, and why. */
 let refused = null;
@@ -429,29 +450,58 @@ let endedHere = null;
 
 function changed(card, input, delay) {
   refused = null;
-  Object.assign(card.input, input);
+  enterInput(card, input);
   if (card.isNew && answered(card.input)) card.isNew = false;
   card.draft.changed(delay);
   draw();
 }
 
-/** Makes the cards the session lacks. Returns the element id of the first new question. */
-function updateCards(data) {
+/** Brings a card up to what the server holds in a session asked for at time `asked`. */
+function followServer(card, saved, asked) {
+  const isIn = document.hasFocus() && document.activeElement.id === card.field;
+  const before = JSON.stringify(card.input);
+  card.unsure = followInput(card, saved, asked, isIn ? card.busy : []);
+  if (JSON.stringify(card.input) !== before) card.saved = '';
+  if (card.isNew && answers(card)) card.isNew = false;
+  if (!saved.attachments) return;
+  const known = new Set(saved.attachments.map((a) => a.marker));
+  card.attachments = [...saved.attachments, ...card.attachments.filter((a) => !known.has(a.marker))];
+}
+
+/** Saves what the user typed in the field he leaves, or shows what another page saved in the meantime. */
+function leave(card) {
+  card.draft.save();
+  if (Object.keys(card.held).length === 0) return;
+  releaseInput(card);
+  card.saved = '';
+  draw();
+}
+
+const savedLine = (card) =>
+  Object.keys(card.held).length ? 'Changed on another page. Leave this field to see the change.' : card.saved;
+
+/** Makes the cards the session lacks and updates the others. Returns the element id of the first new question. */
+function updateCards(data, asked) {
   let firstNew = null;
   for (const round of data.rounds) {
     const joinsShownRound = shown?.rounds.some((r) => r.n === round.n) ?? false;
-    const keep = (key, make) => {
-      if (cards.has(key)) return false;
+    const keep = (key, saved, make) => {
+      if (cards.has(key)) {
+        followServer(cards.get(key), saved, asked);
+        return false;
+      }
       cards.set(key, make());
       return true;
     };
-    for (const s of round.settled) keep(settledKey(round, s), () => makeSettled(data.id, round, s));
+    for (const s of round.settled) keep(settledKey(round, s), s.veto, () => makeSettled(data.id, round, s));
     for (const q of round.questions) {
-      const made = keep(questionKey(round, q), () => makeQuestion(data.id, round, q, joinsShownRound));
+      const made = keep(questionKey(round, q), q.draft, () => makeQuestion(data.id, round, q, joinsShownRound));
       if (made) firstNew ??= questionId(round, q);
     }
-    if (isOpen(round) || round.notes) keep(noteKey(round), () => makeNote(data.id, round));
+    if (isOpen(round) || round.notes) keep(noteKey(round), round, () => makeNote(data.id, round));
   }
+  // Such a view can miss a change that came after our save, and no news of it will come again.
+  if ([...cards.values()].some((card) => card.unsure && !card.draft.unsaved())) loadSession();
   return firstNew;
 }
 
@@ -460,7 +510,7 @@ const unread = () => sessions.find((s) => s.id === current)?.unread;
 const isUnread = (round) => unread()?.late.includes(round.n) ?? false;
 
 const unansweredIn = (round) =>
-  round.questions.filter((q) => !answered(cards.get(questionKey(round, q)).input));
+  round.questions.filter((q) => !answers(cards.get(questionKey(round, q))));
 
 // ---- The session list ----
 
@@ -615,12 +665,12 @@ function Question({ round, q, number }) {
   const card = cards.get(questionKey(round, q));
   const id = questionId(round, q);
   const open = isOpen(round);
-  const blank = open && !answered(card.input);
+  const blank = open && !answers(card);
   const showInput = showsInput(round, card);
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
   const [state, label] = !open ? ['past', showInput ? 'Not saved' : finalAnswer(round, q)]
-    : answered(card.input) ? ['answered', '✓ Answered']
+    : answers(card) ? ['answered', '✓ Answered']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
   const field = useRef(null);
@@ -732,7 +782,7 @@ function Question({ round, q, number }) {
         <input type="file" multiple hidden ref=${picker} onChange=${choose} />
       </div>
       <textarea id=${`${id}-notes`} class=${dropping ? 'dropping' : undefined} ref=${field} value=${notes} readOnly=${!open}
-        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${card.draft.save}
+        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <div class="chips">
         ${attachments.filter((a) => notes.includes(a.marker)).map((a) => html`
@@ -741,7 +791,7 @@ function Question({ round, q, number }) {
       </div>
       <div class="question-foot">
         ${blank ? html`<p id=${`${id}-if-blank`} class="if-blank">If skipped: <strong>${blankEffect(q)}</strong></p>` : null}
-        <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+        <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       </div>
     </details>
   `;
@@ -766,11 +816,11 @@ function Settled({ round, s }) {
         <span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>
         ${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}
         ${!showInput && vetoed && reason ? html`<div>${`Your reason: ${reason}`}</div>` : null}
-        <span class="saved" aria-live="polite">${showInput ? card.saved : ''}</span>
+        <span class="saved" aria-live="polite">${showInput ? ' ' + savedLine(card) : ''}</span>
       </div>
-      <input type="text" class="veto-reason" placeholder="Why veto it? (optional)" ref=${field}
+      <input type="text" class="veto-reason" id=${reasonId(round, s)} placeholder="Why veto it? (optional)" ref=${field}
         hidden=${!vetoed || !showInput} value=${reason} readOnly=${!open}
-        onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${card.draft.save} />
+        onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${() => leave(card)} />
     </li>
   `;
 }
@@ -778,7 +828,7 @@ function Settled({ round, s }) {
 function RoundNote({ round }) {
   const card = cards.get(noteKey(round));
   if (!card) return null;
-  const id = `round-${round.n}-notes`;
+  const id = roundNoteId(round);
   const open = isOpen(round);
   const showInput = showsInput(round, card);
   const { notes } = showInput ? card.input : round;
@@ -786,8 +836,8 @@ function RoundNote({ round }) {
     <div class="round-note" hidden=${!showInput && notes.trim() === ''}>
       <label class="notes" for=${id}>Note on the whole round</label>
       <textarea id=${id} value=${notes} readOnly=${!open}
-        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${card.draft.save}></textarea>
-      <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+        onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}></textarea>
+      <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
     </div>
   `;
 }
@@ -844,7 +894,7 @@ function Actions({ round, blank, tally, hint }) {
 function Round({ round, before }) {
   const open = isOpen(round);
   const unanswered = open ? unansweredIn(round) : [];
-  const vetoed = round.settled.filter((s) => cards.get(settledKey(round, s)).input.vetoed).length;
+  const vetoed = round.settled.filter((s) => actualInput(cards.get(settledKey(round, s))).vetoed).length;
   // A narrow bar keeps only the tally, and the page shows the rest above the bar.
   const tally = `${round.questions.length - unanswered.length} of ${round.questions.length} answered.`;
   const hint = open ? [
@@ -970,9 +1020,9 @@ function foldEnded(round) {
   if (!movedOn) line.focus({ preventScroll: true });
 }
 
-function show(data, initial) {
+function show(data, initial, asked) {
   const hadBanner = $('.done-banner') !== null;
-  const firstNew = updateCards(data);
+  const firstNew = updateCards(data, asked);
   const wasOpen = shown?.rounds.find(isOpen);
   const closed = data.rounds.find((r) => r.n === wasOpen?.n && !isOpen(r));
   const ended = closed && submitKey(closed) === endedHere;
@@ -1003,6 +1053,8 @@ function clear(line) {
   empty = line;
 }
 
+const RETRY_MS = 3_000;
+const askSessionLater = askLater(loadSession);
 let loads = 0;
 let newestShown = 0;
 
@@ -1019,10 +1071,13 @@ async function loadSession() {
   if (initial) updateNewBelow();
   if (!id) return;
   const load = ++loads;
+  const asked = ++clock;
   let data;
   try {
     data = await request(sessions.find((s) => s.id === id).links.self.href);
-  } catch {
+  } catch (err) {
+    // Without a connection the session may still be there, and the page may hold input that is not saved.
+    if (shown && lostConnection(err)) return askSessionLater(RETRY_MS);
     if (id === current && load === loads) {
       clear('This session is gone.');
       draw();
@@ -1032,7 +1087,8 @@ async function loadSession() {
   // An older answer that arrives late lacks the newest questions, and would take their cards off the page.
   if (id !== current || load < newestShown) return;
   newestShown = load;
-  show(data, initial && cards.size === 0);
+  askSessionLater();
+  show(data, initial && cards.size === 0, asked);
 }
 
 let lists = 0;
@@ -1102,6 +1158,10 @@ events.addEventListener('open', () => { refresh(); refreshPages(); });
 events.addEventListener('links', () => { refresh(); refreshPages(); });
 events.addEventListener('message', async (e) => {
   const message = JSON.parse(e.data);
+  if (message.kind === 'draft') {
+    if (message.session === current && message.page !== PAGE) await loadSession();
+    return;
+  }
   await loadSessions();
   if (message.session === current) await loadSession();
   else draw();

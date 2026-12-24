@@ -6,8 +6,8 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready, toSave,
-  unsaved, waiting,
+  actualInput, answered, changedInput, confirmInput, confirmSaved, edited, emptyAnswer, enter, enterInput, followInput,
+  inputCard, keepsSent, locked, lostConnection, merge, messageText, nextWaiting, ready, releaseInput, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -417,4 +417,51 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
     }
   }
   for (const [name, n] of Object.entries(counts)) assert.ok(n > 20, `${name} ran only ${n} times`);
+});
+
+const grillInput = (values = {}) => ({ selected: [] as string[], notes: '', ...values });
+
+test('a card of a grill takes from the server what the user did not change here', () => {
+  const card = inputCard(grillInput());
+  enterInput(card, { notes: 'mine' });
+  assert.deepEqual(changedInput(card), ['notes']);
+  assert.equal(followInput(card, grillInput({ selected: ['Yes'], notes: 'theirs' }), 1), true);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: 'mine' });
+
+  confirmInput(card, { ...card.input, changed: ['notes'] }, 2);
+  assert.deepEqual(changedInput(card), []);
+  // This view was asked for before the server had the note, so it cannot take it back.
+  assert.equal(followInput(card, grillInput(), 1), true);
+  assert.equal(card.input.notes, 'mine');
+  assert.equal(followInput(card, grillInput({ notes: 'theirs' }), 3), false);
+  assert.deepEqual(card.input, { selected: [], notes: 'theirs' });
+});
+
+test('what the user typed while a save ran stays unsaved', () => {
+  const card = inputCard(grillInput());
+  enterInput(card, { notes: 'on' });
+  const sent = { ...card.input, changed: changedInput(card) };
+  enterInput(card, { notes: 'one' });
+  confirmInput(card, sent, 1);
+  assert.deepEqual(changedInput(card), ['notes']);
+});
+
+test('the text field the user is in keeps its text, and the counts still know what the server holds', () => {
+  const card = inputCard(grillInput({ notes: 'saved' }));
+  followInput(card, grillInput({ selected: ['Yes'], notes: '' }), 1, ['notes']);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: 'saved' });
+  assert.deepEqual(actualInput(card), { selected: ['Yes'], notes: '' });
+  releaseInput(card);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: '' });
+
+  followInput(card, grillInput({ notes: 'theirs' }), 2, ['notes']);
+  enterInput(card, { notes: 'mine' });
+  releaseInput(card);
+  assert.equal(card.input.notes, 'mine');
+});
+
+test('only a request that reached no server is a lost connection', () => {
+  assert.equal(lostConnection(Object.assign(new TypeError('Failed to fetch'), { status: 0 })), true);
+  assert.equal(lostConnection(Object.assign(new Error('no session x'), { status: 404 })), false);
+  assert.equal(lostConnection(new TypeError('session is undefined')), false);
 });

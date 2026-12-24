@@ -766,6 +766,49 @@ test('a tab of a tenant hears only the rounds of its tenant', { timeout: 10_000 
   abort.abort();
 });
 
+test('open pages hear of a saved answer, veto and round note, and which page saved it', { timeout: 10_000 }, async () => {
+  const { page, session, dir } = await pushIn(makeRepo(join(scratch, 'drafts')), 'drafts-grill');
+  await call('api/push', { dir, round: { settled: [{ id: 'S1', decision: 'Keep it' }] } });
+  const [{ questions: [{ id }] }] = (await (await call(`api/session?id=${session}`)).json()).rounds;
+  const saves: [string, Record<string, unknown>][] = [
+    ['draft', { id, selected: [], notes: 'typed', unclear: false }],
+    ['veto', { id: 'S1', vetoed: true, reason: '' }],
+    ['round-note', { notes: 'for all' }],
+  ];
+  for (const [path, body] of saves) {
+    const abort = new AbortController();
+    const tab = (await fetch(`${page}events`, { signal: abort.signal })).body!.getReader();
+    assert.equal((await call(`api/${path}`, { session, round: 1, page: 'p1', ...body })).status, 200);
+    assert.deepEqual(await firstMessage(tab), { session, kind: 'draft', page: 'p1' }, path);
+    abort.abort();
+  }
+});
+
+test('a save changes only the fields it names, so two pages can each change one', async () => {
+  const { session, dir } = await pushIn(makeRepo(join(scratch, 'fields')), 'fields-grill');
+  await call('api/push', { dir, round: { settled: [{ id: 'S1', decision: 'Keep it' }] } });
+  const round = async () => (await (await call(`api/session?id=${session}`)).json()).rounds[0];
+  const { id } = (await round()).questions[0];
+  const save = async (path: string, body: Record<string, unknown>) =>
+    assert.equal((await call(`api/${path}`, { session, round: 1, ...body })).status, 200);
+  const answer = async () => {
+    const { selected, notes, unclear } = (await round()).questions[0].draft;
+    return { selected, notes, unclear };
+  };
+  await save('draft', { id, selected: ['Yes'], notes: '', unclear: false, changed: ['selected'] });
+  await save('draft', { id, selected: [], notes: 'why', unclear: true, changed: ['notes'] });
+  assert.deepEqual(await answer(), { selected: ['Yes'], notes: 'why', unclear: false });
+  await save('draft', { id, selected: [], notes: '', unclear: true, changed: ['unclear'] });
+  assert.deepEqual(await answer(), { selected: ['Yes'], notes: 'why', unclear: true });
+  // A page from before `changed` sends all it holds.
+  await save('draft', { id, selected: ['No'], notes: '', unclear: false });
+  assert.deepEqual(await answer(), { selected: ['No'], notes: '', unclear: false });
+
+  await save('veto', { id: 'S1', vetoed: true, reason: '', changed: ['vetoed'] });
+  await save('veto', { id: 'S1', vetoed: false, reason: 'no', changed: ['reason'] });
+  assert.deepEqual((await round()).settled[0].veto, { vetoed: true, reason: 'no' });
+});
+
 test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
   const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
   await call('api/submit', { session: emptied.session, round: 1 });

@@ -18,9 +18,12 @@ export const elements = (nodes) =>
 /** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
 export const rich = (text) => elements(inline(text));
 
+/** The `status` of an error is the one the server sent, or 0 when no answer came. */
 export async function request(href, init) {
-  const res = await fetch(href, init);
-  if (!res.ok) throw new Error(await res.text());
+  const res = await fetch(href, init).catch((err) => {
+    throw Object.assign(err, { status: 0 });
+  });
+  if (!res.ok) throw Object.assign(new Error(await res.text()), { status: res.status });
   return res.json();
 }
 

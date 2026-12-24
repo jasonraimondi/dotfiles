@@ -1,8 +1,11 @@
-// What a page holds for one item of a brief, and how a view that arrives from the server changes it.
+// What a page holds for one item of a brief or one card of a grill, and how a view that arrives from the
+// server changes it.
 // It uses no browser API, so Node can test it.
 import { isEdit } from './message.mjs';
 
 const FIELDS = ['picked', 'notes', 'edit'];
+
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.
@@ -58,7 +61,7 @@ export const toSave = (answer) => ({
 export function confirmSaved(answer, sent, now) {
   const current = toSave(answer);
   for (const field of FIELDS) {
-    if (field in sent && JSON.stringify(sent[field]) === JSON.stringify(current[field])) answer.savedAt[field] = now;
+    if (field in sent && same(sent[field], current[field])) answer.savedAt[field] = now;
   }
 }
 
@@ -95,3 +98,55 @@ function mergeEdit(old, message, saved, isUnsaved) {
   const harmless = old.editing && own && !isEdit(message, own.text);
   return next ?? (harmless ? own : null);
 }
+
+/**
+ * What a page holds for one card of a grill: a question, a settled decision or a round note.
+ * `savedAt` is as in an answer. `held` has what another page saved while the user is in the text field here.
+ */
+export const inputCard = (input) => ({ input, savedAt: {}, held: {} });
+
+/** What the server has, as far as this page knows, with what the user changed here on top. */
+export const actualInput = (card) => ({ ...card.input, ...card.held });
+
+export const changedInput = (card) => Object.keys(card.input).filter((field) => card.savedAt[field] === Infinity);
+
+export function enterInput(card, values) {
+  Object.assign(card.input, values);
+  for (const field of Object.keys(values)) {
+    card.savedAt[field] = Infinity;
+    delete card.held[field];
+  }
+}
+
+/** Takes the server's word at time `now` that it has the `changed` fields of `sent`. */
+export function confirmInput(card, sent, now) {
+  for (const field of sent.changed) if (same(sent[field], card.input[field])) card.savedAt[field] = now;
+}
+
+/**
+ * Takes what the server holds from a view asked for at time `asked`, and leaves the `busy` fields as they are
+ * for the user who is in them. Returns whether the view differs from input that it may be too old to know.
+ */
+export function followInput(card, saved, asked, busy = []) {
+  let unsure = false;
+  for (const field of Object.keys(card.input)) {
+    if ((card.savedAt[field] ?? 0) > asked) {
+      unsure ||= !same(saved[field], card.input[field]);
+      continue;
+    }
+    delete card.held[field];
+    if (same(saved[field], card.input[field])) continue;
+    if (busy.includes(field)) card.held[field] = saved[field];
+    else card.input[field] = saved[field];
+  }
+  return unsure;
+}
+
+/** Shows what another page saved, once the user has left the field. */
+export function releaseInput(card) {
+  Object.assign(card.input, card.held);
+  card.held = {};
+}
+
+/** Whether a request can work again later as it is. `request` in ui.js gives its errors a `status`. */
+export const lostConnection = (err) => err.status === 0;
