@@ -11,6 +11,7 @@ cask "microsoft-edge"
 cask "safari-technology-preview"
 
 # Editors & dev
+cask "antigravity-cli"
 cask "docker-desktop"
 cask "proxyman"
 cask "sentry-cli"

@@ -48,6 +48,7 @@ let
     ".claude/CLAUDE.md" = "GLOBAL_AGENTS.md";
     ".config/opencode/AGENTS.md" = "GLOBAL_AGENTS.md";
     ".pi/agent/AGENTS.md" = "GLOBAL_AGENTS.md";
+    ".gemini/AGENTS.md" = "GLOBAL_AGENTS.md";
   };
 
   darwin = {
