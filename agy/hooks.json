@@ -1,0 +1,11 @@
+{
+  "session-context": {
+    "SessionStart": [{ "type": "command", "command": "bash ~/.gemini/hooks/session-context.sh", "timeout": 5 }]
+  },
+  "tab-title": {
+    "PreInvocation": [{ "type": "command", "command": "bash ~/.gemini/hooks/tab-title.sh", "timeout": 2 }]
+  },
+  "topic-page-stop": {
+    "Stop": [{ "type": "command", "command": "bash ~/.gemini/hooks/topic-page-stop.sh", "timeout": 5 }]
+  }
+}

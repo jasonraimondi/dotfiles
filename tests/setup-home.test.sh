@@ -85,6 +85,11 @@ run_repo_case() {
   assert_links_to "$home" .gemini/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .claude/skills/dotfiles "$REPO/skills/personal/dotfiles"
   assert_links_to "$home" .agents/skills/dotfiles "$REPO/skills/personal/dotfiles"
+  assert_links_to "$home" .gemini/config/hooks.json "$REPO/agy/hooks.json"
+  jq -r '.[][][].command' "$REPO/agy/hooks.json" | while read -r _ path; do
+    [[ -f "${path/#\~/$home}" ]] || echo "$path"
+  done > "$home.log"
+  [[ ! -s "$home.log" ]] || fail "hooks.json runs a file that is not linked: $(cat "$home.log")"
   [[ -f "$home/.gemini/antigravity-cli/settings.json" && ! -L "$home/.gemini/antigravity-cli/settings.json" ]] || fail "the agy settings are not a real file"
 
   [[ "$(ls -A "$home/.config/herdr" | tr '\n' ' ')" == "config.toml " ]] || fail ".config/herdr holds more than config.toml"
@@ -334,7 +339,7 @@ run_server_case() {
     grep -q '^pinentry-program /nix/store/.*/bin/pinentry-curses$' "$home/.gnupg/gpg-agent.conf" || fail "gpg-agent.conf does not name pinentry-curses on Linux"
   fi
 
-  for path in .config/zed .config/herdr .config/herdr-app .config/mise .config/atuin .claude/settings.json .claude/hooks .pi/agent/settings.json .pi/agent/extensions .gemini/antigravity-cli .config/karabiner Library/Spelling; do
+  for path in .config/zed .config/herdr .config/herdr-app .config/mise .config/atuin .claude/settings.json .claude/hooks .pi/agent/settings.json .pi/agent/extensions .gemini/antigravity-cli .gemini/config .gemini/hooks .config/karabiner Library/Spelling; do
     [[ ! -e "$home/$path" ]] || fail "$path is linked on a server"
   done
   [[ -z "$(links_into "$home" "$REPO/skills/work")" ]] || fail "a work skill is linked on a server"

@@ -17,6 +17,10 @@
     ".claude/hooks/herdr-tab-title.sh" = "claude/hooks/herdr-tab-title.sh";
     ".claude/hooks/herdr-session-context.sh" = "claude/hooks/herdr-session-context.sh";
     ".claude/hooks/topic-page-stop.sh" = "claude/hooks/topic-page-stop.sh";
+    ".gemini/config/hooks.json" = "agy/hooks.json";
+    ".gemini/hooks/session-context.sh" = "agy/hooks/session-context.sh";
+    ".gemini/hooks/tab-title.sh" = "agy/hooks/tab-title.sh";
+    ".gemini/hooks/topic-page-stop.sh" = "agy/hooks/topic-page-stop.sh";
     ".pi/agent/settings.json" = "pi/settings.json";
     ".pi/agent/extensions" = "pi/extensions";
   }
