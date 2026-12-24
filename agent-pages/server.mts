@@ -182,7 +182,7 @@ export async function serve(pages: Page[]): Promise<void> {
           return links ? { ...shown, links } : shown;
         });
       // The tenant of the URL stays in the list after its last session or brief is gone,
-      // so the menu still names the pages the user is on.
+      // so the column of circles still shows where the user is.
       if (tenant !== null && !owners.some((o) => o.current)) {
         owners.push(entry(nameOfKey(tenant), tenant));
       }

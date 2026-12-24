@@ -52,6 +52,7 @@
   a { color: var(--accent); }
   :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 
+  #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
   nav { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
   nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
   nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
@@ -230,13 +231,14 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    body { display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
-    nav { position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
+    #tenants { grid-column: 1; position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    nav { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     nav[data-open]::after { content: none; }
     #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { display: contents; }
-    main { min-height: 100vh; min-height: 100dvh; }
-    #new-below { left: calc(50% + 8.5rem); }
+    main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
+    #new-below { left: calc(50% + 10rem); }
   }
   /* A phone on its side has no height to give to a fixed header. */
   @media (height < 28rem) and (pointer: coarse) {
@@ -280,7 +282,8 @@
 </style>
 </head>
 <body>
-<nav>
+<nav id="tenants" aria-label="Tenants"></nav>
+<nav aria-label="Sessions">
   <header>
     <div id="pages"></div>
     <button id="dark" type="button">
@@ -524,7 +527,7 @@ function drawSessions() {
   else $('#drawer-toggle').removeAttribute('aria-label');
 }
 
-const nav = $('nav');
+const nav = $('#tenants + nav');
 
 function markDropTarget(zone) {
   $('.drop-target', nav)?.classList.remove('drop-target');

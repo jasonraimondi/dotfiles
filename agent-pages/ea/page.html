@@ -61,6 +61,7 @@
   h3 { font-size: var(--fs-lead); font-weight: 600; }
   code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
 
+  #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
   .sidebar { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
   .sidebar[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
   .sidebar header { display: flex; align-items: center; justify-content: space-between; height: var(--bar); padding-inline: 0.75rem; font-size: var(--small); font-weight: 500; background: var(--chrome); border-block-end: 1px solid var(--line); }
@@ -234,12 +235,13 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    body { display: grid; grid-template-columns: 17rem minmax(0, 1fr); }
-    .sidebar { position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
+    #tenants { position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     .sidebar[data-open]::after { content: none; }
     #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { display: block; position: static; border: 0; box-shadow: none; }
-    main { min-height: 100vh; min-height: 100dvh; }
+    main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
   }
   /* A phone on its side has no height to give to a fixed header. */
   @media (height < 28rem) and (pointer: coarse) {
@@ -276,6 +278,7 @@
 </style>
 </head>
 <body>
+<nav id="tenants" aria-label="Tenants"></nav>
 <div class="sidebar">
   <header>
     <div id="pages"></div>

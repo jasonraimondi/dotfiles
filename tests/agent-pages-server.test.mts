@@ -9,7 +9,7 @@ import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { makeRepo } from './scratch-repo.mts';
 
-test('the tenant menu opens the brief of a tenant that has one, else its grills', async (t) => {
+test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
@@ -33,11 +33,11 @@ test('the tenant menu opens the brief of a tenant that has one, else its grills'
   const blogPage = grill(makeRepo(join(scratch, 'blog')), 'blog-grill').split('#')[0];
   const root = new URL('../..', shopPage).href;
   type Entry = { name: string; href: string; waiting: number };
-  const menu = async (page: string) =>
+  const entries = async (page: string) =>
     (await (await fetch(`${page}api/tenants`)).json())
       .map(({ name, href, waiting }: Entry) => [name, new URL(href, root).href, waiting]);
 
-  assert.deepEqual(await menu(root), [
+  assert.deepEqual(await entries(root), [
     ['All tenants', root, 2],
     ['blog', blogPage, 1],
     ['shop', shopPage, 1],
@@ -53,8 +53,8 @@ test('the tenant menu opens the brief of a tenant that has one, else its grills'
     ['blog', blogPage, 1],
     ['shop', `${shopPage}ea/`, 3],
   ];
-  assert.deepEqual(await menu(shopPage), withBrief);
-  assert.deepEqual(await menu(blogPage), withBrief);
+  assert.deepEqual(await entries(shopPage), withBrief);
+  assert.deepEqual(await entries(blogPage), withBrief);
   assert.equal((await fetch(`${shopPage}ea/`)).url, brief);
 });
 
