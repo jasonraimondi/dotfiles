@@ -4,7 +4,7 @@ This file provides guidance to coding agents working with code in this repositor
 
 ## Overview
 
-macOS development environment linked into `$HOME` by [Home Manager](https://github.com/nix-community/home-manager). `flake.nix` and `nix/` declare every link, and `setup-home.sh` builds and activates them. `misc/` is not linked and holds files kept for reference, like the OBS overlays. `skills/` holds agent skills; `GLOBAL_AGENTS.md` is the global agent instructions file, linked to `~/.claude/CLAUDE.md`, while this file covers only this repository.
+macOS development environment linked into `$HOME` by [Home Manager](https://github.com/nix-community/home-manager). `flake.nix` and `nix/` declare every link, and `setup-home.sh` builds and activates them. `misc/` is not linked and holds files kept for reference, like the OBS overlays. `skills/` holds agent skills; `GLOBAL_AGENTS.md` is the global agent instructions file, linked for Claude Code, Pi, Antigravity (`agy`) and opencode, while this file covers only this repository.
 
 ## Key Commands
 

@@ -80,6 +80,7 @@ run_repo_case() {
   assert_links_to "$home" .claude/CLAUDE.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .config/opencode/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .pi/agent/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
+  assert_links_to "$home" .gemini/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .claude/skills/dotfiles "$REPO/skills/personal/dotfiles"
   assert_links_to "$home" .agents/skills/dotfiles "$REPO/skills/personal/dotfiles"
 
@@ -227,6 +228,7 @@ run_server_case() {
   assert_links_to "$home" .claude/CLAUDE.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .config/opencode/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .pi/agent/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
+  assert_links_to "$home" .gemini/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .claude/skills/dotfiles "$REPO/skills/personal/dotfiles"
   assert_links_to "$home" .agents/skills/dotfiles "$REPO/skills/personal/dotfiles"
   [[ -f "$home/.zprezto/init.zsh" ]] || fail ".zprezto holds no init.zsh"
