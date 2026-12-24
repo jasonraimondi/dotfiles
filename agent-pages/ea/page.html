@@ -203,13 +203,10 @@
   .reference strong { color: var(--text); font-weight: 600; }
 
   .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; }
-  .send-hint { max-width: 58rem; margin: 0 var(--gutter) 0.75rem; font-size: var(--small); }
-  .send-hint:empty { display: none; }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; flex: 1 1 100%; font-size: var(--small); font-weight: 600; }
   .unread:not(:has(button)) { position: absolute; }
   .count { flex: 1; font-size: var(--small); }
-  .count .full { display: none; }
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
   button.primary { --tint: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--editor)); background: color-mix(in srgb, var(--tint) 36%, var(--editor)); }
@@ -221,9 +218,6 @@
     .next dl { grid-template-columns: auto 1fr; gap: 0.25rem 1rem; }
     .next dd { margin: 0; }
     .item { --pad: 1rem; }
-    .count .short { display: none; }
-    .count .full { display: inline; }
-    .send-hint { display: none; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
@@ -307,7 +301,8 @@ import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, nextWaiting, toSave, unsaved, waiting,
+  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, toSave,
+  unsaved, waiting,
 } from '../../answer.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
@@ -493,8 +488,11 @@ function Item({ answer }) {
   const { key, kind, item } = answer;
   const parts = PARTS[kind](item, key, answer);
   const isLocked = locked(answer);
-  const state = isLocked ? 'sent' : answered(answer) ? 'ready' : 'open';
-  const sent = 'Sent: ' + [...answer.picked, edited(answer) ? 'Edited message' : '', answer.notes.trim()].filter(Boolean).join(' · ');
+  const kept = keepsSent(answer);
+  const state = isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const { picked, notes } = kept ? answer.sent : answer;
+  const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
+    [...picked, edited(answer) ? 'Edited message' : '', notes.trim()].filter(Boolean).join(' · ');
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
 
   function pick(e, choice) {
@@ -692,13 +690,15 @@ function Brief() {
   const open = all.filter(waiting);
   const done = all.filter(ready).length;
   const noted = overall.notes.trim() !== '';
-  // A narrow bar keeps only the first sentence, and the page shows the second above the bar.
-  const [tally, hint] = done || noted
-    ? [
-        [done ? plural(done, 'answer', 'answers') : '', noted ? 'your note' : ''].filter(Boolean).join(' and ') + ' ready to submit.',
-        open.length ? `You can leave the other ${open.length} open.` : '',
-      ]
-    : lastSent ? [lastSent, ''] : ['Answer what you can and submit.', 'The rest stays open.'];
+  const tally = done || noted
+    ? [done ? plural(done, 'answer', 'answers') : '', noted ? 'your note' : ''].filter(Boolean).join(' and ') + ' ready to submit.'
+    : lastSent ?? 'Answer what you can and submit.';
+  const cleared = all.filter(keepsSent).length;
+  const hasBlank = all.some((answer) => !locked(answer) && !answered(answer) && !keepsSent(answer));
+  const blanks = [
+    hasBlank ? 'Blank items stay open.' : '',
+    cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
+  ];
   const parts = GROUPS
     .map((g) => [open.filter((answer) => answer.kind === g.kind).length, g])
     .filter(([n]) => n > 0)
@@ -741,13 +741,10 @@ function Brief() {
       <textarea id="overall-notes" value=${overall.notes} onInput=${type} onBlur=${overallDraft.save}></textarea>
       <div class="saved" aria-live="polite">${overall.saved}</div>
     </div>
-    <p id="send-hint" class="send-hint" aria-live="polite" hidden=${view === null}>${hint}</p>
     <div id="send" class="send" hidden=${view === null}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
-        ${refused
-          ? 'Not submitted: ' + refused
-          : html`<span class="short">${tally}</span><span class="full">${[tally, hint].filter(Boolean).join(' ')}</span>`}
+        ${refused ? 'Not submitted: ' + refused : [tally, ...blanks].filter(Boolean).join(' ')}
       </span>
       <button class="primary" type="button" disabled=${sending || (done === 0 && !noted)} onClick=${submit}>Submit</button>
     </div>

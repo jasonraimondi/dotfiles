@@ -6,7 +6,8 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, nextWaiting, toSave, unsaved,
+  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, toSave, unsaved,
+  waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -245,6 +246,27 @@ test('the next waiting item is in the workstream on the page, else in the first 
   ];
   assert.deepEqual([0, 1, 2, 3].map((on) => nextWaiting(workstreams, on)?.key), ['a/2', 'c/2', 'c/2', 'a/2']);
   assert.equal(nextWaiting([workstreams[1], []], 0), undefined);
+});
+
+test('a sent answer that is cleared stays as sent, so the item waits only if the sent answer left it open', () => {
+  const clear = (kind: string, sent: Record<string, unknown>, values = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), sent: { at: '10:00', ...sent } }), { kind });
+    enter(answer, { picked: [], notes: '', edit: null, ...values });
+    return answer;
+  };
+  const state = (answer: ReturnType<typeof clear>) => [keepsSent(answer), waiting(answer)];
+  assert.deepEqual(state(clear('question', { picked: ['Yes'], notes: '' })), [true, false]);
+  assert.deepEqual(state(clear('question', { picked: [], notes: 'Why?' })), [true, false]);
+  assert.deepEqual(state(clear('action', { picked: ['Done'], notes: '' })), [true, false]);
+  assert.deepEqual(state(clear('action', { picked: [], notes: 'Later' })), [true, true]);
+  // The server forgets a sent edit that is undone, so nothing is left.
+  assert.deepEqual(state(clear('action', { picked: [], notes: '', edit: edit('Mine') })), [false, true]);
+  assert.deepEqual(state(clear('question', { picked: ['Yes'], notes: '' }, { notes: 'No' })), [false, false]);
+  assert.equal(keepsSent(shown({ item: action('One') })), false);
+
+  const reworded = clear('question', { picked: ['Yes'], notes: '' });
+  arrive(reworded, { item: action('Two') }, 2);
+  assert.deepEqual(state(reworded), [false, true]);
 });
 
 test('no typed text is lost and nothing reads as sent that was not, whatever comes late', async () => {
