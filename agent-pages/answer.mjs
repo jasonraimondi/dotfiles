@@ -19,6 +19,13 @@ export const answered = (answer) =>
   answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
 
+/** Whether an item still waits on the user. A note answers a question or a concern, but it does no action. */
+export const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
+
+/** Finds the first item that waits, from the workstream at index `start` on and then round from the top. */
+export const nextWaiting = (workstreams, start) =>
+  [...workstreams.slice(start), ...workstreams.slice(0, start)].flat().find(waiting);
+
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
   if (locked(answer)) answer.reopened = answer.mode;

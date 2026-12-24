@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, toSave, unsaved,
+  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, nextWaiting, toSave, unsaved,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -231,6 +231,21 @@ class Tab {
     return { mode, picked, notes, text: messageText(this.answer), edited: edited(this.answer) };
   }
 }
+
+test('the next waiting item is in the workstream on the page, else in the first one after it that has one', () => {
+  const item = (key: string, kind: string, sent?: unknown) =>
+    Object.assign(shown({ item: action('Hi'), sent }), { key, kind });
+  const done = { picked: ['Done'], notes: '', at: '10:00' };
+  const noted = { picked: [], notes: 'Later', at: '10:00' };
+  const workstreams = [
+    [item('a/1', 'action', done), item('a/2', 'question')],
+    [item('b/1', 'action', done), item('b/2', 'concern', noted)],
+    [item('c/1', 'question', noted), item('c/2', 'action', noted), item('c/3', 'question')],
+    [],
+  ];
+  assert.deepEqual([0, 1, 2, 3].map((on) => nextWaiting(workstreams, on)?.key), ['a/2', 'c/2', 'c/2', 'a/2']);
+  assert.equal(nextWaiting([workstreams[1], []], 0), undefined);
+});
 
 test('no typed text is lost and nothing reads as sent that was not, whatever comes late', async () => {
   let clock = 0;

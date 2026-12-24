@@ -97,6 +97,8 @@
   .top .summary { margin-block: 0.5rem 0.75rem; font-size: var(--fs-lead); }
   .tally { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
   .tally .waiting { font-size: var(--fs-note); padding: 0.1rem 0.7rem; }
+  .tally button.waiting { border: 0; }
+  .tally button.waiting:focus-visible { outline-width: 2px; outline-offset: 2px; }
   .tally .parts { color: var(--muted); }
 
   .workstream > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block: 1px solid var(--accent); }
@@ -257,6 +259,7 @@
     .option:has(input:enabled):hover { background: var(--hover); }
     .option:has(input:checked:enabled):hover { background: color-mix(in srgb, var(--accent) 12%, var(--editor)); }
     button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
+    .tally button.waiting:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
     button.primary:enabled:hover { background: color-mix(in srgb, var(--tint) 48%, var(--editor)); }
   }
 
@@ -304,7 +307,7 @@ import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, toSave, unsaved,
+  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, nextWaiting, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
@@ -354,7 +357,6 @@ const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
 
 const ready = (answer) => !locked(answer) && answered(answer);
-const waiting = (answer) => (answer.kind === 'action' ? answer.picked.length === 0 : !answered(answer));
 
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
@@ -643,17 +645,6 @@ function Workstream({ ws }) {
       </header>
       <p class="headline">${rich(ws.headline)}</p>
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
-      <section class="next" hidden=${!ws.nextStep}>
-        ${ws.nextStep ? html`
-          <dl>
-            ${row('Next step', ws.nextStep.goal)}
-            ${row('Done when', ws.nextStep.doneWhen)}
-            ${ws.nextStep.freeze ? row('Code freeze', ws.nextStep.freeze) : null}
-          </dl>
-        ` : null}
-      </section>
-      <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} tasks=${ws.tasks} /></section>
-      <section class="related" hidden=${related.length === 0}>${related}</section>
       ${GROUPS.map((group) => {
         const mine = own.filter((answer) => answer.kind === group.kind);
         const n = mine.filter(waiting).length;
@@ -664,6 +655,17 @@ function Workstream({ ws }) {
           </section>
         `;
       })}
+      <section class="related" hidden=${related.length === 0}>${related}</section>
+      <section class="next" hidden=${!ws.nextStep}>
+        ${ws.nextStep ? html`
+          <dl>
+            ${row('Next step', ws.nextStep.goal)}
+            ${row('Done when', ws.nextStep.doneWhen)}
+            ${ws.nextStep.freeze ? row('Code freeze', ws.nextStep.freeze) : null}
+          </dl>
+        ` : null}
+      </section>
+      <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} tasks=${ws.tasks} /></section>
       <section class="reference"><${Reference} ws=${ws} /></section>
     </section>
   `;
@@ -724,7 +726,9 @@ function Brief() {
         </time>
         <p class="summary">${rich(view.summary)}</p>
         <div class="tally">
-          <span class="waiting">${open.length ? `${open.length} waiting on you` : 'Nothing waits on you'}</span>
+          ${open.length
+            ? html`<button class="waiting" type="button" title="Go to the first open item" onClick=${goToWaiting}>${`${open.length} waiting on you`}</button>`
+            : html`<span class="waiting">Nothing waits on you</span>`}
           <span class="parts">${parts}</span>
         </div>
       ` : null}
@@ -776,6 +780,27 @@ function draw() {
 function select() {
   const id = decodeURIComponent(location.hash.slice(1));
   current = view.workstreams.some((ws) => ws.id === id) ? id : view.workstreams[0].id;
+}
+
+// Set while the address changes to a workstream because the user asked for its first open item.
+let goingToItem = false;
+
+function goToWaiting() {
+  const { key } = nextWaiting(view.workstreams.map(answersOf), view.workstreams.findIndex((ws) => ws.id === current));
+  const [id] = key.split('/');
+  if (id === current) return showItem(key);
+  goingToItem = true;
+  location.hash = id;
+}
+
+function showItem(key) {
+  const summary = document.getElementById(`${key}/summary`);
+  const item = summary.parentElement;
+  item.open = true;
+  // A long name makes the sticky header higher than any margin in the styles.
+  const header = $('header', item.closest('.workstream'));
+  scrollBy(0, item.getBoundingClientRect().top - header.offsetHeight - 16);
+  summary.focus({ preventScroll: true, focusVisible: true });
 }
 
 const overallDraft = autosave({
@@ -882,6 +907,9 @@ addEventListener('hashchange', () => {
   if (!view) return;
   select();
   draw();
+  const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);
+  goingToItem = false;
+  if (waits) return showItem(waits.key);
   const heading = document.getElementById(`${current}/heading`);
   heading.closest('.workstream').scrollIntoView();
   heading.focus({ preventScroll: true });
