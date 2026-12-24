@@ -17,7 +17,7 @@ new_dir() {
 setup_home() {
   local home=$1 repo=$2
   shift 2
-  HOME="$home" DOTFILES_NO_LAUNCHD=1 bash "$repo/setup-home.sh" "$@" > "$home.log" 2>&1
+  HOME="$home" AI_NOTEBOOK_PATH="${NOTEBOOK:-}" DOTFILES_NO_LAUNCHD=1 bash "$repo/setup-home.sh" "$@" > "$home.log" 2>&1
 }
 
 assert_links_to() {
@@ -55,7 +55,9 @@ make_fixture() {
   local src=$1
   cp -R "$REPO/flake.nix" "$REPO/flake.lock" "$REPO/nix" "$REPO/setup-home.sh" "$src/"
   echo "global instructions" > "$src/GLOBAL_AGENTS.md"
-  mkdir -p "$src/skills/vendor-mattpocock" "$src/git"
+  cp -R "$REPO/agy" "$src/"
+  mkdir -p "$src/skills/vendor-mattpocock" "$src/git" "$src/claude"
+  echo '{"permissions": {"ask": ["Bash(shipit deploy *)", "Bash(shipit db:push *)", "Read(~/notes)"]}}' > "$src/claude/settings.json"
   echo "[user]" > "$src/git/dot-git-user"
   write_skill "$src/skills/personal/alpha"
   write_skill "$src/skills/tooling/iota"
@@ -83,6 +85,7 @@ run_repo_case() {
   assert_links_to "$home" .gemini/AGENTS.md "$REPO/GLOBAL_AGENTS.md"
   assert_links_to "$home" .claude/skills/dotfiles "$REPO/skills/personal/dotfiles"
   assert_links_to "$home" .agents/skills/dotfiles "$REPO/skills/personal/dotfiles"
+  [[ -f "$home/.gemini/antigravity-cli/settings.json" && ! -L "$home/.gemini/antigravity-cli/settings.json" ]] || fail "the agy settings are not a real file"
 
   [[ "$(ls -A "$home/.config/herdr" | tr '\n' ' ')" == "config.toml " ]] || fail ".config/herdr holds more than config.toml"
   [[ -d "$home/.claude/skills" && ! -L "$home/.claude/skills" ]] || fail ".claude/skills is not a real directory"
@@ -135,6 +138,7 @@ run_repo_case() {
   setup_home "$home" "$REPO" -D || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
   left="$(links_into "$home" "$REPO")"
   [[ -z "$left" ]] || fail "-D left: $left"
+  [[ -f "$home/.gemini/antigravity-cli/settings.json" ]] || fail "-D removed the agy settings, which hold agy's own state"
   [[ ! -e "$home/.zprezto" && ! -e "$home/.vim/pack/themes/start/dracula" ]] || fail "-D left a pinned dependency linked"
   [[ -z "$(ls -A "$home/.claude/skills" 2>/dev/null)" ]] || fail "-D left skills linked"
   [[ -x "$profile/rg" ]] || fail "-D uninstalled the packages"
@@ -148,6 +152,7 @@ run_dry_run_case() {
   setup_home "$home" "$REPO" -n || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
   created="$(find_outside_nix_state "$home" | head -3 | tr '\n' ' ')"
   [[ -z "$created" ]] || fail "-n created: $created"
+  [[ ! -e "$home/.local/state/dotfiles" ]] || fail "-n recorded agy rules"
   rm -rf "$home" "$home.log"
 }
 
@@ -186,7 +191,7 @@ run_skills_only_case() {
     assert_links_to "$home" "$dir/alpha" "$src/skills/personal/alpha"
     grep -qx 'disable-model-invocation: true' "$home/$dir/beta/SKILL.md" || fail "$dir/beta is still model-invocable"
   done
-  [[ ! -e "$home/.claude/CLAUDE.md" && ! -e "$home/.git-user" ]] || fail "-s linked more than the skills"
+  [[ ! -e "$home/.claude/CLAUDE.md" && ! -e "$home/.git-user" && ! -e "$home/.gemini" ]] || fail "-s linked more than the skills"
 
   echo "case: -s links a new skill and unlinks a removed one"
   write_skill "$src/skills/personal/zeta"
@@ -208,6 +213,97 @@ run_skills_only_case() {
   ! setup_home "$home" "$src" -s || fail "exit zero"
   grep -q 'skills/eta is in the way' "$home.log" || { fail "the directory in the way is not named"; tail -5 "$home.log" >&2; }
   [[ -d "$home/.claude/skills/eta" && ! -L "$home/.claude/skills/eta" ]] || fail "the directory was replaced"
+  rm -rf "$src" "$home" "$home.log"
+}
+
+assert_agy() {
+  jq -e --arg home "$1" "$2" "$1/.gemini/antigravity-cli/settings.json" > /dev/null || fail "$3"
+}
+
+run_agy_broken_settings_case() {
+  local src home settings
+  src="$(new_dir)"
+  home="$(new_dir)"
+  settings="$home/.gemini/antigravity-cli/settings.json"
+  echo "case: invalid agy settings in a fresh home stop only the merge"
+  make_fixture "$src"
+  mkdir -p "${settings%/*}"
+  echo '{"model": ' > "$settings"
+  ! setup_home "$home" "$src" || fail "exit zero"
+  grep -qF "$settings" "$home.log" || { fail "the file is not named"; tail -5 "$home.log" >&2; }
+  assert_links_to "$home" .claude/CLAUDE.md "$src/GLOBAL_AGENTS.md"
+  [[ -x "$home/.nix-profile/bin/rg" ]] || fail "the packages were not installed"
+  if [[ "$(uname)" == Darwin ]]; then
+    [[ -n "$(find -L "$home/Library/Fonts/HomeManager" -name '*.[ot]tf' -print -quit 2> /dev/null)" ]] || fail "no font was linked into ~/Library/Fonts/HomeManager"
+    compgen -G "$home/Applications/Home Manager Apps/*.app" > /dev/null || fail "no app was copied into ~/Applications/Home Manager Apps"
+  fi
+  rm -rf "$src" "$home" "$home.log"
+}
+
+run_agy_settings_case() {
+  local src home settings first
+  src="$(new_dir)"
+  home="$(new_dir)"
+  settings="$home/.gemini/antigravity-cli/settings.json"
+  make_fixture "$src"
+  mkdir -p "${settings%/*}"
+  cat > "$settings" <<'EOF'
+{
+  "trustedWorkspaces": ["/some/project"],
+  "toolPermission": "always-proceed",
+  "permissions": {"allow": ["command(make test)", "command(ls)"], "deny": ["command(rm)"]}
+}
+EOF
+  chmod 644 "$settings"
+
+  echo "case: the agy settings are merged into the file agy keeps"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agy "$home" '.trustedWorkspaces == ["/some/project"]' "a local key was lost"
+  assert_agy "$home" '.toolPermission == "request-review" and .agentMode == "accept-edits" and .enableTerminalSandbox == false' "a managed key did not win"
+  assert_agy "$home" '.permissions.allow | index("command(make test)") and (map(select(. == "command(ls)")) | length == 1)' "the allow rules were not merged"
+  assert_agy "$home" '.permissions.deny | index("command(rm)") and index("read_file(\($home)/.pi/agent/auth.json)")' "the deny rules were not merged with the home directory filled in"
+  assert_agy "$home" '.permissions.ask | index("command(shipit deploy)") and index("command(shipit db:push)")' "the Claude ask rules were not converted"
+  assert_agy "$home" '.permissions.ask | all(contains("notes") or contains("Bash") | not)' "a rule was copied in Claude's form"
+  assert_agy "$home" '[.permissions[][]] | any(contains("topics") or contains("AI_NOTEBOOK_PATH")) | not' "a notebook rule was written without a notebook"
+  [[ -n "$(find "$settings" -perm 600)" ]] || fail "the agy settings mode is not 600"
+  [[ "$(ls "${settings%/*}")" == settings.json ]] || fail "a temporary file was left beside the agy settings"
+
+  echo "case: a second run leaves the agy settings the same"
+  first="$(cat "$settings")"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  [[ "$(cat "$settings")" == "$first" ]] || fail "the second run changed the agy settings"
+
+  echo "case: the notebook is filled in where a rule names it"
+  NOTEBOOK="/some/note book" setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agy "$home" '.permissions.allow | index("write_file(/some/note book/topics)") and (index("write_file(/some/note book)") | not)' "the notebook rules were not filled in"
+
+  echo "case: a rule removed from the tracked files leaves the agy settings"
+  echo '{"permissions": {"ask": ["Bash(shipit deploy *)"]}}' > "$src/claude/settings.json"
+  jq '.permissions.allow -= ["command(cat)"]' "$REPO/agy/settings.json" > "$src/agy/settings.json"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agy "$home" '.permissions.ask | index("command(shipit deploy)") and (index("command(shipit db:push)") | not)' "the removed ask rule is still there"
+  assert_agy "$home" '.permissions.allow | index("command(make test)") and (index("command(cat)") | not)' "the removed allow rule is still there, or a local one was lost"
+
+  echo "case: a Claude rule agy cannot express stops the run"
+  first="$(cat "$settings")"
+  echo '{"permissions": {"ask": ["Bash(shipit * now)"]}}' > "$src/claude/settings.json"
+  ! setup_home "$home" "$src" || fail "exit zero"
+  grep -q 'no agy form for this ask rule of claude/settings.json' "$home.log" || { fail "the rule is not named"; tail -5 "$home.log" >&2; }
+  [[ "$(cat "$settings")" == "$first" ]] || fail "the agy settings changed"
+  echo '{}' > "$src/claude/settings.json"
+
+  echo "case: invalid agy settings stop the run and are left in place"
+  printf '{}\n{}\n' > "$settings"
+  ! setup_home "$home" "$src" || fail "exit zero for two JSON documents"
+  echo '{"model": ' > "$settings"
+  ! setup_home "$home" "$src" || fail "exit zero"
+  grep -qF "$settings" "$home.log" || { fail "the file is not named"; tail -5 "$home.log" >&2; }
+  [[ "$(cat "$settings")" == '{"model": ' ]] || fail "the invalid settings were replaced"
+
+  echo "case: an empty agy settings file is filled in"
+  echo > "$settings"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agy "$home" '.agentMode == "accept-edits"' "the empty file was not filled in"
   rm -rf "$src" "$home" "$home.log"
 }
 
@@ -238,7 +334,7 @@ run_server_case() {
     grep -q '^pinentry-program /nix/store/.*/bin/pinentry-curses$' "$home/.gnupg/gpg-agent.conf" || fail "gpg-agent.conf does not name pinentry-curses on Linux"
   fi
 
-  for path in .config/zed .config/herdr .config/herdr-app .config/mise .config/atuin .claude/settings.json .claude/hooks .pi/agent/settings.json .pi/agent/extensions .config/karabiner Library/Spelling; do
+  for path in .config/zed .config/herdr .config/herdr-app .config/mise .config/atuin .claude/settings.json .claude/hooks .pi/agent/settings.json .pi/agent/extensions .gemini/antigravity-cli .config/karabiner Library/Spelling; do
     [[ ! -e "$home/$path" ]] || fail "$path is linked on a server"
   done
   [[ -z "$(links_into "$home" "$REPO/skills/work")" ]] || fail "a work skill is linked on a server"
@@ -335,6 +431,8 @@ run_repo_case
 run_dry_run_case
 run_skills_case
 run_skills_only_case
+run_agy_settings_case
+run_agy_broken_settings_case
 run_server_case
 run_server_skills_case
 run_unknown_profile_case
