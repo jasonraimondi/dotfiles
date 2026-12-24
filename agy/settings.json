@@ -32,11 +32,14 @@
       "command(grill-page stop)"
     ],
     "deny": [
-      "read_file(~/.pi/agent/auth.json)",
-      "read_file(~/.pi/agent/mcp.json)",
-      "read_file(~/.pi/agent/mcp-auth.json)",
-      "command(regex:(cat|head|tail|grep) .*\\.pi/agent/(auth|mcp|mcp-auth)\\.json.*)",
-      "command(regex:(cat|head|tail|grep) .* .*\\.pi/agent/(auth|mcp|mcp-auth)\\.json.*)"
+      "read_file(~/.ssh)",
+      "read_file(~/.aws)",
+      "read_file(~/.gnupg)",
+      "read_file(~/.pi/agent)",
+      "command(regex:(cat|head|tail|grep|ls) (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)"
     ]
   }
 }
