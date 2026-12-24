@@ -33,7 +33,8 @@ When you start or brief other agent sessions (through Herdr, Rex, T3 Code, or by
 - **Close what you opened.** When the work is done, close the peers you started and confirm they are gone. Leave sessions that were already running, or that I asked to keep.
 - **Pi provider.** Prefer `openai-codex` with Pi (not a hard restriction). From Pi, default subagents, workflow agents and peers to Pi sessions with `--provider openai-codex` unless I name another harness or model.
 - **Claude Code.** Default subagents, workflow agents and peers you start to Opus unless I name another model.
-- **Antigravity (`agy`).** Default subagents, workflow agents and peers you start to `gemini-4-neon-high` unless I name another model.
+- **Antigravity (`agy`).** Default subagents, workflow agents and peers you start to `gemini-4-neon-high` unless I name another model. Before you send text to any `agy` session, read its terminal and send only at an idle, empty prompt: Enter approves an open question, and only I answer those.
+- **Other hosts.** Default subagents, workflow agents and peers you start to Opus unless I name another model.
 
 ## Code
 
