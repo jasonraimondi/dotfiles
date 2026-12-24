@@ -27,11 +27,18 @@ GPT model preferences:
 - `gpt-5.6-terra` — previous-generation mid tier, the fallback when sol is unavailable.
 - `gpt-6-luna` — cheapest: checklist sweeps, log and output summarising. Implementer-side chores only.
 
+Gemini (`agy`) model preferences, as implementer for tracks with few commands (§2):
+
+- `gemini-4-neon-xhigh` — deepest adversarial auditor, ambiguous cross-module design.
+- `gemini-4-neon-high` — default Gemini implementer, auditor, and final reviewer.
+- `gemini-4-carbon-high` — well-specified mechanical tracks, like `sonnet`.
+- `gemini-4-hydrogen-high` — cheapest: chores, summaries, and single-file edits.
+
 These roles are working assignments from price tier and past runs, not benchmarks. Adjust when a run shows a model doing better or worse than its line.
 
 Rules:
 
-- An auditor comes from the other model family than its implementer: a Claude track gets sol or astra, a GPT track gets opus.
+- An auditor comes from a different model family than its implementer: a Claude track gets sol, astra or neon, a GPT track gets opus or neon, a Gemini track gets opus, sol or astra.
 - Tracks skip the final-review ask at the end of `/implement`: the cross-family audit (§3) checks each track, and §6 is the fleet's final review.
 - An implementer that can't load `/implement` and `/tdd` gets those instructions in its brief: pre-agreed seams, red before green, one slice at a time, the project's lint and test commands, and the commit step.
 
@@ -56,7 +63,14 @@ Wait for each summary using the selected delivery method before acting on it.
 
 ## 2. Launch
 
-Use the current host's agent controls to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `triage`.
+Use the current host's agent controls to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `final-review-gemini`, `triage`.
+
+Start each Gemini peer in a terminal of the host with its brief in a file, not with `-p`: `agy --model <model> -i "Agent message from the coordinator: read <brief file> and follow it"`.
+
+- It writes each reply, as its last step, with its file-write tool to a new file you name, under the expanded `$AI_NOTEBOOK_PATH/_bulk/<slug>/<stamp>-fleet/`, which does not ask. Wait with a background command that ends when the file exists or after 5 minutes. Without the file, read the terminal: if it waits on a question or is out of quota, tell the user which one; else wait again.
+- Write each later message to a file. When the last reply file exists and the terminal shows an idle, empty prompt, send one line: "Agent message from the coordinator: read <message file>, reply in <reply file>". Use `hc send`, or `rex send` then `rex send-key enter`. Enter approves an open question, and only the user answers those.
+- For a Gemini auditor, final reviewer or triage peer, write the commit list and the diff to a file, and name that file in the brief in place of git commands, which ask.
+- A Gemini implementer needs git and tests, and the user answers each question: give a track with many commands to another family.
 
 Launch only the implementers here. Start each auditor when its implementer replies (§3), and start the final reviewers and triage peer in their own phases.
 
@@ -117,24 +131,27 @@ When the standing orders allow a push and PR, open it before the final review so
 
 The final review runs once per implementation. It is slow and expensive, so never rerun it: not after the triage fixes, not after a failing test, not to confirm a fix. Fixes made after it are checked by lint and tests alone.
 
-Two fresh peers review the combined diff with `deep-review-code`, one from each family:
+Three fresh peers review the combined diff with `deep-review-code`, one from each family:
 
 - `opus` reviewer.
 - `gpt-6.1-sol:high` reviewer.
+- `gemini-4-neon-high` reviewer.
 
-Pick the mode once and give both the same one. `full` when the diff is large, crosses module boundaries, or touches auth, data, migrations, or a public API. `quick` otherwise. State the choice and the reason in one line.
+When a family is unavailable, go on with the others and name the missing review in the final report.
+
+Pick the mode once and give every reviewer the same one. `full` when the diff is large, crosses module boundaries, or touches auth, data, migrations, or a public API. `quick` otherwise. State the choice and the reason in one line.
 
 Reviewer brief:
 
 - Follow `deep-review-code` in `<mode>` mode. Give the reviewer a readable path to the skill when it can't load it directly.
-- The resolved scope, verbatim: `git diff <merge-base>...HEAD` at head `<sha>`, and the spec path for the intent lens.
-- Read-only. Write the full report to `<scratchpad>/final-review-<family>.md` and reply with its path and a 10-line verdict.
+- The resolved scope, verbatim: `git diff <merge-base>...HEAD` at head `<sha>`, and the spec path for the intent lens. For Gemini, the scope is the diff file (§2); it skips lens steps that need a command and names them in the report.
+- Read-only. Write the full report to `<scratchpad>/final-review-<family>.md` (`claude` or `gpt`; all Gemini files go in the §2 folder) and reply with its path and a 10-line verdict.
 
-While they run, the coordinator waits for the two paths; the reports go to triage by path and stay unread here.
+While they run, the coordinator waits for every path; the reports go to triage by path and stay unread here.
 
 ## 7. Triage
 
-When both reports are in, spawn one triage peer: `gpt-6-astra:high` when most of the implementation came from Claude peers, `fable` when it came from GPT peers. Send it the spec, the scope, and both report paths.
+When all the reports are in, spawn one triage peer from the available family that implemented the fewest tracks: `gpt-6-astra:high`, `fable` or `gemini-4-neon-xhigh`. On a tie, take the first of those in that order. Send it the spec, the scope, and every report path.
 
 Triage brief:
 
@@ -149,6 +166,6 @@ A subagent applies the Fix now answers, reruns lint and the full test suite, and
 
 ## 8. Finish
 
-1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, both final review verdicts, and what the user chose to fix, ticket or drop.
+1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, each final review verdict, and what the user chose to fix, ticket or drop.
 2. When the spec says how the user checks the result, or the change has behavior only they can judge, ask a **check round** with the grill-page skill. A subagent fixes each `Fail`.
 3. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.

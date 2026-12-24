@@ -8,6 +8,7 @@
 
 > macOS and Linux development environment setup with modular dotfiles
 
+agy          > antigravity cli settings and hooks
 aws          > amazon is taking over the world
 bin          > custom bin scripts
 brew         > homebrew all the things
