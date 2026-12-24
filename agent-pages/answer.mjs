@@ -112,39 +112,73 @@ function mergeEdit(old, message, saved, isUnsaved) {
 
 /**
  * What a page holds for one card of a grill: a question, a settled decision or a round note.
- * `savedAt` is as in an answer. `held` has what another page saved while the user is in the text field here.
+ * `known` is what the server had when the page last heard, and `confirmedAt` when it confirmed a save of the field.
+ * `base` holds the fields with input that is not saved. For each it lists the values that this input may replace:
+ * what the user could see when he changed it, and each value the page tried to save since.
+ * `held` has what another page saved while the user is in the text field here.
  */
-export const inputCard = (input) => ({ input, savedAt: {}, held: {} });
+export const inputCard = (input) => ({ input, known: { ...input }, confirmedAt: {}, base: {}, held: {} });
 
 /** What the server has, as far as this page knows, with what the user changed here on top. */
 export const actualInput = (card) => ({ ...card.input, ...card.held });
 
-export const changedInput = (card) => Object.keys(card.input).filter((field) => card.savedAt[field] === Infinity);
+export const changedInput = (card) => Object.keys(card.base);
 
 export function enterInput(card, values) {
   Object.assign(card.input, values);
   for (const field of Object.keys(values)) {
-    card.savedAt[field] = Infinity;
+    card.base[field] ??= [card.known[field]];
     delete card.held[field];
   }
 }
 
+/** Whether input made on the values in `base` may replace what the server has now. */
+export const mayReplace = (base, saved) => base.some((value) => same(value, saved));
+
+/** The fields where another page saved an answer that the unsaved input here would replace unseen. */
+export const conflicts = (card) => changedInput(card).filter((field) => !mayReplace(card.base[field], card.known[field]));
+
+const FIELD_TEXT = {
+  selected: (labels) => labels.join(', ') || 'no pick',
+  unclear: (on) => (on ? 'Explain this' : 'no “Explain this”'),
+  vetoed: (on) => (on ? 'Veto' : 'no veto'),
+};
+
+/** What the other page saved in the fields that conflict, as a line for the user. */
+export const newerAnswer = (card) =>
+  conflicts(card).map((field) => FIELD_TEXT[field]?.(card.known[field]) ?? (card.known[field].trim() || 'no text')).join(' · ');
+
+/** What a save sends. The server can take it without the page hearing so, and that is no answer of another page. */
+export function inputToSave(card) {
+  for (const [field, base] of Object.entries(card.base)) {
+    if (!mayReplace(base, card.input[field])) base.push(card.input[field]);
+  }
+  return { ...card.input, changed: changedInput(card), base: structuredClone(card.base) };
+}
+
 /** Takes the server's word at time `now` that it has the `changed` fields of `sent`. */
 export function confirmInput(card, sent, now) {
-  for (const field of sent.changed) if (same(sent[field], card.input[field])) card.savedAt[field] = now;
+  for (const field of sent.changed) {
+    card.known[field] = sent[field];
+    card.confirmedAt[field] = now;
+    if (same(sent[field], card.input[field])) delete card.base[field];
+    else card.base[field] = [sent[field]];
+  }
 }
 
 /**
  * Takes what the server holds from a view asked for at time `asked`, and leaves the `busy` fields as they are
- * for the user who is in them. Returns whether the view differs from input that it may be too old to know.
+ * for the user who is in them. Returns whether the view differs from a save that it may be too old to know.
  */
 export function followInput(card, saved, asked, busy = []) {
   let unsure = false;
   for (const field of Object.keys(card.input)) {
-    if ((card.savedAt[field] ?? 0) > asked) {
-      unsure ||= !same(saved[field], card.input[field]);
+    if ((card.confirmedAt[field] ?? 0) > asked) {
+      unsure ||= !same(saved[field], card.known[field]);
       continue;
     }
+    card.known[field] = saved[field];
+    if (field in card.base) continue;
     delete card.held[field];
     if (same(saved[field], card.input[field])) continue;
     if (busy.includes(field)) card.held[field] = saved[field];
@@ -159,5 +193,21 @@ export function releaseInput(card) {
   card.held = {};
 }
 
-/** Whether a request can work again later as it is. `request` in ui.js gives its errors a `status`. */
-export const lostConnection = (err) => err.status === 0;
+/** Lets the input here replace the newer answers. */
+export function keepMine(card) {
+  for (const field of conflicts(card)) card.base[field] = [card.known[field]];
+}
+
+/** Drops the input here for the newer answers. */
+export function takeNewer(card) {
+  for (const field of conflicts(card)) {
+    card.input[field] = card.known[field];
+    delete card.base[field];
+  }
+}
+
+/**
+ * Whether a request can work later as it is: no answer came, or the server or a proxy before it is in trouble.
+ * `request` in ui.js gives its errors a `status`.
+ */
+export const lostConnection = (err) => err.status === 0 || err.status >= 500;

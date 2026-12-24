@@ -118,19 +118,19 @@
   .closed .unread { z-index: 1; }
   .closed .unread:has(button) { position: relative; }
   .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
-  .question summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
-  .question summary::-webkit-details-marker { display: none; }
-  .question summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
+  .question > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
+  .question > summary::-webkit-details-marker { display: none; }
+  .question > summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
   .question[open] > summary::before { content: '▾'; }
   .question:not([open]) { padding-block-end: 0; }
-  .question:not([open]) summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
+  .question:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
   .question h3 { flex: 1 1 60%; margin: 0; font-size: var(--fs); font-weight: 600; }
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; }
-  .question[data-state="new"], .question[data-state="unanswered"] { border-inline-start: 3px solid var(--accent); }
+  .question:is([data-state="new"], [data-state="unanswered"], [data-state="conflict"]) { border-inline-start: 3px solid var(--accent); }
   .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
   [data-state="new"] .state { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
-  [data-state="unanswered"] .state { color: var(--accent); }
+  :is([data-state="unanswered"], [data-state="conflict"]) .state { color: var(--accent); }
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
@@ -163,6 +163,10 @@
   .chip img { height: 2.5rem; border-radius: 3px; }
   .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
   .question-foot { display: flex; gap: 0.75rem; }
+  .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
+  .settled .conflict { grid-column: 2; }
+  .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
+  .conflict summary { cursor: pointer; }
   .if-blank { flex: 1; min-width: 0; margin: 0.2rem 0 0; overflow-wrap: anywhere; font-size: var(--small); color: var(--muted); }
   .if-blank strong { font-weight: 600; color: var(--text); }
   .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
@@ -231,7 +235,7 @@
     .submit-hint { display: none; }
   }
   @container card (width >= 32rem) {
-    .question summary { flex-wrap: nowrap; gap: 0.6rem; }
+    .question > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .question h3 { flex: 0 1 auto; }
     .closed .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 55%; }
     .ln { padding-inline: 0.75rem; }
@@ -273,7 +277,7 @@
     #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
-    .question summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
+    .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
     .option:has(input:enabled):hover { background: var(--hover); }
     .option:has(input:checked:enabled):hover { background: var(--panel); }
     button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
@@ -297,7 +301,7 @@
     #dark svg { width: 20px; height: 20px; }
     nav a { padding-block: 0.7rem; }
     .group-name { padding-block: 0.75rem; }
-    .question summary, .option { padding-block: 0.65rem; }
+    .question > summary, .option, .conflict summary { padding-block: 0.65rem; }
     .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
     .veto { min-height: var(--tap); }
     .veto-reason { min-height: var(--tap); }
@@ -342,7 +346,10 @@
 <script type="module">
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
-import { actualInput, changedInput, confirmInput, enterInput, followInput, inputCard, lostConnection, releaseInput } from './answer.mjs';
+import {
+  actualInput, changedInput, confirmInput, conflicts, enterInput, followInput, inputCard, inputToSave, keepMine,
+  lostConnection, newerAnswer, releaseInput, takeNewer,
+} from './answer.mjs';
 import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
 import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
@@ -365,6 +372,8 @@ let empty = 'No session yet.';
 // What this browser holds for each question, settled row and round note of that session, keyed
 // "round/kind/id". A card is made once, so whatever the user is typing survives updates.
 const cards = new Map();
+// By session, the cards of a session the user left while some input was not saved. They go on trying.
+const left = new Map();
 // The numbers of the past rounds that show their questions. The others are folded to one line.
 const unfolded = new Set();
 let dragged = null;
@@ -398,11 +407,15 @@ const answers = (card) => answered(actualInput(card));
 function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
   const card = { ...inputCard(input), saved: '', ...extra };
   card.draft = autosave({
+    retry: true,
     link: () => link,
-    body: () => ({ session, round: round.n, id, ...card.input, changed: changedInput(card), page: PAGE }),
+    body: () => ({ session, round: round.n, id, ...inputToSave(card), page: PAGE }),
     confirmed(sent) {
       confirmInput(card, sent, ++clock);
       if (card.unsure) loadSession();
+    },
+    failed(err) {
+      if (err.status === 412) loadSession();
     },
     show(text) {
       card.saved = savedText(text);
@@ -480,8 +493,38 @@ function leave(card) {
   draw();
 }
 
-const savedLine = (card) =>
-  Object.keys(card.held).length ? 'Changed on another page. Leave this field to see the change.' : card.saved;
+function savedLine(card) {
+  if (Object.keys(card.held).length) return 'Changed on another page. Leave this field to see the change.';
+  return conflicts(card).length ? 'Not saved: another page has a newer answer.' : card.saved;
+}
+
+const SHORT_ANSWER = 120;
+
+/** Lets the user choose between his unsaved input and the newer answer of another page. `name` says what it is for. */
+function Conflict({ card, name }) {
+  if (conflicts(card).length === 0) return null;
+  function choose(e, settle) {
+    const box = e.currentTarget.parentElement.parentElement;
+    settle(card);
+    card.saved = '';
+    refused = null;
+    if (changedInput(card).length) card.draft.changed(0);
+    else card.draft.cancel();
+    draw();
+    [document.getElementById(card.field), $('input', box)].find((field) => field?.checkVisibility())?.focus();
+  }
+  const newer = newerAnswer(card);
+  const line = `Newer: ${newer}`;
+  return html`
+    <div class="conflict" role="group" tabindex="-1" data-name=${name} aria-label=${`${name}, not saved. Another page has a newer answer`}>
+      ${newer.length > SHORT_ANSWER || newer.includes('\n') ? html`
+        <details key="long" class="newer"><summary>${`${line.replace(/\s+/g, ' ').slice(0, SHORT_ANSWER)}…`}</summary>${newer}</details>
+      ` : html`<div key="short" class="newer">${line}</div>`}
+      <button type="button" onClick=${(e) => choose(e, keepMine)}>Keep mine</button>
+      <button type="button" onClick=${(e) => choose(e, takeNewer)}>Use the newer one</button>
+    </div>
+  `;
+}
 
 /** Makes the cards the session lacks and updates the others. Returns the element id of the first new question. */
 function updateCards(data, asked) {
@@ -673,6 +716,7 @@ function Question({ round, q, number }) {
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
   const [state, label] = !open ? ['past', showInput ? 'Not saved' : finalAnswer(round, q)]
+    : conflicts(card).length ? ['conflict', 'Not saved']
     : answers(card) ? ['answered', '✓ Answered']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
@@ -796,6 +840,7 @@ function Question({ round, q, number }) {
         ${blank ? html`<p id=${`${id}-if-blank`} class="if-blank">If skipped: <strong>${blankEffect(q)}</strong></p>` : null}
         <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       </div>
+      ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>
   `;
 }
@@ -824,6 +869,7 @@ function Settled({ round, s }) {
       <input type="text" class="veto-reason" id=${reasonId(round, s)} placeholder="Why veto it? (optional)" ref=${field}
         hidden=${!vetoed || !showInput} value=${reason} readOnly=${!open}
         onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${() => leave(card)} />
+      ${open ? html`<${Conflict} card=${card} name=${s.id} />` : null}
     </li>
   `;
 }
@@ -841,8 +887,20 @@ function RoundNote({ round }) {
       <textarea id=${id} value=${notes} readOnly=${!open}
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}></textarea>
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
+      ${open ? html`<${Conflict} card=${card} name="the round note" />` : null}
     </div>
   `;
+}
+
+/** The first place in the round where the user must choose between his input and a newer answer. */
+const nextChoice = (round) => $(`section[data-round="${round.n}"] .conflict`);
+
+function goToChoice(choice) {
+  if (!choice) return;
+  const question = choice.closest('.question');
+  if (question) question.open = true;
+  choice.scrollIntoView({ block: 'center' });
+  choice.focus({ preventScroll: true, focusVisible: true });
 }
 
 function Actions({ round, blank, tally, hint }) {
@@ -867,8 +925,9 @@ function Actions({ round, blank, tally, hint }) {
     setConfirming(true);
     setTimeout(() => setConfirming(false), 4000);
   }
-  async function submit() {
+  async function submit(e) {
     if (submitting) return;
+    const button = e.currentTarget;
     const clickedAt = scrollY;
     const key = submitKey(round);
     setSubmitting(true);
@@ -876,12 +935,19 @@ function Actions({ round, blank, tally, hint }) {
     const drafts = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card.draft);
     try {
       await Promise.all(drafts.map((d) => d.save()));
-      if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
+      if (drafts.some((d) => d.pending())) {
+        // It tells whether another page has a newer answer.
+        await loadSession();
+        const choice = nextChoice(round);
+        throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
+      }
       await end(round.links.submit, clickedAt);
     } catch (err) {
       setSubmitting(false);
       refused = { key, why: err.message };
       draw();
+      const { activeElement } = document;
+      if (activeElement === button || activeElement === document.body) goToChoice(nextChoice(round));
     }
   }
   return html`
@@ -902,7 +968,8 @@ function Round({ round, before }) {
   const unanswered = open ? unansweredIn(round) : [];
   const vetoed = round.settled.filter((s) => actualInput(cards.get(settledKey(round, s))).vetoed).length;
   // A narrow bar keeps only the tally, and the page shows the rest above the bar.
-  const tally = `${round.questions.length - unanswered.length} of ${round.questions.length} answered.`;
+  const unsettled = open ? round.questions.filter((q) => conflicts(cards.get(questionKey(round, q))).length && !unanswered.includes(q)) : [];
+  const tally = `${round.questions.length - unanswered.length - unsettled.length} of ${round.questions.length} answered.`;
   const hint = open ? [
     unanswered.some((q) => q.escalated) ? 'Unanswered “your call” questions come back next round.' : '',
     vetoed ? `${vetoed} vetoed.` : '',
@@ -1056,7 +1123,9 @@ function clear(line) {
 }
 
 const RETRY_MS = 3_000;
+const NO_CONNECTION = 'No connection. Trying again…';
 const askSessionLater = askLater(loadSession);
+const unsavedCards = (entries) => [...entries].filter(([, card]) => card.draft.unsaved());
 let loads = 0;
 let newestShown = 0;
 
@@ -1065,10 +1134,15 @@ async function loadSession() {
   const initial = id !== current;
   if (initial) {
     await Promise.all([...cards.values()].map((card) => card.draft.save()));
-    current = id;
-    clear(null);
+    if (id !== current) {
+      left.set(current, unsavedCards(cards));
+      current = id;
+      clear(null);
+      for (const [key, card] of unsavedCards(left.get(id) ?? [])) cards.set(key, card);
+      left.delete(id);
+    }
   }
-  if (!id) clear('No session yet.');
+  if (!id) clear(listLost ? NO_CONNECTION : 'No session yet.');
   draw();
   if (initial) updateNewBelow();
   if (!id) return;
@@ -1078,31 +1152,47 @@ async function loadSession() {
   try {
     data = await request(sessions.find((s) => s.id === id).links.self.href);
   } catch (err) {
+    if (id !== current || load !== loads) return;
     // Without a connection the session may still be there, and the page may hold input that is not saved.
-    if (shown && lostConnection(err)) return askSessionLater(RETRY_MS);
-    if (id === current && load === loads) {
+    if (lostConnection(err) || listLost) {
+      if (!shown) empty = NO_CONNECTION;
+      askSessionLater(RETRY_MS);
+    } else {
       clear('This session is gone.');
-      draw();
     }
+    draw();
     return;
   }
   // An older answer that arrives late lacks the newest questions, and would take their cards off the page.
   if (id !== current || load < newestShown) return;
   newestShown = load;
   askSessionLater();
-  show(data, initial && cards.size === 0, asked);
+  show(data, shown === null, asked);
 }
 
 let lists = 0;
 let newestList = 0;
+// Whether the list on the page may lack a session, because the last request for it got no answer.
+let listLost = false;
+const refreshLater = askLater(refresh);
 
 async function loadSessions() {
   const list = ++lists;
-  const loaded = await request('api/sessions');
+  let loaded;
+  try {
+    loaded = await request('api/sessions');
+  } catch (err) {
+    if (!lostConnection(err)) throw err;
+    // The list on the page is still of use, also to load the session on it.
+    listLost = true;
+    return refreshLater(RETRY_MS);
+  }
   // An older answer that arrives late can lack an answer the user has just submitted.
   if (list < newestList) return;
   newestList = list;
   sessions = loaded;
+  listLost = false;
+  refreshLater();
   askSessionsLater(sessions.map((s) => s.unread?.askAgainIn).filter(Boolean).sort((a, b) => a - b)[0]);
 }
 
@@ -1153,7 +1243,9 @@ addEventListener('beforematch', (e) => {
   unfolded.add(Number(e.target.closest('.round').dataset.round));
   draw();
 });
-addEventListener('pagehide', () => { for (const card of cards.values()) card.draft.beacon(); });
+addEventListener('pagehide', () => {
+  for (const [, card] of [...cards, ...[...left.values()].flat()]) card.draft.beacon();
+});
 
 const events = new EventSource('events');
 events.addEventListener('open', () => { refresh(); refreshPages(); });

@@ -809,6 +809,36 @@ test('a save changes only the fields it names, so two pages can each change one'
   assert.deepEqual((await round()).settled[0].veto, { vetoed: true, reason: 'no' });
 });
 
+test('a save made on an answer that another page has replaced is refused and changes nothing', async () => {
+  const { session, dir } = await pushIn(makeRepo(join(scratch, 'stale')), 'stale-grill');
+  await call('api/push', { dir, round: { settled: [{ id: 'S1', decision: 'Keep it' }] } });
+  const round = async () => (await (await call(`api/session?id=${session}`)).json()).rounds[0];
+  const { id } = (await round()).questions[0];
+  const save = async (path: string, body: Record<string, unknown>) =>
+    (await call(`api/${path}`, { session, round: 1, ...body })).status;
+  const draft = (notes: string, base?: unknown) =>
+    save('draft', { id, selected: [], notes, unclear: false, changed: ['notes'], base });
+  const notes = async () => (await round()).questions[0].draft.notes;
+
+  assert.equal(await draft('newer', { notes: [''] }), 200);
+  assert.equal(await draft('old', { notes: ['', 'old'] }), 412);
+  assert.equal(await notes(), 'newer');
+  assert.equal(await draft('mine', { notes: ['newer'] }), 200);
+  assert.equal(await notes(), 'mine');
+  // A page from before `base` still saves.
+  assert.equal(await draft('plain'), 200);
+  assert.equal(await notes(), 'plain');
+
+  const veto = (reason: string, base: unknown) =>
+    save('veto', { id: 'S1', vetoed: true, reason, changed: ['reason'], base });
+  assert.equal(await veto('newer', { reason: [''] }), 200);
+  assert.equal(await veto('old', { reason: [''] }), 412);
+  assert.equal((await round()).settled[0].veto.reason, 'newer');
+  assert.equal(await save('round-note', { notes: 'newer', changed: ['notes'], base: { notes: [''] } }), 200);
+  assert.equal(await save('round-note', { notes: 'old', changed: ['notes'], base: { notes: [''] } }), 412);
+  assert.equal((await round()).notes, 'newer');
+});
+
 test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
   const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
   await call('api/submit', { session: emptied.session, round: 1 });

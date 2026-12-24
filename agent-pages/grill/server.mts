@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { mayReplace } from '../answer.mjs';
 import { isBlank } from '../blank.mjs';
 import { type Context, parseContext, show } from '../excerpt.mts';
 import {
@@ -608,6 +609,20 @@ const push = async (tabs: Tabs, req: Request['req']) => {
 const sets = (body: Record<string, unknown>, field: string) =>
   !Array.isArray(body.changed) || body.changed.includes(field);
 
+/**
+ * Refuses a save that would replace an answer its page has not shown. `base` lists for each field the values the page
+ * knew. An older page sends none.
+ */
+const requireSeen = ({ base, ...body }: Record<string, unknown>, saved: object) => {
+  const now: [string, unknown][] = Object.entries(saved);
+  if (isRecord(base) && now.some(([field, value]) => {
+    const known = base[field];
+    return sets(body, field) && Array.isArray(known) && !mayReplace(known, value);
+  })) {
+    throw new HttpError(412, 'another page has saved a newer answer');
+  }
+};
+
 /** Tells the open pages that there is input to show. `page` lets the one that saved it skip that. */
 const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
   for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
@@ -634,6 +649,7 @@ const saveDraft = async (tabs: Tabs, req: Request['req']) => {
   if (body.unclear !== undefined && typeof body.unclear !== 'boolean') {
     throw new HttpError(400, '"unclear" must be a boolean');
   }
+  requireSeen(body, question.draft);
   const wasSkipped = skipped(question);
   question.draft = {
     ...question.draft,
@@ -653,6 +669,7 @@ const saveRoundNote = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.notes !== 'string') {
     throw new HttpError(400, '"notes" must be a string');
   }
+  requireSeen(body, { notes: round.notes });
   writeJson(roundPath(session.dir, round.n), { ...round, notes: body.notes });
   announceDraft(tabs, session, body.page);
 };
@@ -666,6 +683,7 @@ const saveVeto = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.vetoed !== 'boolean' || typeof body.reason !== 'string') {
     throw new HttpError(400, '"vetoed" must be a boolean and "reason" a string');
   }
+  requireSeen(body, settled.veto);
   settled.veto = {
     vetoed: sets(body, 'vetoed') ? body.vetoed : settled.veto.vetoed,
     reason: sets(body, 'reason') ? body.reason : settled.veto.reason,
