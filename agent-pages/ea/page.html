@@ -217,7 +217,7 @@
   .count { flex: 1; min-width: 0; font-size: var(--small); }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:disabled { opacity: 0.5; cursor: default; }
+  button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
   button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
@@ -312,10 +312,12 @@ import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready,
-  toSave, unsaved, waiting,
+  agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
+  ready, shownWorkstream, toSave, unsaved, waiting,
 } from '../../answer.mjs';
-import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
+import {
+  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
+} from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -370,6 +372,7 @@ function Message({ answer }) {
   const newer = isEdited && edit.newer && !locked(answer);
   const field = `${key}/message`;
   const toggle = `${key}/edit`;
+  const agentHas = agentHasOther(answer) ? `${key}/agent-has` : null;
   const empty = editing && edit?.text.trim() === '';
 
   function change(next, delay) {
@@ -391,9 +394,10 @@ function Message({ answer }) {
       <header>
         <label for=${editing ? field : null}>${isEdited ? 'Message, edited by you' : empty ? 'Empty, so the agent’s text stays' : 'Message'}</label>
         ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && item.message ? 'Use newer' : 'Undo edits'}</button>` : null}
-        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
+        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
         <${CopyButton} key="copy" label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} />
       </header>
+      ${agentHas ? html`<div class="newer" id=${agentHas}><span>The agent already has the edited text you sent</span></div>` : null}
       ${newer && item.message ? html`
         <details class="newer">
           <summary>The agent has a newer version of this message</summary>
@@ -469,7 +473,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
-  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key] }, asked));
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked));
   answers.set(key, answer);
   const reworded = old && JSON.stringify(before) !== JSON.stringify(item);
   if (!old || reworded || mode !== answer.mode) {
@@ -761,7 +765,7 @@ function Brief() {
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
-      <button class="primary" type="button" disabled=${sending || (done === 0 && !noted)} onClick=${submit}>Submit</button>
+      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>Submit</button>
     </div>
   `;
 }
@@ -791,10 +795,11 @@ function draw() {
   drawToggle();
 }
 
-/** Shows the workstream the address names, or the first one. */
+/** Picks the workstream to show, and makes the address name it. */
 function select() {
-  const id = decodeURIComponent(location.hash.slice(1));
-  current = view.workstreams.some((ws) => ws.id === id) ? id : view.workstreams[0].id;
+  const named = decodeURIComponent(location.hash.slice(1));
+  current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
+  if (named !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
 }
 
 // Set while the address changes to a workstream because the user asked for its first open item.
@@ -852,7 +857,7 @@ function show(next, asked) {
   }
   loaded = true;
   select();
-  draw();
+  holdStill(draw);
   // A save the server refused, or one made on the brief before this one.
   for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
@@ -891,6 +896,7 @@ function load() {
 }
 
 async function submit() {
+  if (sending) return;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
   sending = true;
@@ -920,6 +926,7 @@ draw();
 
 addEventListener('hashchange', () => {
   if (!view) return;
+  current = null;
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);

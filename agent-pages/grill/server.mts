@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { mayReplace } from '../answer.mjs';
 import { isBlank } from '../blank.mjs';
 import { type Context, parseContext, show } from '../excerpt.mts';
 import {
@@ -604,6 +605,29 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   return { round: round.n, appended };
 };
 
+/** Whether a save sets a field. A page that shares its fields names the `changed` ones, and an older page sets all. */
+const sets = (body: Record<string, unknown>, field: string) =>
+  !Array.isArray(body.changed) || body.changed.includes(field);
+
+/**
+ * Refuses a save that would replace an answer its page has not shown. `base` lists for each field the values the page
+ * knew. An older page sends none.
+ */
+const requireSeen = ({ base, ...body }: Record<string, unknown>, saved: object) => {
+  const now: [string, unknown][] = Object.entries(saved);
+  if (isRecord(base) && now.some(([field, value]) => {
+    const known = base[field];
+    return sets(body, field) && Array.isArray(known) && !mayReplace(known, value);
+  })) {
+    throw new HttpError(412, 'another page has saved a newer answer');
+  }
+};
+
+/** Tells the open pages that there is input to show. `page` lets the one that saved it skip that. */
+const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
+  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
+};
+
 const saveDraft = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
@@ -625,28 +649,32 @@ const saveDraft = async (tabs: Tabs, req: Request['req']) => {
   if (body.unclear !== undefined && typeof body.unclear !== 'boolean') {
     throw new HttpError(400, '"unclear" must be a boolean');
   }
+  requireSeen(body, question.draft);
   const wasSkipped = skipped(question);
   question.draft = {
     ...question.draft,
-    selected,
-    notes: body.notes,
-    unclear: body.unclear ?? question.draft.unclear,
+    ...(sets(body, 'selected') && { selected }),
+    ...(sets(body, 'notes') && { notes: body.notes }),
+    ...(sets(body, 'unclear') && { unclear: body.unclear ?? question.draft.unclear }),
   };
   writeJson(roundPath(session.dir, round.n), round);
+  announceDraft(tabs, session, body.page);
   if (skipped(question) !== wasSkipped) tabs.linksChanged();
 };
 
-const saveRoundNote = async (req: Request['req']) => {
+const saveRoundNote = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
   const round = openRound(session, body.round);
   if (typeof body.notes !== 'string') {
     throw new HttpError(400, '"notes" must be a string');
   }
+  requireSeen(body, { notes: round.notes });
   writeJson(roundPath(session.dir, round.n), { ...round, notes: body.notes });
+  announceDraft(tabs, session, body.page);
 };
 
-const saveVeto = async (req: Request['req']) => {
+const saveVeto = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
   const round = openRound(session, body.round);
@@ -655,8 +683,13 @@ const saveVeto = async (req: Request['req']) => {
   if (typeof body.vetoed !== 'boolean' || typeof body.reason !== 'string') {
     throw new HttpError(400, '"vetoed" must be a boolean and "reason" a string');
   }
-  settled.veto = { vetoed: body.vetoed, reason: body.reason };
+  requireSeen(body, settled.veto);
+  settled.veto = {
+    vetoed: sets(body, 'vetoed') ? body.vetoed : settled.veto.vetoed,
+    reason: sets(body, 'reason') ? body.reason : settled.veto.reason,
+  };
   writeJson(roundPath(session.dir, round.n), round);
+  announceDraft(tabs, session, body.page);
 };
 
 const attach = async (req: Request['req'], q: URLSearchParams, base: string) => {
@@ -800,10 +833,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       await saveDraft(tabs, req);
       return sendJson(res, { ok: true });
     case 'POST api/round-note':
-      await saveRoundNote(req);
+      await saveRoundNote(tabs, req);
       return sendJson(res, { ok: true });
     case 'POST api/veto':
-      await saveVeto(req);
+      await saveVeto(tabs, req);
       return sendJson(res, { ok: true });
     case 'POST api/attach':
       return sendJson(res, await attach(req, query, base));

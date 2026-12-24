@@ -6,14 +6,15 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready, toSave,
-  unsaved, waiting,
+  actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
+  enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
+  nextWaiting, ready, releaseInput, shownWorkstream, takeNewer, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
 const edit = (text: string, newer = false) => ({ text, newer });
 
-type View = { item: ReturnType<typeof action>; draft?: unknown; sent?: unknown };
+type View = { item: ReturnType<typeof action>; draft?: unknown; sent?: unknown; undone?: string };
 
 /** An answer as the page holds it after a first view, asked for at time 1. */
 function shown(view: View) {
@@ -269,6 +270,30 @@ test('a sent answer that is cleared stays as sent, so the item waits only if the
   assert.deepEqual(state(reworded), [false, true]);
 });
 
+test('a message says that the agent has another text of the user, from the undo on and after a reload', () => {
+  const sent = { picked: [], notes: '', edit: edit('Mine'), at: '10:00' };
+  const answer = shown({ item: action('One'), sent });
+  assert.equal(agentHasOther(answer), false);
+  enter(answer, { edit: null });
+  assert.equal(agentHasOther(answer), true);
+  arrive(answer, { item: action('One'), undone: 'Mine' }, 2);
+  assert.equal(agentHasOther(answer), true);
+
+  assert.equal(agentHasOther(shown({ item: action('One'), undone: 'Mine' })), true);
+  assert.equal(agentHasOther(shown({ item: action('One'), draft: { picked: [], notes: '', edit: edit('Mine') }, undone: 'Mine' })), false);
+  assert.equal(agentHasOther(shown({ item: action('One') })), false);
+});
+
+test('a push leaves the user on the workstream he sees, and the address picks one only when none is shown', () => {
+  assert.equal(shownWorkstream(['a', 'b'], null, 'b'), 'b');
+  assert.equal(shownWorkstream(['a', 'b'], null, ''), 'a');
+  assert.equal(shownWorkstream(['new', 'a'], 'a', ''), 'a');
+  // The address still named b, which a push had taken away.
+  assert.equal(shownWorkstream(['a', 'b'], 'a', 'b'), 'a');
+  assert.equal(shownWorkstream(['a', 'c'], 'b', 'c'), 'c');
+  assert.equal(shownWorkstream(['a', 'c'], 'b', 'b'), 'a');
+});
+
 test('an item is ready while Submit would send it, and an action with only a note is ready but still waits', () => {
   const sent = { picked: ['Done'], notes: '', at: '10:00' };
   const make = (values = {}, view = {}) => {
@@ -417,4 +442,120 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
     }
   }
   for (const [name, n] of Object.entries(counts)) assert.ok(n > 20, `${name} ran only ${n} times`);
+});
+
+const grillInput = (values = {}) => ({ selected: [] as string[], notes: '', ...values });
+
+test('a card of a grill takes from the server what the user did not change here', () => {
+  const card = inputCard(grillInput());
+  enterInput(card, { notes: 'mine' });
+  assert.deepEqual(changedInput(card), ['notes']);
+  followInput(card, grillInput({ selected: ['Yes'], notes: 'theirs' }), 1);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: 'mine' });
+
+  confirmInput(card, inputToSave(card), 2);
+  assert.deepEqual(changedInput(card), []);
+  // This view was asked for before the server had the note, so it cannot take it back.
+  assert.equal(followInput(card, grillInput(), 1), true);
+  assert.equal(card.input.notes, 'mine');
+  assert.equal(followInput(card, grillInput({ notes: 'theirs' }), 3), false);
+  assert.deepEqual(card.input, { selected: [], notes: 'theirs' });
+});
+
+test('what the user typed while a save ran stays unsaved', () => {
+  const card = inputCard(grillInput());
+  enterInput(card, { notes: 'on' });
+  const sent = inputToSave(card);
+  enterInput(card, { notes: 'one' });
+  confirmInput(card, sent, 1);
+  assert.deepEqual(changedInput(card), ['notes']);
+});
+
+test('the text field the user is in keeps its text, and the counts still know what the server holds', () => {
+  const card = inputCard(grillInput({ notes: 'saved' }));
+  followInput(card, grillInput({ selected: ['Yes'], notes: '' }), 1, ['notes']);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: 'saved' });
+  assert.deepEqual(actualInput(card), { selected: ['Yes'], notes: '' });
+  releaseInput(card);
+  assert.deepEqual(card.input, { selected: ['Yes'], notes: '' });
+
+  followInput(card, grillInput({ notes: 'theirs' }), 2, ['notes']);
+  enterInput(card, { notes: 'mine' });
+  releaseInput(card);
+  assert.equal(card.input.notes, 'mine');
+});
+
+test('input that was not saved conflicts with a newer answer from another page until the user chooses', () => {
+  const offline = () => {
+    const card = inputCard(grillInput());
+    enterInput(card, { notes: 'mine' });
+    inputToSave(card);
+    assert.deepEqual(conflicts(card), []);
+    followInput(card, grillInput({ notes: 'newer' }), 1);
+    return card;
+  };
+  const kept = offline();
+  assert.deepEqual(conflicts(kept), ['notes']);
+  assert.equal(kept.input.notes, 'mine');
+  // Typing on does not replace an answer that the user may not have seen.
+  enterInput(kept, { notes: 'mine too' });
+  assert.deepEqual(conflicts(kept), ['notes']);
+  keepMine(kept);
+  assert.deepEqual(conflicts(kept), []);
+  assert.deepEqual(inputToSave(kept).base.notes, ['newer', 'mine too']);
+
+  const newer = offline();
+  enterInput(newer, { selected: ['Yes'] });
+  takeNewer(newer);
+  assert.deepEqual(newer.input, { selected: ['Yes'], notes: 'newer' });
+  assert.deepEqual(changedInput(newer), ['selected']);
+});
+
+test('a save whose answer got lost is no newer answer from another page', () => {
+  const card = inputCard(grillInput());
+  enterInput(card, { notes: 'on' });
+  inputToSave(card);
+  enterInput(card, { notes: 'one' });
+  followInput(card, grillInput({ notes: 'on' }), 1);
+  assert.deepEqual(conflicts(card), []);
+});
+
+test('a save that arrived without its answer is no conflict, however often the user pauses after it', () => {
+  const card = inputCard(grillInput());
+  for (const notes of ['a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef', 'abcdefg']) {
+    enterInput(card, { notes });
+    inputToSave(card);
+  }
+  followInput(card, grillInput({ notes: 'a' }), 1);
+  assert.deepEqual(conflicts(card), []);
+});
+
+test('the newer answer names only what conflicts, also where the other page cleared it', () => {
+  const card = inputCard({ selected: ['Yes'], notes: 'old', unclear: false });
+  enterInput(card, { selected: ['No'], notes: 'mine', unclear: false });
+  followInput(card, { selected: ['Yes', 'Both'], notes: 'theirs', unclear: false }, 1);
+  assert.equal(newerAnswer(card), 'Yes, Both · theirs');
+  followInput(card, { selected: [], notes: ' ', unclear: true }, 2);
+  assert.equal(newerAnswer(card), 'no pick · no text · Explain this');
+
+  const settled = inputCard({ vetoed: false, reason: '' });
+  enterInput(settled, { vetoed: false, reason: 'mine' });
+  followInput(settled, { vetoed: true, reason: 'theirs' }, 1);
+  assert.equal(newerAnswer(settled), 'Veto · theirs');
+});
+
+test('text typed over a change that the page showed replaces it', () => {
+  const card = inputCard(grillInput());
+  followInput(card, grillInput({ notes: 'theirs' }), 1, ['notes']);
+  enterInput(card, { notes: 'mine' });
+  assert.deepEqual(conflicts(card), []);
+  assert.deepEqual(inputToSave(card).base.notes, ['theirs', 'mine']);
+});
+
+test('a request that got no answer, or one from a server in trouble, can work again later', () => {
+  assert.equal(lostConnection(Object.assign(new TypeError('Failed to fetch'), { status: 0 })), true);
+  assert.equal(lostConnection(Object.assign(new Error('Bad gateway'), { status: 502 })), true);
+  assert.equal(lostConnection(Object.assign(new Error('no session x'), { status: 404 })), false);
+  assert.equal(lostConnection(Object.assign(new Error('another page has saved a newer answer'), { status: 412 })), false);
+  assert.equal(lostConnection(new TypeError('session is undefined')), false);
 });

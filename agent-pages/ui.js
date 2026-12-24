@@ -2,6 +2,7 @@
 import { h } from 'preact';
 import { useState } from 'preact/hooks';
 import htm from 'htm';
+import { lostConnection } from './answer.mjs';
 import { inline } from './message.mjs';
 import { copyText } from './pages.js';
 
@@ -18,9 +19,12 @@ export const elements = (nodes) =>
 /** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
 export const rich = (text) => elements(inline(text));
 
+/** The `status` of an error is the one the server sent, or 0 when no answer came. */
 export async function request(href, init) {
-  const res = await fetch(href, init);
-  if (!res.ok) throw new Error(await res.text());
+  const res = await fetch(href, init).catch((err) => {
+    throw Object.assign(err, { status: 0 });
+  });
+  if (!res.ok) throw Object.assign(new Error(await res.text()), { status: res.status });
   return res.json();
 }
 
@@ -35,15 +39,20 @@ export const follow = (link, body) =>
 export const beacon = (link, body) =>
   navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
+const RETRY_MS = 3_000;
+
 /**
  * Saves a Draft after a pause, one request at a time, so a submit can wait for the last one.
+ * With `retry` it tries again by itself when the connection was lost. That is safe only where the server refuses a
+ * save that would replace a newer one.
  * `link` and `body` are read when a save starts, `show` gets each line that says how the save went,
- * and `confirmed` the body the server has taken.
+ * `confirmed` the body the server has taken, and `failed` the error of a save.
  */
-export function autosave({ link, body, show, confirmed = () => {} }) {
+export function autosave({ link, body, show, confirmed = () => {}, failed = () => {}, retry = false }) {
   let timer = null;
   let dirty = false;
   let saving = false;
+  let lost = false;
   let queue = Promise.resolve();
   function save() {
     clearTimeout(timer);
@@ -51,17 +60,27 @@ export function autosave({ link, body, show, confirmed = () => {} }) {
       if (!dirty) return;
       dirty = false;
       saving = true;
-      show('Saving…');
+      // A screen reader would read the line again at each try.
+      if (!lost) show('Saving…');
       try {
         const sent = body();
         await follow(link(), sent);
         confirmed(sent);
         saving = false;
+        lost = false;
         show('Saved');
       } catch (err) {
-        dirty = true;
+        // A draft that was cancelled on the way stays so.
+        dirty ||= saving;
         saving = false;
+        if (!dirty) return;
+        lost = retry && lostConnection(err);
+        if (lost) {
+          clearTimeout(timer);
+          timer = setTimeout(save, RETRY_MS);
+        }
         show('Not saved: ' + err.message);
+        failed(err);
       }
     });
     return queue;
@@ -78,6 +97,7 @@ export function autosave({ link, body, show, confirmed = () => {} }) {
     },
     cancel() {
       dirty = false;
+      saving = false;
       clearTimeout(timer);
     },
     beacon() {
@@ -112,8 +132,6 @@ export function UnreadLine({ message }) {
   `;
 }
 
-const RETRY_MS = 3_000;
-
 /**
  * Returns a function that takes the milliseconds after which to call `ask`, or nothing to stop.
  * A hidden tab does not ask until the user looks at it.
@@ -133,6 +151,14 @@ export function askLater(ask) {
     if (delay !== undefined) run();
   });
   return plan;
+}
+
+/** Keeps what the user looks at in place while `change` alters the page above it. Most browsers do so by themselves. */
+export function holdStill(change) {
+  const seen = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const top = seen?.getBoundingClientRect().top;
+  change();
+  if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
 }
 
 export function ContextFigure({ context }) {
