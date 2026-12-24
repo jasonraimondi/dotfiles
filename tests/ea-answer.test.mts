@@ -6,15 +6,16 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  actualInput, answered, changedInput, confirmInput, confirmSaved, edited, emptyAnswer, enter, enterInput, followInput,
-  inputCard, keepsSent, locked, lostConnection, merge, messageText, nextWaiting, ready, releaseInput, shownWorkstream,
+  actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, edited, emptyAnswer, enter,
+  enterInput, followInput, inputCard, keepsSent, locked, lostConnection, merge, messageText, nextWaiting, ready,
+  releaseInput, shownWorkstream,
   toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
 const edit = (text: string, newer = false) => ({ text, newer });
 
-type View = { item: ReturnType<typeof action>; draft?: unknown; sent?: unknown };
+type View = { item: ReturnType<typeof action>; draft?: unknown; sent?: unknown; undone?: string };
 
 /** An answer as the page holds it after a first view, asked for at time 1. */
 function shown(view: View) {
@@ -268,6 +269,20 @@ test('a sent answer that is cleared stays as sent, so the item waits only if the
   const reworded = clear('question', { picked: ['Yes'], notes: '' });
   arrive(reworded, { item: action('Two') }, 2);
   assert.deepEqual(state(reworded), [false, true]);
+});
+
+test('a message says that the agent has another text of the user, from the undo on and after a reload', () => {
+  const sent = { picked: [], notes: '', edit: edit('Mine'), at: '10:00' };
+  const answer = shown({ item: action('One'), sent });
+  assert.equal(agentHasOther(answer), false);
+  enter(answer, { edit: null });
+  assert.equal(agentHasOther(answer), true);
+  arrive(answer, { item: action('One'), undone: 'Mine' }, 2);
+  assert.equal(agentHasOther(answer), true);
+
+  assert.equal(agentHasOther(shown({ item: action('One'), undone: 'Mine' })), true);
+  assert.equal(agentHasOther(shown({ item: action('One'), draft: { picked: [], notes: '', edit: edit('Mine') }, undone: 'Mine' })), false);
+  assert.equal(agentHasOther(shown({ item: action('One') })), false);
 });
 
 test('a push leaves the user on the workstream he sees, and the address picks one only when none is shown', () => {

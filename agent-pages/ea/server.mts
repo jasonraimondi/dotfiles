@@ -28,6 +28,8 @@ type Desk = {
   notes: string;
   drafts: Record<string, Answer>;
   sent: Record<string, Answer & { at: string }>;
+  /** The edited messages that the user sent and then undid. The agent still has them. */
+  undone: Record<string, string>;
 };
 type SentWorkstream = {
   id: string;
@@ -69,7 +71,9 @@ function currentBrief(dir: string): { n: number; brief: Brief } | null {
 }
 
 function readDesk(dir: string): Desk {
-  return readJson(join(dir, 'desk.json')) as Desk | null ?? { notes: '', drafts: {}, sent: {} };
+  const saved = readJson(join(dir, 'desk.json')) as Partial<Desk> | null;
+  // Desks from older versions have no undone messages.
+  return { notes: '', drafts: {}, sent: {}, undone: {}, ...saved };
 }
 
 const draftsIn = (desk: Desk) => Object.keys(desk.drafts).length + (desk.notes.trim() ? 1 : 0);
@@ -187,7 +191,7 @@ function editAfter(edit: Edit | undefined, before: Item | undefined, after: Item
  */
 function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = itemsByKey(before);
-  const next: Desk = { notes: desk.notes, drafts: {}, sent: {} };
+  const next: Desk = { notes: desk.notes, drafts: {}, sent: {}, undone: {} };
   for (const [key, item] of itemsByKey(after)) {
     const same = JSON.stringify(old.get(key)) === JSON.stringify(item);
     const draft = desk.drafts[key];
@@ -195,6 +199,8 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
     if (draft && (same || draft.notes || edit)) {
       next.drafts[key] = same ? draft : { picked: [], notes: draft.notes, ...(edit && { edit }) };
     }
+    const undone = desk.undone[key];
+    if (undone !== undefined && messageOf(old.get(key)) === messageOf(item)) next.undone[key] = undone;
     const sent = desk.sent[key];
     if (sent && same) next.sent[key] = sent;
     else if (sent && !draft && tookOver(sent, old.get(key), item)) {
@@ -357,6 +363,7 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   const sent = desk.sent[key];
   // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
   if (body.edit === null && sent?.edit && sent.at === body.reopened) {
+    desk.undone[key] = sent.edit.text;
     delete sent.edit;
     if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
   }
@@ -396,8 +403,12 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   const n = (numbered(folder).at(-1) ?? 0) + 1;
   writeJson(join(folder, `${n}.json`), { brief: body.brief, submission });
   const sent = { ...desk.sent };
-  for (const [key, draft] of Object.entries(desk.drafts)) sent[key] = { ...draft, at };
-  writeDesk(dir, { notes: '', drafts: {}, sent });
+  const undone = { ...desk.undone };
+  for (const [key, draft] of Object.entries(desk.drafts)) {
+    sent[key] = { ...draft, at };
+    delete undone[key];
+  }
+  writeDesk(dir, { notes: '', drafts: {}, sent, undone });
 };
 
 const view = (id: string, dir: string, { base, related }: Site) => {

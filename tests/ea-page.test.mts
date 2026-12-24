@@ -1202,6 +1202,44 @@ test('an edit undone after it was sent stays undone, and a pick or note sent wit
   assert.equal(await left(), undefined);
 });
 
+test('the page knows which undone text the agent has, until a new message or another answer', async () => {
+  const dir = join(scratch, 'undo-known');
+  let url = await push(dir, sending('One'));
+  let brief = 1;
+  const pushNext = async (next: unknown) => {
+    await push(dir, next);
+    brief += 1;
+  };
+  const undoSent = async (extra: Record<string, unknown> = {}) => {
+    await post(url, 'draft', edited('Mine', { brief, ...extra }));
+    assert.equal(await post(url, 'submit', { brief }), 200);
+    const { at } = (await view(url)).sent['api/send'];
+    await post(url, 'draft', { brief, key: 'api/send', picked: [], notes: '', edit: null, reopened: at });
+  };
+  const known = async () => (await view(url)).undone['api/send'];
+
+  assert.equal(await known(), undefined);
+  await undoSent();
+  assert.equal(await known(), 'Mine');
+  await run('stop');
+  [url] = (await run('open', dir)).stdout.split('\n');
+  assert.equal(await known(), 'Mine');
+  await pushNext(sending('One', { text: 'Send it soon.' }));
+  assert.equal(await known(), 'Mine');
+  await post(url, 'draft', edited('Not sent yet', { brief }));
+  assert.equal(await known(), 'Mine');
+  await pushNext(sending('Two'));
+  assert.equal(await known(), undefined);
+
+  await undoSent({ picked: ['Done'] });
+  assert.equal(await known(), 'Mine');
+  await post(url, 'draft', { brief, key: 'api/send', picked: ['Done'], notes: '' });
+  await post(url, 'submit', { brief });
+  assert.equal(await known(), undefined);
+  const { submission } = JSON.parse(readFileSync(join(dir, 'submissions', '3.json'), 'utf8'));
+  assert.deepEqual(submission.workstreams[0].actions, [{ id: 'send', done: true, notes: '' }]);
+});
+
 test('a correction of a sent action survives the agent taking over the text he posted', async () => {
   const dir = join(scratch, 'correct-sent');
   const url = await push(dir, sending('One'));

@@ -312,8 +312,8 @@ import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready,
-  shownWorkstream, toSave, unsaved, waiting,
+  agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
+  ready, shownWorkstream, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import {
   askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
@@ -372,6 +372,7 @@ function Message({ answer }) {
   const newer = isEdited && edit.newer && !locked(answer);
   const field = `${key}/message`;
   const toggle = `${key}/edit`;
+  const agentHas = agentHasOther(answer) ? `${key}/agent-has` : null;
   const empty = editing && edit?.text.trim() === '';
 
   function change(next, delay) {
@@ -393,9 +394,10 @@ function Message({ answer }) {
       <header>
         <label for=${editing ? field : null}>${isEdited ? 'Message, edited by you' : empty ? 'Empty, so the agent’s text stays' : 'Message'}</label>
         ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && item.message ? 'Use newer' : 'Undo edits'}</button>` : null}
-        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
+        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
         <${CopyButton} key="copy" label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} />
       </header>
+      ${agentHas ? html`<div class="newer" id=${agentHas}><span>The agent already has the edited text you sent</span></div>` : null}
       ${newer && item.message ? html`
         <details class="newer">
           <summary>The agent has a newer version of this message</summary>
@@ -471,7 +473,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
-  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key] }, asked));
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked));
   answers.set(key, answer);
   const reworded = old && JSON.stringify(before) !== JSON.stringify(item);
   if (!old || reworded || mode !== answer.mode) {

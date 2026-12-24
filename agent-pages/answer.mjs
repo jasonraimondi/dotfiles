@@ -12,13 +12,19 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `sent` is the answer the agent holds, or null.
+ * `agentText` is the edited message the agent holds, or null. It stays when the user undoes a sent edit.
  */
 export const emptyAnswer = () =>
-  ({ item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, sent: null, savedAt: {} });
+  ({
+    item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, sent: null, agentText: null,
+    savedAt: {},
+  });
 
 export const locked = (answer) => answer.mode !== 'open';
 export const edited = ({ item, edit }) => edit !== null && isEdit(item.message, edit.text);
 export const messageText = (answer) => (edited(answer) ? answer.edit.text : answer.item.message ?? '');
+/** Whether the agent holds an edited message that is not the text shown here. */
+export const agentHasOther = (answer) => answer.agentText !== null && answer.agentText !== messageText(answer);
 export const answered = (answer) =>
   answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
@@ -69,14 +75,15 @@ export function confirmSaved(answer, sent, now) {
 }
 
 /**
- * Returns what changes in `old` when a view shows this item, draft and sent answer. `asked` is the time
+ * Returns what changes in `old` when a view shows this item, draft, sent answer and undone message. `asked` is the time
  * the page asked for the view: it cannot hold what the server confirmed later.
  * Whatever is not saved wins and keeps the item open. Whatever is saved follows the server.
  */
-export function merge(old, { item, draft, sent }, asked) {
+export function merge(old, { item, draft, sent, undone }, asked) {
+  const agentText = undone ?? sent?.edit?.text ?? null;
   const isUnsaved = (field) => (old.savedAt[field] ?? 0) > asked;
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
-    return { item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, editing: false, sent };
+    return { item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, editing: false, sent, agentText };
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
   const own = (field) => isUnsaved(field) || (!draft && sent);
@@ -91,6 +98,7 @@ export function merge(old, { item, draft, sent }, asked) {
     editing: old.editing,
     reopened: draft && sent ? sent.at : old.reopened,
     sent: sent ?? null,
+    agentText,
   };
 }
 
