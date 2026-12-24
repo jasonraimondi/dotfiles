@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-23: the `pi-peer` extension is removed, and `agy` gets settings and hooks
+
+The Pi extension in `pi/extensions/pi-peer/` is gone, with its `peer_sessions` tool and `bridge.ts`. Agent sessions message each other through the terminal host, Herdr or Rex. The other Pi extensions stay.
+
+On the desktop profile, `setup-home.sh` now links hooks for Antigravity (`agy`) at `~/.gemini/config/hooks.json` and `~/.gemini/hooks/`. It merges `agy/settings.json` into `~/.gemini/antigravity-cli/settings.json` instead of linking it, because `agy` replaces that file on save and keeps private state in it. With these settings, `agy` asks before each command that is not on a short list of read-only ones, so `agy -p` cannot run the others.
+
+### Migrating
+
+Close `agy`. From the checkout, apply the links and settings, then delete what git leaves of the extension, its ignored `node_modules`:
+
+```bash
+bash setup-home.sh
+rm -rf pi/extensions/pi-peer
+```
+
+If you have your own `~/.gemini/config/hooks.json`, the run stops and names it: move it aside and run again. Then restart the Pi sessions that are open, so that they drop the `peer_sessions` tool.
+
 ## 2026-12-23: the Inbox page is removed
 
 The Inbox tab and its page at `inbox/` are gone, so a bookmark of it answers 404. The tenant menu now opens the newest brief of a tenant, or its grills when it has no brief. "All tenants" does the same.
