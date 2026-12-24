@@ -36,9 +36,9 @@
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
     /* Keyboard focus stops above the Submit bar, not behind it. */
-    scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
+    scroll-padding-block-end: calc(var(--bar) + 3rem + env(safe-area-inset-bottom));
   }
-  :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 1.5rem + env(safe-area-inset-bottom)); }
+  :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 6rem + env(safe-area-inset-bottom)); }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   body {
@@ -79,6 +79,8 @@
   nav a[aria-current="page"] { background: var(--selected); }
   nav a:focus-visible { outline-offset: -1px; }
   .waiting { padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
+  .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
+  nav .ready { margin-inline-start: auto; }
   nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
   .status { --status: var(--muted); display: flex; align-items: center; gap: 0.35rem; font-size: var(--small); }
   .status::before { content: ''; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--status); }
@@ -206,7 +208,8 @@
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; flex: 1 1 100%; font-size: var(--small); font-weight: 600; }
   .unread:not(:has(button)) { position: absolute; }
-  .count { flex: 1; font-size: var(--small); }
+  .count { flex: 1; min-width: 0; font-size: var(--small); }
+  .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
   button:disabled { opacity: 0.5; cursor: default; }
   button.primary { --tint: var(--accent); border-color: color-mix(in srgb, var(--accent) 55%, var(--editor)); background: color-mix(in srgb, var(--tint) 36%, var(--editor)); }
@@ -218,6 +221,7 @@
     .next dl { grid-template-columns: auto 1fr; gap: 0.25rem 1rem; }
     .next dd { margin: 0; }
     .item { --pad: 1rem; }
+    .count .where { max-width: 20rem; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
@@ -286,6 +290,7 @@
   </header>
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
     <span class="current">Workstreams</span>
+    <span class="ready" hidden></span>
     <span class="waiting" hidden></span>
   </button>
   <nav id="drawer" aria-label="Workstreams"><ul id="tabs"></ul></nav>
@@ -301,8 +306,8 @@ import { render } from 'preact';
 import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, toSave,
-  unsaved, waiting,
+  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready,
+  toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
 
@@ -350,8 +355,6 @@ const overall = { notes: '', saved: '' };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
-
-const ready = (answer) => !locked(answer) && answered(answer);
 
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
@@ -671,13 +674,17 @@ function Workstream({ ws }) {
 
 function Tabs() {
   return view.workstreams.map((ws) => {
-    const open = answersOf(ws).filter(waiting).length;
+    const own = answersOf(ws);
+    const open = own.filter(waiting).length;
+    const done = own.filter(ready).length;
     return html`
       <li key=${ws.id}>
         <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
           <span class="waiting" hidden=${open === 0}>${open}</span>
           ${ws.name}
-          <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+          <span class="status" data-status=${ws.status}>
+            ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
+          </span>
           ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
         </a>
       </li>
@@ -689,9 +696,11 @@ function Brief() {
   const all = [...answers.values()];
   const open = all.filter(waiting);
   const done = all.filter(ready).length;
+  const from = view?.workstreams.filter((ws) => answersOf(ws).some(ready)) ?? [];
   const noted = overall.notes.trim() !== '';
+  const where = from.length === 1 ? html`<span class="where">${from[0].name}</span>` : `${from.length} workstreams`;
   const tally = done || noted
-    ? [done ? plural(done, 'answer', 'answers') : '', noted ? 'your note' : ''].filter(Boolean).join(' and ') + ' ready to submit.'
+    ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
     : lastSent ?? 'Answer what you can and submit.';
   const cleared = all.filter(keepsSent).length;
   const hasBlank = all.some((answer) => !locked(answer) && !answered(answer) && !keepsSent(answer));
@@ -744,7 +753,7 @@ function Brief() {
     <div id="send" class="send" hidden=${view === null}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
-        ${refused ? 'Not submitted: ' + refused : [tally, ...blanks].filter(Boolean).join(' ')}
+        ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
       <button class="primary" type="button" disabled=${sending || (done === 0 && !noted)} onClick=${submit}>Submit</button>
     </div>
@@ -754,14 +763,17 @@ function Brief() {
 /** The button that opens the workstream list on a narrow screen. Its markup is in the page, for `drawer`. */
 function drawToggle() {
   const ws = view.workstreams.find((w) => w.id === current);
-  const open = answersOf(ws).filter(waiting).length;
+  const own = answersOf(ws);
+  const badges = [['ready', own.filter(ready).length], ['waiting', own.filter(waiting).length]].map(([name, n]) => {
+    const badge = $(`#drawer-toggle .${name}`);
+    badge.textContent = n ? `${n} ${name}` : '';
+    badge.hidden = n === 0;
+    return badge.textContent;
+  });
   $('#drawer-toggle .current').textContent = ws.name;
-  const badge = $('#drawer-toggle .waiting');
-  badge.textContent = `${open} waiting`;
-  badge.hidden = open === 0;
   // Without this the button's name is only the workstream, and nothing says that it opens the list.
   $('#drawer-toggle').setAttribute('aria-label',
-    ['Workstreams: ' + ws.name, open ? badge.textContent : ''].filter(Boolean).join(', '));
+    ['Workstreams: ' + ws.name, ...badges].filter(Boolean).join(', '));
 }
 
 function draw() {

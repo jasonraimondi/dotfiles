@@ -20,6 +20,9 @@ export const answered = (answer) =>
   answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
 
+/** Whether Submit sends this answer. */
+export const ready = (answer) => !locked(answer) && answered(answer);
+
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
   !locked(answer) && !answered(answer) && answer.sent !== null &&

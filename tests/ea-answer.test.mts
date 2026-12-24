@@ -6,8 +6,8 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, toSave, unsaved,
-  waiting,
+  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready, toSave,
+  unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -267,6 +267,22 @@ test('a sent answer that is cleared stays as sent, so the item waits only if the
   const reworded = clear('question', { picked: ['Yes'], notes: '' });
   arrive(reworded, { item: action('Two') }, 2);
   assert.deepEqual(state(reworded), [false, true]);
+});
+
+test('an item is ready while Submit would send it, and an action with only a note is ready but still waits', () => {
+  const sent = { picked: ['Done'], notes: '', at: '10:00' };
+  const make = (values = {}, view = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), ...view }), { kind: 'action' });
+    if (Object.keys(values).length) enter(answer, values);
+    return [ready(answer), waiting(answer)];
+  };
+  assert.deepEqual(make(), [false, true]);
+  assert.deepEqual(make({ notes: ' ' }), [false, true]);
+  assert.deepEqual(make({ notes: 'Tomorrow' }), [true, true]);
+  assert.deepEqual(make({ edit: edit('Two') }), [true, true]);
+  assert.deepEqual(make({ picked: ['Done'] }), [true, false]);
+  assert.deepEqual(make({}, { sent }), [false, false]);
+  assert.deepEqual(make({ picked: ['Done'], notes: '' }, { sent }), [true, false]);
 });
 
 test('no typed text is lost and nothing reads as sent that was not, whatever comes late', async () => {
