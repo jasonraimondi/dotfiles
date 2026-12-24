@@ -313,9 +313,11 @@ import { darkToggle, drawer, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready,
-  toSave, unsaved, waiting,
+  shownWorkstream, toSave, unsaved, waiting,
 } from '../../answer.mjs';
-import { askLater, autosave, ContextFigure, CopyButton, elements, follow, html, request, rich, UnreadLine } from '../../ui.js';
+import {
+  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
+} from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -791,10 +793,11 @@ function draw() {
   drawToggle();
 }
 
-/** Shows the workstream the address names, or the first one. */
+/** Picks the workstream to show, and makes the address name it. */
 function select() {
-  const id = decodeURIComponent(location.hash.slice(1));
-  current = view.workstreams.some((ws) => ws.id === id) ? id : view.workstreams[0].id;
+  const named = decodeURIComponent(location.hash.slice(1));
+  current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
+  if (named !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
 }
 
 // Set while the address changes to a workstream because the user asked for its first open item.
@@ -852,7 +855,7 @@ function show(next, asked) {
   }
   loaded = true;
   select();
-  draw();
+  holdStill(draw);
   // A save the server refused, or one made on the brief before this one.
   for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
@@ -920,6 +923,7 @@ draw();
 
 addEventListener('hashchange', () => {
   if (!view) return;
+  current = null;
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);

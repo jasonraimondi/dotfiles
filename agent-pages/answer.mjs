@@ -42,6 +42,9 @@ export function waiting(answer) {
 export const nextWaiting = (workstreams, start) =>
   [...workstreams.slice(start), ...workstreams.slice(0, start)].flat().find(waiting);
 
+/** The workstream to show after a push: the one the user sees, or the one the address names, or the first. */
+export const shownWorkstream = (ids, current, named) => [current, named].find((id) => ids.includes(id)) ?? ids[0];
+
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
   if (locked(answer)) answer.reopened = answer.mode;

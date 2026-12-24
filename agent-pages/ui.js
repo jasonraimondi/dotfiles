@@ -138,6 +138,14 @@ export function askLater(ask) {
   return plan;
 }
 
+/** Keeps what the user looks at in place while `change` alters the page above it. Most browsers do so by themselves. */
+export function holdStill(change) {
+  const seen = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+  const top = seen?.getBoundingClientRect().top;
+  change();
+  if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
+}
+
 export function ContextFigure({ context }) {
   return html`
     <figure>

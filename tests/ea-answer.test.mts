@@ -7,7 +7,8 @@ import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
   actualInput, answered, changedInput, confirmInput, confirmSaved, edited, emptyAnswer, enter, enterInput, followInput,
-  inputCard, keepsSent, locked, lostConnection, merge, messageText, nextWaiting, ready, releaseInput, toSave, unsaved, waiting,
+  inputCard, keepsSent, locked, lostConnection, merge, messageText, nextWaiting, ready, releaseInput, shownWorkstream,
+  toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -267,6 +268,16 @@ test('a sent answer that is cleared stays as sent, so the item waits only if the
   const reworded = clear('question', { picked: ['Yes'], notes: '' });
   arrive(reworded, { item: action('Two') }, 2);
   assert.deepEqual(state(reworded), [false, true]);
+});
+
+test('a push leaves the user on the workstream he sees, and the address picks one only when none is shown', () => {
+  assert.equal(shownWorkstream(['a', 'b'], null, 'b'), 'b');
+  assert.equal(shownWorkstream(['a', 'b'], null, ''), 'a');
+  assert.equal(shownWorkstream(['new', 'a'], 'a', ''), 'a');
+  // The address still named b, which a push had taken away.
+  assert.equal(shownWorkstream(['a', 'b'], 'a', 'b'), 'a');
+  assert.equal(shownWorkstream(['a', 'c'], 'b', 'c'), 'c');
+  assert.equal(shownWorkstream(['a', 'c'], 'b', 'b'), 'a');
 });
 
 test('an item is ready while Submit would send it, and an action with only a note is ready but still waits', () => {

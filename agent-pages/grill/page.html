@@ -345,7 +345,7 @@ import { useRef, useState } from 'preact/hooks';
 import { actualInput, changedInput, confirmInput, enterInput, followInput, inputCard, lostConnection, releaseInput } from './answer.mjs';
 import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
-import { askLater, autosave, ContextFigure, CopyButton, follow, html, request, rich, UnreadLine } from './ui.js';
+import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -994,14 +994,6 @@ function updateNewBelow() {
     && $('summary', newQuestion).getBoundingClientRect().bottom > innerHeight - $('.actions', newQuestion.closest('.round')).offsetHeight;
   if (!waiting) newQuestion = null;
   newBelow.hidden = !waiting;
-}
-
-/** Keeps what the user looks at in place while `change` alters the page above it. Most browsers do so by themselves. */
-function holdStill(change) {
-  const seen = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
-  const top = seen?.getBoundingClientRect().top;
-  change();
-  if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
 }
 
 /** Folds the round the user has just ended to its line, and takes him there, so a screen reader reads what became of it. */
