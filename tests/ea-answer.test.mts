@@ -6,7 +6,8 @@ import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import {
-  answered, confirmSaved, edited, emptyAnswer, enter, locked, merge, messageText, toSave, unsaved,
+  answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting, ready, toSave,
+  unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -231,6 +232,58 @@ class Tab {
     return { mode, picked, notes, text: messageText(this.answer), edited: edited(this.answer) };
   }
 }
+
+test('the next waiting item is in the workstream on the page, else in the first one after it that has one', () => {
+  const item = (key: string, kind: string, sent?: unknown) =>
+    Object.assign(shown({ item: action('Hi'), sent }), { key, kind });
+  const done = { picked: ['Done'], notes: '', at: '10:00' };
+  const noted = { picked: [], notes: 'Later', at: '10:00' };
+  const workstreams = [
+    [item('a/1', 'action', done), item('a/2', 'question')],
+    [item('b/1', 'action', done), item('b/2', 'concern', noted)],
+    [item('c/1', 'question', noted), item('c/2', 'action', noted), item('c/3', 'question')],
+    [],
+  ];
+  assert.deepEqual([0, 1, 2, 3].map((on) => nextWaiting(workstreams, on)?.key), ['a/2', 'c/2', 'c/2', 'a/2']);
+  assert.equal(nextWaiting([workstreams[1], []], 0), undefined);
+});
+
+test('a sent answer that is cleared stays as sent, so the item waits only if the sent answer left it open', () => {
+  const clear = (kind: string, sent: Record<string, unknown>, values = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), sent: { at: '10:00', ...sent } }), { kind });
+    enter(answer, { picked: [], notes: '', edit: null, ...values });
+    return answer;
+  };
+  const state = (answer: ReturnType<typeof clear>) => [keepsSent(answer), waiting(answer)];
+  assert.deepEqual(state(clear('question', { picked: ['Yes'], notes: '' })), [true, false]);
+  assert.deepEqual(state(clear('question', { picked: [], notes: 'Why?' })), [true, false]);
+  assert.deepEqual(state(clear('action', { picked: ['Done'], notes: '' })), [true, false]);
+  assert.deepEqual(state(clear('action', { picked: [], notes: 'Later' })), [true, true]);
+  // The server forgets a sent edit that is undone, so nothing is left.
+  assert.deepEqual(state(clear('action', { picked: [], notes: '', edit: edit('Mine') })), [false, true]);
+  assert.deepEqual(state(clear('question', { picked: ['Yes'], notes: '' }, { notes: 'No' })), [false, false]);
+  assert.equal(keepsSent(shown({ item: action('One') })), false);
+
+  const reworded = clear('question', { picked: ['Yes'], notes: '' });
+  arrive(reworded, { item: action('Two') }, 2);
+  assert.deepEqual(state(reworded), [false, true]);
+});
+
+test('an item is ready while Submit would send it, and an action with only a note is ready but still waits', () => {
+  const sent = { picked: ['Done'], notes: '', at: '10:00' };
+  const make = (values = {}, view = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), ...view }), { kind: 'action' });
+    if (Object.keys(values).length) enter(answer, values);
+    return [ready(answer), waiting(answer)];
+  };
+  assert.deepEqual(make(), [false, true]);
+  assert.deepEqual(make({ notes: ' ' }), [false, true]);
+  assert.deepEqual(make({ notes: 'Tomorrow' }), [true, true]);
+  assert.deepEqual(make({ edit: edit('Two') }), [true, true]);
+  assert.deepEqual(make({ picked: ['Done'] }), [true, false]);
+  assert.deepEqual(make({}, { sent }), [false, false]);
+  assert.deepEqual(make({ picked: ['Done'], notes: '' }, { sent }), [true, false]);
+});
 
 test('no typed text is lost and nothing reads as sent that was not, whatever comes late', async () => {
   let clock = 0;

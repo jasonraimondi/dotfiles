@@ -152,6 +152,9 @@
   .chip { display: flex; align-items: center; gap: 0.4rem; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
   .chip img { height: 2.5rem; border-radius: 3px; }
   .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
+  .question-foot { display: flex; gap: 0.75rem; }
+  .if-blank { flex: 1; min-width: 0; margin: 0.2rem 0 0; overflow-wrap: anywhere; font-size: var(--small); color: var(--muted); }
+  .if-blank strong { font-weight: 600; color: var(--text); }
   .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
   .submit-hint:empty, .closed .submit-hint { display: none; }
   .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
@@ -198,6 +201,7 @@
   .done-banner code { overflow-wrap: anywhere; }
   .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.75rem 0.25rem; }
   #new-below { position: fixed; bottom: calc(4rem + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; padding: 0.3rem 0.8rem; box-shadow: 0 2px 8px #0004; }
+  main:has(.actions [role="status"]:not(:empty)) + #new-below { bottom: calc(8rem + env(safe-area-inset-bottom)); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
   @container content (width >= 36rem) {
@@ -223,6 +227,9 @@
 
   /* A narrow bar has room for the question that Abort asks only if the count gives way, and the buttons must not move under the finger. */
   @container content (width < 36rem) {
+    .actions .primary { flex: none; max-width: 12em; line-height: 1.25; text-wrap: balance; }
+    .actions:has([role="status"]:not(:empty)) { justify-content: end; }
+    .actions:has([role="status"]:not(:empty)) .count { flex-basis: 100%; }
     .actions:has([data-confirm]) { flex-wrap: nowrap; justify-content: end; }
     .actions:has([data-confirm]) .count { display: none; }
     .actions:has([data-confirm]) button { flex: none; }
@@ -314,6 +321,7 @@
 <script type="module">
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
+import { blankEffect, isBlank, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
 import { askLater, autosave, ContextFigure, CopyButton, follow, html, request, rich, UnreadLine } from './ui.js';
 
@@ -348,7 +356,7 @@ const questionId = (round, q) => `q-${round.n}-${q.id}`;
 /** An open card shows this browser's input, and a locked one what the server holds, unless some input never reached it. */
 const showsInput = (round, card) => isOpen(round) || card.draft.pending();
 
-const answered = ({ selected, notes, unclear }) => selected.length > 0 || notes.trim() !== '' || unclear;
+const answered = (input) => !isBlank(input);
 
 /** `input` holds the fields a save sends, and `extra` what else the card needs. */
 function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
@@ -387,7 +395,12 @@ const makeSettled = (session, round, s) =>
 const makeNote = (session, round) =>
   makeCard({ session, round, link: round.links.note, input: { notes: round.notes } });
 
+/** The submit that failed last, until the user changes something: the round it was for, and why. */
+let refused = null;
+const submitKey = (round) => `${current}/${round.n}`;
+
 function changed(card, input, delay) {
+  refused = null;
   Object.assign(card.input, input);
   if (card.isNew && answered(card.input)) card.isNew = false;
   card.draft.changed(delay);
@@ -571,6 +584,7 @@ function Question({ round, q, number }) {
   const card = cards.get(questionKey(round, q));
   const id = questionId(round, q);
   const open = isOpen(round);
+  const blank = open && !answered(card.input);
   const showInput = showsInput(round, card);
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
@@ -658,7 +672,7 @@ function Question({ round, q, number }) {
           </li>
         `)}</ul>
       ` : null}
-      <fieldset>
+      <fieldset aria-describedby=${blank ? `${id}-if-blank` : null}>
         <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>
         ${q.options.map((o) => html`
           <label class="option">
@@ -694,7 +708,10 @@ function Question({ round, q, number }) {
           <span class="chip" key=${a.marker}>${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}${a.marker}</span>
         `)}
       </div>
-      <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+      <div class="question-foot">
+        ${blank ? html`<p id=${`${id}-if-blank`} class="if-blank">If skipped: <strong>${blankEffect(q)}</strong></p>` : null}
+        <div class="saved" aria-live="polite">${showInput ? card.saved : ''}</div>
+      </div>
     </details>
   `;
 }
@@ -741,10 +758,9 @@ function RoundNote({ round }) {
   `;
 }
 
-function Actions({ round, tally, hint }) {
+function Actions({ round, blank, tally, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [failed, setFailed] = useState(null);
   const body = { session: shown.id, round: round.n };
   async function abort() {
     if (confirming) {
@@ -755,7 +771,9 @@ function Actions({ round, tally, hint }) {
     setTimeout(() => setConfirming(false), 4000);
   }
   async function submit() {
+    const key = submitKey(round);
     setSubmitting(true);
+    refused = null;
     const drafts = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card.draft);
     try {
       await Promise.all(drafts.map((d) => d.save()));
@@ -763,20 +781,20 @@ function Actions({ round, tally, hint }) {
       await follow(round.links.submit, body);
     } catch (err) {
       setSubmitting(false);
-      setFailed(err.message);
+      refused = { key, why: err.message };
+      draw();
     }
   }
   return html`
     <span class="count">
       <span class="short">${tally}</span>
       <span class="full">${[tally, hint].filter(Boolean).join(' ')}</span>
+      ${' '}<span role="status">${refused?.key === submitKey(round) ? `Not submitted: ${refused.why}` : ''}</span>
     </span>
     <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
       ${confirming ? 'Click again to abort the grill' : 'Abort'}
     </button>
-    <button class="primary" type="button" disabled=${submitting} onClick=${submit}>
-      ${failed === null ? 'Submit' : `Submit (failed: ${failed})`}
-    </button>
+    <button class="primary" type="button" disabled=${submitting} onClick=${submit}>${submitLabel(blank)}</button>
   `;
 }
 
@@ -787,7 +805,6 @@ function Round({ round, before }) {
   // A narrow bar keeps only the tally, and the page shows the rest above the bar.
   const tally = `${round.questions.length - unanswered.length} of ${round.questions.length} answered.`;
   const hint = open ? [
-    unanswered.some((q) => !q.escalated) ? 'Unanswered questions go with the recommendation.' : '',
     unanswered.some((q) => q.escalated) ? 'Unanswered “your call” questions come back next round.' : '',
     vetoed ? `${vetoed} vetoed.` : '',
   ].filter(Boolean).join(' ') : '';
@@ -809,7 +826,7 @@ function Round({ round, before }) {
       <div class="note-slot"><${RoundNote} round=${round} /></div>
       <p class="submit-hint">${hint}</p>
       <div class="actions">
-        ${open ? html`<${Actions} round=${round} tally=${tally} hint=${hint} />` : null}
+        ${open ? html`<${Actions} round=${round} blank=${unanswered} tally=${tally} hint=${hint} />` : null}
       </div>
     </section>
   `;

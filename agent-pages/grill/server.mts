@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { isBlank } from '../blank.mjs';
 import { type Context, parseContext, show } from '../excerpt.mts';
 import {
   HttpError,
@@ -150,8 +151,7 @@ export function markDelivered(dir: string, round: Round): void {
   }
 }
 
-const skipped = (q: Question) =>
-  q.draft.selected.length === 0 && q.draft.notes.trim() === '' && !q.draft.unclear;
+const skipped = (q: Question) => isBlank(q.draft);
 
 /** What `wait` prints. An attachment counts only while its marker is still in the notes. */
 export function answersOf(round: Round) {

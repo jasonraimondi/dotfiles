@@ -8,9 +8,10 @@ const FIELDS = ['picked', 'notes', 'edit'];
  * `edit` is the text in the message field and may still be the agent's own text or empty.
  * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
  * `reopened` is the time of the sent answer that the user opened again to change it.
+ * `sent` is the answer the agent holds, or null.
  */
 export const emptyAnswer = () =>
-  ({ item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, savedAt: {} });
+  ({ item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, sent: null, savedAt: {} });
 
 export const locked = (answer) => answer.mode !== 'open';
 export const edited = ({ item, edit }) => edit !== null && isEdit(item.message, edit.text);
@@ -18,6 +19,25 @@ export const messageText = (answer) => (edited(answer) ? answer.edit.text : answ
 export const answered = (answer) =>
   answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
 export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
+
+/** Whether Submit sends this answer. */
+export const ready = (answer) => !locked(answer) && answered(answer);
+
+/** Whether the user cleared a sent answer, which a submit does not tell the agent. */
+export const keepsSent = (answer) =>
+  !locked(answer) && !answered(answer) && answer.sent !== null &&
+  (answer.sent.picked.length > 0 || answer.sent.notes.trim() !== '');
+
+/** Whether an item still waits on the user. A note answers a question or a concern, but it does no action. */
+export function waiting(answer) {
+  const kept = keepsSent(answer);
+  if (answer.kind === 'action') return (kept ? answer.sent : answer).picked.length === 0;
+  return !kept && !answered(answer);
+}
+
+/** Finds the first item that waits, from the workstream at index `start` on and then round from the top. */
+export const nextWaiting = (workstreams, start) =>
+  [...workstreams.slice(start), ...workstreams.slice(0, start)].flat().find(waiting);
 
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
@@ -50,7 +70,7 @@ export function confirmSaved(answer, sent, now) {
 export function merge(old, { item, draft, sent }, asked) {
   const isUnsaved = (field) => (old.savedAt[field] ?? 0) > asked;
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
-    return { item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, editing: false };
+    return { item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, editing: false, sent };
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
   const own = (field) => isUnsaved(field) || (!draft && sent);
@@ -64,6 +84,7 @@ export function merge(old, { item, draft, sent }, asked) {
     edit: mergeEdit(old, item.message, (draft ?? sent)?.edit ?? null, isUnsaved('edit')),
     editing: old.editing,
     reopened: draft && sent ? sent.at : old.reopened,
+    sent: sent ?? null,
   };
 }
 
