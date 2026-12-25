@@ -47,6 +47,9 @@ style.textContent = `
     #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; border-block-end: 0; border-inline-start: 4px solid var(--text); border-radius: 0 4px 4px 0; }
     #tenants .name { position-area: inline-end; }
   }
+  @media (height < 28rem) and (pointer: coarse) {
+    #page-header a, #drawer-toggle { scroll-margin-block-start: 0; }
+  }
   @media (hover: hover) {
     #pages a:hover { color: var(--text); }
     #header-icons > :hover { color: var(--text); background: var(--hover); }

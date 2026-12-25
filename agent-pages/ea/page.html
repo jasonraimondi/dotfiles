@@ -257,6 +257,7 @@
   }
   /* The button of the drawer names the workstream, so there its header is only for a screen reader and for focus. */
   @media (width < 48rem), (height < 28rem) and (pointer: coarse) {
+    .workstream { display: flow-root; }
     .workstream > header { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
   }
   /* A phone on its side has no height to give to a fixed bar. */
