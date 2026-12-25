@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { home, lanHost, pageUrl, readServerInfo, type ServerInfo, version } from './store.mts';
+import { home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
 const START_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
@@ -138,7 +138,7 @@ export async function announce(info: ServerInfo, path: string): Promise<void> {
 
 export async function openPage(path: string): Promise<void> {
   const info = await ensureServer();
-  console.log(pageUrl(info, path, await lanHost()));
+  console.log((await pageUrls(info, path)).join('\n'));
   if (!openInBrowser(pageUrl(info, path))) {
     console.log("Couldn't open a browser: ask the user to open the URL.");
   }

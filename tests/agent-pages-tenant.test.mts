@@ -30,7 +30,7 @@ test('a folder outside a repository is its own tenant', () => {
 test('a server start gives a session from an older version its tenant, unless its folder is gone', async (t) => {
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const home = join(scratch, 'home');
-  const env = { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` };
+  const env = { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` };
   const grill = (cwd: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
@@ -66,7 +66,7 @@ test('a server start gives a session from an older version its tenant, unless it
 
 test('list shows a session from an older version before any server has started', (t) => {
   const home = join(scratch, 'list-home');
-  const env = { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` };
+  const env = { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` };
   const grill = (cwd: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
