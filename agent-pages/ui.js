@@ -106,9 +106,6 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   };
 }
 
-/** What stands in a `.group-name`, the header of a list in the sidebar. */
-export const groupName = (name, count) => html`${name} <span class="count">${count}</span>`;
-
 /** Copies `text`, or `types`, the same content for each type a paste may ask for. */
 export function CopyButton({ label, text, types, name }) {
   const [result, setResult] = useState(null);

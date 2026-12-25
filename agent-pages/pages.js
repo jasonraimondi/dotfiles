@@ -1,5 +1,5 @@
 // What the pages share: the header of the sidebar, which names the tenant and lists whatever pages the server has,
-// the circles that move between tenants, the drawer and the dark-mode button.
+// the circles that move between tenants, and the drawer.
 import { h, render } from 'preact';
 import htm from 'htm';
 
@@ -7,20 +7,19 @@ const html = htm.bind(h);
 
 const style = document.createElement('style');
 style.textContent = `
-  /* The title sits level with the first circle of the tenants. Each page's own styles hold the height. */
-  header:has(> #tenant) { display: grid; grid-template: 2.75rem minmax(0, 1fr) / minmax(0, 1fr) auto auto; align-items: center; padding-inline: 0.75rem 0.4rem; }
-  #tenant { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs) + 1px); font-weight: 600; }
-  #repository { display: flex; }
-  #repository a { display: grid; place-items: center; min-width: max(1.75rem, var(--tap, 0px)); height: max(1.75rem, var(--tap, 0px)); padding: 0; color: var(--muted); border-radius: var(--radius); }
-  #repository svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-  #pages { grid-column: 1 / -1; align-self: stretch; display: flex; margin-inline: -0.75rem -0.4rem; overflow-x: auto; scrollbar-width: none; }
-  #pages a { position: relative; flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
+  /* Each page's own styles hold the height, so that nothing moves when this script fills the header. */
+  #page-header { display: grid; grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; align-items: center; reading-flow: grid-rows; }
+  #tenant { margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
+  #header-icons { display: flex; padding-inline-end: 0.375rem; }
+  #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); min-height: 0; padding: 0; color: var(--muted); background: none; border: 0; border-radius: var(--radius); }
+  #header-icons :focus-visible { outline-offset: -1px; }
+  #header-icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #pages { grid-column: 1 / -1; align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #pages a { position: relative; flex: 1 1 0; min-width: max-content; max-width: 50%; display: flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0 0.5rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
   #pages a:focus-visible { outline-offset: -1px; }
   #pages a[aria-current] { font-weight: 600; color: var(--text); }
-  #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; border-block-end: 2px solid var(--text); }
+  #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: 0; border-block-end: 2px solid var(--text); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  .group-name { display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
-  .group-name .count { font-weight: 400; font-variant-numeric: tabular-nums; }
   /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
   #tenants[hidden] { display: none; }
   #tenants a { position: relative; flex: none; display: grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); background: none; text-decoration: none; anchor-name: --tenant; anchor-scope: --tenant; }
@@ -41,11 +40,8 @@ style.textContent = `
   }
   @media (hover: hover) {
     #pages a:hover { color: var(--text); }
-    #repository a:hover { color: var(--text); background: var(--hover); }
+    #header-icons > :hover { color: var(--text); background: var(--hover); }
     #tenants a:hover .name { display: block; }
-  }
-  @media (pointer: coarse) {
-    #repository svg { width: 20px; height: 20px; }
   }
 `;
 document.head.append(style);
@@ -73,23 +69,59 @@ function showTenants(tenants) {
 }
 
 const EXTERNAL = {
-  repository: { label: 'Repository', icon: 'M4.5 1.8h8v12.4h-8A1.5 1.5 0 0 1 3 12.7V3.3a1.5 1.5 0 0 1 1.5-1.5ZM3 12.7a1.5 1.5 0 0 1 1.5-1.5h8M6 4.6h3.5' },
-  pulls: { label: 'Pull requests', icon: 'M4 5v6M12 11V6a2 2 0 0 0-2-2H7.5M9.3 2.2 7.5 4l1.8 1.8M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM2.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM10.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z' },
+  repository: { name: 'Repository', icon: 'M4.5 1.8h8v12.4h-8A1.5 1.5 0 0 1 3 12.7V3.3a1.5 1.5 0 0 1 1.5-1.5ZM3 12.7a1.5 1.5 0 0 1 1.5-1.5h8M6 4.6h3.5' },
+  pulls: { name: 'Pull requests', icon: 'M4 5v6M12 11V6a2 2 0 0 0-2-2H7.5M9.3 2.2 7.5 4l1.8 1.8M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM2.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM10.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z' },
 };
+
+const Icon = ({ d }) => html`<svg viewBox="0 0 16 16" aria-hidden="true"><path d=${d} /></svg>`;
 
 /** The links that leave the pages, for what the server found of the tenant's repository. */
 const externalLinks = (links) =>
-  Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, { label, icon }]) => html`
-    <a key=${rel} href=${links[rel].href} target="_blank" rel="noreferrer" aria-label=${label} title=${label}>
-      <svg viewBox="0 0 16 16" aria-hidden="true"><path d=${icon} /></svg>
-    </a>
-  `);
+  Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, { name, icon }]) => {
+    const label = `${name}, opens a new tab`;
+    return html`<a key=${rel} href=${links[rel].href} target="_blank" rel="noreferrer" aria-label=${label} title=${label}><${Icon} d=${icon} /></a>`;
+  });
+
+const SUN = 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13';
+const MOON = 'M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z';
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+// Each page reads the choice before its first paint.
+const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
+
+function switchScheme() {
+  const dark = !isDark();
+  // Choosing what the system already uses goes back to following it.
+  if (dark === systemDark.matches) localStorage.removeItem('scheme');
+  else localStorage.setItem('scheme', dark ? 'dark' : 'light');
+  document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
+  drawHeader();
+}
+
+function ThemeButton() {
+  const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
+  return html`<button id="dark" type="button" aria-label=${label} title=${label} onClick=${switchScheme}><${Icon} d=${isDark() ? SUN : MOON} /></button>`;
+}
 
 const pageTab = ({ name, href, waiting }, current) => html`
   <a key=${href} href=${href} aria-current=${current ? 'true' : null}>
     ${name} ${waiting ? html`<span class="n" title=${`${waiting} waiting on you`}>${waiting}</span>` : null}
   </a>
 `;
+
+// What the header shows: the tenant and the pages that the server listed last.
+let shown = { tenant: { name: '' }, pages: [] };
+
+/** Draws the header of the sidebar, on every page the same. */
+export function drawHeader() {
+  const { tenant, pages, current } = shown;
+  render(html`
+    <p id="tenant" title=${tenant.name}>${tenant.name}</p>
+    <div id="header-icons">${externalLinks(tenant.links ?? {})}<${ThemeButton} key="theme" /></div>
+    <div id="pages">${pages.map((p) => pageTab(p, p === current))}</div>
+  `, document.querySelector('#page-header'));
+}
+
+systemDark.addEventListener('change', drawHeader);
 
 export async function refreshPages() {
   const [pages, tenants] = await Promise.all(['api/pages', 'api/tenants'].map(async (path) => {
@@ -101,13 +133,9 @@ export async function refreshPages() {
   const current = pages
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  const tenant = tenants.find((t) => t.current);
   showTenants(tenants);
-  const title = document.querySelector('#tenant');
-  title.textContent = tenant.name;
-  title.title = tenant.name;
-  render(externalLinks(tenant.links ?? {}), document.querySelector('#repository'));
-  render(pages.map((p) => pageTab(p, p === current)), document.querySelector('#pages'));
+  shown = { tenant: tenants.find((t) => t.current), pages, current };
+  drawHeader();
 }
 
 /**
@@ -143,32 +171,6 @@ export function drawer(toggle, panel) {
     if (isOpen() && e.relatedTarget && !host.contains(e.relatedTarget)) set(false);
   });
   addEventListener('hashchange', () => set(false));
-}
-
-/**
- * Makes the button switch between light and dark, and keeps its `.sun` or `.moon` icon and its
- * label in step. The choice lives under the `scheme` key, which each page reads before first paint.
- */
-export function darkToggle(button) {
-  const systemDark = matchMedia('(prefers-color-scheme: dark)');
-  const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
-  const show = () => {
-    const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    button.querySelector('.sun').style.display = isDark() ? '' : 'none';
-    button.querySelector('.moon').style.display = isDark() ? 'none' : '';
-  };
-  button.addEventListener('click', () => {
-    const dark = !isDark();
-    // Choosing what the system already uses goes back to following it.
-    if (dark === systemDark.matches) localStorage.removeItem('scheme');
-    else localStorage.setItem('scheme', dark ? 'dark' : 'light');
-    document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
-    show();
-  });
-  systemDark.addEventListener('change', show);
-  show();
 }
 
 /**

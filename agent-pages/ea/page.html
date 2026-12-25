@@ -64,9 +64,7 @@
   #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
   .sidebar { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
   .sidebar[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  .sidebar header { height: calc(2 * var(--bar)); background: var(--chrome); border-block-end: 1px solid var(--line); }
-  #dark { display: flex; padding: 0.25rem; background: none; border-color: transparent; }
-  #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #page-header { height: calc(2 * var(--bar) - 1px); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
   #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
   #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
@@ -255,7 +253,6 @@
   }
 
   @media (hover: hover) {
-    #dark:hover { background: var(--hover); }
     #drawer-toggle:hover { background: var(--hover); }
     nav a:hover { background: var(--hover); }
     nav a[aria-current="page"]:hover { background: var(--selected); }
@@ -272,9 +269,7 @@
     :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
     a, button, summary, label, input { touch-action: manipulation; }
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
-    #dark { align-items: center; justify-content: center; }
-    #dark svg { width: 20px; height: 20px; }
-    nav a { padding-block: 0.7rem; }
+        nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     .reference summary, .tasks summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
@@ -287,21 +282,13 @@
 <body>
 <nav id="tenants" aria-label="Tenants"></nav>
 <div class="sidebar">
-  <header>
-    <p id="tenant"></p>
-    <span id="repository"></span>
-    <button id="dark" type="button">
-      <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
-      <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
-    </button>
-    <div id="pages"></div>
-  </header>
+  <header id="page-header"></header>
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
     <span class="current">Workstreams</span>
     <span class="ready" hidden></span>
     <span class="waiting" hidden></span>
   </button>
-  <nav id="drawer" aria-label="Workstreams"><p class="group-name"></p><ul id="tabs"></ul></nav>
+  <nav id="drawer" aria-label="Workstreams"><ul id="tabs"></ul></nav>
 </div>
 <main>
   <p id="empty" class="empty">Loading the brief…</p>
@@ -311,14 +298,14 @@
 </script>
 <script type="module">
 import { render } from 'preact';
-import { darkToggle, drawer, refreshPages } from '../../pages.js';
+import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
   ready, shownWorkstream, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import {
-  askLater, autosave, ContextFigure, CopyButton, elements, follow, groupName, holdStill, html, request, rich, UnreadLine,
+  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -791,7 +778,6 @@ function drawToggle() {
 function draw() {
   render(html`<${Brief} />`, $('main'));
   if (!view) return;
-  render(groupName('Workstreams', view.workstreams.length), $('#drawer .group-name'));
   render(html`<${Tabs} />`, $('#tabs'));
   const open = [...answers.values()].filter(waiting).length;
   document.title = (open ? `(${open}) ` : '') + view.title;
@@ -923,7 +909,7 @@ async function submit() {
   }
 }
 
-darkToggle($('#dark'));
+drawHeader();
 drawer($('#drawer-toggle'), $('#drawer'));
 draw();
 
