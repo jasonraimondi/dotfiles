@@ -123,6 +123,9 @@ test('a page loads the shared scripts and the library below every tenant, and no
     }
     for (const page of [base, base + brief.slice(tenantRoot.length)]) {
       const html = await (await fetch(page)).text();
+      for (const id of ['tenants', 'tenant', 'repository', 'pages', 'dark']) {
+        assert.equal(html.split(`id="${id}"`).length, 2, `${page} has one #${id} for pages.js to fill`);
+      }
       const map: Record<string, string> = JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1]).imports;
       assert.deepEqual(Object.keys(map).sort(), ['htm', 'preact', 'preact/hooks']);
       const ui = html.match(/from '([^']*ui\.js)'/)![1];

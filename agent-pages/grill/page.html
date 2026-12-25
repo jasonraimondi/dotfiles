@@ -55,7 +55,7 @@
   #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
   nav { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
   nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  nav header { display: flex; align-items: center; justify-content: space-between; flex: none; height: var(--bar); padding-inline: 0.75rem; background: var(--chrome); border-block-end: 1px solid var(--line); }
+  nav header { flex: none; height: calc(2 * var(--bar)); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #dark { display: flex; flex: none; padding: 0.25rem; background: none; border-color: transparent; }
   #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
@@ -67,30 +67,31 @@
   #drawer { display: none; }
   [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
-  [data-group] { border-inline-start: 3px solid var(--group); background: color-mix(in srgb, var(--group) 8%, var(--panel)); }
-  [data-group="active"] { --group: var(--muted); flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  [data-group="done"] { --group: var(--ok); }
-  .group-name { flex: none; margin: 0; padding: 0.4rem 0.75rem; font-size: var(--small); font-weight: 600; background: color-mix(in srgb, var(--group) 18%, var(--panel)); }
-  [data-group="active"] .group-name { border-block-end: 1px solid var(--line); }
+  [data-group="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .group-name { flex: none; }
   nav .dragging { opacity: 0.5; }
   nav .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
   #shelves { flex: none; margin-block-start: auto; }
   #shelves [data-group] { border-block-start: 1px solid var(--line); }
   #shelves summary { cursor: pointer; }
+  #shelves summary::-webkit-details-marker { display: none; }
+  #shelves summary::after { content: '▸' / ''; margin-inline-start: auto; font-size: var(--fs); }
+  #shelves [open] summary::after { content: '▾' / ''; }
   #shelves summary:focus-visible { outline-offset: -1px; }
-  #shelves details:not([open]):has([aria-current="page"]) summary { position: relative; background: var(--selected); }
+  #shelves details:not([open]):has([aria-current="page"]) summary { position: relative; color: inherit; background: var(--selected); }
   #shelves ul { max-height: 30vh; border-block-start: 1px solid var(--line-soft); }
   #shelves li:last-child { border-block-end: 0; }
   nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
   nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
-  nav li:has([aria-current="page"])::before, #shelves details:not([open]):has([aria-current="page"]) summary::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  nav li:has([aria-current="page"])::before, #shelves details:not([open]):has([aria-current="page"]) summary::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a:focus-visible { outline-offset: -1px; }
   nav .where { color: var(--muted); font-size: var(--small); }
   nav .not-read { font-size: var(--small); font-weight: 600; }
   nav .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
   nav [aria-current="page"] .where { color: inherit; }
-  #notify { flex: none; align-self: start; margin: 1rem 0.75rem; }
+  #notify { flex: none; width: 100%; min-height: var(--bar); padding-inline: 0.75rem; font-weight: 400; text-align: start; color: var(--muted); background: none; border-width: 1px 0 0; border-radius: 0; }
+  #notify:focus-visible { outline-offset: -1px; }
   .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; container: content / inline-size; isolation: isolate; overflow-wrap: break-word; }
@@ -274,7 +275,7 @@
   @media (hover: hover) {
     #dark:hover { background: var(--hover); }
     #drawer-toggle:hover { background: var(--hover); }
-    #shelves summary:hover { background: color-mix(in srgb, var(--group) 30%, var(--panel)); }
+    #shelves summary:hover, #notify:hover { color: var(--text); background: var(--hover); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
     .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
@@ -300,7 +301,6 @@
     #dark { align-items: center; justify-content: center; }
     #dark svg { width: 20px; height: 20px; }
     nav a { padding-block: 0.7rem; }
-    .group-name { padding-block: 0.75rem; }
     .question > summary, .option, .conflict summary { padding-block: 0.65rem; }
     .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
     .veto { min-height: var(--tap); }
@@ -317,11 +317,13 @@
 <nav id="tenants" aria-label="Tenants"></nav>
 <nav aria-label="Sessions">
   <header>
-    <div id="pages"></div>
+    <p id="tenant"></p>
+    <span id="repository"></span>
     <button id="dark" type="button">
       <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
       <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
     </button>
+    <div id="pages"></div>
   </header>
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
     <span class="current">Sessions</span>
@@ -332,10 +334,10 @@
       <h2 class="group-name"></h2>
       <ul id="sessions"></ul>
     </section>
-    <button id="notify" type="button" hidden>Turn on notifications</button>
     <div id="shelves">
       <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
     </div>
+    <button id="notify" type="button" hidden>Turn on notifications</button>
   </div>
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
@@ -352,7 +354,7 @@ import {
 } from './answer.mjs';
 import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { darkToggle, drawer, refreshPages } from './pages.js';
-import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
+import { askLater, autosave, ContextFigure, CopyButton, follow, groupName, holdStill, html, request, rich, UnreadLine } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -653,7 +655,7 @@ function drawSessions() {
     const { group } = zone.dataset;
     const rows = sessions.filter((s) => s.group === group);
     render(rows.map((s) => html`<${SessionRow} key=${s.id} s=${s} />`), $('ul', zone));
-    $('.group-name', zone).textContent = `${GROUP_NAMES[group]} (${rows.length})`;
+    render(groupName(GROUP_NAMES[group], rows.length), $('.group-name', zone));
   }
   $('#drawer-toggle .current').textContent = session?.topic ?? 'Sessions';
   const badge = $('#drawer-toggle .waiting');

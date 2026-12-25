@@ -1,4 +1,4 @@
-// What the pages share: the bar that moves between them, which shows whatever pages the server lists,
+// What the pages share: the header of the sidebar, which names the tenant and lists whatever pages the server has,
 // the circles that move between tenants, the drawer and the dark-mode button.
 import { h, render } from 'preact';
 import htm from 'htm';
@@ -7,21 +7,20 @@ const html = htm.bind(h);
 
 const style = document.createElement('style');
 style.textContent = `
-  #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
-  #pages a { flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-block-end: 2px solid transparent; }
+  /* The title sits level with the first circle of the tenants. Each page's own styles hold the height. */
+  header:has(> #tenant) { display: grid; grid-template: 2.75rem minmax(0, 1fr) / minmax(0, 1fr) auto auto; align-items: center; padding-inline: 0.75rem 0.4rem; }
+  #tenant { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs) + 1px); font-weight: 600; }
+  #repository { display: flex; }
+  #repository a { display: grid; place-items: center; min-width: max(1.75rem, var(--tap, 0px)); height: max(1.75rem, var(--tap, 0px)); padding: 0; color: var(--muted); border-radius: var(--radius); }
+  #repository svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #pages { grid-column: 1 / -1; align-self: stretch; display: flex; margin-inline: -0.75rem -0.4rem; overflow-x: auto; scrollbar-width: none; }
+  #pages a { position: relative; flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
   #pages a:focus-visible { outline-offset: -1px; }
-  #pages a[aria-current] { color: var(--text); background: none; border-color: var(--text); }
-  #pages .external { flex: none; display: flex; }
-  #pages .external a { font-weight: 400; }
-  #pages .external a::after { content: '↗' / ''; }
+  #pages a[aria-current] { font-weight: 600; color: var(--text); }
+  #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; border-block-end: 2px solid var(--text); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  :has(> #pages) { container-type: inline-size; }
-  /* The bar of the sidebar is too narrow for every link, so there they wrap. On a phone the links scroll sideways. */
-  header:has(> #pages) { height: auto; min-height: var(--bar); }
-  @container (width < 17rem) {
-    #pages { flex-wrap: wrap; }
-    #pages a { min-height: calc(var(--bar) - 1px); }
-  }
+  .group-name { display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
+  .group-name .count { font-weight: 400; font-variant-numeric: tabular-nums; }
   /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
   #tenants[hidden] { display: none; }
   #tenants a { position: relative; flex: none; display: grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); background: none; text-decoration: none; anchor-name: --tenant; anchor-scope: --tenant; }
@@ -41,17 +40,12 @@ style.textContent = `
     #tenants .name { position-area: inline-end; }
   }
   @media (hover: hover) {
-    #pages a:hover { background: var(--hover); }
-    #pages a[aria-current]:hover { background: none; }
+    #pages a:hover { color: var(--text); }
+    #repository a:hover { color: var(--text); background: var(--hover); }
     #tenants a:hover .name { display: block; }
   }
-  /* Forced colors paint a transparent border, which would mark every page as the current one. */
-  @media (forced-colors: active) {
-    #pages a:not([aria-current]) { border-color: Canvas; }
-  }
   @media (pointer: coarse) {
-    #pages { margin-inline-start: -0.5rem; }
-    #pages a { padding-inline: 0.5rem; }
+    #repository svg { width: 20px; height: 20px; }
   }
 `;
 document.head.append(style);
@@ -78,22 +72,24 @@ function showTenants(tenants) {
   if (first) nav.scrollTo(current.offsetLeft - nav.clientWidth / 2, current.offsetTop - nav.clientHeight / 2);
 }
 
-const EXTERNAL = { repository: 'Repository', pulls: 'Pull requests' };
+const EXTERNAL = {
+  repository: { label: 'Repository', icon: 'M4.5 1.8h8v12.4h-8A1.5 1.5 0 0 1 3 12.7V3.3a1.5 1.5 0 0 1 1.5-1.5ZM3 12.7a1.5 1.5 0 0 1 1.5-1.5h8M6 4.6h3.5' },
+  pulls: { label: 'Pull requests', icon: 'M4 5v6M12 11V6a2 2 0 0 0-2-2H7.5M9.3 2.2 7.5 4l1.8 1.8M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM2.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM10.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z' },
+};
 
 /** The links that leave the pages, for what the server found of the tenant's repository. */
-function externalLinks(links) {
-  const group = document.createElement('span');
-  group.className = 'external';
-  group.append(...Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, label]) => {
-    const a = document.createElement('a');
-    a.href = links[rel].href;
-    a.target = '_blank';
-    a.rel = 'noreferrer';
-    a.textContent = label;
-    return a;
-  }));
-  return group;
-}
+const externalLinks = (links) =>
+  Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, { label, icon }]) => html`
+    <a key=${rel} href=${links[rel].href} target="_blank" rel="noreferrer" aria-label=${label} title=${label}>
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d=${icon} /></svg>
+    </a>
+  `);
+
+const pageTab = ({ name, href, waiting }, current) => html`
+  <a key=${href} href=${href} aria-current=${current ? 'true' : null}>
+    ${name} ${waiting ? html`<span class="n" title=${`${waiting} waiting on you`}>${waiting}</span>` : null}
+  </a>
+`;
 
 export async function refreshPages() {
   const [pages, tenants] = await Promise.all(['api/pages', 'api/tenants'].map(async (path) => {
@@ -105,22 +101,13 @@ export async function refreshPages() {
   const current = pages
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  const links = tenants.find((t) => t.current)?.links;
+  const tenant = tenants.find((t) => t.current);
   showTenants(tenants);
-  document.querySelector('#pages').replaceChildren(...pages.map((p) => {
-    const a = document.createElement('a');
-    a.href = p.href;
-    a.textContent = p.name;
-    if (p === current) a.setAttribute('aria-current', 'true');
-    if (p.waiting) {
-      const n = document.createElement('span');
-      n.className = 'n';
-      n.textContent = p.waiting;
-      n.title = `${p.waiting} waiting on you`;
-      a.append(n);
-    }
-    return a;
-  }), ...(links ? [externalLinks(links)] : []));
+  const title = document.querySelector('#tenant');
+  title.textContent = tenant.name;
+  title.title = tenant.name;
+  render(externalLinks(tenant.links ?? {}), document.querySelector('#repository'));
+  render(pages.map((p) => pageTab(p, p === current)), document.querySelector('#pages'));
 }
 
 /**
