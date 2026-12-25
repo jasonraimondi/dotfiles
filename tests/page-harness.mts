@@ -59,18 +59,32 @@ function cleanUp(t: TestContext, clean: () => Promise<void>): void {
  * A shell in a process group of its own waits for that, because a killed test run cannot clean up.
  */
 function guard(folder: string, command: string[], env: NodeJS.ProcessEnv = process.env) {
-  const script = 'folder=$1; shift; "$@" & exec 2>/dev/null 3>&- 4>&-; read -r _; kill $!; wait; rm -rf "$folder" || { sleep 1; rm -rf "$folder"; }';
+  const script = `
+    folder=$1; shift
+    "$@" & program=$!
+    exec 2>/dev/null 3>&- 4>&-
+    read -r _
+    kill $program
+    { sleep 5; kill -KILL $program; } & force=$!
+    wait $program
+    kill $force
+    rm -rf "$folder" || { sleep 1; rm -rf "$folder"; }
+  `;
   const child = spawn('/bin/sh', ['-c', script, 'sh', folder, ...command], {
     env, detached: true, stdio: ['pipe', 'ignore', 'pipe', 'pipe', 'pipe'],
   });
   const [stdin, , stderr, input, output] = child.stdio as any[];
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const ended = Promise.withResolvers<never>();
+  ended.promise.catch(() => {});
   let log = '';
   stderr.setEncoding('utf8').on('data', (text: string) => { log = (log + text).slice(-2000); });
+  stderr.on('close', () => ended.reject(new Error(`${command.join(' ')} ended: ${log}`)));
   return {
     input,
     output,
-    log: () => log,
+    /** Rejects with what the program wrote to stderr, once it ends. */
+    ended: ended.promise,
     stop() {
       stdin.end();
       return exited;
@@ -106,7 +120,12 @@ export async function startPages(t: TestContext): Promise<Pages> {
     PATH: `${scratch}:${process.env.PATH}`,
   });
   cleanUp(t, server.stop);
-  await until(() => existsSync(join(home, 'server.json')), true);
+  let death: Error | undefined;
+  server.ended.catch((err) => { death = err; });
+  await until(() => {
+    if (death) throw death;
+    return existsSync(join(home, 'server.json'));
+  }, true);
   const { port, token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
   const root = `http://127.0.0.1:${port}/${token}/`;
 
@@ -174,9 +193,11 @@ type Listener = (method: string, params: any) => void;
 export async function startBrowser(): Promise<Browser> {
   if (!chrome) throw new Error('no Chrome found, set CHROME_PATH');
   const profile = mkdtempSync(join(tmpdir(), 'page-harness-chrome-'));
-  const { input, output, log, stop } = guard(profile, [
+  const { input, output, ended, stop } = guard(profile, [
     chrome, '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
+    // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
+    '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
     '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
   ]);
 
@@ -184,10 +205,7 @@ export async function startBrowser(): Promise<Browser> {
   let rest = '';
   const replies = new Map<number, PromiseWithResolvers<any>>();
   const listeners = new Map<string, Listener>();
-  const ended = Promise.withResolvers<never>();
-  ended.promise.catch(() => {});
   input.on('error', () => {});
-  output.on('close', () => ended.reject(new Error(`Chrome ended: ${log()}`)));
   output.setEncoding('utf8').on('data', (chunk: string) => {
     const messages = (rest + chunk).split('\0');
     rest = messages.pop()!;
@@ -205,7 +223,7 @@ export async function startBrowser(): Promise<Browser> {
     const reply = Promise.withResolvers<any>();
     replies.set(++id, reply);
     input.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
-    return within(Promise.race([reply.promise, ended.promise]), `an answer of Chrome to ${method}`);
+    return within(Promise.race([reply.promise, ended]), `an answer of Chrome to ${method}`);
   }
 
   return {
@@ -311,7 +329,7 @@ async function openPage(
     },
     until: (fn, expected, ...args) => until(() => page.eval(fn, ...args), expected),
     texts: (selector) => page.eval((s) =>
-      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility()).map((e) => e.textContent!.replace(/\s+/g, ' ').trim()), selector),
+      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility()).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
     value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
     async click(selector, ...text) {
       let at: Awaited<ReturnType<typeof target>> = null;

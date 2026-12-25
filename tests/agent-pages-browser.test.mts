@@ -89,17 +89,19 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => pages.draft('left', 'a').notes, 'kept');
   });
 
-  test('a view that fails to load leaves the text and the caret of the user alone', async (t) => {
+  test('a view that fails to load leaves the text and the caret of the user alone, and loads by itself later', async (t) => {
     const pages = await startPages(t);
     const url = await pages.round('view', questions('a'));
     const mine = await browser.page(t, url);
     await mine.click(NOTES);
     await mine.type('half');
-    const failed = mine.fault('api/session?', 502);
+    const failed = mine.fault('api/session?', 502, Infinity);
     await pages.round('view', questions('b'));
     await failed.hit();
     await mine.type(' typed');
-    // It loads by itself again.
+    // By the time this save arrives, all that the push made the page load has failed, and only a retry is left.
+    await until(() => pages.draft('view', 'a').notes, 'half typed');
+    failed.end();
     await mine.until(() => document.querySelector('#q-1-b') !== null, true);
     assert.equal(await mine.value(NOTES), 'half typed');
     assert.equal(await mine.eval(caret), 10);
