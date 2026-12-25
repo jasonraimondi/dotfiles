@@ -24,7 +24,7 @@ Every agent puts each question only Jason can answer on this page, from a grill 
    - The output looks like `{ round, roundNotes, vetoes: [{ id, decision, reason }], answers: [{ id, escalated, selected, notes, skipped, unclear, attachments }] }`.
    - Notes can refine or override the selection, so read them as closely as the choice. `roundNotes` is the user's note on the whole round and can change any answer.
    - An attachment shows in the notes as a marker such as `[Image #1]` or `[File #2: notes.txt]`. Its `path` is in `attachments`: read every one before acting on that answer.
-   - A question is still undecided when it is `skipped` (left blank), `unclear` (the user pressed "Explain this"), or its note is only a question. Do nothing that depends on it, your recommendation included. Ask it again next round, improved with what the other answers said, and with the explanation the user asked for.
+   - A question is still undecided when it is `skipped` (left blank), `unclear` (the user pressed "Explain this"), or its note is only a question. Do nothing that depends on it, your recommendation included. Ask it again next round, improved with what the other answers said, and with the explanation the user asked for. Never move it to `settled` yourself.
    - Each entry in `vetoes` reopens that settled decision; the skill that settled it says what follows.
 6. **Exit 3 means the user aborted:** stop the grill there and say so in one line. Don't call `wait` or push another round.
 7. **Mark the session done** once nothing more waits on the user, the start gate included: `grill-page done <dir> --handoff <absolute path>`. The page then shows the grill as finished and links the handoff. Without a handoff, run it bare.
@@ -65,7 +65,7 @@ If a new question or settled decision arrives while a round is still open, for e
   - Inline `code` with a `label`, for code that doesn't exist yet.
 - **`options`:** 2–4, with exactly one marked `recommended`. Leave out "Other": every question has a notes field.
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
-- **`escalated: true`** marks a question the user must decide and that you may never settle yourself, such as a gate: the page labels it "Your call".
+- **`escalated: true`** marks a question the user must decide, such as a gate: the page labels it "Your call".
 - **`panel`** (optional) lists other agents' answers to a question, shown above its options: `{ "name": "panel-opus", "answer": "<option label or free text>", "confidence": "high|medium|low", "reason": "...", "evidence": ["src/a.ts:12"] }`. An `answer` that matches an option's label also tags that option with the name.
 - **Inline formatting:** Backticks render as code, `**text**` as bold, and `[label](https://...)` as an HTTP(S) link that opens in a new tab. Use these in the round title, question header and text, option descriptions, settled decisions and reasons, and panel answers and reasons.
 
