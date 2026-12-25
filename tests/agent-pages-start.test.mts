@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
 
 const BROWSER = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
 
@@ -218,4 +219,50 @@ test('the start page says when nothing is open', async (t) => {
   const html = await startPage(root, cookie);
   assert.match(html, /Nothing is open/);
   assert.deepEqual(listed(html), []);
+});
+
+/** What the server sends for a request target that `fetch` would refuse or rewrite, less the date. */
+async function rawAnswer(root: string, target: string): Promise<string> {
+  const { hostname, port } = new URL(root);
+  const socket = connect(Number(port), hostname);
+  socket.write(`GET ${target} HTTP/1.1\r\nHost: ${hostname}:${port}\r\nConnection: close\r\n\r\n`);
+  let received = '';
+  for await (const chunk of socket) received += chunk;
+  return received.replace(/^date: .*\r\n/im, '');
+}
+
+test('a malformed request target gets the answer of an unknown path and is not logged', async (t) => {
+  const { root, scratch, pushGrill } = await scratchAgents(t);
+  const [, token] = new URL(await pushGrill('shop', 'one', 'Checkout', 1)).pathname.split('/');
+  const unknown = await rawAnswer(root, '/nothing-here');
+  assert.match(unknown, /^HTTP\/1\.1 404 /);
+  for (const target of ['//', `//[${token}/`, `http://[${token}/`]) {
+    assert.equal(await rawAnswer(root, target), unknown, target);
+  }
+  const log = readFileSync(join(scratch, 'home', 'serve.log'), 'utf8');
+  assert.doesNotMatch(log, /Invalid URL/);
+});
+
+test('coming back to the start page reloads it only when the cookie is no longer good', async (t) => {
+  const { root, pushGrill } = await scratchAgents(t);
+  const html = await startPage(root, await cookieFrom(await pushGrill('shop', 'one', 'Checkout', 1)));
+  const refresh = [...html.matchAll(/<script>(.*?)<\/script>/gs)].at(-1)![1];
+  const comeBack = async (status: number) => {
+    let returned = () => {};
+    let requests = 0;
+    let reloads = 0;
+    runInNewContext(refresh, {
+      document: { addEventListener() {} },
+      addEventListener: (type: string, listener: () => void) => { if (type === 'focus') returned = listener; },
+      fetch: async () => { requests += 1; return new Response('', { status }); },
+      location: { reload: () => { reloads += 1; } },
+    });
+    for (let i = 0; i < 2; i += 1) {
+      returned();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    return { requests, reloads };
+  };
+  assert.deepEqual(await comeBack(502), { requests: 2, reloads: 0 });
+  assert.deepEqual(await comeBack(404), { requests: 2, reloads: 2 });
 });

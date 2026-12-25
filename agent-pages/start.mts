@@ -128,8 +128,8 @@ const SCHEME = `document.documentElement.style.colorScheme = localStorage.getIte
 const REFRESH = `
   async function refresh() {
     const res = await fetch('/').catch(() => null);
-    if (!res) return;
-    if (!res.ok) return location.reload();
+    if (res?.status === 404) return location.reload();
+    if (!res?.ok) return;
     const fresh = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('main');
     const shown = document.querySelector('main');
     if (fresh.innerHTML === shown.innerHTML) return;

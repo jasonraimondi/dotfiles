@@ -149,10 +149,10 @@ export async function serve(pages: Page[]): Promise<void> {
   const prefix = `/${token}/`;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    if (!url.pathname.startsWith(prefix)) {
+    const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
+    if (!url?.pathname.startsWith(prefix)) {
       // The one path that the cookie opens. Every other path needs the token.
-      if (req.method === 'GET' && url.pathname === '/' && isKnownDevice(req, token)) {
+      if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
         return sendStartPage(res, pages, prefix);
       }
       return sendText(res, 404, 'not found');
