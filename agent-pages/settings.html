@@ -130,7 +130,7 @@ notifications.addEventListener('change', async () => {
   draw();
 });
 
-// Going back in the history keeps the session and the place on the page, which the address of the referrer lacks.
+// Going back in the history keeps the open session or workstream, which the address of the referrer lacks.
 const back = document.querySelector('#back');
 if (new URL(document.referrer || 'about:blank').origin === location.origin) {
   back.href = document.referrer;
