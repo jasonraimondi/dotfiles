@@ -20,7 +20,7 @@ Context is carried into every later turn. Raw material enters it only when the n
 - **Diffs: `--stat` first**, then only the hunks in your seams, each commit shown once. Reviewers get the range and read the diff themselves.
 - **Clip every command.** Run long tests, lint, and builds in the background to a scratchpad log, then read the failures plus the summary lines for the packages you touched, `| head -30`. Commit with `2>&1 | tail -3`. Cut `ps`, tmux, atuin, and minified output to `cut -c1-200`.
 - **Load a chore skill inside a subagent.** A skill that is a chore (PR opening, stack sync or restack, QA or browser passes) runs in a subagent given the inputs and a return shape ("PR URLs only", "check table, ≤40 lines").
-- **Cap every hand-back.** Every subagent or peer brief names its return shape and a length (findings with `file:line`, Blocker/Major first, ≤400 words). A multi-reviewer run writes its merged report to a file and returns the path plus a 10-line verdict.
+- **Cap every hand-back.** Every subagent or peer brief names its return shape and a length (findings with `file:line`, Blocker/Major first, ≤400 words). Copy in every open gap from earlier reports that touches the task. A multi-reviewer run writes its merged report to a file and returns the path plus a 10-line verdict.
 - **Split at phase boundaries.** Discovery or design ends in a digest file, and implementation starts fresh or after /compact. Past ~350k context, write a handoff and ask to be respawned.
 - **Keep it inline** when a digest would lose the shapes you need: the file you are patching, the conflict hunk you are resolving, the signature you are matching.
 
