@@ -33,6 +33,7 @@ const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),
   AGENT_PAGES_HOST: '127.0.0.1',
+  AGENT_PAGES_URL: '',
   AGENT_PAGES_PORT: '0',
   PATH: `${fakeBin}:${process.env.PATH}`,
 };
@@ -247,6 +248,34 @@ test('a brief and an open give the address other devices use, and the push stays
 
   const opened = await runCli(cli, elsewhere, 'open', dir);
   assert.equal(opened.stdout.split('\n')[0], lan);
+});
+
+test('a brief and an open print each address once, the public one first', async () => {
+  const dir = join(scratch, 'addresses');
+  const local = await push(dir, workstream());
+  const { port, pathname } = new URL(local);
+  const pub = `https://pages.example.com${pathname}`;
+  const lan = `http://192.0.2.7:${port}${pathname}`;
+  const addresses = async (extra: Record<string, string>, ...args: string[]) => {
+    const { code, stdout, stderr } = await runCli(cli, extra, ...args);
+    assert.equal(code, 0, stderr);
+    return { lines: stdout.split('\n').filter((line) => line.includes('http')), stderr };
+  };
+  const everywhere = { AGENT_PAGES_HOST: '192.0.2.7', AGENT_PAGES_URL: 'https://pages.example.com/' };
+  const all = [pub, `On this network only: ${lan}`, `On this machine only: ${local}`];
+
+  assert.deepEqual((await addresses(everywhere, 'brief', dir, join(scratch, 'brief.json'))).lines, all);
+  assert.deepEqual((await addresses(everywhere, 'open', dir)).lines, all);
+
+  const noLan = { AGENT_PAGES_URL: 'https://pages.example.com' };
+  assert.deepEqual((await addresses(noLan, 'open', dir)).lines, [pub, `On this machine only: ${local}`]);
+  const noPublic = { AGENT_PAGES_HOST: '192.0.2.7' };
+  assert.deepEqual((await addresses(noPublic, 'open', dir)).lines, [lan, `On this machine only: ${local}`]);
+  assert.deepEqual((await addresses({}, 'open', dir)).lines, [local]);
+
+  const invalid = await addresses({ AGENT_PAGES_URL: 'pages.example.com' }, 'open', dir);
+  assert.deepEqual(invalid.lines, [local]);
+  assert.match(invalid.stderr, /AGENT_PAGES_URL/);
 });
 
 /** The address of the interface the routing table sends the default route through. */

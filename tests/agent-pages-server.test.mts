@@ -17,7 +17,7 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
   ], {
     encoding: 'utf8',
     cwd,
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     runIn(scratch, 'grill', 'stop');
@@ -65,7 +65,7 @@ test('every page imports from the shared script only what it exports', async (t)
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
     encoding: 'utf8',
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     run('ea', 'stop');
@@ -97,7 +97,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
     encoding: 'utf8',
-    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
+    env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
   t.after(() => {
     run('ea', 'stop');
@@ -140,7 +140,7 @@ function scratchAgents(t: TestContext, port = 0) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const opened = join(scratch, 'opened');
   writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
-  const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
+  const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (args: string[], { cwd = scratch, pages = currentPages } = {}) =>
     (await promisify(execFile)(process.execPath, [join(pages, args[0], 'cli.mts'), ...args.slice(1)], { cwd, env })).stdout;
   t.after(async () => {

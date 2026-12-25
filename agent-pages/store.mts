@@ -81,3 +81,25 @@ export function lanHost(): Promise<string> {
     socket.connect(9, '192.0.2.1', () => settle(socket.address().address));
   });
 }
+
+/** The base address of a reverse proxy in front of the server, from `AGENT_PAGES_URL`. */
+function publicBase(): string | undefined {
+  const base = process.env.AGENT_PAGES_URL;
+  if (!base) return undefined;
+  if (/^https?:\/\/[^/]/i.test(base)) return base.replace(/\/+$/, '');
+  console.error('warning: ignored AGENT_PAGES_URL, which must start with http(s)://');
+  return undefined;
+}
+
+/**
+ * Each address a page is served at, one per line to print. The first works on
+ * the most devices and is bare, so a caller can take it as the page's address.
+ */
+export async function pageUrls(info: Address, path: string): Promise<string[]> {
+  const base = publicBase();
+  const host = await lanHost();
+  const served = [['On this machine only: ', pageUrl(info, path)]];
+  if (host !== LOOPBACK) served.unshift(['On this network only: ', pageUrl(info, path, host)]);
+  if (base) served.unshift(['', `${base}/${info.token}/${path}`]);
+  return served.map(([label, url], i) => i === 0 ? url : label + url);
+}

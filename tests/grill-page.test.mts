@@ -13,6 +13,7 @@ const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),
   AGENT_PAGES_HOST: '127.0.0.1',
+  AGENT_PAGES_URL: '',
   AGENT_PAGES_PORT: '0',
 };
 
@@ -565,6 +566,23 @@ test('round and list give the address other devices use', async () => {
 
   const listed = await runWith(elsewhere, 'list', '--open');
   assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
+});
+
+test('a round prints each address, and list only the one to give out', async () => {
+  const everywhere = { AGENT_PAGES_HOST: '192.0.2.7', AGENT_PAGES_URL: 'https://pages.example.com/' };
+  const pushed = await runWith(
+    everywhere, 'round', join(scratch, 'public'), roundFile('public.json', [question('a')]), '--topic', 'public',
+  );
+  const [first, second, third] = pushed.stdout.split('\n');
+  const [, path] = /^Round 1: https:\/\/pages\.example\.com(\/\w+\/t\/[\w.-]+\/#\w+)$/.exec(first) ?? [];
+  assert.ok(path, first);
+  const { port } = new URL(third.replace('On this machine only: ', ''));
+  assert.equal(second, `On this network only: http://192.0.2.7:${port}${path}`);
+  assert.equal(third, `On this machine only: http://127.0.0.1:${port}${path}`);
+
+  const listed = await runWith(everywhere, 'list', '--open');
+  const lines = listed.stdout.split('\n').filter((line) => line.includes(path));
+  assert.deepEqual(lines, [`public\tround 1 open\thttps://pages.example.com${path}`]);
 });
 
 test('the settled heading names the panel only when the round has panel answers', async () => {
