@@ -39,6 +39,7 @@ const USAGE = `usage:
   grill-page wait <dir> [--timeout seconds]
       Print the round's answers as JSON once it is submitted (exit 0). A
       submitted round that no wait has printed yet comes before a newer one.
+      "skipped": true marks a question left blank, which is still undecided.
       Exit 2 if the timeout passes first, 3 if the user aborted the round,
       4 if close ended it.
   grill-page close <dir> [--note text]

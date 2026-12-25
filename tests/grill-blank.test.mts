@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { blankEffect, isBlank, pastTally, submitLabel } from '../agent-pages/blank.mjs';
+import { acceptedBlank, isBlank, pastTally, submitLabel } from '../agent-pages/blank.mjs';
 
 const question = (escalated: boolean) => ({
   escalated,
@@ -16,18 +16,19 @@ test('a pick, a note and "Explain this" each answer a question, and space alone 
   assert.equal(isBlank({ ...blank, unclear: true }), false);
 });
 
-test('a blank question goes with its recommended option, unless only the user can decide it', () => {
-  assert.equal(blankEffect(question(false)), 'Start now');
-  assert.equal(blankEffect(question(true)), 'asked again next round');
+test('a blank question took its recommendation only in a round submitted under the old rule', () => {
+  const accepted = (round: object, escalated = false) => acceptedBlank(round, question(escalated));
+  assert.equal(accepted({ status: 'submitted' }), 'Start now');
+  assert.equal(accepted({ status: 'submitted' }, true), null);
+  assert.equal(accepted({ status: 'submitted', blanksStayOpen: true }), null);
+  for (const status of ['open', 'aborted', 'closed']) assert.equal(accepted({ status }), null, status);
 });
 
-test('the Submit label counts the recommendations that it accepts', () => {
-  const label = (open: number, escalated: number) =>
-    submitLabel([...Array(open).fill(question(false)), ...Array(escalated).fill(question(true))]);
-  assert.equal(label(0, 0), 'Submit');
-  assert.equal(label(0, 2), 'Submit');
-  assert.equal(label(1, 2), 'Submit, accept 1 recommendation');
-  assert.equal(label(12, 0), 'Submit, accept 12 recommendations');
+test('the Submit label says how many answers it sends', () => {
+  assert.equal(submitLabel(0, 6), 'Submit 0 of 6 answers');
+  assert.equal(submitLabel(4, 6), 'Submit 4 of 6 answers');
+  assert.equal(submitLabel(6, 6), 'Submit 6 answers');
+  assert.equal(submitLabel(1, 1), 'Submit 1 answer');
 });
 
 test('a past round counts what the user decided, and says what the agent did not get', () => {
