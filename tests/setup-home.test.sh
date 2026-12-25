@@ -266,7 +266,7 @@ EOF
   assert_agy "$home" '.trustedWorkspaces == ["/some/project"]' "a local key was lost"
   assert_agy "$home" '.toolPermission == "request-review" and .agentMode == "accept-edits" and .enableTerminalSandbox == false' "a managed key did not win"
   assert_agy "$home" '.permissions.allow | index("command(make test)") and (map(select(. == "command(ls)")) | length == 1)' "the allow rules were not merged"
-  assert_agy "$home" '.permissions.deny | index("command(rm)") and index("read_file(\($home)/.pi/agent/auth.json)")' "the deny rules were not merged with the home directory filled in"
+  assert_agy "$home" '.permissions.deny | index("command(rm)") and (["ssh", "aws", "gnupg", "pi/agent"] - map(ltrimstr("read_file(\($home)/.") | rtrimstr(")")) == [])' "the deny rules were not merged with the home directory filled in"
   assert_agy "$home" '.permissions.ask | index("command(shipit deploy)") and index("command(shipit db:push)")' "the Claude ask rules were not converted"
   assert_agy "$home" '.permissions.ask | all(contains("notes") or contains("Bash") | not)' "a rule was copied in Claude's form"
   assert_agy "$home" '[.permissions[][]] | any(contains("topics") or contains("AI_NOTEBOOK_PATH")) | not' "a notebook rule was written without a notebook"
