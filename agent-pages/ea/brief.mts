@@ -99,6 +99,26 @@ export function unfinishedNeeds(brief: Brief): (task: Task) => string[] {
   return (task) => task.needs.flatMap((id) => unfinished.get(id) ?? []);
 }
 
+/**
+ * A warning for each wait on the user that no item asks him about. A workstream with a session gets
+ * none, because a grill of that session may ask him, and a brief does not repeat its questions.
+ */
+export function unaskedWaits(brief: Brief): string[] {
+  const needsOf = unfinishedNeeds(brief);
+  return brief.workstreams.flatMap((ws) => {
+    if (itemsOf(ws).length || ws.sessions.length) return [];
+    const waits = ws.tasks.filter((t) =>
+      (t.state === 'todo' || t.state === 'doing') && /^your?\b/i.test(t.waitsOn) && !needsOf(t).length
+    );
+    const warn = (wait: string, otherwise: string) =>
+      `workstream "${ws.id}": ${wait}, but the workstream has nothing for the user to answer. Add a question, an action or a concern, or ${otherwise}.`;
+    if (!waits.length && ws.status === 'waiting-on-you') {
+      return [warn('the status is waiting-on-you', 'change the status')];
+    }
+    return waits.map((t) => warn(`task "${t.id}" waits on ${t.waitsOn}`, 'remove waitsOn if the wait is over'));
+  });
+}
+
 function record(value: unknown, at: string): Record<string, unknown> {
   if (!isRecord(value)) throw new InputError(`${at} must be an object`);
   return value;
