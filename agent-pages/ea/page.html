@@ -302,7 +302,7 @@ import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
-  ready, shownWorkstream, toSave, unsaved, waiting,
+  ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import {
   askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
@@ -633,6 +633,7 @@ function Workstream({ ws }) {
   const headingId = `${ws.id}/heading`;
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
+  const status = statusBesideCount(ws.status, open);
   const related = relatedLists(ws);
   const links = ws.sources.filter((s) => s.url);
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
@@ -640,7 +641,7 @@ function Workstream({ ws }) {
     <section class="workstream" aria-labelledby=${headingId} hidden=${ws.id !== current}>
       <header>
         <h2 id=${headingId} tabindex="-1">${ws.name}</h2>
-        <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+        ${status ? html`<span class="status" data-status=${status}>${STATUS[status]}</span>` : null}
         <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
       </header>
       <p class="headline">${rich(ws.headline)}</p>

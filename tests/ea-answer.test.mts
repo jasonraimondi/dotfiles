@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {
   actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseInput, shownWorkstream, takeNewer, toSave, unsaved, waiting,
+  nextWaiting, ready, releaseInput, shownWorkstream, statusBesideCount, takeNewer, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -542,6 +542,13 @@ test('the newer answer names only what conflicts, also where the other page clea
   enterInput(settled, { vetoed: false, reason: 'mine' });
   followInput(settled, { vetoed: true, reason: 'theirs' }, 1);
   assert.equal(newerAnswer(settled), 'Veto · theirs');
+});
+
+test('a workstream does not say twice that it waits on the user', () => {
+  assert.equal(statusBesideCount('waiting-on-you', 2), null);
+  assert.equal(statusBesideCount('waiting-on-you', 0), 'waiting-on-you');
+  assert.equal(statusBesideCount('blocked', 2), 'blocked');
+  assert.equal(statusBesideCount('on-track', 0), 'on-track');
 });
 
 test('text typed over a change that the page showed replaces it', () => {
