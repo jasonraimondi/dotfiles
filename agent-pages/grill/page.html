@@ -33,7 +33,8 @@
     --bar: 2.25rem;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    /* Keyboard focus stops above the Submit bar, not behind it. */
+    /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
+    scroll-padding-block-start: calc(var(--bar) + 1px);
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
   * { box-sizing: border-box; }
@@ -52,10 +53,12 @@
   a { color: var(--accent); }
   :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 
-  #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  nav { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
+  #tenants { position: relative; top: 0; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
+  /* The button of the drawer stays, and the header above it scrolls away, unless the keyboard is in it. */
+  nav { position: sticky; top: calc(-1 * var(--bar)); z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
+  nav:has(#page-header :focus-visible) { top: 0; }
   nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  #page-header { flex: none; height: calc(2 * var(--bar) - 1px); background: var(--chrome); border-block-end: 1px solid var(--line); }
+  #page-header { flex: none; height: var(--bar); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
   #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
   #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
@@ -63,7 +66,8 @@
   #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #drawer-toggle .waiting { flex: none; }
   #drawer { display: none; }
-  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
+  /* The height leaves room for all that can stand above the list, so its end is in reach wherever the page is scrolled. */
+  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; max-height: calc(100vh - 2.75rem - 2 * var(--bar) - 2px); max-height: calc(100dvh - 2.75rem - 2 * var(--bar) - 2px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   .group-name { flex: none; display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
@@ -78,7 +82,7 @@
   #shelves [open] summary::after { content: '▾' / ''; }
   #shelves summary:focus-visible { outline-offset: -1px; }
   #shelves details:not([open]):has([aria-current="page"]) summary { position: relative; color: inherit; background: var(--selected); }
-  #shelves ul { max-height: 30vh; border-block-start: 1px solid var(--line-soft); }
+  #shelves ul { border-block-start: 1px solid var(--line-soft); }
   #shelves li:last-child { border-block-end: 0; }
   nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
   nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
@@ -101,7 +105,7 @@
   .round.folded { margin-block-end: 0; }
   .round:last-child { flex: 1; display: flex; flex-direction: column; margin-block-end: 0; }
   .round > :not(header, .actions) { width: calc(100% - 2 * var(--gutter)); max-width: 58rem; margin-inline: var(--gutter); }
-  .round > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
+  .round > header { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block-end: 1px solid var(--line); }
   .round h2 { margin: 0; font-size: var(--fs); font-weight: 600; min-width: 0; }
   .round .fold { min-height: 0; padding: 0; font: inherit; text-align: start; background: none; border: 0; border-radius: 0; }
   .round .fold::before { content: '▸' / ''; display: inline-block; width: 1.3em; color: var(--muted); }
@@ -117,7 +121,7 @@
   .unread:not(:has(button)) { position: absolute; }
   .closed .unread { z-index: 1; }
   .closed .unread:has(button) { position: relative; }
-  .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
+  .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: 1rem; container: card / inline-size; }
   .question > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.75rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 5px 5px 0 0; cursor: pointer; }
   .question > summary::-webkit-details-marker { display: none; }
   .question > summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
@@ -257,18 +261,24 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    :root { scroll-padding-block-start: 0; }
     body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
     #tenants { grid-column: 1; position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     nav { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     nav[data-open]::after { content: none; }
+    #page-header { height: calc(2 * var(--bar) - 1px); }
     #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { display: contents; }
+    #shelves ul { max-height: 30vh; }
     main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
+    .round > header { position: sticky; top: 0; }
+    .question { scroll-margin-block-start: calc(var(--bar) + 1rem); }
     #new-below { left: calc(50% + 10rem); }
   }
-  /* A phone on its side has no height to give to a fixed header. */
+  /* A phone on its side has no height to give to a fixed bar. */
   @media (height < 28rem) and (pointer: coarse) {
-    .round > header { position: static; }
+    :root { scroll-padding-block-start: 0; }
+    nav { position: relative; top: 0; }
   }
 
   @media (hover: hover) {

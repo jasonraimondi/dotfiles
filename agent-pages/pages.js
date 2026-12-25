@@ -8,17 +8,20 @@ const html = htm.bind(h);
 const style = document.createElement('style');
 style.textContent = `
   /* Each page's own styles hold the height, so that nothing moves when this script fills the header. */
-  #page-header { display: grid; grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; align-items: center; reading-flow: grid-rows; }
-  #tenant { margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
-  #header-icons { display: flex; padding-inline-end: 0.375rem; }
+  #page-header { display: grid; grid-template-columns: auto minmax(6rem, 1fr); align-items: center; reading-flow: grid-rows; }
+  /* Over a drawer the circles alone name the tenant. */
+  #tenant { display: none; margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
+  #header-icons { order: 1; display: flex; justify-content: end; }
   #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); min-height: 0; padding: 0; color: var(--muted); background: none; border: 0; border-radius: var(--radius); }
   #header-icons :focus-visible { outline-offset: -1px; }
   #header-icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-  #pages { grid-column: 1 / -1; align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  #pages a { position: relative; flex: 1 1 0; min-width: max-content; max-width: 50%; display: flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0 0.5rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
+  #pages { align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #pages a { position: relative; flex: none; display: flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0 0.5rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
   #pages a:focus-visible { outline-offset: -1px; }
   #pages a[aria-current] { font-weight: 600; color: var(--text); }
   #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: 0; border-block-end: 2px solid var(--text); }
+  /* The top of the window is kept free for these, so focus on one that stands there does not move the page. */
+  #page-header :is(a, button), #drawer-toggle { scroll-margin-block-start: calc(-1px - var(--bar)); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
   /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
   #tenants[hidden] { display: none; }
@@ -32,8 +35,13 @@ style.textContent = `
   /* Fixed, because the column clips what leaves it. */
   #tenants .name { display: none; position: fixed; position-anchor: --tenant; position-area: block-end; z-index: 3; margin: 0.25rem; padding: 0.2rem 0.5rem; max-width: 16rem; overflow-wrap: anywhere; font-size: var(--small); font-weight: 500; color: var(--editor); background: var(--text); border-radius: 4px; pointer-events: none; }
   #tenants a:focus-visible .name { display: block; }
-  /* Where a page puts its list beside the content, the circles are a column. */
+  /* Where a page puts its list beside the content, the header names the tenant and the circles are a column. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    #page-header { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; }
+    #tenant { display: block; }
+    #header-icons { order: 0; padding-inline-end: 0.375rem; }
+    #pages { grid-column: 1 / -1; }
+    #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; }
     #tenants a:first-child { box-shadow: 0 1px var(--line); }
     #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; border-block-end: 0; border-inline-start: 4px solid var(--text); border-radius: 0 4px 4px 0; }
     #tenants .name { position-area: inline-end; }
