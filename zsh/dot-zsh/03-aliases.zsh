@@ -30,7 +30,7 @@ alias ...="cd ../.."
 alias ....="cd ../../.."
 alias .....="cd ../../../.."
 alias -- -="cd -"                  # Go to previous dir with -
-alias cd.='cd $(readlink -f .)'    # Go to real dir (i.e. if current dir is linked)
+alias cd.='cd "$(readlink -f .)"'    # Go to real dir (i.e. if current dir is linked)
 
 # Reboot / Halt
 alias reboot="sudo reboot"

@@ -7,10 +7,10 @@ function _source_cached() {
   local stamp="# ${bin:A}" first
   [[ -r $cache ]] && read -r first < $cache
   if [[ $first != $stamp ]]; then
-    mkdir -p ${cache:h}
-    { print -r -- $stamp && "$@" } >| $cache.$$ && mv -f $cache.$$ $cache || { rm -f $cache.$$; return 1 }
+    mkdir -p "${cache:h}"
+    { print -r -- $stamp && "$@" } >| $cache.$$ && mv -f "$cache.$$" "$cache" || { rm -f "$cache.$$"; return 1 }
   fi
-  source $cache
+  source "$cache"
 }
 
 # atuin shell history

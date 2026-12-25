@@ -2,7 +2,7 @@ zmodload zsh/datetime
 _dotfiles_start=$EPOCHREALTIME
 
 for _dotfiles_file in $HOME/.zsh/[0-9]*.zsh; do
-  source $_dotfiles_file
+  source "$_dotfiles_file"
 done
 
 # Only on a terminal, so `zsh -i -c '...'` output stays clean for tools.
