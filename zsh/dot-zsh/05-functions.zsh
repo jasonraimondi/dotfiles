@@ -5,7 +5,7 @@ function favicon() {
     return 1;
   fi
 
-  magick $1 -define icon:auto-resize=16,24,32,48,64 favicon.ico
+  magick "$1" -define icon:auto-resize=16,24,32,48,64 favicon.ico
 }
 
 function rcat() {
@@ -37,7 +37,7 @@ function latest() {
 
 function remove_lines_from() {
   # removes lines from $1 if they appear in $2
-  grep -F -x -v -f $2 $1;
+  grep -F -x -v -f "$2" "$1";
 }
 
 

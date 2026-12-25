@@ -26,6 +26,7 @@ node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merg
 node --test tests/grill-blank.test.mts  # What counts as answered in a grill round (agent-pages/blank.mjs)
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
+bash tests/agent-shell.test.sh   # Aliases and word splitting in an agent's zsh and a person's
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
 mise install --yes && mise reshim # Install/update language versions
 nix flake update nixpkgs         # Upgrade the command-line tools; apply with bash setup-home.sh
@@ -86,7 +87,7 @@ A change to a `vendor/` or `vendor-auto/` skill reaches `$HOME` on the next `bas
 - `03-*` — aliases (general, macOS, programming)
 - `04-*` — prompt tweaks
 - `05-*` — utility functions
-- `98-agent-shell.zsh` — when `$AI_AGENT` or `$CLAUDECODE` is set, drops the `rm`/`cp`/`mv` aliases and relaxes clobber, nomatch, correct and equals, so agent-run commands don't hang or abort
+- `98-agent-shell.zsh` — when `$AI_AGENT` or `$CLAUDECODE` is set, drops all aliases, splits unquoted variables into words, and relaxes clobber, nomatch, correct and equals, so agent-run commands don't hang or abort
 - `01.5-custom.zsh`, `99-custom.zsh` — private, git-ignored
 
 PATH, `DOTFILES_HOME`, `brew shellenv` and Nix's profile script live in `zprezto/dot-zprofile`, which login shells source; non-login shells source it through `zprezto/dot-zshenv` when `DOTFILES_HOME` is unset.

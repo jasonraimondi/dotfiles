@@ -13,7 +13,7 @@ function youtube-gif() {
 
   yt-dlp -o "$STAMP.input" --merge-output-format mkv "$YOUTUBE_LINK"
 
-  ffmpeg -i "$STAMP.input.mkv" -ss $START -t $DURATION "$STAMP.output.mkv"
+  ffmpeg -i "$STAMP.input.mkv" -ss "$START" -t "$DURATION" "$STAMP.output.mkv"
   ffmpeg -i "$STAMP.output.mkv" -vf "fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" -loop 0 "$STAMP.output.gif"
   ffmpeg -i "$STAMP.output.gif" -vf "fps=5,scale=480:-1,smartblur=ls=-0.5,crop=iw:ih-2:0:0" "$STAMP.result.gif"
   
@@ -27,7 +27,7 @@ function gifsnip() {
   local START=$2
   local DURATION=$3
 
-  ffmpeg -i "$INPUT" -ss $START -t $DURATION "$STAMP.output.mp4"
+  ffmpeg -i "$INPUT" -ss "$START" -t "$DURATION" "$STAMP.output.mp4"
   ffmpeg -i "$STAMP.output.mp4" -vf "fps=10,scale=480:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse" -loop 0 "$STAMP.output.gif"
   ffmpeg -i "$STAMP.output.gif" -vf "fps=5,scale=480:-1,smartblur=ls=-0.5,crop=iw:ih-2:0:0" "$STAMP.result.gif"
   
@@ -65,12 +65,12 @@ function gifopt() {
         return 1
     fi
     local inputgif="${1?'Missing input file parameter'}"
-    local gifname="$(basename $inputgif .gif)"
+    local gifname="$(basename "$inputgif" .gif)"
     local basegifname=$(echo "$gifname" | sed 's/_reduced_x[0-9]//g')
     local outputgif="$basegifname-opt.gif"
     gifsicle -O3 --lossy="$loss_level" -o "$outputgif" "$inputgif";
-    local oldfilesize=$(du -h $inputgif | cut -f1)
-    local newfilesize=$(du -h $outputgif | cut -f1)
+    local oldfilesize=$(du -h "$inputgif" | cut -f1)
+    local newfilesize=$(du -h "$outputgif" | cut -f1)
     echo "File reduced from $oldfilesize to $newfilesize as $outputgif"
 }
 
@@ -78,7 +78,7 @@ function gifspeedchange() {
   # args: $gif_path $frame_delay (1 = 0.1s)
   local orig_gif="${1?'Missing GIF filename parameter'}"
   local frame_delay=${2?'Missing frame delay parameter'}
-  gifsicle --batch --delay $frame_delay $orig_gif
+  gifsicle --batch --delay "$frame_delay" "$orig_gif"
   local newframerate=$(echo "$frame_delay*10" | bc)
   echo "new GIF frame rate: $newframerate ms"
 }
