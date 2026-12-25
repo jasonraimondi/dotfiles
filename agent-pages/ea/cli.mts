@@ -13,6 +13,7 @@ import {
 } from '../client.mts';
 import { lanHost, pageUrl } from '../store.mts';
 import { tenantOf } from '../tenant.mts';
+import { parseBrief, unaskedWaits } from './brief.mts';
 import { nextLines } from './next.mts';
 import {
   claimSubmission,
@@ -34,6 +35,7 @@ const USAGE = `usage:
       starting the server if needed. A new brief replaces the last one, and the
       notes and message edits the user has typed stay on every item whose id
       still exists.
+      It warns when a workstream waits on the user but has no item for him.
       --handled marks submissions you claimed with wait and have acted on.
   ea-page wait <dir> [--timeout seconds]
       Print the oldest submission no other wait has printed, as JSON, once
@@ -79,6 +81,7 @@ async function brief(args: string[]): Promise<number> {
     brief: content,
   });
   for (const n of handled) markHandled(dir, n);
+  for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
   console.log(pageUrl(info, deskPath(dir), await lanHost()));
   await announce(info, deskPath(dir));
   return 0;

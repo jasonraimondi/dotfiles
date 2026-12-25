@@ -1272,3 +1272,40 @@ test('a submit is refused when the page shows another message than it would send
   await post(url, 'draft', edited('From an older page'));
   assert.equal((await submit({}))[0], 200);
 });
+
+test('a brief warns about a wait on the user that nothing on the page asks him about', async () => {
+  const dir = join(scratch, 'unasked');
+  const file = join(scratch, 'unasked-brief.json');
+  const warnings = async (extra: Record<string, unknown>) => {
+    const silent = { status: 'in-progress', actions: [], concerns: [], questions: [] };
+    writeFileSync(file, JSON.stringify({
+      title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream({ ...silent, ...extra })],
+    }));
+    const { code, stdout, stderr } = await run('brief', dir, file);
+    assert.equal(code, 0, stderr);
+    assert.match(stdout, /^http/);
+    return stderr;
+  };
+  const task = (extra: Record<string, unknown>) => ({ id: 'ship', text: 'Ship it', state: 'todo', ...extra });
+  const approval = { tasks: [task({ waitsOn: 'your approval of stage 1' })] };
+  const session = { terminal: 't-ask', name: 'ask' };
+
+  assert.equal(
+    await warnings(approval),
+    'warning: workstream "api": task "ship" waits on your approval of stage 1, but the workstream has nothing for the user to answer. Add a question, an action or a concern, or remove waitsOn if the wait is over.\n',
+  );
+  assert.equal(
+    await warnings({ status: 'waiting-on-you' }),
+    'warning: workstream "api": the status is waiting-on-you, but the workstream has nothing for the user to answer. Add a question, an action or a concern, or change the status.\n',
+  );
+
+  assert.equal(await warnings({ ...approval, questions: [question('gate')] }), '');
+  assert.equal(await warnings({ ...approval, actions: [{ id: 'send', text: 'Send it.' }] }), '');
+  assert.equal(await warnings({ ...approval, concerns: [{ id: 'risk', level: 'low', title: 'A risk', proposal: 'Fix it.' }] }), '');
+  assert.equal(await warnings({ status: 'waiting-on-you', sessions: [session] }), '', 'a grill of the session may ask him');
+  assert.equal(await warnings({ tasks: [task({ waitsOn: 'the review of your change' })] }), '');
+  assert.equal(await warnings({ tasks: [task({ state: 'done', waitsOn: 'your approval' })] }), '');
+  assert.equal(await warnings({
+    tasks: [task({ id: 'build', state: 'doing' }), task({ needs: ['build'], waitsOn: 'your approval' })],
+  }), '', 'he cannot approve what is not built yet');
+});
