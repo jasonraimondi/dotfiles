@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Settings</title>
+<script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<style>
+  :root {
+    color-scheme: light dark;
+    --text: light-dark(#242529, #dce0e5);
+    --muted: light-dark(#58585a, #a9afbc);
+    --editor: light-dark(#fafafa, #282c33);
+    --panel: light-dark(#ebebec, #2f343e);
+    --chrome: light-dark(#dcdcdd, #3b414d);
+    --line: light-dark(#c9c9ca, #464b57);
+    --line-soft: light-dark(#dfdfe0, #363c46);
+    --hover: light-dark(#dfdfe0, #363c46);
+    --accent: light-dark(#3c57c6, #74ade8);
+    --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
+    --fs: 14px;
+    --fs-note: 13px;
+    --fs-title: 20px;
+    --gutter: 1rem;
+    --bar: 2.25rem;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); font: var(--fs)/1.5 var(--sans); color: var(--text); background: var(--editor); accent-color: var(--text); }
+  h1, h2, p { margin: 0; }
+  :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
+  header { height: var(--bar); padding-inline: calc(var(--gutter) - 0.5rem); background: var(--chrome); border-block-end: 1px solid var(--line); }
+  #back { display: inline-flex; align-items: center; gap: 0.4rem; height: 100%; padding-inline: 0.5rem; font-weight: 500; color: var(--text); text-decoration: none; }
+  #back:focus-visible { outline-offset: -1px; }
+  main { display: grid; gap: 1.75rem; max-width: calc(34rem + 2 * var(--gutter)); padding: 1.25rem var(--gutter) 2rem; }
+  h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+  .where, .about { color: var(--muted); font-size: var(--fs-note); }
+  .where { margin-block-start: 0.25rem; }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+  legend, h2 { padding: 0; margin-block-end: 0.5rem; font-size: var(--fs); font-weight: 600; }
+  .choices { display: grid; gap: 0.25rem; }
+  .option { display: flex; align-items: center; gap: 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: 4px; cursor: pointer; }
+  .option:has(input:checked) { border-color: var(--muted); background: var(--panel); }
+  .option:has([aria-disabled="true"]) { color: var(--muted); cursor: default; }
+  .option input { flex: none; margin: 0; }
+  #notifications { appearance: none; position: relative; width: 2.25rem; height: 1.25rem; margin-inline-start: auto; border: 1px solid var(--muted); border-radius: 999px; background: var(--editor); cursor: inherit; }
+  #notifications::before { content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: 0.2rem; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); translate: 0 -50%; }
+  #notifications:checked { border-color: var(--text); background: var(--text); }
+  #notifications:checked::before { inset-inline: auto 0.2rem; background: var(--editor); }
+  #notifications:focus-visible { outline-offset: 2px; }
+  #notifications[aria-disabled="true"] { opacity: 0.5; }
+  .about { margin-block-start: 0.4rem; }
+
+  @media (width >= 36rem) {
+    :root { --gutter: 1.5rem; }
+    .choices { grid-template-columns: repeat(3, 1fr); }
+  }
+  @media (hover: hover) {
+    #back:hover { background: var(--hover); }
+    .option:not(:has(input:checked, [aria-disabled="true"])):hover { background: var(--hover); }
+  }
+  @media (pointer: coarse) {
+    :root { --fs: 16px; --fs-note: 15px; --fs-title: 23px; --bar: calc(2.75rem + 1px); }
+    a, label, input { touch-action: manipulation; }
+    .option { min-height: 2.75rem; }
+    .option input[type="radio"] { width: 1.25rem; height: 1.25rem; }
+  }
+  /* The browser replaces every background, so the switch sets its own to show its state. */
+  @media (forced-colors: active) {
+    #notifications { forced-color-adjust: none; border-color: ButtonText; background: ButtonFace; }
+    #notifications::before { background: ButtonText; }
+    #notifications:checked { background: Highlight; }
+    #notifications:checked::before { background: HighlightText; }
+  }
+</style>
+</head>
+<body>
+<header><a id="back" href="./"><span aria-hidden="true">←</span> Back</a></header>
+<main>
+  <div>
+    <h1>Settings</h1>
+    <p class="where">These are only for this browser at this address.</p>
+  </div>
+  <fieldset id="theme">
+    <legend>Theme</legend>
+    <div class="choices">
+      <label class="option"><input type="radio" name="scheme" value="">Same as system</label>
+      <label class="option"><input type="radio" name="scheme" value="light">Light</label>
+      <label class="option"><input type="radio" name="scheme" value="dark">Dark</label>
+    </div>
+  </fieldset>
+  <section aria-labelledby="notifications-heading">
+    <h2 id="notifications-heading">Notifications</h2>
+    <label class="option">Notifications from Grills <input id="notifications" type="checkbox" role="switch" aria-describedby="notifications-about"></label>
+    <p id="notifications-about" class="about" role="status"></p>
+  </section>
+</main>
+<script type="module">
+import {
+  chooseScheme, followScheme, notificationState, storedScheme, turnNotificationsOff, turnNotificationsOn,
+} from './settings.mjs';
+
+const ABOUT = {
+  insecure: 'Notifications need an https address or localhost, and this address is neither.',
+  unsupported: 'This browser does not support notifications.',
+  blocked: 'This browser blocks notifications from this address, and only the browser’s own settings can change that.',
+};
+const notifications = document.querySelector('#notifications');
+
+function draw() {
+  const scheme = storedScheme() ?? '';
+  for (const input of document.querySelectorAll('#theme input')) input.checked = input.value === scheme;
+  const state = notificationState();
+  notifications.checked = state === 'on';
+  // Not `disabled`, which would take the focus away from a user who has just been refused.
+  notifications.setAttribute('aria-disabled', String(state in ABOUT));
+  const about = document.querySelector('#notifications-about');
+  about.textContent = ABOUT[state] ?? 'They say when new questions wait on you and when a grill is finished.';
+}
+
+document.querySelector('#theme').addEventListener('change', (e) => chooseScheme(e.target.value));
+notifications.addEventListener('change', async () => {
+  const state = notificationState();
+  if (state === 'on') turnNotificationsOff();
+  const asked = state === 'off' ? turnNotificationsOn() : null;
+  // The switch stays off while the browser asks.
+  draw();
+  await asked;
+  draw();
+});
+
+// Going back in the history keeps the session and the place on the page, which the address of the referrer lacks.
+const back = document.querySelector('#back');
+if (new URL(document.referrer || 'about:blank').origin === location.origin) {
+  back.href = document.referrer;
+  back.addEventListener('click', (e) => {
+    if (history.length < 2 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    history.back();
+  });
+}
+
+followScheme();
+addEventListener('storage', draw);
+// The user can come back from the browser's settings, or from another tab.
+addEventListener('focus', draw);
+draw();
+</script>
+</body>
+</html>

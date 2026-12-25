@@ -108,7 +108,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 function listen(server: Server, port: number): Promise<number> {
@@ -201,6 +201,7 @@ export async function serve(pages: Page[]): Promise<void> {
     if (SHARED_SCRIPTS.has(rest)) {
       return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
     }
+    if (rest === 'settings') return sendAsset(res, 'html', join(import.meta.dirname, 'settings.html'));
     if (rest === 'api/stop' && req.method === 'POST') {
       if (!local) return refuse();
       sendJson(res, { ok: true });

@@ -93,8 +93,6 @@
   nav .not-read { font-size: var(--small); font-weight: 600; }
   nav .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
   nav [aria-current="page"] .where { color: inherit; }
-  #notify { flex: none; width: 100%; min-height: var(--bar); padding-inline: 0.75rem; font-weight: 400; text-align: start; color: var(--muted); background: none; border-width: 1px 0 0; border-radius: 0; }
-  #notify:focus-visible { outline-offset: -1px; }
   .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
 
   main { flex: 1; min-width: 0; display: flex; flex-direction: column; container: content / inline-size; isolation: isolate; overflow-wrap: break-word; }
@@ -283,7 +281,7 @@
 
   @media (hover: hover) {
     #drawer-toggle:hover { background: var(--hover); }
-    #shelves summary:hover, #notify:hover { color: var(--text); background: var(--hover); }
+    #shelves summary:hover { color: var(--text); background: var(--hover); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
     .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
@@ -335,7 +333,6 @@
     <div id="shelves">
       <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
     </div>
-    <button id="notify" type="button" hidden>Turn on notifications</button>
   </div>
 </nav>
 <main id="main"><p class="empty">No session yet.</p></main>
@@ -352,6 +349,7 @@ import {
 } from './answer.mjs';
 import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
+import { notificationState } from './settings.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -1212,7 +1210,7 @@ async function refresh() {
 
 function notify(message) {
   if (!document.hidden && message.session === current) return;
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  if (notificationState() !== 'on') return;
   const topic = sessions.find((s) => s.id === message.session)?.topic ?? 'grill';
   const n = message.kind === 'done'
     ? new Notification(`${topic}: grill finished`, { body: 'The handoff is ready.', tag: message.session })
@@ -1224,15 +1222,6 @@ drawHeader();
 drawer($('#drawer-toggle'), $('#drawer'));
 // Preact takes over the line in the markup, which it can remove only once it has drawn it.
 render(html`<${Session} />`, $('#main'));
-
-const notifyButton = $('#notify');
-if ('Notification' in window && Notification.permission === 'default') {
-  notifyButton.hidden = false;
-  notifyButton.addEventListener('click', async () => {
-    await Notification.requestPermission();
-    notifyButton.hidden = Notification.permission !== 'default';
-  });
-}
 
 newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior: 'smooth' }));
 addEventListener('scroll', updateNewBelow, { passive: true });

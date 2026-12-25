@@ -2,6 +2,7 @@
 // the circles that move between tenants, and the drawer.
 import { h, render } from 'preact';
 import htm from 'htm';
+import { followScheme } from './settings.mjs';
 
 const html = htm.bind(h);
 
@@ -12,7 +13,7 @@ style.textContent = `
   /* Over a drawer the circles alone name the tenant. */
   #tenant { display: none; margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
   #header-icons { order: 1; display: flex; justify-content: end; }
-  #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); min-height: 0; padding: 0; color: var(--muted); background: none; border: 0; border-radius: var(--radius); }
+  #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); padding: 0; color: var(--muted); border-radius: var(--radius); }
   #header-icons :focus-visible { outline-offset: -1px; }
   #header-icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   #pages { align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
@@ -21,7 +22,7 @@ style.textContent = `
   #pages a[aria-current] { font-weight: 600; color: var(--text); }
   #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: 0; border-block-end: 2px solid var(--text); }
   /* The top of the window is kept free for these, so focus on one that stands there does not move the page. */
-  #page-header :is(a, button), #drawer-toggle { scroll-margin-block-start: calc(-1px - var(--bar)); }
+  #page-header a, #drawer-toggle { scroll-margin-block-start: calc(-1px - var(--bar)); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
   /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
   #tenants[hidden] { display: none; }
@@ -53,6 +54,7 @@ style.textContent = `
   }
 `;
 document.head.append(style);
+followScheme();
 
 /** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
 function tenantCircle({ name, href, waiting, current }, index) {
@@ -90,25 +92,8 @@ const externalLinks = (links) =>
     return html`<a key=${rel} href=${links[rel].href} target="_blank" rel="noreferrer" aria-label=${label} title=${label}><${Icon} d=${icon} /></a>`;
   });
 
-const SUN = 'M5 8a3 3 0 1 0 6 0 3 3 0 1 0-6 0ZM8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13';
-const MOON = 'M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z';
-const systemDark = matchMedia('(prefers-color-scheme: dark)');
-// Each page reads the choice before its first paint.
-const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
-
-function switchScheme() {
-  const dark = !isDark();
-  // Choosing what the system already uses goes back to following it.
-  if (dark === systemDark.matches) localStorage.removeItem('scheme');
-  else localStorage.setItem('scheme', dark ? 'dark' : 'light');
-  document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
-  drawHeader();
-}
-
-function ThemeButton() {
-  const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
-  return html`<button id="dark" type="button" aria-label=${label} title=${label} onClick=${switchScheme}><${Icon} d=${isDark() ? SUN : MOON} /></button>`;
-}
+const GEAR = 'M6.8 3.2L6.9 1.4L9.1 1.4L9.2 3.2L10.6 3.7L11.9 2.6L13.4 4.1L12.3 5.4L12.8 6.8L14.6 6.9L14.6 9.1L12.8 9.2L12.3 10.6L13.4 11.9L11.9 13.4L10.6 12.3L9.2 12.8L9.1 14.6L6.9 14.6L6.8 12.8L5.4 12.3L4.1 13.4L2.6 11.9L3.7 10.6L3.2 9.2L1.4 9.1L1.4 6.9L3.2 6.8L3.7 5.4L2.6 4.1L4.1 2.6L5.4 3.7ZM5.9 8a2.1 2.1 0 1 0 4.2 0 2.1 2.1 0 1 0-4.2 0Z';
+const settingsLink = html`<a key="settings" href=${new URL('settings', import.meta.url).href} aria-label="Settings" title="Settings"><${Icon} d=${GEAR} /></a>`;
 
 const pageTab = ({ name, href, waiting }, current) => html`
   <a key=${href} href=${href} aria-current=${current ? 'true' : null}>
@@ -124,12 +109,10 @@ export function drawHeader() {
   const { tenant, pages, current } = shown;
   render(html`
     <p id="tenant" title=${tenant.name}>${tenant.name}</p>
-    <div id="header-icons">${externalLinks(tenant.links ?? {})}<${ThemeButton} key="theme" /></div>
+    <div id="header-icons">${externalLinks(tenant.links ?? {})}${settingsLink}</div>
     <div id="pages">${pages.map((p) => pageTab(p, p === current))}</div>
   `, document.querySelector('#page-header'));
 }
-
-systemDark.addEventListener('change', drawHeader);
 
 export async function refreshPages() {
   const [pages, tenants] = await Promise.all(['api/pages', 'api/tenants'].map(async (path) => {
