@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { type Browser, chrome, type Page, startBrowser, startPages, until } from './page-harness.mts';
+
+let browser: Browser;
+
+const options = [{ label: 'Yes', description: 'do it', recommended: true }, { label: 'No', description: 'do not' }];
+const question = (id: string) => ({ id, header: id, question: `Question ${id}?`, options });
+const questions = (...ids: string[]) => ({ questions: ids.map(question) });
+const NOTES = '#q-1-a-notes';
+const conflict = (page: Page) => page.texts('.conflict .newer');
+const refusal = (page: Page) => page.texts('.actions [role=status]');
+
+const workstream = (id: string, extra = {}) => ({ id, name: id, status: 'waiting-on-you', headline: 'It waits.', ...extra });
+const action = (message: string) => ({ actions: [{ id: 'send', text: 'Send it.', message }] });
+const decision = { questions: [{ id: 'gate', question: 'Gate?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] };
+const MESSAGE = '[id="api/send/message"]';
+const itemState = (page: Page) => page.eval(() => document.getElementById('api/send/summary')!.closest('details')!.dataset.state);
+
+// These two run in the page.
+const focused = () => document.activeElement?.id || document.activeElement?.className;
+const caret = () => (document.activeElement as HTMLTextAreaElement).selectionStart;
+
+describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
+  before(async () => { browser = await startBrowser(); });
+  after(() => browser?.stop());
+
+  test('text typed after a save whose reply was lost is no conflict, however often the user pauses', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('lost', questions('a'));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    const lost = mine.fault('api/draft', 'lost-reply');
+    await mine.click(NOTES);
+    await mine.type('0');
+    await lost.hit();
+    await until(() => other.value(NOTES), '0');
+    for (const pause of [1, 2, 3, 4, 5]) {
+      const offline = mine.fault('api/draft', 'lost-request');
+      await mine.type(String(pause));
+      await offline.hit();
+    }
+    await mine.type('6');
+    await until(() => pages.draft('lost', 'a').notes, '0123456');
+    await until(() => other.value(NOTES), '0123456');
+    await until(() => mine.texts('#q-1-a .saved'), ['Saved']);
+    assert.deepEqual(await conflict(mine), []);
+    assert.equal(await mine.eval(caret), 7);
+  });
+
+  test('a failed save does not replace a newer answer, and Submit takes the user to the choice', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('newer', questions('a', 'b', 'c', 'd'));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(NOTES);
+    await mine.type('OLD');
+    await offline.hit();
+    await other.click(NOTES);
+    await other.type('NEW');
+    await until(() => pages.draft('newer', 'a').notes, 'NEW');
+    offline.end();
+    await until(() => conflict(mine), ['Newer: NEW']);
+    assert.equal(await mine.value(NOTES), 'OLD');
+    assert.equal(pages.draft('newer', 'a').notes, 'NEW');
+    await mine.click('#q-1-a summary');
+    await mine.click('.actions .primary');
+    await until(() => refusal(mine), ['Not submitted: choose an answer for Q1']);
+    assert.equal(await mine.eval(focused), 'conflict');
+    await mine.click('.conflict button', 'Keep mine');
+    await until(() => pages.draft('newer', 'a').notes, 'OLD');
+  });
+
+  test('text that did not save is there again after a look at another grill', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('left', questions('a'));
+    const elsewhere = await pages.round('elsewhere', questions('z'));
+    const mine = await browser.page(t, url);
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(NOTES);
+    await mine.type('kept');
+    await offline.hit();
+    const go = (address: string) => mine.click(`nav a[href="${new URL(address).hash}"]`);
+    await go(elsewhere);
+    await mine.until(() => document.querySelector('#q-1-z') !== null, true);
+    await go(url);
+    await mine.until(() => document.querySelector('#q-1-a') !== null, true);
+    assert.equal(await mine.value(NOTES), 'kept');
+    offline.end();
+    await until(() => pages.draft('left', 'a').notes, 'kept');
+  });
+
+  test('a view that fails to load leaves the text and the caret of the user alone', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('view', questions('a'));
+    const mine = await browser.page(t, url);
+    await mine.click(NOTES);
+    await mine.type('half');
+    const failed = mine.fault('api/session?', 502);
+    await pages.round('view', questions('b'));
+    await failed.hit();
+    await mine.type(' typed');
+    // It loads by itself again.
+    await mine.until(() => document.querySelector('#q-1-b') !== null, true);
+    assert.equal(await mine.value(NOTES), 'half typed');
+    assert.equal(await mine.eval(caret), 10);
+  });
+
+  test('a finished grill that is removed while it is open leaves the page', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('gone', questions('a'));
+    const page = await browser.page(t, url);
+    await page.click('.actions .primary');
+    await page.until(() => document.querySelector('.fold') !== null, true);
+    await pages.done('gone');
+    await page.click('[data-group=done] summary');
+    await page.click(`li:has(a[href="${new URL(url).hash}"]) .dismiss`);
+    await until(() => page.texts('main .empty'), ['This session is gone.']);
+  });
+
+  test('the round the user submits folds to its line, which gets the focus', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('fold', questions('a', 'b', 'c', 'd', 'e', 'f'));
+    const page = await browser.page(t, url);
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    assert.deepEqual(await page.texts('.question'), []);
+  });
+
+  test('a slow Submit does not pull the user back from where he scrolled', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('slow', questions(...Array.from({ length: 30 }, (_, i) => `p${i}`)));
+    const page = await browser.page(t, url, { width: 390 });
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    // Unfolded again, the past round keeps the page long enough to scroll.
+    await page.click('.fold');
+    await pages.round('slow', questions('g'));
+    await page.click('#q-2-g-notes');
+    await page.type('last');
+    const slow = page.fault('api/draft', 'hold');
+    await page.click('.actions .primary');
+    await slow.hit();
+    await page.eval(() => scrollTo({ top: 200, behavior: 'instant' }));
+    slow.end();
+    await page.until(() => document.querySelector('[data-round="2"] .fold') === document.activeElement, true);
+    assert.equal(await page.eval(() => scrollY), 200);
+  });
+
+  test('a refused Submit keeps the focus on its button, on both pages', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      pages.round('refused', questions('a')).then((url) => browser.page(t, url)),
+      pages.brief('refused-desk', workstream('api', decision)).then((url) => browser.page(t, url)),
+    ]);
+    await brief.click('[id="api/gate/Yes"]');
+    for (const [page, status] of [[grill, '.actions [role=status]'], [brief, '#send .count']] as const) {
+      page.fault('api/submit', 503);
+      await page.click('.primary');
+      await until(() => page.texts(status), ['Not submitted: refused']);
+      assert.equal(await page.eval(focused), 'primary');
+    }
+  });
+
+  test('a workstream that comes back does not take the user out of the one he types in', async (t) => {
+    const pages = await startPages(t);
+    const a = workstream('a', decision);
+    const b = workstream('b', decision);
+    const page = await browser.page(t, `${await pages.brief('back', a, b)}#b`);
+    await pages.brief('back', a);
+    await until(() => page.texts('.workstream h2'), ['a']);
+    await page.click('[id="a/gate/notes"]');
+    await page.type('half');
+    await pages.brief('back', b, a);
+    await page.until(() => document.querySelectorAll('#tabs li').length, 2);
+    await page.type(' typed');
+    assert.equal(await page.eval(focused), 'a/gate/notes');
+    assert.equal(await page.value('[id="a/gate/notes"]'), 'half typed');
+  });
+
+  test('letters typed into a sent message survive a push in which the agent takes over the sent text', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('adopt', workstream('api', action('One')));
+    const page = await browser.page(t, url);
+    await page.click('[id="api/send/Done"]');
+    await page.click('button', 'Edit');
+    await page.eval((s) => (document.querySelector(s) as HTMLTextAreaElement).select(), MESSAGE);
+    await page.type('Mine');
+    await page.click('.primary');
+    await until(() => itemState(page), 'sent');
+    await page.click('[id="api/send/summary"]');
+    await page.click('button', 'Change');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('button', 'Edit');
+    page.fault('api/draft', 'lost-request');
+    await page.type(' and more');
+    await until(() => page.texts('.message .saved'), ['Not saved: Failed to fetch']);
+    await pages.brief('adopt', workstream('api', { ...action('Mine'), headline: 'Taken over.' }));
+    await until(() => page.texts('.headline'), ['Taken over.']);
+    await until(() => page.texts('.message .saved'), ['Saved']);
+    assert.equal(await page.value(MESSAGE), 'Mine and more');
+    assert.equal(await itemState(page), 'ready');
+  });
+
+  test('Submit refuses to send a message that another page changed since', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('stale', workstream('api', action('One')));
+    const mine = await browser.page(t, url);
+    await mine.click('[id="api/send/Done"]');
+    await mine.click('button', 'Edit');
+    await mine.type(' mine');
+    await mine.click('button', 'Finish editing');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    const other = await browser.page(t, url);
+    await until(() => other.texts('.message .formatted'), ['One mine']);
+    await other.click('button', 'Edit');
+    await other.type(' and theirs');
+    await other.click('button', 'Finish editing');
+    await until(() => other.texts('.item .saved'), ['Saved']);
+    await mine.click('.primary');
+    await until(async () => (await mine.texts('#send .count'))[0].startsWith('Not submitted: '), true);
+    await until(() => mine.texts('.message .formatted'), ['One mine and theirs']);
+    assert.equal(await itemState(mine), 'ready');
+  });
+
+  test('a phone names the workstream of the ready answers that it does not show', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('phone', workstream('alpha', decision), workstream('beta', decision));
+    const page = await browser.page(t, `${url}#beta`, { width: 390 });
+    await page.click('[id="beta/gate/Yes"]');
+    await page.eval(() => { location.hash = 'alpha'; });
+    await until(() => page.texts('.workstream h2'), ['alpha']);
+    await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
+  });
+});
