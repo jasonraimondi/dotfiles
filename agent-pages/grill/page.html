@@ -70,23 +70,12 @@
   [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; max-height: calc(100vh - 2.75rem - 2 * var(--bar) - 2px); max-height: calc(100dvh - 2.75rem - 2 * var(--bar) - 2px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .group-name { flex: none; display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
-  .group-name .count { font-weight: 400; font-variant-numeric: tabular-nums; }
   nav .dragging { opacity: 0.5; }
   nav .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
   #shelves { flex: none; margin-block-start: auto; }
-  #shelves [data-group] { border-block-start: 1px solid var(--line); }
-  #shelves summary { cursor: pointer; }
-  #shelves summary::-webkit-details-marker { display: none; }
-  #shelves summary::after { content: '▸' / ''; margin-inline-start: auto; font-size: var(--fs); }
-  #shelves [open] summary::after { content: '▾' / ''; }
-  #shelves summary:focus-visible { outline-offset: -1px; }
-  #shelves details:not([open]):has([aria-current="page"]) summary { position: relative; color: inherit; background: var(--selected); }
-  #shelves ul { border-block-start: 1px solid var(--line-soft); }
-  #shelves li:last-child { border-block-end: 0; }
   nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
   nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
-  nav li:has([aria-current="page"])::before, #shelves details:not([open]):has([aria-current="page"]) summary::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  nav li:has([aria-current="page"])::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a:focus-visible { outline-offset: -1px; }
   nav .where { color: var(--muted); font-size: var(--small); }
@@ -278,7 +267,6 @@
 
   @media (hover: hover) {
     #drawer-toggle:hover { background: var(--hover); }
-    #shelves summary:hover { color: var(--text); background: var(--hover); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
     .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
@@ -328,7 +316,7 @@
       <ul id="sessions"></ul>
     </section>
     <div id="shelves">
-      <details data-group="done"><summary class="group-name"></summary><ul></ul></details>
+      <details class="shelf" data-group="done"><summary class="group-name"></summary><ul></ul></details>
     </div>
   </div>
 </nav>

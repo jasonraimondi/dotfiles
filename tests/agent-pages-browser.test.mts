@@ -260,12 +260,12 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const links = () => page.texts('#drawer li a');
     assert.deepEqual(await page.texts('.workstream h2'), ['b']);
     assert.deepEqual(await links(), ['1 b Waiting on you', '1 c Waiting on you']);
-    assert.deepEqual(await page.texts('#done summary'), ['Done (1) 1']);
+    assert.deepEqual(await page.texts('#done summary'), ['Done 1 1']);
 
     await page.click('[id="b/gate/notes"]');
     await page.type('half');
     await pages.brief('done', done(a), done(b), c);
-    await until(() => page.texts('#done summary'), ['Done (2) 1']);
+    await until(() => page.texts('#done summary'), ['Done 2 1']);
     await page.type(' typed');
     assert.equal(await page.value('[id="b/gate/notes"]'), 'half typed');
     assert.deepEqual(await page.texts('.workstream h2'), ['b']);
@@ -291,5 +291,15 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.deepEqual(await page.texts('.panel li'), ['panel-opushighYes — cheap src/a.ts:12', 'panel-sol Neither']);
     assert.deepEqual(await page.texts('.option:has([value=Yes]) .peer'), ['panel-opus']);
     assert.deepEqual(await page.texts('.option:has([value=No]) .peer'), []);
+  });
+
+  test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {
+    const pages = await startPages(t);
+    const [a, b] = ['a', 'b'].map((id) => workstream(id, decision));
+    const page = await browser.page(t, await pages.brief('undone', a, { ...b, status: 'done' }));
+    await page.click('#done summary');
+    await pages.brief('undone', a, b);
+    await page.until(() => document.querySelector('#done') === null, true);
+    await page.until(focused, 'a/tab');
   });
 });

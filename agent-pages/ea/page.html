@@ -80,11 +80,7 @@
   nav a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a[aria-current="page"] { position: relative; background: var(--selected); }
   nav a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  nav :is(a, summary):focus-visible { outline-offset: -1px; }
-  nav summary { position: relative; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; font-size: var(--small); border-block-end: 1px solid var(--line-soft); cursor: pointer; }
-  nav summary .waiting { margin-inline-start: auto; }
-  #done:not([open]):has([aria-current="page"]) summary { background: var(--selected); }
-  #done:not([open]):has([aria-current="page"]) summary::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  nav a:focus-visible { outline-offset: -1px; }
   .waiting { padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
   nav .ready { margin-inline-start: auto; }
@@ -256,11 +252,12 @@
     :root { scroll-padding-block-start: 0; }
     body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
     #tenants { position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     .sidebar[data-open]::after { content: none; }
-    #page-header { height: calc(2 * var(--bar) - 1px); }
+    #page-header { flex: none; height: calc(2 * var(--bar) - 1px); }
     #drawer-toggle { display: none; }
-    #drawer, [data-open] > #drawer { display: block; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
+    #drawer, [data-open] > #drawer { flex: 1 0 auto; display: flex; flex-direction: column; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
+    #done { margin-block-start: auto; }
     main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
     .workstream > header { position: sticky; top: 0; z-index: 1; }
     .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
@@ -293,7 +290,7 @@
     :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
     a, button, summary, label, input { touch-action: manipulation; }
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
-    nav :is(a, summary) { padding-block: 0.7rem; }
+    nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     .reference summary, .tasks summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
@@ -727,8 +724,8 @@ function Tabs() {
   return html`
     <ul id="tabs">${tabs(view.workstreams.filter((ws) => !isDone(ws)))}</ul>
     ${done.length ? html`
-      <details id="done">
-        <summary>${`Done (${done.length})`}<span class="waiting" hidden=${open === 0}>${open}</span></summary>
+      <details id="done" class="shelf">
+        <summary id="done-name" class="group-name">Done <span class="count">${done.length}</span><span class="waiting" hidden=${open === 0}>${open}</span></summary>
         <ul>${tabs(done)}</ul>
       </details>
     ` : null}
@@ -902,11 +899,15 @@ function show(next, asked) {
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
-    const same = document.getElementById(focused.id);
+    // The fold goes when nothing is done any more.
+    const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : focused.id);
     // A workstream that is done now can have taken its link into the closed fold.
-    const again = same?.closest('#done:not([open])') ? $('#done summary') : same;
+    const again = same?.closest('#done:not([open])') ? $('#done-name') : same;
     again?.focus({ preventScroll: true });
     if (caret && again) again.setSelectionRange(...caret);
+  } else if (caret && focused.selectionStart !== caret[0]) {
+    // Another page changed the text, which moves the caret to its end.
+    focused.setSelectionRange(...caret);
   }
 }
 
