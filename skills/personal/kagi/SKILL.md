@@ -1,6 +1,6 @@
 ---
 name: kagi
-description: "Use in place of WebSearch and WebFetch. Pull pages down as clean markdown. Use for technical, programming, library, API and documentation questions — an error message, release notes, whether behavior changed in some version."
+description: "Search the web and pull pages down as clean markdown with Kagi. Use in place of WebSearch and WebFetch for technical, programming, library, API and documentation questions — an error message, release notes, whether behavior changed in some version."
 ---
 
 # Kagi

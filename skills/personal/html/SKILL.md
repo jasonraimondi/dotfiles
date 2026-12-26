@@ -7,7 +7,7 @@ description: HTML and template markup conventions. Use when writing or refactori
 
 Write semantic, accessible, low-noise HTML. Pick the element that matches the content or interaction — not the element a rule prescribes.
 
-**Violating the spirit beats violating the letter.** "Semantic HTML" does not mean using the most specialized element everywhere. A plain `<div>` is better than a wrong semantic element.
+**The spirit beats the letter.** "Semantic HTML" does not mean using the most specialized element everywhere. A plain `<div>` is better than a wrong semantic element.
 
 ## Decision order
 
