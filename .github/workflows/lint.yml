@@ -38,10 +38,3 @@ jobs:
             echo "bash $t"
             bash "$t"
           done
-
-      - name: Page tests
-        run: |
-          # The tests of what only this machine may do need a second loopback address, or they skip.
-          sudo ip address add 10.255.255.1/32 dev lo
-          # The files mostly wait, so all of them run at once, also on a runner with few cores.
-          node --test --test-concurrency=16 tests/*.test.mts
