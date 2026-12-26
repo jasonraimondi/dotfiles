@@ -897,8 +897,6 @@ function show(next, asked) {
   loaded = true;
   select();
   holdStill(draw);
-  // A save the server refused, or one made on the brief before this one.
-  for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
@@ -925,11 +923,13 @@ const askUnreadLater = askLater(async () => {
   askUnreadLater(unread?.askAgainIn);
 });
 
-function load() {
+function load({ resend = true } = {}) {
   loading = loading.then(async () => {
     try {
       const asked = ++clock;
       show(await request('api/view'), asked);
+      // A save the server refused, or one made on the brief before this one.
+      if (resend) for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
       askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
       if (loaded) throw err;
@@ -988,9 +988,11 @@ addEventListener('pagehide', () => {
 
 const events = new EventSource('events');
 events.addEventListener('open', () => { load(); refreshPages(); });
-events.addEventListener('links', () => { load(); refreshPages(); });
+// Another page may just have saved a newer answer, which a failed save sent again now would replace.
+events.addEventListener('links', () => { load({ resend: false }); refreshPages(); });
 events.addEventListener('message', (e) => {
-  if (JSON.parse(e.data).page !== PAGE) load();
+  const { kind, page } = JSON.parse(e.data);
+  if (page !== PAGE) load({ resend: kind !== 'draft' });
 });
 </script>
 </body>

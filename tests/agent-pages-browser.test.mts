@@ -358,4 +358,38 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.until(() => document.querySelector('#done') === null, true);
     await page.until(focused, 'a/tab');
   });
+
+  for (const picked of [true, false]) {
+    test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
+      const pages = await startPages(t);
+      const url = await pages.brief('newer', workstream('a', decision));
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const notes = '[id="a/gate/notes"]';
+      const saved = () => mine.texts('.item .saved');
+      if (picked) {
+        await other.click('[id="a/gate/Yes"]');
+        await until(() => mine.eval(() => (document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
+      }
+      const lost = mine.fault('api/draft', 'lost-request');
+      await mine.click(notes);
+      await mine.type('OLD');
+      await lost.hit();
+      await until(saved, ['Not saved: Failed to fetch']);
+
+      await other.click(notes);
+      await other.type('NEW');
+      await until(() => other.texts('.item .saved'), ['Saved']);
+      // This note is saved after NEW, so a page that shows it has also dealt with the notice of NEW.
+      await other.click('#overall-notes');
+      await other.type('after');
+      await until(() => mine.value('#overall-notes'), 'after');
+      const third = await browser.page(t, url);
+      assert.deepEqual([await third.value(notes), await other.value(notes)], ['NEW', 'NEW']);
+      assert.deepEqual([await mine.value(notes), await saved()], ['OLD', ['Not saved: Failed to fetch']]);
+
+      await mine.type('ER');
+      await until(() => other.value(notes), 'OLDER');
+      await until(saved, ['Saved']);
+    });
+  }
 });
