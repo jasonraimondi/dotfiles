@@ -52,7 +52,7 @@ Send each peer one standing brief:
 5. Log each settled decision with `(panel)` and the panel's reason.
 6. With nothing escalated, start the next round at once. Otherwise put the round message on the page and start the `grill-page` wait.
 7. While the user's round is open, keep the panel working on frontier questions that don't hang off an escalated one. Push each newly escalated question and each newly settled decision with `grill-page round`: it joins the bottom of the open round.
-8. When the round comes back, apply the user's answers and vetoes, then compute the next frontier. A skipped escalated question is still open: ask it again next round.
+8. When the round comes back, apply the user's answers and vetoes, then compute the next frontier. A question left blank is still open: ask it again next round.
 
 ### Escalation rule
 

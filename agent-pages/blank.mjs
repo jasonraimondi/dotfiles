@@ -1,18 +1,22 @@
-// What counts as an answer to a round, and what Submit does with a question that the user leaves blank.
+// What counts as an answer to a round, and what became of a question that the user left blank.
 // It uses no browser API, so the server and the page share it, and Node can test it.
 
 /** A note alone answers a question, and so does the "Explain this" mark. */
 export const isBlank = ({ selected, notes, unclear }) =>
   selected.length === 0 && notes.trim() === '' && !unclear;
 
-export const blankEffect = (question) =>
-  question.escalated ? 'asked again next round' : question.options.find((o) => o.recommended).label;
+/**
+ * The option that a question left blank settled on, or null when it stayed undecided. Only a round submitted before
+ * blank questions stayed open has one, and it keeps its history.
+ */
+export const acceptedBlank = ({ status, blanksStayOpen }, { escalated, options }) =>
+  status === 'submitted' && !blanksStayOpen && !escalated
+    ? options.find((o) => o.recommended)?.label ?? null
+    : null;
 
-/** Names what Submit does with the `blank` questions of a round. */
-export function submitLabel(blank) {
-  const accepted = blank.filter((q) => !q.escalated).length;
-  if (accepted === 0) return 'Submit';
-  return `Submit, accept ${accepted} ${accepted === 1 ? 'recommendation' : 'recommendations'}`;
+export function submitLabel(answered, total) {
+  if (answered < total) return `Submit ${answered} of ${total} answers`;
+  return total === 1 ? 'Submit 1 answer' : `Submit ${total} answers`;
 }
 
 /**
