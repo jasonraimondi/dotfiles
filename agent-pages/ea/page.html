@@ -101,7 +101,10 @@
   .top { padding: 1.25rem var(--gutter); }
   .top > * { max-width: 58rem; }
   .top h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+  .top .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.75rem; margin-block-start: 0.2rem; }
   .top time { font-size: var(--small); color: var(--muted); }
+  .top .pane { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; font-size: var(--small); color: var(--muted); }
+  .top .pane button { color: var(--text); }
   .top .summary { margin-block: 0.5rem 0.75rem; font-size: var(--fs-lead); }
   .tally { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
   .tally .waiting { font-size: var(--fs-note); padding: 0.1rem 0.7rem; }
@@ -272,6 +275,7 @@
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
   @container content (width >= 36rem) {
     main > * { --gutter: 1.5rem; }
+    .top .pane { margin-inline-start: auto; flex-wrap: nowrap; }
     .workstream > header { flex-wrap: nowrap; gap: 0.75rem; }
     .next dl { grid-template-columns: auto 1fr; gap: 0.25rem 1rem; }
     .next dd { margin: 0; }
@@ -371,8 +375,8 @@ import {
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, autosave, CopyButton, elements, Figures, follow, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich,
-  UnreadLine,
+  askLater, autosave, CopyButton, elements, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers, peerTags,
+  request, rich, sendNotification, UnreadLine,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -559,6 +563,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
   if (locked(answer)) answer.draft.cancel();
   // The server refuses a save made on the brief before this one.
   else if (newBrief && unsaved(answer)) answer.draft.changed(0);
+  return newBrief && (!old || Boolean(reworded)) && waiting(answer);
 }
 
 function changed(answer, values, delay) {
@@ -951,11 +956,16 @@ function Brief() {
     <header id="top" class="top" hidden=${view === null}>
       ${view ? html`
         <h1>${rich(view.title)}</h1>
-        <time datetime=${view.asOf}>
-          ${'As of ' + new Date(view.asOf).toLocaleString(undefined, {
-            weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
-          })}
-        </time>
+        <div class="meta">
+          <time datetime=${view.asOf}>
+            ${'As of ' + new Date(view.asOf).toLocaleString(undefined, {
+              weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+            })}
+          </time>
+          ${view.links.focus && view.agentPane ? html`
+            <span class="pane">${`Agent pane: ${view.agentPane.label}`}<${GoButton} link=${view.links.focus} label=${view.agentPane.label} /></span>
+          ` : null}
+        </div>
         <p class="summary">${rich(view.summary)}</p>
         <div class="tally">
           ${open.length
@@ -1051,17 +1061,36 @@ const overallDraft = autosave({
   },
 });
 
+function notify(fresh, count) {
+  if (count === 0) return;
+  if (!document.hidden && fresh.some((ws) => ws.id === current)) return;
+  const target = fresh[0];
+  sendNotification(
+    `${view.title}: waiting on you`,
+    { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: location.pathname },
+    () => { if (target.id !== current) location.hash = encodeURIComponent(target.id); },
+  );
+}
+
 function show(next, asked) {
   const focused = document.activeElement;
   const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
-  const newBrief = view !== null && next.n !== view.n;
+  const before = view;
+  const newBrief = before !== null && next.n !== before.n;
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view = { ...next, workstreams: [...next.workstreams.filter((ws) => !isDone(ws)), ...next.workstreams.filter(isDone)] };
   const keys = new Set();
+  const fresh = [];
+  let freshCount = 0;
   for (const ws of view.workstreams) {
+    let wsFresh = 0;
     for (const { key, kind, item } of entriesOf(ws)) {
       keys.add(key);
-      updateAnswer(key, kind, item, asked, newBrief);
+      if (updateAnswer(key, kind, item, asked, newBrief)) wsFresh += 1;
+    }
+    if (wsFresh > 0) {
+      fresh.push(ws);
+      freshCount += wsFresh;
     }
   }
   for (const [key, answer] of [...answers]) {
@@ -1090,6 +1119,7 @@ function show(next, asked) {
     // Another page changed the text, which moves the caret to its end.
     focused.setSelectionRange(...caret);
   }
+  if (before !== null && next.n > before.n) notify(fresh, freshCount);
 }
 
 let loading = Promise.resolve();

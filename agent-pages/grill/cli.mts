@@ -27,7 +27,7 @@ import {
   sessionHref,
   sessionId,
 } from './server.mts';
-import { detectPane } from './hosts.mts';
+import { detectPane } from '../hosts.mts';
 
 const USAGE = `usage:
   grill-page round <dir> <file> [--topic text]

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -910,4 +910,167 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       await until(saved, ['Saved']);
     });
   }
+
+  test('"Go to session" on a brief focuses the agent pane, reports gone panes, and hides without a pane', async (t) => {
+    const pages = await startPages(t);
+    const bin = mkdtempSync(join(tmpdir(), 'browser-pane-'));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    const calls = join(bin, 'calls.log');
+    const herdr = join(bin, 'herdr-app');
+    writeFileSync(herdr, `#!/bin/sh\necho "$*" >> "${calls}"\nexit 0\n`);
+    chmodSync(herdr, 0o755);
+    const pane = { host: 'herdr', id: 't42', label: 'Herdr t42', bin: herdr, raise: ['-b', 'dev.herdr.app'] };
+
+    const url = await pages.briefWith('go-brief', { agentPane: pane }, workstream('a', decision));
+    const [desktop, mobile] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    for (const page of [desktop, mobile]) {
+      assert.deepEqual(await page.texts('.top .pane'), ['Agent pane: Herdr t42 Go to session']);
+    }
+    await desktop.click('.top .pane .go');
+    await until(() => (existsSync(calls) ? readFileSync(calls, 'utf8').trim() : ''), 'do agent.focus --terminal t42');
+    assert.deepEqual(await desktop.texts('.top .pane .go'), ['Go to session']);
+
+    writeFileSync(herdr, '#!/bin/sh\nexit 1\n');
+    await mobile.click('.top .pane .go');
+    await until(() => mobile.texts('.top .pane .go'), ['That pane is gone']);
+
+    // Pushing without a pane hides the button without disturbing typing or caret.
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('half');
+    await desktop.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await pages.brief('go-brief', workstream('a', { ...decision, headline: 'Headless.' }));
+    await until(() => desktop.texts('.headline'), ['Headless.']);
+    assert.deepEqual(await desktop.texts('.top .pane'), []);
+    assert.deepEqual(await mobile.texts('.top .pane'), []);
+    await desktop.type('X');
+    assert.deepEqual([await desktop.eval(focused), await desktop.value('[id="a/gate/notes"]'), await desktop.eval(caret)], ['a/gate/notes', 'haXlf', 3]);
+  });
+
+  test('a brief without an agent pane loads cleanly with no "Go to session" button', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('no-pane', workstream('a', decision)));
+    assert.deepEqual(await page.texts('.top .pane'), []);
+    assert.deepEqual(await page.texts('.go'), []);
+  });
+
+  test('brief notifications respect settings, skip load/self-save/routine pushes, and focus on click', async (t) => {
+    const pages = await startPages(t);
+    const a = (extra = {}) => workstream('a', { ...decision, ...extra });
+    const b = (extra = {}) => workstream('b', { status: 'on-track', ...extra });
+    const url = await pages.brief('notify-brief', a(), b());
+    const page = await browser.page(t, url);
+
+    const installSpy = (permission: string) => page.eval((perm) => {
+      const sent: { title: string; body: string; tag: string; closed: boolean; click(): void }[] = [];
+      (window as any).__notifs = sent;
+      (window as any).__focused = 0;
+      window.focus = () => { (window as any).__focused += 1; };
+      let hidden = false;
+      (window as any).__setHidden = (v: boolean) => { hidden = v; };
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      class FakeNotification {
+        static permission = perm;
+        onclick: (() => void) | null = null;
+        #entry: typeof sent[number];
+        constructor(title: string, options: { body?: string; tag?: string } = {}) {
+          const entry = {
+            title,
+            body: options.body ?? '',
+            tag: options.tag ?? '',
+            closed: false,
+            click: () => { this.onclick?.(); },
+          };
+          this.#entry = entry;
+          sent.push(entry);
+        }
+        close() { this.#entry.closed = true; }
+      }
+      Object.defineProperty(window, 'Notification', { configurable: true, writable: true, value: FakeNotification });
+    }, permission);
+
+    const notifs = () => page.eval(() => (window as any).__notifs.map(({ title, body, tag, closed }: any) => ({ title, body, tag, closed })));
+
+    await installSpy('granted');
+    assert.deepEqual(await notifs(), [], 'no notification on initial load');
+
+    // User draft save and submit never notify, even if hidden.
+    await page.click('[id="a/gate/Yes"]');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.deepEqual(await notifs(), []);
+
+    // Routine push (headline + settled + panel, no new/updated waiting items) never notifies even when hidden.
+    await page.eval(() => (window as any).__setHidden(true));
+    await pages.brief('notify-brief', a({
+      headline: 'Routine update.',
+      settled: [{ id: 's1', decision: 'Keep it simple' }],
+      questions: [{ ...decision.questions[0], panel: [{ name: 'peer', answer: 'Yes' }] }],
+    }), b());
+    await until(() => page.texts('.headline'), ['Routine update.']);
+    assert.deepEqual(await notifs(), []);
+
+    // Visible tab on the same workstream does not notify on a new item in that workstream.
+    await page.eval(() => (window as any).__setHidden(false));
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }] }), b());
+    await until(() => page.texts('.item h4'), ['Do act1.', 'Gate?']);
+    assert.deepEqual(await notifs(), []);
+
+    // Settings switched off suppresses notification even when hidden.
+    await page.eval(() => {
+      localStorage.setItem('notifications', 'off');
+      (window as any).__setHidden(true);
+    });
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }] }), b());
+    await until(() => page.texts('.item h4'), ['Do act1.', 'Do act2.', 'Gate?']);
+    assert.deepEqual(await notifs(), []);
+
+    // Turning notifications back on notifies when hidden on a new waiting item, and click focuses + navigates.
+    await page.eval(() => localStorage.setItem('notifications', 'on'));
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }] }), b({
+      status: 'waiting-on-you',
+      actions: [{ id: 'ship', text: 'Ship docs.' }],
+    }));
+    await until(async () => (await notifs()).length, 1);
+    const [first] = await notifs();
+    assert.equal(first.title, 'notify-brief: waiting on you');
+    assert.equal(first.body, '1 item in b.');
+    assert.equal(first.tag, new URL(url).pathname);
+    assert.equal(first.closed, false);
+
+    // Clicking the notification focuses the window, switches to #b, and closes it.
+    await page.eval(() => (window as any).__notifs[0].click());
+    await until(() => page.texts('.workstream h2'), ['b']);
+    assert.equal(await page.eval(() => (window as any).__focused), 1);
+    assert.equal((await notifs())[0].closed, true);
+
+    // Rewording a previously sent item on a hidden tab notifies too.
+    await pages.brief('notify-brief', a({
+      questions: [{ ...decision.questions[0], question: 'Reworded gate?' }],
+      actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }],
+    }), b({ status: 'waiting-on-you', actions: [{ id: 'ship', text: 'Ship docs.' }] }));
+    await until(async () => (await notifs()).length, 2);
+    assert.equal((await notifs())[1].body, '1 item in a.');
+
+    // Visible tab on workstream b notifies when a new waiting item arrives in hidden workstream a.
+    await page.eval(() => (window as any).__setHidden(false));
+    await pages.brief('notify-brief', a({
+      questions: [{ ...decision.questions[0], question: 'Reworded gate?' }],
+      actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }, { id: 'act3', text: 'Do act3.' }],
+    }), b({ status: 'waiting-on-you', actions: [{ id: 'ship', text: 'Ship docs.' }] }));
+    await until(async () => (await notifs()).length, 3);
+    assert.equal((await notifs())[2].body, '1 item in a.');
+    await page.eval(() => (window as any).__notifs[2].click());
+    await until(() => page.texts('.workstream h2'), ['a']);
+
+    // Graceful when Notification is denied or absent.
+    await page.eval(() => { (window as any).__setHidden(true); (window as any).Notification.permission = 'denied'; });
+    await pages.brief('notify-brief', a({ headline: 'Denied.' }), b({ actions: [{ id: 'ship2', text: 'Ship again.' }] }));
+    await until(() => page.texts('.headline'), ['Denied.']);
+    assert.equal((await notifs()).length, 3);
+
+    await page.eval(() => { delete (window as any).Notification; });
+    await pages.brief('notify-brief', a({ headline: 'Absent.' }), b({ actions: [{ id: 'ship3', text: 'Ship third.' }] }));
+    await until(() => page.texts('.headline'), ['Absent.']);
+  });
 });

@@ -92,7 +92,7 @@
   </fieldset>
   <section aria-labelledby="notifications-heading">
     <h2 id="notifications-heading">Notifications</h2>
-    <label class="option">Notifications from Grills <input id="notifications" type="checkbox" role="switch" aria-describedby="notifications-about"></label>
+    <label class="option">Notifications from Grills and Briefs <input id="notifications" type="checkbox" role="switch" aria-describedby="notifications-about"></label>
     <p id="notifications-about" class="about" role="status"></p>
   </section>
 </main>
@@ -116,7 +116,7 @@ function draw() {
   // Not `disabled`, which would take the focus away from a user who has just been refused.
   notifications.setAttribute('aria-disabled', String(state in ABOUT));
   const about = document.querySelector('#notifications-about');
-  about.textContent = ABOUT[state] ?? 'They say when new questions wait on you and when a grill is finished.';
+  about.textContent = ABOUT[state] ?? 'They say when new items wait on you on Grills or Briefs, and when a grill is finished.';
 }
 
 document.querySelector('#theme').addEventListener('change', (e) => chooseScheme(e.target.value));
