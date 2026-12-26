@@ -648,16 +648,19 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const mine = await browser.page(t, url);
     await mine.click(vetoBox);
     await mine.type('it fires');
-    await until(() => mine.texts('.settled .saved:not(:empty)'), ['Saved']);
+    const before = await browser.page(t, url);
+    await until(() => before.value(REASON), 'it fires');
     await brief('Keep one retry');
     const hint = 'Not vetoed, so Submit does not send your reason.';
-    await until(() => vetoes(mine), [`Veto Keep one retry Updated ${hint}`]);
+    // The last save can end before or after the push, and only then does the page say so.
+    const shown = async (page: typeof mine) => (await vetoes(page)).map((text) => text.replace(/ Saved$/, ''));
+    await until(() => shown(mine), [`Veto Keep one retry Updated ${hint}`]);
     const other = await browser.page(t, url);
     await mine.click('[id="a/gate/Yes"]');
     await mine.click('#send .primary');
     for (const page of [mine, other]) {
       await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
-      assert.match((await vetoes(page))[0], new RegExp(`${hint}$`));
+      assert.match((await shown(page))[0], new RegExp(`${hint}$`));
       assert.deepEqual([await page.value(REASON), (await page.texts(REASON)).length], ['it fires', 1]);
     }
   });
