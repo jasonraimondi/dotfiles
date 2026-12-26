@@ -217,13 +217,20 @@
   .option input { margin-block-start: 0.25rem; }
   .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
   .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
-  .tools { display: flex; flex-wrap: wrap; align-items: end; justify-content: end; gap: 0.25rem 0.75rem; min-height: 1.75rem; }
-  .tools .notes { margin-inline-end: auto; }
+  .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; min-height: 1.75rem; }
+  .tools .notes { flex: 1 1 100%; margin-inline-end: auto; }
   /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
   .tools .wide { display: none; }
   .notes { font-size: var(--small); color: var(--muted); }
   textarea { display: block; width: 100%; min-height: 2.25rem; field-sizing: content; margin-block-start: 0.2rem; padding: 0.4rem 0.6rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
   textarea:focus-visible { outline: 0; border-color: var(--accent); }
+  textarea.dropping { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
+  .chip { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
+  .chip a { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; text-decoration: none; }
+  .chip a:hover { text-decoration: underline; }
+  .chip img { display: block; height: 2.5rem; max-width: 6rem; object-fit: cover; border-radius: 3px; }
+  .chip-remove { flex: none; min-width: 0; min-height: 0; padding: 0 0.3rem; line-height: 1.3; color: var(--muted); background: none; border-color: transparent; }
   .saved { box-sizing: content-box; font-size: var(--small); color: var(--muted); }
   /* The line has its height from the first key on: were it to grow when the user leaves the field, what he clicks would move. */
   .saved:is(.due, :not(:empty)) { min-height: 1lh; margin-block-start: 0.2rem; }
@@ -280,11 +287,15 @@
     .next dl { grid-template-columns: auto 1fr; gap: 0.25rem 1rem; }
     .next dd { margin: 0; }
     .item { --pad: 1rem; }
+    .overall .tools { flex-wrap: nowrap; gap: 0.75rem; }
+    .overall .tools .notes { flex: 0 1 auto; }
     .count .where { max-width: 20rem; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
+    .tools { flex-wrap: nowrap; gap: 0.75rem; }
+    .tools .notes { flex: 0 1 auto; }
     .tools .wide { display: inline; }
     [data-state="sent"] .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 50%; }
     .ln { padding-inline: 0.75rem; }
@@ -329,6 +340,7 @@
     button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
     .tally button.waiting:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
     button.primary:enabled:hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
+    .chip-remove:hover { color: var(--text); background: var(--hover); }
   }
 
   /* A finger needs larger text and targets than a mouse, at any width. */
@@ -336,6 +348,10 @@
     :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
     a, button, summary, label, input { touch-action: manipulation; }
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
+    .tools { gap: 0.25rem 0.35rem; }
+    .tools button { padding-inline: 0.65rem; }
+    .drop-hint { display: none; }
+    .chip-remove { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.5rem; }
     nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
@@ -367,6 +383,7 @@
 </script>
 <script type="module">
 import { render } from 'preact';
+import { useRef, useState } from 'preact/hooks';
 import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
@@ -375,8 +392,8 @@ import {
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, autosave, CopyButton, elements, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers, peerTags,
-  request, rich, sendNotification, UnreadLine,
+  askLater, AttachmentChips, autosave, CopyButton, elements, Figures, follow, GoButton, Handoff, holdStill, html,
+  insertMarker, PanelAnswers, peerTags, removeMarker, request, rich, sendNotification, UnreadLine, uploadAttachment,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -419,7 +436,7 @@ const answers = new Map();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { notes: '', saved: '', savedAt: 0 };
+const overall = { notes: '', attachments: [], saved: '', savedAt: 0 };
 // The past answers that were loaded, by workstream. The server sends them only when the user opens their fold.
 const past = new Map();
 // Tells this page's own saves from those of another page.
@@ -579,12 +596,16 @@ function Item({ answer }) {
   const { key, kind, item } = answer;
   const parts = PARTS[kind](item, key, answer);
   const isLocked = locked(answer);
+  const canAttach = Boolean(view.links.attach) && !isLocked;
   const kept = keepsSent(answer);
   const state = isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
   const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
     [...picked, edited(answer) ? 'Edited message' : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
+  const notesId = `${key}/notes`;
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
+  const [dropping, setDropping] = useState(false);
+  const picker = useRef(null);
 
   function pick(e, choice) {
     const input = e.currentTarget;
@@ -605,6 +626,54 @@ function Item({ answer }) {
   }
   function type(e) {
     changed(answer, { notes: e.currentTarget.value }, 600);
+  }
+  async function upload(file) {
+    const link = view.links.attach;
+    if (!link) return;
+    const say = (text) => { answer.saved = text; draw(); };
+    say(`Uploading ${file.name || 'file'}…`);
+    const query = new URLSearchParams({ brief: String(view.n), key, name: file.name || 'pasted' });
+    try {
+      const attachment = await uploadAttachment(link, query, file);
+      if (!answer.attachments.some((a) => a.marker === attachment.marker)) {
+        answer.attachments = [...answer.attachments, attachment];
+      }
+      const textarea = document.getElementById(notesId);
+      const nextNotes = textarea && !textarea.readOnly
+        ? insertMarker(textarea, attachment.marker)
+        : (answer.notes ? `${answer.notes} ${attachment.marker} ` : `${attachment.marker} `);
+      changed(answer, { notes: nextNotes }, 0);
+    } catch (err) {
+      say('Upload failed: ' + err.message);
+    }
+  }
+  function paste(e) {
+    if (!canAttach) return;
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length === 0) return;
+    e.preventDefault();
+    files.forEach(upload);
+  }
+  function dragOver(e) {
+    if (!canAttach) return;
+    e.preventDefault();
+    setDropping(true);
+  }
+  function drop(e) {
+    setDropping(false);
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length === 0 || !canAttach) return;
+    e.preventDefault();
+    files.forEach(upload);
+  }
+  function choose() {
+    [...picker.current.files].forEach(upload);
+    picker.current.value = '';
+  }
+  function removeAttachment(attachment) {
+    const nextNotes = removeMarker(answer.notes, attachment.marker);
+    changed(answer, { notes: nextNotes }, 0);
+    document.getElementById(notesId)?.focus();
   }
 
   return html`
@@ -631,16 +700,25 @@ function Item({ answer }) {
         `)}
       </fieldset>
       <div class="tools">
-        <label class="notes" for=${`${key}/notes`}>Notes</label>
+        <label class="notes" for=${notesId}>
+          Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
+        </label>
         <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
           <button type="button" aria-pressed=${String(answer.unclear)}
             title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
+        ${canAttach ? html`
+          <button type="button" class="attach" onClick=${() => picker.current.click()}>Attach</button>
+          <input type="file" multiple hidden ref=${picker} onChange=${choose} />
+        ` : null}
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
-      <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
+      <textarea id=${notesId} class=${dropping ? 'dropping' : undefined} value=${answer.notes} readOnly=${isLocked}
+        onInput=${type} onBlur=${answer.draft.save} onPaste=${paste}
+        onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
+      <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
       ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
       <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : answer.saved}</div>
     </details>
@@ -816,6 +894,7 @@ function PastAnswers({ ws }) {
           ${a.answer.length || a.notes.trim() ? html`
             <p><span class="label">Your answer</span><strong>${a.answer.join(' · ')}</strong><span class="note">${a.notes.trim()}</span></p>
           ` : null}
+          <${AttachmentChips} attachments=${a.attachments} notes=${a.notes} />
           ${a.message === undefined ? null : html`
             <div class="message">
               <header><label>Message, edited by you</label></header>
@@ -942,11 +1021,67 @@ function Brief() {
     .map(([n, g]) => plural(n, g.one, g.many))
     .join(', ');
 
+  const [droppingOverall, setDroppingOverall] = useState(false);
+  const overallPicker = useRef(null);
+  const canAttach = Boolean(view?.links.attach);
+
   function type(e) {
     overall.notes = e.currentTarget.value;
     overallDraft.changed(600);
     refused = null;
     draw();
+  }
+  async function uploadOverall(file) {
+    const link = view?.links.attach;
+    if (!link) return;
+    const say = (text) => { overall.saved = text; draw(); };
+    say(`Uploading ${file.name || 'file'}…`);
+    const query = new URLSearchParams({ brief: String(view.n), overall: '1', name: file.name || 'pasted' });
+    try {
+      const attachment = await uploadAttachment(link, query, file);
+      if (!overall.attachments.some((a) => a.marker === attachment.marker)) {
+        overall.attachments = [...overall.attachments, attachment];
+      }
+      const textarea = document.getElementById('overall-notes');
+      overall.notes = textarea
+        ? insertMarker(textarea, attachment.marker)
+        : (overall.notes ? `${overall.notes} ${attachment.marker} ` : `${attachment.marker} `);
+      overallDraft.changed(0);
+      refused = null;
+      draw();
+    } catch (err) {
+      say('Upload failed: ' + err.message);
+    }
+  }
+  function pasteOverall(e) {
+    if (!canAttach) return;
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (files.length === 0) return;
+    e.preventDefault();
+    files.forEach(uploadOverall);
+  }
+  function dragOverOverall(e) {
+    if (!canAttach) return;
+    e.preventDefault();
+    setDroppingOverall(true);
+  }
+  function dropOverall(e) {
+    setDroppingOverall(false);
+    const files = [...(e.dataTransfer?.files ?? [])];
+    if (files.length === 0 || !canAttach) return;
+    e.preventDefault();
+    files.forEach(uploadOverall);
+  }
+  function chooseOverall() {
+    [...overallPicker.current.files].forEach(uploadOverall);
+    overallPicker.current.value = '';
+  }
+  function removeOverallAttachment(attachment) {
+    overall.notes = removeMarker(overall.notes, attachment.marker);
+    overallDraft.changed(0);
+    refused = null;
+    draw();
+    document.getElementById('overall-notes')?.focus();
   }
 
   return html`
@@ -979,8 +1114,19 @@ function Brief() {
       ${view?.workstreams.map((ws) => html`<${Workstream} key=${ws.id} ws=${ws} />`)}
     </div>
     <div id="overall" class="overall" hidden=${view === null}>
-      <label class="notes" for="overall-notes">Note to your EA on this whole submission</label>
-      <textarea id="overall-notes" value=${overall.notes} onInput=${type} onBlur=${overallDraft.save}></textarea>
+      <div class="tools">
+        <label class="notes" for="overall-notes">
+          Note to your EA on this whole submission${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
+        </label>
+        ${canAttach ? html`
+          <button type="button" class="attach" onClick=${() => overallPicker.current.click()}>Attach</button>
+          <input type="file" multiple hidden ref=${overallPicker} onChange=${chooseOverall} />
+        ` : null}
+      </div>
+      <textarea id="overall-notes" class=${droppingOverall ? 'dropping' : undefined} value=${overall.notes}
+        onInput=${type} onBlur=${overallDraft.save} onPaste=${pasteOverall}
+        onDragOver=${dragOverOverall} onDragLeave=${() => setDroppingOverall(false)} onDrop=${dropOverall}></textarea>
+      <${AttachmentChips} attachments=${overall.attachments} notes=${overall.notes} onRemove=${removeOverallAttachment} />
       <div class=${savedClass(overallDraft)} aria-live="polite">${overall.saved}</div>
     </div>
     <div id="send" class="send" hidden=${view === null}>
@@ -1098,9 +1244,15 @@ function show(next, asked) {
     answer.draft.cancel();
     answers.delete(key);
   }
-  if (!overallDraft.unsaved() && overall.savedAt <= asked && overall.notes !== view.notes) {
-    overall.notes = view.notes;
-    overall.saved = '';
+  if (!overallDraft.unsaved() && overall.savedAt <= asked) {
+    if (overall.notes !== view.notes) {
+      overall.notes = view.notes;
+      overall.saved = '';
+    }
+    overall.attachments = view.attachments ?? [];
+  } else if (view.attachments?.length) {
+    const known = new Set(overall.attachments.map((a) => a.marker));
+    overall.attachments = [...overall.attachments, ...view.attachments.filter((a) => !known.has(a.marker))];
   }
   loaded = true;
   select();

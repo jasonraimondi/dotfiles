@@ -5,7 +5,7 @@ description: Show Jason a status brief on the local EA page (`ea-page`), and col
 
 # EA page
 
-The page shows one **brief**: where each workstream stands, what only Jason can do, what he must decide, and what worries you. Everything the EA needs from him goes here, even for one workstream, drafts to approve and gates included. Two things go on `grill-page` instead: an interview, such as a grill, and a check that needs a screenshot from him, because this page takes no attachments. Answer in chat what he asks you in chat.
+The page shows one **brief**: where each workstream stands, what only Jason can do, what he must decide, and what worries you. Everything the EA needs from him goes here, even for one workstream: drafts to approve, gates, and checks that ask for a screenshot or file. Only an interview, such as a grill, goes on `grill-page` instead. Answer in chat what he asks you in chat.
 
 ## Show a brief
 
@@ -46,6 +46,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - **`vetoes`** lists the decisions of `settled` he refused, and is there only when he vetoed one. A veto reopens the decision: stop the work that rests on it, then either follow his `reason` or, when it does not say what he wants, ask him in `questions`. It authorizes no action, not even undoing one: ask for that as an `escalated` question. In the next brief, remove the entry or list the decision that replaces it.
 - `done: true` means Jason did the action himself. `done: false` with a note or a `message` means it is still open.
 - **`message` on an action is Jason's edit of your message**, and is there only when he changed it. With `done: true` it is what he posted. His text replaces yours, word for word, in the next brief and anywhere else you use the message. It does not authorize you to send it.
+- **`attachments`** appears on an answer, concern, action, or the whole submission when Jason attached screenshots or files whose markers (such as `[Image #1]` or `[File #2: notes.txt]`) remain in `notes`. Each entry has `{ marker, kind, name, path }`: read every `path` before acting on that item.
 - The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`).
 
 ## Brief format

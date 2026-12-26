@@ -608,3 +608,40 @@ test('a decision made without the user never waits, and only a veto of it is an 
   assert.deepEqual(make({}, { sent }), [false, false, false]);
   assert.deepEqual(make({ picked: [], notes: 'No' }, { sent }), [false, false, true]);
 });
+
+test('attachments merge across pushes, rewords, saves and reopened sent answers', () => {
+  const shot = (n: number) => ({
+    marker: `[Image #${n}]`, kind: 'image', name: `shot${n}.png`, path: `/tmp/b1-${n}-shot${n}.png`, href: `/api/file?n=${n}`,
+  });
+  const a1 = shot(1);
+  const a2 = shot(2);
+
+  // Attachment alone in notes counts as answered/ready and clears waiting on questions, not actions.
+  const q = Object.assign(shown({ item: action('One') }), { kind: 'question' });
+  q.attachments = [a1];
+  enter(q, { notes: `${a1.marker} ` });
+  assert.deepEqual([answered(q), ready(q), waiting(q)], [true, true, false]);
+  assert.equal('attachments' in toSave(q), false);
+
+  // An unsaved attachment survives a brief push and a reword before the server confirms the draft.
+  arrive(q, { item: action('Reworded') }, 2);
+  assert.deepEqual(q.attachments, [a1]);
+  assert.equal(q.notes, '[Image #1] ');
+  assert.deepEqual(q.picked, []);
+
+  // Another tab's attachment merges in from the server view without dropping local ones.
+  arrive(q, { item: action('Reworded'), draft: { picked: [], notes: `${a2.marker}`, attachments: [a2] } }, 3);
+  assert.deepEqual(q.attachments.map((a) => a.marker), ['[Image #2]', '[Image #1]']);
+
+  // Sent answer with attachments locks with them, keeps them when reopened, and clears them when reworded while locked.
+  const sent = { picked: [], notes: '[Image #1]', attachments: [a1], at: '10:00' };
+  const lockedItem = shown({ item: action('One'), sent });
+  assert.deepEqual([locked(lockedItem), lockedItem.attachments], [true, [a1]]);
+  enter(lockedItem, { notes: '[Image #1] more' });
+  arrive(lockedItem, { item: action('One'), sent }, 2);
+  assert.deepEqual([locked(lockedItem), lockedItem.attachments], [false, [a1]]);
+
+  const rewordedLocked = shown({ item: action('One'), sent });
+  arrive(rewordedLocked, { item: action('Two') }, 2);
+  assert.deepEqual([locked(rewordedLocked), rewordedLocked.attachments], [false, []]);
+});

@@ -252,3 +252,57 @@ export function PanelAnswers({ panel }) {
 /** The names of the agents whose answer is this option. */
 export const peerTags = (panel, label) =>
   panel.filter((p) => p.answer === label).map((p) => html`<span class="peer">${p.name}</span>`);
+
+/** Uploads a file through an attach link returned by the server. */
+export const uploadAttachment = (link, query, file) =>
+  request(`${link.href}?${query}`, {
+    method: link.method,
+    headers: { 'content-type': file.type || 'application/octet-stream' },
+    body: file,
+  });
+
+/** Inserts an attachment marker at the textarea's selection and returns the updated text. */
+export function insertMarker(textarea, marker) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? textarea.value.length;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const trail = after.length === 0 || !/^\s/.test(after) ? ' ' : '';
+  textarea.setRangeText(`${lead}${marker}${trail}`, start, end, 'end');
+  return textarea.value;
+}
+
+/** Removes every occurrence of `marker` from `notes`, collapsing at most one adjacent space per removal. */
+export function removeMarker(notes, marker) {
+  let text = notes;
+  for (let i = text.indexOf(marker); i !== -1; i = text.indexOf(marker)) {
+    let start = i;
+    let end = i + marker.length;
+    if (text[end] === ' ') end += 1;
+    else if (start > 0 && text[start - 1] === ' ') start -= 1;
+    text = text.slice(0, start) + text.slice(end);
+  }
+  return text;
+}
+
+/** Renders chips for attachments whose markers remain in `notes`, with optional remove buttons. */
+export function AttachmentChips({ attachments, notes, onRemove }) {
+  const shown = (attachments ?? []).filter((a) => notes.includes(a.marker));
+  if (shown.length === 0) return null;
+  return html`
+    <div class="chips">
+      ${shown.map((a) => html`
+        <span class="chip" key=${a.marker}>
+          <a href=${a.href} target="_blank" rel="noreferrer">
+            ${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}
+            <span>${a.marker}</span>
+          </a>
+          ${onRemove ? html`
+            <button type="button" class="chip-remove" aria-label=${`Remove ${a.marker}`} onClick=${() => onRemove(a)}>×</button>
+          ` : null}
+        </span>
+      `)}
+    </div>
+  `;
+}

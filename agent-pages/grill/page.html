@@ -343,7 +343,7 @@ import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
   askLater, autosave, CopyButton, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich,
-  sendNotification, UnreadLine,
+  sendNotification, UnreadLine, uploadAttachment,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -717,11 +717,7 @@ function Question({ round, q, number }) {
       session: shown.id, round: round.n, id: q.id, name: file.name || 'pasted',
     });
     try {
-      const attachment = await request(`${card.attach.href}?${query}`, {
-        method: card.attach.method,
-        headers: { 'content-type': file.type || 'application/octet-stream' },
-        body: file,
-      });
+      const attachment = await uploadAttachment(card.attach, query, file);
       card.attachments.push(attachment);
       textarea.setRangeText(attachment.marker + ' ', textarea.selectionStart, textarea.selectionEnd, 'end');
       changed(card, { notes: textarea.value }, 0);

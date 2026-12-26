@@ -1,3 +1,4 @@
+import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
 import { pictureLines } from '../pictures.mts';
 import type { Question } from '../question.mts';
 import {
@@ -49,32 +50,42 @@ export type PastAnswer = {
   notes: string;
   /** The text of the user, only when he edited the message. */
   message?: string;
+  attachments?: (Attachment | AttachmentView)[];
 };
+
+const safeAttachments = (value: unknown): Attachment[] =>
+  Array.isArray(value) ? value.filter(isAttachment) : [];
 
 function pastAnswer({ kind, item, answer }: Reply): Omit<PastAnswer, 'key' | 'at'> {
   switch (kind) {
     case 'action': {
-      const { done, notes, message } = answer;
+      const { done, notes, message, attachments } = answer;
+      const files = safeAttachments(attachments);
       return {
         title: item.text, text: '', answer: done ? ['Done'] : [],
         notes: typeof notes === 'string' ? notes : '',
         ...(typeof message === 'string' && { message }),
+        ...(files.length && { attachments: files }),
       };
     }
     case 'question': {
-      const { selected, unclear, notes } = answer;
+      const { selected, unclear, notes, attachments } = answer;
       const picked = Array.isArray(selected) ? selected.filter((s): s is string => typeof s === 'string') : [];
+      const files = safeAttachments(attachments);
       return {
         title: item.header, text: item.question, answer: unclear ? ['Asked to explain'] : picked,
         notes: typeof notes === 'string' ? notes : '',
+        ...(files.length && { attachments: files }),
       };
     }
     case 'concern': {
-      const { response, notes } = answer;
+      const { response, notes, attachments } = answer;
+      const files = safeAttachments(attachments);
       return {
         title: item.title, text: '', proposal: item.proposal,
         answer: typeof response === 'string' && response ? [response] : [],
         notes: typeof notes === 'string' ? notes : '',
+        ...(files.length && { attachments: files }),
       };
     }
     case 'decision':
@@ -97,17 +108,25 @@ export function pastAnswers(answered: Answered, workstream: string, isPast: (key
     .map((reply) => ({ key: `${n}/${reply.key}`, at: submittedAt, ...pastAnswer(reply) }));
 }
 
+const attachmentLines = (attachments?: readonly Attachment[]) =>
+  (attachments ?? []).map((a) => `- Attachment: ${a.marker} (\`${a.path}\`)`);
+
 /** What `log` prints for one submission: each item he answered and decision he vetoed, in the words of the brief he read. */
 export function submissionLog(answered: Answered): string {
   const { n, submission, briefNumber } = answered;
   const out = [`## Submission ${n}, ${submission.submittedAt}, on brief ${briefNumber}`, ''];
-  if (submission.notes.trim()) out.push(...written('Note', submission.notes), '');
+  if (submission.notes.trim()) out.push(...written('Note', submission.notes), ...attachmentLines(submission.attachments), '');
   for (const { ws, kind, item, answer } of repliesOf(answered)) {
     const pictures = kind === 'decision' ? [] : pictureLines(figuresOf(item));
     switch (kind) {
       case 'action': {
         out.push(`### ${ws.name}: ${item.text}`, '', ...pictures, `- Done: ${answer.done ? 'yes' : 'no'}`);
-        out.push(...written('Notes', answer.notes), ...written('Message, edited by the user', answer.message), '');
+        out.push(
+          ...written('Notes', answer.notes),
+          ...attachmentLines(answer.attachments),
+          ...written('Message, edited by the user', answer.message),
+          '',
+        );
         break;
       }
       case 'question': {
@@ -117,14 +136,20 @@ export function submissionLog(answered: Answered): string {
           .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
         out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
         const choice = unclear ? 'unclear, so ask again' : selected.join(', ') || UNDECIDED;
-        out.push(...pictures, `- Choice: ${choice}`, ...written('Notes', answer.notes));
+        out.push(...pictures, `- Choice: ${choice}`, ...written('Notes', answer.notes), ...attachmentLines(answer.attachments));
         if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
         out.push('');
         break;
       }
       case 'concern': {
         out.push(`### ${ws.name}: ${item.title}`, '', `Proposal: ${item.proposal}`, '');
-        out.push(...pictures, `- Response: ${answer.response ?? UNDECIDED}`, ...written('Notes', answer.notes), '');
+        out.push(
+          ...pictures,
+          `- Response: ${answer.response ?? UNDECIDED}`,
+          ...written('Notes', answer.notes),
+          ...attachmentLines(answer.attachments),
+          '',
+        );
         break;
       }
       case 'decision': {

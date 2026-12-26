@@ -10,9 +10,17 @@ import {
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { sameWords } from '../answer.mjs';
+import {
+  type Attachment,
+  type AttachmentView,
+  isAttachment,
+  readAttachmentBody,
+  storeAttachment,
+  usedAttachments,
+} from '../attach.mts';
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
-import { HttpError, isRecord, readJsonBody, sendAsset, sendHandoff, sendJson, sendText } from '../http.mts';
+import { HttpError, isRecord, readJsonBody, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
@@ -39,10 +47,10 @@ import type { DeskFacts } from './next.mts';
 /** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
 type Edit = { text: string; newer: boolean };
 /**
- * What the user has entered for one item: the labels they picked, a note, their edit of a message, and whether they
- * asked to explain it. A field that few answers have is left out of the others.
+ * What the user has entered for one item: the labels they picked, a note, their edit of a message, whether they
+ * asked to explain it, and any attached files. A field that few answers have is left out of the others.
  */
-type Answer = { picked: string[]; notes: string; edit?: Edit; unclear?: true };
+type Answer = { picked: string[]; notes: string; edit?: Edit; unclear?: true; attachments?: Attachment[] };
 /** What the page keeps between submissions, keyed "workstream/item", or "workstream/settled/decision". */
 type Desk = {
   notes: string;
@@ -50,17 +58,23 @@ type Desk = {
   sent: Record<string, Answer & { at: string }>;
   /** The edited messages that the user sent and then undid. The agent still has them. */
   undone: Record<string, string>;
+  /** Next attachment marker number on this desk; never decreases or resets. */
+  nextAttachment?: number;
+  /** Files uploaded to this desk, keyed by item key or "" for the whole-submission note. */
+  uploads?: Record<string, Attachment[]>;
 };
 export type SentWorkstream = {
   id: string;
-  answers: { id: string; escalated: boolean; selected: string[]; notes: string; skipped: false; unclear?: true }[];
-  concerns: { id: string; response: string | null; notes: string }[];
+  answers: {
+    id: string; escalated: boolean; selected: string[]; notes: string; skipped: false; unclear?: true; attachments?: Attachment[];
+  }[];
+  concerns: { id: string; response: string | null; notes: string; attachments?: Attachment[] }[];
   /** `message` is the user's text, only when they edited the agent's. */
-  actions: { id: string; done: boolean; notes: string; message?: string }[];
+  actions: { id: string; done: boolean; notes: string; message?: string; attachments?: Attachment[] }[];
   /** Left out when there are none. */
   vetoes?: { id: string; decision: string; reason: string }[];
 };
-export type Submission = { submittedAt: string; notes: string; workstreams: SentWorkstream[] };
+export type Submission = { submittedAt: string; notes: string; attachments?: Attachment[]; workstreams: SentWorkstream[] };
 
 const MOUNT = 'ea/';
 /** Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
@@ -134,6 +148,9 @@ export function claimSubmission(dir: string): Submission | null {
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === 'string');
 
+const isOptionalAttachments = (value: unknown) =>
+  value === undefined || (Array.isArray(value) && value.every(isAttachment));
+
 function validWorkstream(ws: unknown): ws is SentWorkstream {
   if (
     !isRecord(ws) || typeof ws.id !== 'string' ||
@@ -142,12 +159,13 @@ function validWorkstream(ws: unknown): ws is SentWorkstream {
   ) return false;
   return ws.actions.every((a) =>
     isRecord(a) && typeof a.id === 'string' && typeof a.notes === 'string' &&
-    (a.message === undefined || typeof a.message === 'string')
+    (a.message === undefined || typeof a.message === 'string') && isOptionalAttachments(a.attachments)
   ) && ws.answers.every((a) =>
-    isRecord(a) && typeof a.id === 'string' && isStringList(a.selected) && typeof a.notes === 'string'
+    isRecord(a) && typeof a.id === 'string' && isStringList(a.selected) && typeof a.notes === 'string' &&
+    isOptionalAttachments(a.attachments)
   ) && ws.concerns.every((a) =>
     isRecord(a) && typeof a.id === 'string' && (a.response === null || typeof a.response === 'string') &&
-    typeof a.notes === 'string'
+    typeof a.notes === 'string' && isOptionalAttachments(a.attachments)
   ) && (ws.vetoes ?? []).every((a) =>
     isRecord(a) && typeof a.id === 'string' && typeof a.reason === 'string'
   );
@@ -158,6 +176,7 @@ function readSubmission(dir: string, n: number): { brief: number; submission: Su
   if (
     !isRecord(stored) || typeof stored.brief !== 'number' || !Number.isInteger(stored.brief) ||
     !isRecord(stored.submission) || typeof stored.submission.submittedAt !== 'string' || !stored.submission.submittedAt ||
+    !isOptionalAttachments(stored.submission.attachments) ||
     !Array.isArray(stored.submission.workstreams) || !stored.submission.workstreams.every(validWorkstream)
   ) {
     throw new Error(`submission ${n} is damaged`);
@@ -209,15 +228,23 @@ function pastCounts(dir: string, desk: Desk): { counts: Map<string, number>; unr
   return { counts, unreadable };
 }
 
+const attachmentView = (a: Attachment, at: string): AttachmentView => ({
+  ...a,
+  href: `${at}file?${new URLSearchParams({ path: a.path })}`,
+});
+
 /** The past answers of a workstream, newest first, and the submissions that a damaged or missing file hides. */
-function pastOf(dir: string, workstream: string): { answers: PastAnswer[]; unreadable: number[] } {
+function pastOf(dir: string, workstream: string, at: string): { answers: PastAnswer[]; unreadable: number[] } {
   const desk = readDesk(dir);
   const unreadable: number[] = [];
   const answers = submissionsOf(dir).reverse().flatMap((n) => {
     try {
       const { submission } = readSubmission(dir, n);
       if (!submission.workstreams.some((ws) => ws.id === workstream)) return [];
-      return pastAnswers(readAnswered(dir, n), workstream, (key) => isPast(desk, key, submission));
+      return pastAnswers(readAnswered(dir, n), workstream, (key) => isPast(desk, key, submission))
+        .map((a) => (a.attachments?.length
+          ? { ...a, attachments: a.attachments.map((file) => attachmentView(file, at)) }
+          : a));
     } catch {
       unreadable.push(n);
       return [];
@@ -313,28 +340,54 @@ function editAfter(edit: Edit | undefined, before: Item | Decision | undefined, 
   return { text: edit.text, newer: edit.newer || messageOf(before) !== message };
 }
 
+/** Combines uploaded and previously saved attachments for an item, keeping only those still referenced in `notes`. */
+function attachmentsFor(desk: Desk, key: string, notes: string, extra?: readonly Attachment[]): Attachment[] {
+  const combined = [...(desk.uploads?.[key] ?? []), ...(extra ?? [])];
+  if (combined.length === 0) return [];
+  const unique = [...new Map(combined.map((a) => [a.marker, a])).values()];
+  return usedAttachments(unique, notes);
+}
+
 /**
  * Moves the desk to a new brief. A pick answers the exact words it was made on,
- * and "Explain this" is about them too, so only a note and an edit survive a change to their item.
+ * and "Explain this" is about them too, so only a note, its attachments, and an edit survive a change to their item.
  */
 function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = answerable(before);
-  const next: Desk = { notes: desk.notes, drafts: {}, sent: {}, undone: {} };
+  const uploads: Record<string, Attachment[]> = {};
+  if (desk.uploads?.['']?.length) uploads[''] = desk.uploads[''];
+  const next: Desk = {
+    notes: desk.notes,
+    drafts: {},
+    sent: {},
+    undone: {},
+    ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
+  };
   for (const [key, item] of answerable(after)) {
+    if (desk.uploads?.[key]?.length) uploads[key] = desk.uploads[key];
     const same = sameWords(old.get(key)?.item, item.item);
     const draft = desk.drafts[key];
     const edit = editAfter(draft?.edit, old.get(key), item);
     if (draft && (same || draft.notes || edit)) {
-      next.drafts[key] = same ? draft : { picked: [], notes: draft.notes, ...(edit && { edit }) };
+      const attachments = attachmentsFor(desk, key, draft.notes, draft.attachments);
+      next.drafts[key] = same
+        ? draft
+        : { picked: [], notes: draft.notes, ...(edit && { edit }), ...(attachments.length && { attachments }) };
     }
     const undone = desk.undone[key];
     if (undone !== undefined && messageOf(old.get(key)) === messageOf(item)) next.undone[key] = undone;
     const sent = desk.sent[key];
     if (sent && same) next.sent[key] = sent;
     else if (sent && !draft && tookOver(sent, old.get(key), item)) {
-      next.sent[key] = { picked: sent.picked, notes: sent.notes, at: sent.at };
+      next.sent[key] = {
+        picked: sent.picked,
+        notes: sent.notes,
+        ...(sent.attachments?.length && { attachments: sent.attachments }),
+        at: sent.at,
+      };
     }
   }
+  if (Object.keys(uploads).length > 0) next.uploads = uploads;
   return next;
 }
 
@@ -345,21 +398,25 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
   const workstreams = brief.workstreams.map((ws): SentWorkstream => {
     const sent: SentWorkstream = { id: ws.id, answers: [], concerns: [], actions: [] };
     for (const { kind, item } of itemsOf(ws)) {
-      const draft = desk.drafts[`${ws.id}/${item.id}`];
+      const key = `${ws.id}/${item.id}`;
+      const draft = desk.drafts[key];
       if (!draft) continue;
       const { picked, notes, edit, unclear } = draft;
+      const attachments = attachmentsFor(desk, key, notes, draft.attachments);
+      const withFiles = attachments.length ? { attachments } : {};
       const { id } = item;
       switch (kind) {
         case 'question':
           sent.answers.push({
-            id, escalated: item.escalated, selected: decided(draft), notes, skipped: false, ...(unclear && { unclear }),
+            id, escalated: item.escalated, selected: decided(draft), notes, skipped: false,
+            ...(unclear && { unclear }), ...withFiles,
           });
           break;
         case 'concern':
-          sent.concerns.push({ id, response: picked[0] ?? null, notes });
+          sent.concerns.push({ id, response: picked[0] ?? null, notes, ...withFiles });
           break;
         case 'action':
-          sent.actions.push({ id, done: picked.includes(DONE), notes, ...(edit && { message: edit.text }) });
+          sent.actions.push({ id, done: picked.includes(DONE), notes, ...(edit && { message: edit.text }), ...withFiles });
           break;
         default: {
           const _exhaustive: never = kind;
@@ -372,9 +429,11 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
     });
     return { ...sent, ...(vetoes.length && { vetoes }) };
   });
+  const overallAttachments = attachmentsFor(desk, '', desk.notes);
   return {
     submittedAt,
     notes: desk.notes,
+    ...(overallAttachments.length && { attachments: overallAttachments }),
     workstreams: workstreams.filter((w) =>
       w.answers.length + w.concerns.length + w.actions.length + (w.vetoes?.length ?? 0) > 0
     ),
@@ -535,6 +594,7 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   // A page that has not touched the edit or the mark, or is older than them, sends none.
   const edit = body.edit === undefined ? saved?.edit : parseEdit(body.edit, item);
   const unclear = body.unclear === undefined ? saved?.unclear : parseUnclear(body.unclear, item);
+  const attachments = item.kind === 'decision' ? [] : attachmentsFor(desk, key, notes, saved?.attachments);
   const sent = desk.sent[key];
   // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
   if (body.edit === null && sent?.edit && sent.at === body.reopened) {
@@ -543,8 +603,49 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
     if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
   }
   if (picked.length === 0 && notes.trim() === '' && !edit && !unclear) delete desk.drafts[key];
-  else desk.drafts[key] = { picked, notes, ...(edit && { edit }), ...(unclear && { unclear }) };
+  else {
+    desk.drafts[key] = {
+      picked,
+      notes,
+      ...(edit && { edit }),
+      ...(unclear && { unclear }),
+      ...(attachments.length && { attachments }),
+    };
+  }
   writeDesk(dir, desk);
+};
+
+const attach = async (dir: string, req: Request['req'], q: URLSearchParams, at: string) => {
+  const isOverall = q.get('overall') === '1';
+  const key = q.get('key');
+  const briefParam = q.get('brief');
+  const target = () => {
+    const current = currentBrief(dir);
+    if (!current) throw new HttpError(404, 'this desk has no brief');
+    if (isOverall) return { briefNumber: current.n, slot: '' };
+    const brief = briefFor(dir, { brief: Number(briefParam) });
+    const item = key ? answerable(brief).get(key) : undefined;
+    if (!key || !item) throw new HttpError(404, `no item ${String(key)}`);
+    if (item.kind === 'decision') throw new HttpError(400, 'settled decisions do not take attachments');
+    return { briefNumber: current.n, slot: key };
+  };
+  target();
+  const data = await readAttachmentBody(req);
+  // Other requests can change the brief or desk while the body arrives, so read both again.
+  const { briefNumber, slot } = target();
+  const desk = readDesk(dir);
+  const number = desk.nextAttachment ?? 1;
+  const attachment = storeAttachment(dir, {
+    prefix: `b${briefNumber}`,
+    number,
+    name: q.get('name'),
+    contentType: req.headers['content-type'],
+    data,
+  });
+  const uploads = { ...desk.uploads };
+  uploads[slot] = [...(uploads[slot] ?? []), attachment];
+  writeDesk(dir, { ...desk, nextAttachment: number + 1, uploads });
+  return attachmentView(attachment, at);
 };
 
 const saveNote = (dir: string, body: Record<string, unknown>) => {
@@ -591,11 +692,27 @@ const submit = (dir: string, body: Record<string, unknown>) => {
       drafts[key] = draft;
       continue;
     }
-    sent[key] = { ...draft, picked: decided(draft), at };
+    const attachments = item.kind === 'decision' ? [] : attachmentsFor(desk, key, draft.notes, draft.attachments);
+    const { attachments: _dropped, ...rest } = draft;
+    sent[key] = { ...rest, picked: decided(draft), ...(attachments.length && { attachments }), at };
     delete undone[key];
   }
-  writeDesk(dir, { notes: '', drafts, sent, undone });
+  const uploads = desk.uploads ? { ...desk.uploads } : undefined;
+  if (uploads) delete uploads[''];
+  writeDesk(dir, {
+    notes: '',
+    drafts,
+    sent,
+    undone,
+    ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
+    ...(uploads && Object.keys(uploads).length > 0 && { uploads }),
+  });
 };
+
+const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } =>
+  answer.attachments?.length
+    ? { ...answer, attachments: answer.attachments.map((a) => attachmentView(a, at)) }
+    : answer;
 
 const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);
@@ -616,15 +733,22 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
-    note: post('note'), submit: post('submit'),
+    attach: post('attach'), note: post('note'), submit: post('submit'),
     ...(agentPane && { focus: post('focus') }),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
+  const drafts = Object.fromEntries(Object.entries(desk.drafts).map(([k, v]) => [k, answerView(v, at)]));
+  const sent = Object.fromEntries(Object.entries(desk.sent).map(([k, v]) => [k, answerView(v, at)]));
+  const overallAttachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
   return {
     n: current.n,
     ...current.brief,
-    ...desk,
+    notes: desk.notes,
+    ...(overallAttachments.length && { attachments: overallAttachments }),
+    drafts,
+    sent,
+    undone: desk.undone,
     ...(agentPane && { agentPane }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
@@ -690,9 +814,13 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/handoff':
       return sendHandoff(res, handoffOf(dir, query.get('workstream')));
     case 'GET api/past':
-      return sendJson(res, pastOf(dir, query.get('workstream') ?? ''));
+      return sendJson(res, pastOf(dir, query.get('workstream') ?? '', `${base}${MOUNT}${id}/api/`));
+    case 'GET api/file':
+      return sendFileIn(res, join(dir, 'attachments'), query.get('path') ?? '');
     case 'GET api/picture':
       return sendPicture(res, dir, query.get('name'));
+    case 'POST api/attach':
+      return sendJson(res, await attach(dir, req, query, `${base}${MOUNT}${id}/api/`));
     case 'POST api/draft': {
       const body = await readJsonBody(req);
       const before = waitingOn(dir);

@@ -28,7 +28,7 @@ export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 export const emptyAnswer = () =>
   ({
     item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
-    agentText: null, savedAt: {},
+    agentText: null, savedAt: {}, attachments: [],
   });
 
 export const locked = (answer) => answer.mode !== 'open';
@@ -98,6 +98,11 @@ export function confirmSaved(answer, sent, now) {
   }
 }
 
+function mergeAttachments(saved = [], local = []) {
+  const known = new Set(saved.map((a) => a.marker));
+  return [...saved, ...local.filter((a) => !known.has(a.marker))];
+}
+
 /**
  * Returns what changes in `old` when a view shows this item, draft, sent answer and undone message. `asked` is the time
  * the page asked for the view: it cannot hold what the server confirmed later.
@@ -109,7 +114,7 @@ export function merge(old, { item, draft, sent, undone }, asked) {
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
-      editing: false, sent, agentText,
+      editing: false, sent, agentText, attachments: sent.attachments ?? [],
     };
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
@@ -127,6 +132,10 @@ export function merge(old, { item, draft, sent, undone }, asked) {
     reopened: draft && sent ? sent.at : old.reopened,
     sent: sent ?? null,
     agentText,
+    attachments: mergeAttachments(
+      (draft ?? (own('notes') ? sent : null))?.attachments,
+      own('notes') || draft ? old.attachments : [],
+    ),
   };
 }
 

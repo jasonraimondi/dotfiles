@@ -1,13 +1,12 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import type { ServerResponse } from 'node:http';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
+import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
 import { acceptedBlank, isBlank } from '../blank.mjs';
 import { show } from '../excerpt.mts';
 import {
   HttpError,
   isRecord,
-  readBody,
   readJsonBody,
   sendAsset,
   sendFileIn,
@@ -25,12 +24,6 @@ import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 
 export { sessionId };
 
-type Attachment = {
-  marker: string;
-  kind: 'image' | 'file';
-  name: string;
-  path: string;
-};
 type Draft = {
   selected: string[];
   notes: string;
@@ -78,7 +71,6 @@ export type Session = {
   /** Where the user moved the session on the page. Unset, it follows `done`. An open round overrides it. */
   group?: Group;
 };
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** Open grill pages that show every tenant. */
 const PAGE = 'grill';
 /** Open grill pages of the URL a request came to. */
@@ -156,9 +148,7 @@ export function answersOf(round: Round) {
       notes: q.draft.notes,
       skipped: skipped(q),
       unclear: q.draft.unclear,
-      attachments: q.draft.attachments.filter((a) =>
-        q.draft.notes.includes(a.marker)
-      ),
+      attachments: usedAttachments(q.draft.attachments, q.draft.notes),
     })),
   };
 }
@@ -594,22 +584,17 @@ const attach = async (req: Request['req'], q: URLSearchParams, base: string) => 
     return { session, round, question: questionIn(round, q.get('id')) };
   };
   target();
-  const data = await readBody(req, MAX_ATTACHMENT_BYTES);
+  const data = await readAttachmentBody(req);
   // Other requests can change the round while the body arrives, so read it again.
   const { session, round, question } = target();
-  const name = basename(q.get('name') || 'pasted');
   const k = round.questions.reduce((sum, x) => sum + x.draft.attachments.length, 0) + 1;
-  const isImage = (req.headers['content-type'] ?? '').startsWith('image/');
-  const safe = name.replace(/[^\w.-]+/g, '_');
-  const path = join(session.dir, 'attachments', `r${round.n}-${k}-${safe}`);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, data);
-  const attachment: Attachment = {
-    marker: isImage ? `[Image #${k}]` : `[File #${k}: ${name}]`,
-    kind: isImage ? 'image' : 'file',
-    name,
-    path,
-  };
+  const attachment = storeAttachment(session.dir, {
+    prefix: `r${round.n}`,
+    number: k,
+    name: q.get('name'),
+    contentType: req.headers['content-type'],
+    data,
+  });
   question.draft.attachments.push(attachment);
   writeJson(roundPath(session.dir, round.n), round);
   return attachmentView(session.id, attachment, base);
