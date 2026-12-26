@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname } from 'node:path';
 
@@ -71,6 +71,12 @@ export function sendText(res: ServerResponse, status: number, text: string | Buf
     'x-content-type-options': 'nosniff',
   });
   res.end(text);
+}
+
+/** Sends the handoff document as it is now. It can be gone since an agent named it. */
+export function sendHandoff(res: ServerResponse, path: string | null | undefined): void {
+  if (!path || !existsSync(path)) throw new HttpError(404, 'no handoff');
+  sendText(res, 200, readFileSync(path));
 }
 
 export function sendAsset(res: ServerResponse, type: 'html' | 'javascript', file: string): void {

@@ -724,6 +724,149 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => label(page), ['Submit 1 answer']);
   });
 
+  const pastFold = '.workstream:not([hidden]) .past';
+  const pastEntries = async (page: Page) => (await page.texts(`${pastFold} > ul > li`)).map((text) => text.replace(/^.*?[AP]M /, ''));
+
+  test('past answers stay folded, load when the user opens them, and keep up with each push and device', async (t) => {
+    const pages = await startPages(t);
+    const gate = (text: string) => ({ questions: [{ ...decision.questions[0], question: text }] });
+    const brief = (extra: object) => pages.brief('past', workstream('a', extra), workstream('b', { ...gate('Other?'), settled }));
+    const url = await brief({ ...gate('First?'), settled });
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    assert.deepEqual(await mine.texts('.past'), []);
+    await mine.click('[id="a/gate/No"]');
+    await mine.click(vetoBox);
+    await mine.type('it fires');
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    assert.deepEqual(await other.texts('.past'), [], 'the brief itself shows what was sent');
+
+    await brief({ ...gate('Second?'), settled: [settled[1]] });
+    for (const page of [mine, other]) {
+      await until(() => page.texts('.past'), ['Past answers 2']);
+      await page.click('.past > summary');
+      await until(() => pastEntries(page), ['First? Your answer No', 'Drop the retry It never fires. Your answer Vetoed it fires']);
+    }
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await mine.click('#overall-notes');
+    await mine.type('half');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await brief({});
+    for (const page of [mine, other]) {
+      await until(async () => (await pastEntries(page))[0], 'Second? Your answer Yes');
+      assert.equal((await pastEntries(page)).length, 3);
+      assert.deepEqual(await page.texts('.past > summary'), ['Past answers 3']);
+    }
+    assert.deepEqual([await mine.eval(focused), await mine.eval(caret), await mine.value('#overall-notes')], ['overall-notes', 2, 'half']);
+    await mine.eval(() => { location.hash = 'b'; });
+    await until(() => mine.texts('.workstream h2'), ['b']);
+    assert.deepEqual(await mine.texts('.past'), [], 'equal ids in another workstream are not mixed in');
+  });
+
+  test('past answers that do not load say so, and load with the next push', async (t) => {
+    const pages = await startPages(t);
+    const brief = (extra: object) => pages.brief('past-lost', workstream('a', extra));
+    const page = await browser.page(t, await brief(decision));
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief({});
+    const lost = page.fault('api/past', 'lost-request', Infinity);
+    await page.click('.past > summary');
+    await until(() => page.texts('.past > p'), ['Not loaded: Failed to fetch']);
+    lost.end();
+    await brief({ headline: 'Moved on.' });
+    await until(() => pastEntries(page), ['Gate? Your answer Yes']);
+    assert.deepEqual(await page.texts('.past > p'), []);
+  });
+
+  test('a push that adds a past answer does not move what the user reads', async (t) => {
+    const pages = await startPages(t);
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...decision.questions[0], id: `q${i}`, question: `Number ${i}?` }));
+    const brief = (questions: object[]) => pages.brief('past-scroll', workstream('a', { questions }));
+    const url = await brief(many);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    for (const { id } of many) await mine.click(`[id="a/${id}/Yes"]`);
+    await mine.click('#send .primary');
+    await until(async () => (await other.texts('.item[data-state=sent]')).length, 30);
+    await brief(decision.questions);
+    await mine.click('.past > summary');
+    await until(async () => (await pastEntries(mine)).length, 30);
+    const top = () => mine.eval(() => {
+      const li = [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!;
+      return Math.round(li.getBoundingClientRect().top);
+    });
+    await mine.eval(() => [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!
+      .scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const before = await top();
+    await other.click('[id="a/gate/Yes"]');
+    await other.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief([]);
+    await until(async () => (await pastEntries(mine)).length, 31);
+    await until(top, before);
+  });
+
+  test('a brief draws from a server that is older than past answers and handoffs', async (t) => {
+    const pages = await startPages(t);
+    const brief = (id: string) => pages.brief('older-past', workstream(id, { ...decision, status: 'done', handoff: import.meta.filename }));
+    const page = await browser.page(t, await brief('now'));
+    await page.click('[id="now/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await pages.brief('older-past', workstream('now', { status: 'done', handoff: import.meta.filename }));
+    await until(() => page.texts('.past'), ['Past answers 1']);
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const view = await res.json();
+        return Response.json({ ...view, workstreams: view.workstreams.map(({ past, handoff, ...ws }: any) => ws) });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('.workstream h2'), ['later']);
+    assert.deepEqual([await page.texts('.past'), await page.texts('.handoff')], [[], []]);
+  });
+
+  test('a done workstream links its handoff, and copies a prompt that names it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('handoff', workstream('a', { status: 'done', handoff: import.meta.filename })), { width: 390 });
+    const [href] = await page.eval(() => [...document.querySelectorAll<HTMLAnchorElement>('.handoff a')].map((a) => a.href));
+    assert.match(await (await fetch(href)).text(), /a done workstream links its handoff/);
+    await page.eval(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { (window as any).copied = text; } } });
+    });
+    await page.click('.handoff button', 'Copy prompt for next agent');
+    await until(() => page.texts('.handoff button'), ['Copy file path', 'Copied']);
+    const prompt = await page.eval(() => (window as any).copied as string);
+    assert.ok(prompt.startsWith(`Read the handoff at ${import.meta.filename} and carry out the work`), prompt);
+    assert.match(prompt, /workstream “a”/);
+  });
+
+  test('a question that is unclear and has a pick says that the pick is not sent, and moves nothing above that line', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unsent', workstream('a', decision)), { width: 390 });
+    const tops = () => page.eval(() => ['.option', '.tools', '.item textarea'].map((s) => document.querySelector(s)!.getBoundingClientRect().top));
+    const hint = () => page.texts('.unsent');
+    await page.click('[id="a/gate/Yes"]');
+    const before = await tops();
+    assert.deepEqual(await hint(), []);
+    await page.click('button', 'Explain this');
+    assert.deepEqual(await hint(), ['Marked as unclear, so Submit does not send your pick.']);
+    assert.deepEqual(await tops(), before);
+    await page.click('button', 'Clear selection');
+    assert.deepEqual(await hint(), []);
+    await page.click('[id="a/gate/No"]');
+    assert.equal((await hint()).length, 1);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain']);
+    assert.deepEqual(await hint(), []);
+  });
+
   for (const picked of [true, false]) {
     test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
       const pages = await startPages(t);

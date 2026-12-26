@@ -1750,3 +1750,115 @@ test('a workstream that only lists decisions asks nothing, and a wrong decision 
   writeFileSync(file, JSON.stringify({ title: 'B', asOf: '2026-01-02T03:04:05Z', summary: 'S.', workstreams: [settledIn([RETRY])] }));
   assert.match((await run('brief', dir, file)).stderr, /the status is waiting-on-you, but the workstream has nothing/);
 });
+
+type Past = { key: string; at: string; title: string; text: string; proposal?: string; answer: string[]; notes: string; message?: string };
+
+/** The past answers of a workstream, as a page that follows the links of the server gets them. */
+async function past(url: string, id: string): Promise<{ count: number; answers: Past[]; unreadable: number[] }> {
+  const ws = (await view(url)).workstreams.find((w: { id: string }) => w.id === id);
+  if (!ws.past) return { count: 0, answers: [], unreadable: [] };
+  return { count: ws.past.count, ...await (await fetch(new URL(ws.past.href, url))).json() };
+}
+
+async function submitAnswers(url: string, brief: number, ...drafts: Record<string, unknown>[]): Promise<void> {
+  for (const draft of drafts) {
+    assert.equal(await post(url, 'draft', { brief, picked: [], notes: '', ...draft }), 200);
+  }
+  assert.equal(await post(url, 'submit', { brief }), 200);
+}
+
+test('an answer is a past answer once the brief shows it as sent no more, in the words he read', async () => {
+  const dir = join(scratch, 'past');
+  const settled = [{ id: 'gate', decision: 'Drop the retry', reason: 'It never fires.' }];
+  const url = await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }], questions: [question('gate', { header: 'Gate' }), question('plain')], settled,
+  }));
+  await submitAnswers(url, 1,
+    { key: 'api/gate', picked: ['No'], notes: 'too early' },
+    { key: 'api/plain', picked: ['Yes'], notes: 'which one?', unclear: true },
+    { key: 'api/risk', picked: ['Leave it'] },
+    { key: 'api/send', picked: ['Done'], edit: { text: 'Hi Sam, done', newer: false } },
+    { key: 'api/settled/gate', picked: ['Veto'], notes: 'it fires' });
+  assert.equal((await past(url, 'api')).count, 0, 'the brief shows all of them as sent');
+
+  await push(dir, workstream({ name: 'New name', questions: [question('gate', { question: 'Reworded?' })], actions: [], concerns: [] }));
+  const { count, answers, unreadable } = await past(url, 'api');
+  assert.deepEqual([count, unreadable], [5, []]);
+  assert.ok(answers.every(({ at }) => !Number.isNaN(Date.parse(at))));
+  assert.deepEqual(answers.map(({ key, at, ...rest }) => rest), [
+    { title: 'Send it.', text: '', answer: ['Done'], notes: '', message: 'Hi Sam, done' },
+    { title: 'Gate', text: 'Question gate?', answer: ['No'], notes: 'too early' },
+    { title: '', text: 'Question plain?', answer: ['Asked to explain'], notes: 'which one?' },
+    { title: 'A risk', text: '', proposal: 'Fix it.', answer: ['Leave it'], notes: '' },
+    { title: 'Drop the retry', text: 'It never fires.', answer: ['Vetoed'], notes: 'it fires' },
+  ]);
+
+  await submitAnswers(url, 2, { key: 'api/gate', picked: ['Yes'] });
+  assert.equal((await past(url, 'api')).count, 5);
+  await submitAnswers(url, 2, { key: 'api/gate', picked: ['No'] });
+  const newest = await past(url, 'api');
+  assert.deepEqual([newest.count, newest.answers[0].text, newest.answers[0].answer], [6, 'Reworded?', ['Yes']]);
+  assert.equal(new Set(newest.answers.map(({ key }) => key)).size, 6, 'equal ids keep keys of their own');
+});
+
+test('a workstream shows only its own past answers, and they come back with it', async () => {
+  const dir = join(scratch, 'past-own');
+  const url = await push(dir, workstream(), workstream({ id: 'web' }));
+  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] }, { key: 'web/risk', picked: ['Do it'] });
+  await push(dir, workstream({ id: 'web', concerns: [] }));
+  assert.deepEqual((await past(url, 'web')).answers.map((a) => a.title), ['A risk']);
+  await push(dir, workstream({ questions: [] }), workstream({ id: 'web' }));
+  assert.deepEqual((await past(url, 'api')).answers.map((a) => a.text), ['Question gate?']);
+  assert.equal((await past(url, 'web')).count, 1, 'the old answer does not return to the item that has');
+});
+
+test('a damaged submission or a missing brief hides only its own past answers', async () => {
+  const dir = join(scratch, 'past-damaged');
+  const url = await push(dir, workstream());
+  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] });
+  await push(dir, workstream({ questions: [question('second')] }));
+  await submitAnswers(url, 2, { key: 'api/second', picked: ['Yes'] });
+  await push(dir, workstream({ questions: [question('third')] }));
+  await submitAnswers(url, 3, { key: 'api/third', picked: ['Yes'] });
+  await push(dir, workstream({ questions: [] }));
+  rmSync(join(dir, 'briefs', '1.json'));
+  writeFileSync(join(dir, 'submissions', '2.json'), '{"brief": 2, "submission": {"workstreams": [{"id": "api"}]}}');
+  writeFileSync(join(dir, 'submissions', '4.json'), '{');
+  const { answers, unreadable } = await past(url, 'api');
+  assert.deepEqual(answers.map((a) => a.text), ['Question third?']);
+  assert.deepEqual(unreadable, [4, 2, 1]);
+});
+
+test('a done workstream serves the handoff that its current brief names, and no other file', async () => {
+  const dir = join(scratch, 'handoff');
+  const handoff = join(scratch, 'ea-handoff.md');
+  writeFileSync(handoff, '# Next\n');
+  const url = await push(dir, workstream({ status: 'done', handoff }), workstream({ id: 'web' }));
+  const [api, web] = (await view(url)).workstreams;
+  assert.equal(api.handoff.path, handoff);
+  assert.equal('handoff' in web, false);
+  assert.equal('handoff' in JSON.parse(readFileSync(join(dir, 'briefs', '1.json'), 'utf8')).workstreams[1], false);
+  const get = () => fetch(new URL(api.handoff.href, url));
+  assert.equal(await (await get()).text(), '# Next\n');
+  assert.match((await get()).headers.get('content-type')!, /^text\/plain/);
+  writeFileSync(handoff, '# Changed\n');
+  assert.equal(await (await get()).text(), '# Changed\n');
+
+  const status = async (href: string) => (await fetch(new URL(href, url))).status;
+  assert.equal(await status(`api/handoff?workstream=web`), 404);
+  assert.equal(await status(`api/handoff?workstream=api&path=${encodeURIComponent(cli)}`), 200);
+  assert.equal(await status(`api/handoff?path=${encodeURIComponent(handoff)}`), 404);
+  const { pathname } = new URL(api.handoff.href, url);
+  const [, token] = pathname.split('/');
+  assert.equal(await status(`${pathname.replace(token, 'x'.repeat(token.length))}?workstream=api`), 404);
+
+  rmSync(handoff);
+  assert.equal((await get()).status, 404);
+  assert.equal((await view(url)).workstreams[0].handoff.path, handoff);
+  await assert.rejects(push(dir, workstream({ status: 'done', handoff })), /workstream "api": handoff: no file/);
+  await assert.rejects(push(dir, workstream({ status: 'done', handoff: 'next.md' })), /workstream "api": handoff must be absolute/);
+  await assert.rejects(push(dir, workstream({ status: 'done', handoff: scratch })), /workstream "api": handoff: no file/);
+  await assert.rejects(push(dir, workstream({ handoff: cli })), /workstream "api": handoff .*done/);
+  await push(dir, workstream({ status: 'done' }));
+  assert.equal((await get()).status, 404);
+});

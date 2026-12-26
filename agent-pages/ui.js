@@ -121,6 +121,20 @@ export function CopyButton({ label, text, types, name }) {
   return html`<button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>`;
 }
 
+/** The document that a finished piece of work leaves for the next agent. `origin` says in a sentence where it comes from. */
+export function Handoff({ href, path, origin }) {
+  const prompt = `Read the handoff at ${path} and carry out the work it describes. ${origin}
+
+Check any state it mentions, such as branches and PRs, before acting on it. If it lists decisions for me, ask me those first, on the grill page.`;
+  return html`
+    <p><a href=${href} target="_blank">Read the handoff</a>${' '}<code>${path}</code></p>
+    <div class="handoff-actions">
+      <${CopyButton} label="Copy file path" text=${path} />
+      <${CopyButton} label="Copy prompt for next agent" text=${prompt} />
+    </div>
+  `;
+}
+
 /** Says that no agent has read an answer yet. `message` is what the user gives an agent, or nothing while there is nothing to say. */
 export function UnreadLine({ message }) {
   // The empty region stays on the page, because a screen reader announces only what arrives in one it knows.
