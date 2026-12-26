@@ -1372,3 +1372,90 @@ test('an answer to a question without a panel stays, because the stored shape of
   await push(dir, workstream({ questions: [question('gate', { panel: [] })] }));
   assert.deepEqual(Object.keys((await view(url)).sent), ['api/gate']);
 });
+
+test('log prints each submission with the words of the brief it answered', async () => {
+  const dir = join(scratch, 'log');
+  const url = await push(dir, workstream({
+    questions: [question('gate', { header: 'Gate' }), question('plain')],
+    actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }],
+  }));
+  assert.equal((await run('log', dir)).stdout, '\n');
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'too early' });
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: 'which one?' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', {
+    brief: 1, key: 'api/send', picked: ['Done'], notes: '', edit: { text: 'Hi Sam,\n\nit is ready', newer: false },
+  });
+  await post(url, 'note', { notes: 'back on Monday' });
+  await post(url, 'submit', { brief: 1 });
+  await push(dir, workstream({ questions: [question('gate', { question: 'Reworded?' })] }));
+  await post(url, 'draft', { brief: 2, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'submit', { brief: 2 });
+
+  const { code, stdout, stderr } = await run('log', dir);
+  assert.equal(code, 0, stderr);
+  assert.equal(stdout.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME'), `## Submission 1, TIME, on brief 1
+
+back on Monday
+
+### API: Send it.
+
+- Done: yes
+- Message, edited by the user:
+
+  > Hi Sam,
+  >
+  > it is ready
+
+### API: Gate
+
+Question gate?
+
+- Choice: No
+- Notes: too early
+- Rejected: Yes (recommended)
+
+### API: plain
+
+Question plain?
+
+- Choice: none, still undecided
+- Notes: which one?
+
+### API: A risk
+
+Proposal: Fix it.
+
+- Response: Do it
+
+## Submission 2, TIME, on brief 2
+
+### API: gate
+
+Reworded?
+
+- Choice: Yes
+- Rejected: No
+
+`);
+  assert.equal((await wait(dir)).code, 0, 'log leaves each submission for wait');
+  assert.equal((await run('log', join(scratch, 'no-desk'))).code, 1);
+});
+
+test('list --open shows only the desks of the tenant that wait on the user', async () => {
+  const shop = join(scratch, 'list-shop');
+  const cafe = join(scratch, 'list-cafe');
+  makeRepo(shop);
+  makeRepo(cafe);
+  const waits = await pushIn(shop, join(scratch, 'list-waits'), workstream());
+  const quietUrl = await pushIn(shop, join(scratch, 'list-quiet'), quiet({}));
+  await pushIn(cafe, join(scratch, 'list-other'), workstream());
+  const list = async (...args: string[]) => (await exec(cli, { env, cwd: shop }, ['list', ...args])).stdout;
+
+  assert.equal(await list('--open'), `Brief\tbrief 1, 4 waiting on the user\t${waits}\n`);
+  assert.equal(
+    await list(),
+    `Brief\tbrief 1, 4 waiting on the user\t${waits}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\n`,
+  );
+  assert.equal((await run('list', '--all')).code, 64);
+});

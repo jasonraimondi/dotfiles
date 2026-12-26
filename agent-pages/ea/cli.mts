@@ -11,15 +11,18 @@ import {
   runCli,
   UsageError,
 } from '../client.mts';
-import { pageUrls } from '../store.mts';
-import { tenantOf } from '../tenant.mts';
+import { pageUrls, readServerInfo } from '../store.mts';
+import { tenantKey, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
+import { submissionLog } from './log.mts';
 import { nextLines } from './next.mts';
 import {
+  allSubmissions,
   claimSubmission,
   deskFacts,
   deskPath,
   hasBrief,
+  listDesks,
   markHandled,
   requireClaimed,
 } from './server.mts';
@@ -42,6 +45,14 @@ const USAGE = `usage:
   ea-page wait <dir> [--timeout seconds]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). Exit 2 if the timeout passes first.
+  ea-page log <dir>
+      Print every submission as markdown: each item the user answered in the
+      words of the brief he read, with his pick, notes, rejected options and
+      edited message. It claims none of them.
+  ea-page list [--open]
+      Print one line per desk of this tenant, the repository the command runs
+      in: title, latest brief, how much waits on the user, and URL. With
+      --open, only the desks where something waits on the user.
   ea-page open <dir>
       Open the desk's page in the browser.
   ea-page stop
@@ -102,10 +113,29 @@ async function wait(args: string[]): Promise<number> {
   });
 }
 
+function log(args: string[]): number {
+  const [dirArg] = positional(args, 1);
+  console.log(allSubmissions(deskDir(dirArg)).map(submissionLog).join('\n'));
+  return 0;
+}
+
+async function list(args: string[]): Promise<number> {
+  const onlyOpen = args[0] === '--open';
+  positional(args, onlyOpen ? 1 : 0);
+  const info = readServerInfo();
+  const root = info && (await pageUrls(info, ''))[0];
+  for (const { dir, title, n, waiting } of listDesks(tenantKey(tenantOf(process.cwd())))) {
+    if (onlyOpen && waiting === 0) continue;
+    const state = waiting ? `${waiting} waiting on the user` : 'nothing waits on the user';
+    console.log(`${title}\tbrief ${n}, ${state}\t${root ? root + deskPath(dir) : dir}`);
+  }
+  return 0;
+}
+
 async function open(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
   await openPage(deskPath(deskDir(dirArg)));
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, wait, open });
+await runCli('ea-page', USAGE, { next, brief, wait, log, list, open });
