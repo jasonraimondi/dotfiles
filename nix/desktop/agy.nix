@@ -29,6 +29,7 @@ in
       [[ -e "$from" ]] || from=/dev/null
       [[ -e "$previous" ]] || previous=/dev/null
       merged="$(${pkgs.jq}/bin/jq -n --arg home "$HOME" --arg notebook "''${AI_NOTEBOOK_PATH:-}" \
+        --arg dotfiles ${lib.escapeShellArg checkout} \
         --slurpfile local "$from" --slurpfile previous "$previous" \
         --slurpfile managed ${file "agy/settings.json"} \
         --slurpfile claude ${file "claude/settings.json"} \

@@ -16,7 +16,8 @@ One question, one answer. `agy -p` can search the web and read files; commands a
 
 ```bash
 cd DIR && settings="$(jq -ce '{permissions: {deny: (.permissions.deny + ["command(*)", "write_file(*)"]
-    + ([".ssh", ".aws", ".gnupg", ".pi/agent"] | map("read_file(\(env.HOME)/\(.))")))}}' \
+    + ([".ssh", ".aws", ".gnupg", ".pi/agent"] | map("read_file(\(env.HOME)/\(.))"))
+    + ["read_file(\(env.DOTFILES_HOME // "\(env.HOME)/dotfiles")/ssh/config)"])}}' \
     ~/.gemini/antigravity-cli/settings.json)" &&
   env -u HC_TERMINAL_ID -u REX_BLOCK -u AI_NOTEBOOK_PATH \
   agy --no-server --settings "$settings" --model gemini-4-neon-high --disable-slash-commands \

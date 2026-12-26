@@ -36,10 +36,11 @@
       "read_file(~/.aws)",
       "read_file(~/.gnupg)",
       "read_file(~/.pi/agent)",
-      "command(regex:(cat|head|tail|grep|ls) (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
-      "command(regex:(cat|head|tail|grep|ls) .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
-      "command(regex:(cat|head|tail|grep|ls) .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)",
-      "command(regex:(cat|head|tail|grep|ls) .* .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws)(/.*)?)"
+      "read_file($DOTFILES_HOME/ssh/config)",
+      "command(regex:(cat|head|tail|grep|ls) (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws|ssh/+config)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws|ssh/+config)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws|ssh/+config)(/.*)?)",
+      "command(regex:(cat|head|tail|grep|ls) .* .* .* (?i)(.*/)?(\\.(ssh|aws|gnupg|pi/+agent)|dot-aws|ssh/+config)(/.*)?)"
     ]
   }
 }
