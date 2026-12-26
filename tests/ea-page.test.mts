@@ -1380,7 +1380,7 @@ test('log prints each submission with the words of the brief it answered', async
     actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }],
   }));
   assert.equal((await run('log', dir)).stdout, '\n');
-  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'too early' });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'too early\n\n## Later\nin May' });
   await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: 'which one?' });
   await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
   await post(url, 'draft', {
@@ -1396,7 +1396,7 @@ test('log prints each submission with the words of the brief it answered', async
   assert.equal(code, 0, stderr);
   assert.equal(stdout.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, 'TIME'), `## Submission 1, TIME, on brief 1
 
-back on Monday
+- Note: back on Monday
 
 ### API: Send it.
 
@@ -1412,7 +1412,12 @@ back on Monday
 Question gate?
 
 - Choice: No
-- Notes: too early
+- Notes:
+
+  > too early
+  >
+  > ## Later
+  > in May
 - Rejected: Yes (recommended)
 
 ### API: plain
@@ -1458,4 +1463,19 @@ test('list --open shows only the desks of the tenant that wait on the user', asy
     `Brief\tbrief 1, 4 waiting on the user\t${waits}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\n`,
   );
   assert.equal((await run('list', '--all')).code, 64);
+});
+
+test('list names a desk with a damaged brief and goes on', async () => {
+  const shop = join(scratch, 'list-damaged');
+  makeRepo(shop);
+  const broken = join(scratch, 'list-broken');
+  await pushIn(shop, broken, workstream());
+  const url = await pushIn(shop, join(scratch, 'list-whole'), workstream());
+  writeFileSync(join(broken, 'briefs', '1.json'), '{"title":');
+  const { code, stdout, stderr } = await exec(cli, { env, cwd: shop }, ['list', '--open']);
+  // The other tests share the server, and it reads every desk.
+  rmSync(broken, { recursive: true });
+  assert.equal(code, 0, stderr);
+  assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\n`);
+  assert.match(stderr, /^warning: cannot read the latest brief in .*list-broken: /);
 });

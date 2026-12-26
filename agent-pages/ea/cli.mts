@@ -124,7 +124,12 @@ async function list(args: string[]): Promise<number> {
   positional(args, onlyOpen ? 1 : 0);
   const info = readServerInfo();
   const root = info && (await pageUrls(info, ''))[0];
-  for (const { dir, title, n, waiting } of listDesks(tenantKey(tenantOf(process.cwd())))) {
+  for (const desk of listDesks(tenantKey(tenantOf(process.cwd())))) {
+    if (desk.damage !== undefined) {
+      console.error(`warning: cannot read the latest brief in ${desk.dir}: ${desk.damage}`);
+      continue;
+    }
+    const { dir, title, n, waiting } = desk;
     if (onlyOpen && waiting === 0) continue;
     const state = waiting ? `${waiting} waiting on the user` : 'nothing waits on the user';
     console.log(`${title}\tbrief ${n}, ${state}\t${root ? root + deskPath(dir) : dir}`);

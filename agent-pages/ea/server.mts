@@ -299,8 +299,12 @@ function waitingOn(dir: string): number {
 /** What `list` prints for each desk of a tenant, the one with the newest brief last. */
 export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
-    const { n, brief } = currentBrief(dir)!;
-    return { dir, title: brief.title, n, waiting: waitingOn(dir) };
+    try {
+      const { n, brief } = currentBrief(dir)!;
+      return { dir, title: brief.title, n, waiting: waitingOn(dir) };
+    } catch (err) {
+      return { dir, damage: (err as Error).message };
+    }
   });
 
 function waiting(tenant: string | null): number | null {
