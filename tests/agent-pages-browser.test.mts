@@ -672,7 +672,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const before = await height();
     await page.click('[id="a/gate/Yes"]');
     await page.click('button', 'Explain this');
-    assert.deepEqual(await page.texts('.tools button'), ['Clear', 'Explain this']);
+    assert.deepEqual(await page.texts('.item .tools button'), ['Clear', 'Explain this', 'Attach']);
     assert.equal(await height(), before);
   });
 
@@ -1072,5 +1072,155 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.eval(() => { delete (window as any).Notification; });
     await pages.brief('notify-brief', a({ headline: 'Absent.' }), b({ actions: [{ id: 'ship3', text: 'Ship third.' }] }));
     await until(() => page.texts('.headline'), ['Absent.']);
+  });
+
+  test('attachments on a brief work via picker, paste and drop, survive pushes and rewords, and never reuse numbers', async (t) => {
+    const pages = await startPages(t);
+    const shotBytes = [...png(40, 30, 77)];
+    const brief = (extra = {}) => pages.brief('attach-brief', workstream('a', {
+      ...decision,
+      actions: [{ id: 'send', text: 'Send it.' }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+      ...extra,
+    }));
+    const url = await brief();
+    const [desktop, mobile] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+
+    // 1. Attach image via file picker on the question (with NO pick -> counts as 1 answer!).
+    await desktop.eval((bytes) => {
+      const input = document.querySelector<HTMLInputElement>('.item:has([id="a/gate/notes"]) input[type=file]')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'shot.png', { type: 'image/png' }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/gate/notes"]'), '[Image #1] ');
+    await until(() => desktop.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+    await until(() => mobile.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+    await until(() => label(desktop), ['Submit 1 answer']);
+
+    // Image thumbnail loads cleanly inside the chip.
+    await desktop.until(() => {
+      const img = document.querySelector<HTMLImageElement>('.item:has([id="a/gate/notes"]) .chip img');
+      return Boolean(img?.complete && img.naturalWidth === 40);
+    }, true);
+
+    // 2. Paste screenshot into action notes, then drag-and-drop a text file onto concern notes.
+    await desktop.click('[id="a/send/notes"]');
+    await desktop.eval((bytes) => {
+      const ta = document.getElementById('a/send/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'paste.png', { type: 'image/png' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/send/notes"]'), '[Image #2] ');
+
+    await desktop.eval(() => {
+      const ta = document.getElementById('a/risk/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['trace line'], 'trace.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await desktop.until(() => document.getElementById('a/risk/notes')!.classList.contains('dropping'), true);
+    await desktop.eval(() => {
+      const ta = document.getElementById('a/risk/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['trace line'], 'trace.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await until(() => desktop.value('[id="a/risk/notes"]'), '[File #3: trace.txt] ');
+    assert.equal(await desktop.eval(() => document.getElementById('a/risk/notes')!.classList.contains('dropping')), false);
+
+    // 3. Remove the concern attachment via the chip remove button -> returns focus to textarea and drops Submit count.
+    await desktop.click('.item:has([id="a/risk/notes"]) .chip-remove');
+    await until(() => desktop.value('[id="a/risk/notes"]'), '');
+    assert.equal(await desktop.eval(focused), 'a/risk/notes');
+    assert.deepEqual(await desktop.texts('.item:has([id="a/risk/notes"]) .chip'), []);
+    await until(() => label(desktop), ['Submit 2 answers']);
+
+    // 4. While typing in question notes, a brief push (including rewording!) keeps focus, caret, text and chip intact.
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('check');
+    await desktop.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(13, 13));
+    await brief({
+      headline: 'Reworded.',
+      questions: [{ ...decision.questions[0], question: 'Updated gate?' }],
+    });
+    await until(() => desktop.texts('.headline'), ['Reworded.']);
+    await desktop.type('!');
+    const place = await desktop.eval(() => {
+      const el = document.activeElement as HTMLTextAreaElement;
+      return [el.id, el.value, el.selectionStart];
+    });
+    assert.deepEqual(place, ['a/gate/notes', '[Image #1] ch!eck', 14]);
+    await until(() => desktop.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+
+    // 5. Paste onto overall notes, submit, and verify attachments on disk.
+    await desktop.click('#overall-notes');
+    await desktop.eval(() => {
+      const ta = document.getElementById('overall-notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['whole'], 'whole.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await until(() => desktop.value('#overall-notes'), '[File #4: whole.txt] ');
+    await desktop.click('#send .primary');
+    await until(() => desktop.texts('.item[data-state=sent] .state'), [
+      'Sent: [Image #2]',
+      'Sent: [Image #1] ch!eck',
+    ]);
+    await until(() => desktop.value('#overall-notes'), '');
+
+    const { submission: sub1 } = pages.submission('attach-brief', 1);
+    assert.equal(sub1.attachments.length, 1);
+    assert.equal(readFileSync(sub1.attachments[0].path, 'utf8'), 'whole');
+    const [ws1] = sub1.workstreams;
+    assert.equal(ws1.answers[0].attachments.length, 1);
+    assert.deepEqual([...readFileSync(ws1.answers[0].attachments[0].path)], shotBytes);
+    assert.equal(ws1.actions[0].attachments.length, 1);
+    assert.deepEqual([...readFileSync(ws1.actions[0].attachments[0].path)], shotBytes);
+
+    // 6. After a new brief push and submission, the next attachment number is #5 (never reused!).
+    await brief({ headline: 'Next round.' });
+    await until(() => desktop.texts('.headline'), ['Next round.']);
+    await desktop.eval((bytes) => {
+      const input = document.querySelector<HTMLInputElement>('.item:has([id="a/risk/notes"]) input[type=file]')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'next.png', { type: 'image/png' }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/risk/notes"]'), '[Image #5] ');
+  });
+
+  test('a brief draws cleanly from a server that has no attach link', async (t) => {
+    const pages = await startPages(t);
+    const brief = (id: string) => pages.brief('older-attach', workstream(id, decision));
+    const page = await browser.page(t, await brief('now'));
+    assert.equal((await page.texts('button.attach')).length, 2);
+
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const { links: { attach, ...links }, ...view } = await res.json();
+        return Response.json({ ...view, links });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('.workstream h2'), ['later']);
+    assert.deepEqual(await page.texts('button.attach'), []);
+    assert.deepEqual(await page.texts('.drop-hint'), []);
+
+    // Pasting a file without attach link does nothing and throws no error.
+    await page.click('[id="later/gate/notes"]');
+    await page.eval(() => {
+      const ta = document.getElementById('later/gate/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'a.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await page.value('[id="later/gate/notes"]'), '');
   });
 });

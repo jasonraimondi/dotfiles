@@ -103,6 +103,8 @@ export type Pages = {
   briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
   /** What the server saved for one question of the first round of the grill `name`. */
   draft(name: string, question: string): { selected: string[]; notes: string };
+  /** What the server saved for submission `n` (default 1) of the desk `name`. */
+  submission(name: string, n?: number): { brief: number; submission: any };
 };
 
 /**
@@ -157,6 +159,8 @@ export async function startPages(t: TestContext): Promise<Pages> {
     draft: (name, question) =>
       JSON.parse(readFileSync(join(dir(name), 'rounds', '1.json'), 'utf8')).questions
         .find((q: { id: string }) => q.id === question).draft,
+    submission: (name, n = 1) =>
+      JSON.parse(readFileSync(join(dir(name), 'submissions', `${n}.json`), 'utf8')),
   };
 }
 

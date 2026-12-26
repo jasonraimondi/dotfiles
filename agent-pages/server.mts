@@ -247,7 +247,12 @@ export async function serve(pages: Page[]): Promise<void> {
   const server = createServer((req, res) => {
     handle(req, res).catch((err: unknown) => {
       if (res.headersSent) return res.end();
-      if (err instanceof HttpError) return sendText(res, err.status, err.message);
+      if (err instanceof HttpError) {
+        if (err.status === 413) res.setHeader('connection', 'close');
+        sendText(res, err.status, err.message);
+        if (err.status === 413) res.once('finish', () => req.destroy());
+        return;
+      }
       console.error(err);
       sendText(res, 500, (err as Error).message);
     });
