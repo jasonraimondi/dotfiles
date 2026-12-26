@@ -811,32 +811,42 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
 
   test('a brief draws from a server that is older than past answers and handoffs', async (t) => {
     const pages = await startPages(t);
-    const brief = (id: string) => pages.brief('older-past', workstream(id, { ...decision, status: 'done', handoff: import.meta.filename }));
-    const page = await browser.page(t, await brief('now'));
-    await page.click('[id="now/gate/Yes"]');
-    await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
-    await pages.brief('older-past', workstream('now', { status: 'done', handoff: import.meta.filename }));
-    await until(() => page.texts('.past'), ['Past answers 1']);
+    const brief = (extra: object) => pages.brief('older-past', workstream('now', { status: 'done', handoff: import.meta.filename, ...extra }));
+    const page = await browser.page(t, await brief(decision));
+    // Installed before the second brief so no queued load from its events can fetch brief 3 unstripped.
     await page.eval(() => {
       const real = window.fetch;
       window.fetch = async (...args) => {
         const res = await real(...args);
         if (!String(args[0]).endsWith('api/view')) return res;
         const view = await res.json();
+        if (view.n < 3) return Response.json(view);
+        (window as any).stripped = view.workstreams.map((ws: any) => [Boolean(ws.past), Boolean(ws.handoff)]);
         return Response.json({ ...view, workstreams: view.workstreams.map(({ past, handoff, ...ws }: any) => ws) });
       };
     });
-    await brief('later');
-    await until(() => page.texts('.workstream h2'), ['later']);
+    await page.click('[id="now/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief({});
+    await until(() => page.texts('.past'), ['Past answers 1']);
+    await page.click('.past > summary');
+    await until(() => pastEntries(page), ['Gate? Your answer Yes']);
+    assert.equal((await page.texts('.handoff')).length, 1);
+    await brief({ headline: 'Older server.' });
+    await until(() => page.texts('.headline'), ['Older server.']);
+    assert.deepEqual(await page.eval(() => (window as any).stripped), [[true, true]]);
     assert.deepEqual([await page.texts('.past'), await page.texts('.handoff')], [[], []]);
   });
 
   test('a done workstream links its handoff, and copies a prompt that names it', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('handoff', workstream('a', { status: 'done', handoff: import.meta.filename })), { width: 390 });
-    const [href] = await page.eval(() => [...document.querySelectorAll<HTMLAnchorElement>('.handoff a')].map((a) => a.href));
-    assert.match(await (await fetch(href)).text(), /a done workstream links its handoff/);
+    const [link] = await page.eval(() =>
+      [...document.querySelectorAll<HTMLAnchorElement>('.handoff a')].map((a) => ({ href: a.href, target: a.target, rel: a.rel })),
+    );
+    assert.deepEqual([link.target, link.rel], ['_blank', 'noreferrer']);
+    assert.match(await (await fetch(link.href)).text(), /a done workstream links its handoff/);
     await page.eval(() => {
       Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { (window as any).copied = text; } } });
     });

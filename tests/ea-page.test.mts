@@ -17,6 +17,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { pastAnswers } from '../agent-pages/ea/log.mts';
 import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
 import { png } from './picture-files.mts';
@@ -1824,9 +1825,75 @@ test('a damaged submission or a missing brief hides only its own past answers', 
   rmSync(join(dir, 'briefs', '1.json'));
   writeFileSync(join(dir, 'submissions', '2.json'), '{"brief": 2, "submission": {"workstreams": [{"id": "api"}]}}');
   writeFileSync(join(dir, 'submissions', '4.json'), '{');
+  // Missing submittedAt, and null selected/notes/message, must count as unreadable rather than skip or break the page.
+  writeFileSync(join(dir, 'submissions', '5.json'), JSON.stringify({
+    brief: 2,
+    submission: { notes: '', workstreams: [{ id: 'api', actions: [], answers: [{ id: 'second', selected: ['Yes'], notes: '' }], concerns: [] }] },
+  }));
+  writeFileSync(join(dir, 'submissions', '6.json'), JSON.stringify({
+    brief: 2,
+    submission: {
+      submittedAt: '2026-01-01T00:00:00Z',
+      notes: '',
+      workstreams: [{ id: 'api', actions: [], answers: [{ id: 'second', selected: null, notes: null }], concerns: [] }],
+    },
+  }));
   const { answers, unreadable } = await past(url, 'api');
   assert.deepEqual(answers.map((a) => a.text), ['Question third?']);
-  assert.deepEqual(unreadable, [4, 2, 1]);
+  assert.deepEqual(unreadable, [6, 5, 4, 2, 1]);
+});
+
+test('a desk whose only submissions are damaged still exposes the past fold and unreadable warning', async () => {
+  const dir = join(scratch, 'past-corrupt-only');
+  const url = await push(dir, workstream({ questions: [question('gate')] }));
+  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] });
+  await push(dir, workstream({ questions: [] }));
+  writeFileSync(join(dir, 'submissions', '1.json'), '{');
+  const ws = (await view(url)).workstreams[0];
+  assert.equal(ws.past.count, 0);
+  assert.equal(ws.past.unreadable, 1);
+  assert.deepEqual(await past(url, 'api'), { count: 0, answers: [], unreadable: [1] });
+});
+
+test('pastAnswers normalizes null fields in damaged replies without throwing', () => {
+  const brief = {
+    title: 'B',
+    asOf: '2026-01-01T00:00:00Z',
+    summary: 'S.',
+    workstreams: [{
+      id: 'api',
+      name: 'API',
+      status: 'waiting-on-you',
+      headline: 'H.',
+      nextStep: null,
+      tasks: [],
+      progress: [],
+      actions: [{ id: 'send', text: 'Send it.', detail: '', command: '', message: 'Hi' }],
+      concerns: [{ id: 'risk', level: 'high', title: 'A risk', detail: '', proposal: 'Fix it.' }],
+      questions: [{ id: 'gate', header: 'Gate', question: 'Gate?', multiSelect: false, escalated: false, options: [], panel: [], context: [] }],
+      settled: [{ id: 'retry', decision: 'Drop it', reason: 'Unused.' }],
+      sessions: [],
+      sources: [],
+    }],
+  };
+  const submission = {
+    submittedAt: '2026-01-01T00:00:00Z',
+    notes: '',
+    workstreams: [{
+      id: 'api',
+      actions: [{ id: 'send', done: true, notes: null, message: null }],
+      answers: [{ id: 'gate', escalated: false, selected: null, notes: null, skipped: false }],
+      concerns: [{ id: 'risk', response: null, notes: null }],
+      vetoes: [{ id: 'retry', decision: 'Drop it', reason: null }],
+    }],
+  };
+  const found = pastAnswers({ n: 1, briefNumber: 1, brief: brief as any, submission: submission as any }, 'api', () => true);
+  assert.deepEqual(found.map(({ key, at, ...rest }) => rest), [
+    { title: 'Send it.', text: '', answer: ['Done'], notes: '' },
+    { title: 'Gate', text: 'Gate?', answer: [], notes: '' },
+    { title: 'A risk', text: '', proposal: 'Fix it.', answer: [], notes: '' },
+    { title: 'Drop it', text: 'Unused.', answer: ['Vetoed'], notes: '' },
+  ]);
 });
 
 test('a done workstream serves the handoff that its current brief names, and no other file', async () => {
@@ -1839,8 +1906,10 @@ test('a done workstream serves the handoff that its current brief names, and no 
   assert.equal('handoff' in web, false);
   assert.equal('handoff' in JSON.parse(readFileSync(join(dir, 'briefs', '1.json'), 'utf8')).workstreams[1], false);
   const get = () => fetch(new URL(api.handoff.href, url));
-  assert.equal(await (await get()).text(), '# Next\n');
-  assert.match((await get()).headers.get('content-type')!, /^text\/plain/);
+  const first = await get();
+  assert.equal(await first.text(), '# Next\n');
+  assert.match(first.headers.get('content-type')!, /^text\/plain/);
+  assert.equal(first.headers.get('cache-control'), 'no-store');
   writeFileSync(handoff, '# Changed\n');
   assert.equal(await (await get()).text(), '# Changed\n');
 
@@ -1851,6 +1920,21 @@ test('a done workstream serves the handoff that its current brief names, and no 
   const { pathname } = new URL(api.handoff.href, url);
   const [, token] = pathname.split('/');
   assert.equal(await status(`${pathname.replace(token, 'x'.repeat(token.length))}?workstream=api`), 404);
+
+  chmodSync(handoff, 0o000);
+  const unreadable = await get();
+  chmodSync(handoff, 0o644);
+  assert.deepEqual([unreadable.status, await unreadable.text()], [404, 'no handoff']);
+
+  rmSync(handoff);
+  mkdirSync(handoff);
+  const asFolder = await get();
+  assert.deepEqual([asFolder.status, await asFolder.text()], [404, 'no handoff']);
+
+  rmSync(handoff, { recursive: true });
+  execFileSync('mkfifo', [handoff]);
+  const asPipe = await fetch(new URL(api.handoff.href, url), { signal: AbortSignal.timeout(3000) });
+  assert.deepEqual([asPipe.status, await asPipe.text()], [404, 'no handoff']);
 
   rmSync(handoff);
   assert.equal((await get()).status, 404);

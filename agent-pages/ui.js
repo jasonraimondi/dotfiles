@@ -127,7 +127,7 @@ export function Handoff({ href, path, origin }) {
 
 Check any state it mentions, such as branches and PRs, before acting on it. If it lists decisions for me, ask me those first, on the grill page.`;
   return html`
-    <p><a href=${href} target="_blank">Read the handoff</a>${' '}<code>${path}</code></p>
+    <p><a href=${href} target="_blank" rel="noreferrer">Read the handoff</a>${' '}<code>${path}</code></p>
     <div class="handoff-actions">
       <${CopyButton} label="Copy file path" text=${path} />
       <${CopyButton} label="Copy prompt for next agent" text=${prompt} />

@@ -130,8 +130,39 @@ export function claimSubmission(dir: string): Submission | null {
   return null;
 }
 
-const readSubmission = (dir: string, n: number) =>
-  JSON.parse(readFileSync(join(dir, 'submissions', `${n}.json`), 'utf8')) as { brief: number; submission: Submission };
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+function validWorkstream(ws: unknown): ws is SentWorkstream {
+  if (
+    !isRecord(ws) || typeof ws.id !== 'string' ||
+    !Array.isArray(ws.actions) || !Array.isArray(ws.answers) || !Array.isArray(ws.concerns) ||
+    (ws.vetoes !== undefined && !Array.isArray(ws.vetoes))
+  ) return false;
+  return ws.actions.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && typeof a.notes === 'string' &&
+    (a.message === undefined || typeof a.message === 'string')
+  ) && ws.answers.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && isStringList(a.selected) && typeof a.notes === 'string'
+  ) && ws.concerns.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && (a.response === null || typeof a.response === 'string') &&
+    typeof a.notes === 'string'
+  ) && (ws.vetoes ?? []).every((a) =>
+    isRecord(a) && typeof a.id === 'string' && typeof a.reason === 'string'
+  );
+}
+
+function readSubmission(dir: string, n: number): { brief: number; submission: Submission } {
+  const stored: unknown = JSON.parse(readFileSync(join(dir, 'submissions', `${n}.json`), 'utf8'));
+  if (
+    !isRecord(stored) || typeof stored.brief !== 'number' || !Number.isInteger(stored.brief) ||
+    !isRecord(stored.submission) || typeof stored.submission.submittedAt !== 'string' || !stored.submission.submittedAt ||
+    !Array.isArray(stored.submission.workstreams) || !stored.submission.workstreams.every(validWorkstream)
+  ) {
+    throw new Error(`submission ${n} is damaged`);
+  }
+  return stored as { brief: number; submission: Submission };
+}
 
 function readAnswered(dir: string, n: number): Answered {
   const { brief, submission } = readSubmission(dir, n);
@@ -143,7 +174,8 @@ export const allSubmissions = (dir: string): Answered[] =>
   numbered(join(dir, 'submissions')).map((n) => readAnswered(dir, n));
 
 /** Whether an answer is past: the brief does not show it as sent, because the item went, changed or got a newer answer. */
-const isPast = (desk: Desk, key: string, { submittedAt }: Submission) => desk.sent[key]?.at !== submittedAt;
+const isPast = (desk: Desk, key: string, { submittedAt }: Submission) =>
+  !desk.sent[key] || desk.sent[key].at !== submittedAt;
 
 /** Without the folder there is no past answer, and the page must still show the brief. */
 function submissionsOf(dir: string): number[] {
@@ -154,9 +186,10 @@ function submissionsOf(dir: string): number[] {
   }
 }
 
-/** The number of past answers by workstream. It reads no brief, because each view asks for it. */
-function pastCounts(dir: string, desk: Desk): Map<string, number> {
+/** The number of past answers by workstream, and how many submissions could not be read. It reads no brief, because each view asks for it. */
+function pastCounts(dir: string, desk: Desk): { counts: Map<string, number>; unreadable: number } {
   const counts = new Map<string, number>();
+  let unreadable = 0;
   for (const n of submissionsOf(dir)) {
     try {
       const { submission } = readSubmission(dir, n);
@@ -169,10 +202,10 @@ function pastCounts(dir: string, desk: Desk): Map<string, number> {
       });
       for (const [id, count] of found) counts.set(id, (counts.get(id) ?? 0) + count);
     } catch {
-      // The list of past answers names each submission that cannot be read.
+      unreadable += 1;
     }
   }
-  return counts;
+  return { counts, unreadable };
 }
 
 /** The past answers of a workstream, newest first, and the submissions that a damaged or missing file hides. */
@@ -561,7 +594,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
   const desk = readDesk(dir);
-  const counts = pastCounts(dir, desk);
+  const { counts, unreadable } = pastCounts(dir, desk);
   const shown = (of: Workstream | Item['item']) =>
     figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`));
   // Keyed "workstream/item", and "workstream" for its own.
@@ -583,16 +616,21 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     ...current.brief,
     ...desk,
     contexts: Object.fromEntries(contexts),
-    workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => ({
-      ...ws,
-      ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
-      ...(counts.get(ws.id) && { past: { count: counts.get(ws.id), href: ofWorkstream('past', ws) } }),
-      tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
-      sources: ws.sources.map((s) => ({
-        ...s,
-        href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
-      })),
-    })),
+    workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
+      const count = counts.get(ws.id) ?? 0;
+      return {
+        ...ws,
+        ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
+        ...((count > 0 || unreadable > 0) && {
+          past: { count, ...(unreadable > 0 && { unreadable }), href: ofWorkstream('past', ws) },
+        }),
+        tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
+        sources: ws.sources.map((s) => ({
+          ...s,
+          href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
+        })),
+      };
+    }),
     links,
     unread: unreadIn(dir),
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),

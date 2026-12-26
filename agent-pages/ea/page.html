@@ -769,13 +769,16 @@ function relatedLists(ws) {
 const pastFold = (ws) => document.getElementById(`${ws.id}/past-answers`)?.parentElement;
 
 /** Loads the past answers of a workstream. What was loaded before stays on the page until the answer comes. */
-async function loadPast({ id, past: { count, href } }) {
+async function loadPast({ id, past: { count, unreadable: missing = 0, href } }) {
   const { answers = [], unreadable = [] } = past.get(id) ?? {};
-  const asked = { answers, unreadable, count, status: answers.length ? '' : 'Loading…' };
+  const asked = { answers, unreadable, count, missing, status: answers.length || unreadable.length ? '' : 'Loading…' };
   past.set(id, asked);
   draw();
   const answer = await request(href)
-    .then((found) => ({ ...found, count, status: '' }), (err) => ({ ...asked, count: null, status: `Not loaded: ${err.message}` }));
+    .then(
+      (found) => ({ ...found, count, missing, status: '' }),
+      (err) => ({ ...asked, count: null, missing: null, status: `Not loaded: ${err.message}` }),
+    );
   if (past.get(id) !== asked) return;
   past.set(id, answer);
   holdStill(draw);
@@ -784,15 +787,19 @@ async function loadPast({ id, past: { count, href } }) {
 /** Loads the open folds again whose answers are not the ones that the view counts. */
 function refreshPast() {
   for (const ws of view.workstreams) {
-    if (ws.past && pastFold(ws).open && past.get(ws.id)?.count !== ws.past.count) loadPast(ws);
+    const shown = past.get(ws.id);
+    if (ws.past && pastFold(ws).open && (shown?.count !== ws.past.count || shown?.missing !== (ws.past.unreadable ?? 0))) {
+      loadPast(ws);
+    }
   }
 }
 
 function PastAnswers({ ws }) {
   const { answers = [], unreadable = [], status } = past.get(ws.id) ?? {};
+  const badge = ws.past.count || !ws.past.unreadable ? ws.past.count : `${ws.past.unreadable} unreadable`;
   return html`
     <details class="past" onToggle=${(e) => { if (e.currentTarget.open) loadPast(ws); }}>
-      <summary id=${`${ws.id}/past-answers`}>Past answers <span>${ws.past.count}</span></summary>
+      <summary id=${`${ws.id}/past-answers`}>Past answers <span>${badge}</span></summary>
       ${status ? html`<p key="status">${status}</p>` : null}
       ${unreadable.length ? html`<p key="unreadable">${`Some answers can be missing here. The page cannot read these submissions: ${unreadable.join(', ')}.`}</p>` : null}
       <ul key="answers">${answers.map((a) => html`

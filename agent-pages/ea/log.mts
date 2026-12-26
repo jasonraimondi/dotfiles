@@ -55,18 +55,33 @@ function pastAnswer({ kind, item, answer }: Reply): Omit<PastAnswer, 'key' | 'at
   switch (kind) {
     case 'action': {
       const { done, notes, message } = answer;
-      return { title: item.text, text: '', answer: done ? ['Done'] : [], notes, ...(message !== undefined && { message }) };
+      return {
+        title: item.text, text: '', answer: done ? ['Done'] : [],
+        notes: typeof notes === 'string' ? notes : '',
+        ...(typeof message === 'string' && { message }),
+      };
     }
     case 'question': {
       const { selected, unclear, notes } = answer;
-      return { title: item.header, text: item.question, answer: unclear ? ['Asked to explain'] : selected, notes };
+      const picked = Array.isArray(selected) ? selected.filter((s): s is string => typeof s === 'string') : [];
+      return {
+        title: item.header, text: item.question, answer: unclear ? ['Asked to explain'] : picked,
+        notes: typeof notes === 'string' ? notes : '',
+      };
     }
     case 'concern': {
       const { response, notes } = answer;
-      return { title: item.title, text: '', proposal: item.proposal, answer: response ? [response] : [], notes };
+      return {
+        title: item.title, text: '', proposal: item.proposal,
+        answer: typeof response === 'string' && response ? [response] : [],
+        notes: typeof notes === 'string' ? notes : '',
+      };
     }
     case 'decision':
-      return { title: item.decision, text: item.reason, answer: ['Vetoed'], notes: answer.reason };
+      return {
+        title: item.decision, text: item.reason, answer: ['Vetoed'],
+        notes: typeof answer.reason === 'string' ? answer.reason : '',
+      };
     default: {
       const _exhaustive: never = kind;
       return _exhaustive;
