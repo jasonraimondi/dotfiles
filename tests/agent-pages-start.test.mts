@@ -148,7 +148,7 @@ test('the cookie opens nothing but the start page', async (t) => {
   for (const path of ['ea/', 'api/ping', 'api/tenants', 'api/sessions', 'events', 'pages.js', 'index.html', 't/shop/', 'wrong/api/sessions']) {
     assert.deepEqual(await answer(root + path, { headers }), unknown, path);
   }
-  for (const path of ['api/stop', 'api/push', 'api/submit', 'api/draft']) {
+  for (const path of ['api/stop', 'api/push', 'api/submit', 'api/draft', 'api/tenants/order']) {
     assert.deepEqual(await answer(root + path, { method: 'POST', headers, body: '{}' }), unknown, path);
   }
 });
@@ -194,6 +194,27 @@ test('the start page lists the open briefs and grills of each tenant, those that
     ['Atlas naming Grill', path(quiet)],
   ]);
   assert.doesNotMatch(html, /<(form|button|input|textarea)/);
+});
+
+test('the start page follows saved tenant order within waiting and non-waiting groups', async (t) => {
+  const { root, pushBrief } = await scratchAgents(t);
+  const atlas = await pushBrief('atlas', 'atlas-desk', 'Atlas brief', 2);
+  const blog = await pushBrief('blog', 'blog-desk', 'Blog brief', 1);
+  const docs = await pushBrief('docs', 'docs-desk', 'Docs brief', 0);
+  const shop = await pushBrief('shop', 'shop-desk', 'Shop brief', 0);
+  const [, token] = new URL(atlas).pathname.split('/');
+  const keyOf = (url: string) => url.match(/\/t\/([^/]+)\//)![1];
+  const order = [shop, docs, blog, atlas].map(keyOf);
+  const res = await fetch(`${root}${token}/api/tenants/order`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ order }),
+  });
+  assert.equal(res.status, 200);
+
+  const html = await startPage(root, await cookieFrom(atlas));
+  const headings = listed(html).filter((item) => typeof item === 'string');
+  assert.deepEqual(headings, ['blog', 'atlas', 'shop', 'docs']);
 });
 
 test('the start page shows a name from an agent as text', async (t) => {

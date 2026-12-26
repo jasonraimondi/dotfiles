@@ -1,7 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { OpenItem, Page } from './server.mts';
-import { tenantName } from './tenant.mts';
+import { compareTenantOrder, readTenantOrder } from './tenant-order.mts';
+import { tenantKey, tenantName } from './tenant.mts';
 
 const COOKIE_SECONDS = 90 * 24 * 60 * 60;
 
@@ -45,13 +46,15 @@ const waitingFirst = (a: { waiting: number }, b: { waiting: number }) =>
   Number(b.waiting > 0) - Number(a.waiting > 0);
 
 function groups(items: OpenItem[]) {
+  const order = readTenantOrder();
   return [...Map.groupBy(items, (item) => item.tenant)]
     .map(([tenant, owned]) => ({
+      key: tenant === undefined ? undefined : tenantKey(tenant),
       name: tenant === undefined ? 'No tenant' : tenantName(tenant),
       waiting: owned.reduce((sum, item) => sum + item.waiting, 0),
       items: owned.toSorted(waitingFirst),
     }))
-    .sort((a, b) => waitingFirst(a, b) || a.name.localeCompare(b.name));
+    .sort((a, b) => waitingFirst(a, b) || compareTenantOrder(a.key, b.key, order) || a.name.localeCompare(b.name));
 }
 
 const row = ({ kind, title, href, waiting }: OpenItem) => `

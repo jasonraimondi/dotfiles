@@ -8,9 +8,10 @@ import {
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { repositoryLinks } from './github.mts';
-import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
+import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
+import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
 /** How long a tab of an earlier server gets to connect again. Chromium takes about 3 seconds. */
@@ -188,35 +189,48 @@ export async function serve(pages: Page[]): Promise<void> {
     if (rest === 'api/tenants') {
       // A tenant opens on the first page that has something to show: its brief, else its grills.
       const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
-      const entry = (name: string, key: string) => ({
-        name,
-        href: prefix + keyPath(key) + landing(key),
-        waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
-        current: key === tenant,
-      });
-      const owners = [...new Set(pages.flatMap((p) => p.tenants()))]
-        .sort((a, b) => tenantName(a).localeCompare(tenantName(b)))
-        .map((t) => {
-          const shown = entry(tenantName(t), tenantKey(t));
-          const links = shown.current ? repositoryLinks(t) : undefined;
-          return links ? { ...shown, links } : shown;
-        });
+      const entry = (name: string, key: string, repo?: string) => {
+        const shown = {
+          name,
+          href: prefix + keyPath(key) + landing(key),
+          waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
+          current: key === tenant,
+        };
+        const links = repo && shown.current ? repositoryLinks(repo) : undefined;
+        return { key, shown: links ? { ...shown, links } : shown };
+      };
+      const items = [...new Set(pages.flatMap((p) => p.tenants()))]
+        .map((t) => entry(tenantName(t), tenantKey(t), t));
       // The tenant of the URL stays in the list after its last session or brief is gone,
       // so the column of circles still shows where the user is.
-      if (tenant !== null && !owners.some((o) => o.current)) {
-        owners.push(entry(nameOfKey(tenant), tenant));
+      if (tenant !== null && !items.some((o) => o.shown.current)) {
+        items.push(entry(nameOfKey(tenant), tenant));
       }
-      return sendJson(res, [
-        {
-          name: 'All tenants',
-          href: prefix + landing(null),
-          // The sum of the entries below. The Briefs tab it opens can show less, because it
-          // counts only the newest brief of all tenants, and an entry counts the newest of its own.
-          waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
-          current: tenant === null,
-        },
-        ...owners,
-      ]);
+      const order = readTenantOrder();
+      items.sort((a, b) => compareTenantOrder(a.key, b.key, order) || a.shown.name.localeCompare(b.shown.name));
+      const owners = items.map((o) => o.shown);
+      return sendJson(
+        res,
+        [
+          {
+            name: 'All tenants',
+            href: prefix + landing(null),
+            // The sum of the entries below. The Briefs tab it opens can show less, because it
+            // counts only the newest brief of all tenants, and an entry counts the newest of its own.
+            waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
+            current: tenant === null,
+          },
+          ...owners,
+        ],
+        owners.length > 1 ? { link: `<${prefix}api/tenants/order>; rel="reorder"` } : undefined,
+      );
+    }
+    if (rest === 'api/tenants/order') {
+      if (req.method !== 'POST') return sendText(res, 405, 'method not allowed');
+      const body = await readJsonBody(req);
+      const order = saveTenantOrder(parseTenantOrder(body.order));
+      tabs.linksChanged();
+      return sendJson(res, { ok: true, order });
     }
     if (SHARED_SCRIPTS.has(rest)) {
       return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
