@@ -1202,4 +1202,31 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
     assert.deepEqual(await tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
   });
+
+  test('a single in-flight tenant reorder flushes via sendBeacon on pagehide', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => {
+      (window as any).__beacons = [];
+      const realBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
+        (window as any).__beacons.push(String(url));
+        return realBeacon(url, data);
+      };
+    });
+
+    const hung = desktop.fault('api/tenants/order', 'hang');
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    await hung.hit();
+    await desktop.eval(() => window.dispatchEvent(new Event('pagehide')));
+    const beacons = await desktop.eval(() => (window as any).__beacons as string[]);
+    assert.equal(beacons.length, 1);
+    assert.ok(beacons[0].endsWith('/api/tenants/order'));
+
+    const fresh = await browser.page(t, shop);
+    await until(() => tenantCircles(fresh), ['All', 'SH', 'AT', 'BL']);
+  });
 });

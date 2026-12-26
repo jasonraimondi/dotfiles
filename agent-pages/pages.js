@@ -101,6 +101,7 @@ let orderGen = 0;
 let refreshSeq = 0;
 let sawRefreshWhileSaving = false;
 let queuedOrder = null;
+let inFlightOrder = null;
 let inFlight = false;
 let drag = null;
 let suppressClick = false;
@@ -218,15 +219,19 @@ async function flushOrder() {
       const next = queuedOrder;
       queuedOrder = null;
       if (!link) break;
+      inFlightOrder = next;
       try {
         const res = await fetch(link.href, {
           method: link.method,
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ order: next }),
+          keepalive: true,
         });
         ok = res.ok;
       } catch {
         ok = false;
+      } finally {
+        inFlightOrder = null;
       }
     }
   } finally {
@@ -269,7 +274,12 @@ function commitReorder(from, to, { refocusKey } = {}) {
   if (!inFlight) flushOrder();
 }
 
-function endDrag(cancel) {
+function startSuppressTimer() {
+  clearTimeout(suppressTimer);
+  suppressTimer = setTimeout(() => { suppressClick = false; }, 400);
+}
+
+function endDrag(cancel, { waitForRelease = false } = {}) {
   if (!drag) return;
   const finished = drag;
   drag = null;
@@ -296,7 +306,18 @@ function endDrag(cancel) {
 
   suppressClick = true;
   clearTimeout(suppressTimer);
-  suppressTimer = setTimeout(() => { suppressClick = false; }, 400);
+  if (waitForRelease) {
+    const onRelease = (e) => {
+      if (e.pointerId !== finished.pointerId) return;
+      window.removeEventListener('pointerup', onRelease, true);
+      window.removeEventListener('pointercancel', onRelease, true);
+      startSuppressTimer();
+    };
+    window.addEventListener('pointerup', onRelease, true);
+    window.addEventListener('pointercancel', onRelease, true);
+  } else {
+    startSuppressTimer();
+  }
 
   if (!cancel && finished.toIndex !== finished.fromIndex) {
     commitReorder(finished.fromIndex, finished.toIndex);
@@ -375,7 +396,7 @@ function onPointerCancel(e) {
 function onDragKeyDown(e) {
   if (e.key === 'Escape' && drag?.active) {
     e.preventDefault();
-    endDrag(true);
+    endDrag(true, { waitForRelease: true });
   }
 }
 
@@ -384,12 +405,14 @@ function wireTenants(nav) {
   wiredNav = nav;
 
   addEventListener('pagehide', () => {
-    if (queuedOrder && reorderLink) {
+    const pending = queuedOrder ?? inFlightOrder;
+    if (pending && reorderLink) {
       navigator.sendBeacon(
         reorderLink.href,
-        new Blob([JSON.stringify({ order: queuedOrder })], { type: 'application/json' }),
+        new Blob([JSON.stringify({ order: pending })], { type: 'application/json' }),
       );
       queuedOrder = null;
+      inFlightOrder = null;
     }
   });
 
@@ -445,6 +468,7 @@ function wireTenants(nav) {
   });
 
   nav.addEventListener('keydown', (e) => {
+    if (drag) return;
     if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const delta = (e.key === 'ArrowUp' || e.key === 'ArrowLeft') ? -1
       : (e.key === 'ArrowDown' || e.key === 'ArrowRight') ? 1 : 0;
