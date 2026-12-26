@@ -237,6 +237,24 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
   });
 
+  test('the save of a field the user leaves moves nothing under his click', async (t) => {
+    const pages = await startPages(t);
+    const [gate] = decision.questions;
+    const checked = (id: string) => (document.getElementById(id) as HTMLInputElement).checked;
+    for (const width of [1280, 390]) {
+      const url = await pages.brief(`leave-${width}`, workstream('api', { ...action('One'), questions: [gate, { ...gate, id: 'next' }] }));
+      const page = await browser.page(t, url, { width });
+      await page.click('[id="api/gate/notes"]');
+      await page.type('a');
+      await page.click('[id="api/next/Yes"]');
+      assert.equal(await page.eval(checked, 'api/next/Yes'), true, `from a note to the next decision at ${width}px`);
+      await page.click('button', 'Edit');
+      await page.type('a');
+      await page.click('[id="api/send/Done"]');
+      assert.equal(await page.eval(checked, 'api/send/Done'), true, `from the message to Done at ${width}px`);
+    }
+  });
+
   test('Submit on a brief says what it sends', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('label', workstream('a', decision), workstream('b', decision)));
