@@ -48,6 +48,9 @@ export function waiting(answer) {
 export const nextWaiting = (workstreams, start) =>
   [...workstreams.slice(start), ...workstreams.slice(0, start)].flat().find(waiting);
 
+/** The status to show next to the count of what waits on the user, which already says "waiting on you". */
+export const statusBesideCount = (status, count) => (status === 'waiting-on-you' && count > 0 ? null : status);
+
 /** The workstream to show after a push: the one the user sees, or the one the address names, or the first. */
 export const shownWorkstream = (ids, current, named) => [current, named].find((id) => ids.includes(id)) ?? ids[0];
 
