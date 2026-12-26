@@ -1516,6 +1516,7 @@ test('a brief shows copies of its pictures, which stay when the files are gone',
   );
   const { href, width, height } = contexts['api/gate'][0].picture;
   assert.deepEqual([width, height], [30, 20]);
+  assert.deepEqual(contexts['api/gate'][0].rows, [], 'a tab from before pictures cannot draw a card without rows');
   const res = await fetch(new URL(href, url));
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), png(30, 20, 1));
   assert.equal(res.headers.get('content-type'), 'image/png');
@@ -1543,6 +1544,29 @@ test('a picture is served only with the token, and only from the folder of its d
   const token = new URL(url).pathname.split('/')[1];
   assert.equal((await fetch(`${url.replace(token, 'wrong')}api/picture?name=${mine}`)).status, 404);
   assert.equal((await fetch(`${new URL(url).origin}/ea/api/picture?name=${mine}`)).status, 404);
+});
+
+test('a folder or a named pipe among the pictures is not served, and does not stop the server', async () => {
+  const dir = join(scratch, 'picture-pipe');
+  const url = await push(dir, workstream());
+  mkdirSync(join(dir, 'pictures', 'folder.png'), { recursive: true });
+  execFileSync('mkfifo', [join(dir, 'pictures', 'pipe.png')]);
+  for (const name of ['folder.png', 'pipe.png']) {
+    const res = await fetch(`${url}api/picture?name=${name}`, { signal: AbortSignal.timeout(3000) });
+    assert.equal(res.status, 404, name);
+  }
+});
+
+test('pictures in the field of another kind of item are refused with the right field', async () => {
+  const dir = join(scratch, 'wrong-field');
+  for (const [extra, message] of [
+    [{ questions: [question('gate', { images: [] })] }, 'questions[0] ("gate").images is not a field of a question: put its pictures in context'],
+    [{ context: [] }, 'context is only a field of a question: put pictures in images here'],
+    [{ actions: [{ id: 'send', text: 'x', context: [] }] }, 'actions[0] ("send").context is only a field of a question'],
+    [{ concerns: [{ id: 'risk', level: 'low', title: 'x', proposal: 'y', context: [] }] }, 'concerns[0] ("risk").context is only a field of a question'],
+  ] as const) {
+    await assert.rejects(push(dir, workstream(extra)), (err: Error) => err.message.includes(`workstream "api": ${message}`));
+  }
 });
 
 test('a picture taken again shows with the next push and keeps the answers, and one with another label does not', async () => {

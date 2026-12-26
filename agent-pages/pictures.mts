@@ -32,6 +32,8 @@ function isTurned(segment: Buffer): boolean {
 function jpegSize(bytes: Buffer): Size | null {
   let turned = false;
   for (let at = 2; bytes.readUInt8(at) === 0xff; at += 2 + bytes.readUInt16BE(at + 2)) {
+    // Any number of 0xff may stand before a marker.
+    while (bytes.readUInt8(at + 1) === 0xff) at++;
     const marker = bytes.readUInt8(at + 1);
     if (marker === 0xe1) turned ||= isTurned(bytes.subarray(at + 4));
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
@@ -76,14 +78,23 @@ function measure(bytes: Buffer): { type: string; size: Size } | null {
   return null;
 }
 
+/** Runs a call on a file, and names the field when the system refuses the path. */
+function reading<T>(at: string, read: () => T): T {
+  try {
+    return read();
+  } catch (err) {
+    throw new InputError(`${at}: ${(err as Error).message}`);
+  }
+}
+
 function readPicture(path: string, at: string) {
-  const file = statSync(path, { throwIfNoEntry: false });
+  const file = reading(at, () => statSync(path, { throwIfNoEntry: false }));
   if (!file?.isFile()) throw new InputError(`${at}: no file ${path}`);
   if (file.size > MAX_MEGABYTES * 1024 * 1024) {
     const size = (file.size / 1024 / 1024).toFixed(1);
     throw new InputError(`${at}: ${path} is ${size} MB, over the limit of ${MAX_MEGABYTES} MB`);
   }
-  const bytes = readFileSync(path);
+  const bytes = reading(at, () => readFileSync(path));
   const found = measure(bytes);
   if (!found) throw new InputError(`${at}: ${path} does not hold a png, jpg, gif or webp picture`);
   return { bytes, ...found };

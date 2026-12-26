@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -36,6 +45,29 @@ test('a picture of each format is measured, so the page can keep its place', () 
   }
   const { width, height } = parsePicture({ image: file('turned.jpg', Buffer.from(TURNED, 'base64')), label: 'After' }, 'x');
   assert.deepEqual([width, height], [2, 3]);
+});
+
+test('a JPEG with fill bytes before its markers is measured', () => {
+  const jpeg = Buffer.from(FILES['a.JPG'], 'base64');
+  const fill = Buffer.from([0xff, 0xff, 0xff]);
+  const filled = Buffer.concat([jpeg.subarray(0, 2), fill, jpeg.subarray(2)]);
+  const { width, height } = parsePicture({ image: file('filled.jpg', filled), label: 'After' }, 'x');
+  assert.deepEqual([width, height], [3, 2]);
+});
+
+test('a path that the system refuses is refused with its field', () => {
+  const loop = join(scratch, 'loop.png');
+  symlinkSync(loop, loop);
+  const locked = file('locked.png', png(4, 4, 0));
+  chmodSync(locked, 0);
+  for (const image of ['/a\0.png', loop, locked, `/${'a'.repeat(300)}.png`]) {
+    assert.throws(() => parseContext({ image, label: 'x' }, 'context[0]'), { status: 400, message: /^context\[0\]\.image: / });
+  }
+});
+
+test('an entry with code or a file range stays what it is, whatever else it holds', () => {
+  assert.deepEqual(parseContext({ label: 'x', code: 'y', image: 7 }, 'x'), { label: 'x', code: 'y' });
+  assert.deepEqual(parseContext({ path: '/a.ts', image: 7 }, 'x'), { path: '/a.ts', lines: undefined, highlight: undefined });
 });
 
 test('a picture that cannot be shown is refused with its field', () => {

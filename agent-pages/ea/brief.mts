@@ -138,11 +138,18 @@ function refuseDuplicates(ids: string[], at: string): void {
 
 /** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
 function parseBriefQuestion(value: unknown, at: string): Question {
-  parseId(record(value, at), `${at}.`);
+  const q = record(value, at);
+  const id = parseId(q, `${at}.`);
+  if (q.images !== undefined) {
+    throw new InputError(`${at} ("${id}").images is not a field of a question: put its pictures in context`);
+  }
   return parseQuestion(value, at);
 }
 
 function parseImages(from: Record<string, unknown>, at: string): { images?: Picture[] } {
+  if (from.context !== undefined) {
+    throw new InputError(`${at}context is only a field of a question: put pictures in images here`);
+  }
   const images = list(from, 'images', at, parsePicture);
   return images.length ? { images } : {};
 }

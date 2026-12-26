@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname } from 'node:path';
 
@@ -81,9 +81,13 @@ export function sendAsset(res: ServerResponse, type: 'html' | 'javascript', file
 /** Sends a file only when it is right in `folder` once every link is followed. */
 export function sendFileIn(res: ServerResponse, folder: string, path: string): void {
   let real: string;
+  let bytes: Buffer;
   try {
     real = realpathSync(path);
     if (dirname(real) !== realpathSync(folder)) throw new Error('outside the folder');
+    // Reading a named pipe would stop the server.
+    if (!statSync(real).isFile()) throw new Error('not a file');
+    bytes = readFileSync(real);
   } catch {
     throw new HttpError(404, 'no such file');
   }
@@ -93,5 +97,5 @@ export function sendFileIn(res: ServerResponse, folder: string, path: string): v
     'x-content-type-options': 'nosniff',
     ...(type ? {} : { 'content-disposition': 'attachment' }),
   });
-  res.end(readFileSync(real));
+  res.end(bytes);
 }
