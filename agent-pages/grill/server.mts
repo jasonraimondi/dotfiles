@@ -13,7 +13,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
-import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
+import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
@@ -456,6 +456,17 @@ function related(terminal: string, root: string): Related[] {
     });
 }
 
+const openItems = (root: string): OpenItem[] =>
+  summaries(null)
+    .filter((s) => s.group === 'active')
+    .map((s) => ({
+      kind: 'Grill',
+      title: s.topic,
+      href: sessionHref(root, s),
+      tenant: s.tenant,
+      waiting: s.unanswered,
+    }));
+
 const get = (href: string) => ({ href, method: 'GET' as const });
 const post = (href: string) => ({ href, method: 'POST' as const });
 
@@ -881,5 +892,6 @@ export const grillPage: Page = {
   waiting,
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   related,
+  openItems,
   handle,
 };

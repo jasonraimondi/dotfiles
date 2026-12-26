@@ -12,7 +12,7 @@ import { isAbsolute, join } from 'node:path';
 import { show } from '../excerpt.mts';
 import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
-import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
+import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
@@ -304,6 +304,18 @@ function related(terminal: string, root: string): Related[] {
   });
 }
 
+/** The newest brief of each tenant, which is the one that the tenant's Briefs tab opens. */
+function openItems(root: string): OpenItem[] {
+  const newest = new Map(shownDesks(null).map((desk) => [desk.tenant, desk]));
+  return [...newest.values()].map(({ id, dir, tenant }) => ({
+    kind: 'Brief',
+    title: currentBrief(dir)!.brief.title,
+    href: deskHref(root, id, tenant),
+    tenant,
+    waiting: waitingOn(dir),
+  }));
+}
+
 const push = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
@@ -504,5 +516,6 @@ export const eaPage: Page = {
   waiting,
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   related,
+  openItems,
   handle,
 };

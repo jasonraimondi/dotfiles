@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { repositoryLinks } from './github.mts';
 import { HttpError, sendAsset, sendJson, sendText } from './http.mts';
+import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
@@ -70,6 +71,17 @@ export type Links = Record<string, Link>;
 /** What a page holds about the work of one agent session, as another page shows it. */
 export type Related = { title: string; href: string; status: string; open: boolean };
 
+/** A brief or grill that the user can enter now, as the start page lists it. */
+export type OpenItem = {
+  kind: 'Brief' | 'Grill';
+  title: string;
+  href: string;
+  /** What the page saved as its owner. Items from older versions lack it. */
+  tenant: string | undefined;
+  /** How many things in it wait on the user. */
+  waiting: number;
+};
+
 export type Site = {
   tabs: Tabs;
   /** The path every page is under, which holds the token. */
@@ -103,6 +115,8 @@ export type Page = {
   tenants(): string[];
   /** Each link starts at `root` and goes to the tenant of what it shows. */
   related(terminal: string, root: string): Related[];
+  /** What the user can enter now, for every tenant, with links like those of `related`. */
+  openItems(root: string): OpenItem[];
   handle(request: Request): Promise<void>;
 };
 
@@ -135,8 +149,14 @@ export async function serve(pages: Page[]): Promise<void> {
   const prefix = `/${token}/`;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
-    if (!url.pathname.startsWith(prefix)) return sendText(res, 404, 'not found');
+    const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
+    if (!url?.pathname.startsWith(prefix)) {
+      // The one path that the cookie opens. Every other path needs the token.
+      if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
+        return sendStartPage(res, pages, prefix);
+      }
+      return sendText(res, 404, 'not found');
+    }
     // A page is reached by loopback, a LAN address or a proxy that adds TLS, so a write must
     // come from a page this server served: the origin has to be the host that was asked.
     const { host, origin } = req.headers;
@@ -219,6 +239,7 @@ export async function serve(pages: Page[]): Promise<void> {
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
     const site = { tabs, root: prefix, base, related };
+    rememberDevice(req, res, token);
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };
 
