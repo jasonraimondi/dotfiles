@@ -1,4 +1,5 @@
-import { type Brief, itemsOf } from './brief.mts';
+import { pictureLines } from '../pictures.mts';
+import { type Brief, figuresOf, itemsOf } from './brief.mts';
 import type { Submission } from './server.mts';
 
 export type Answered = { n: number; submission: Submission; briefNumber: number; brief: Brief };
@@ -19,11 +20,12 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
   for (const sent of submission.workstreams) {
     const ws = brief.workstreams.find((w) => w.id === sent.id)!;
     for (const { kind, item } of itemsOf(ws)) {
+      const pictures = pictureLines(figuresOf(item));
       switch (kind) {
         case 'action': {
           const answer = sent.actions.find((a) => a.id === item.id);
           if (!answer) break;
-          out.push(`### ${ws.name}: ${item.text}`, '', `- Done: ${answer.done ? 'yes' : 'no'}`);
+          out.push(`### ${ws.name}: ${item.text}`, '', ...pictures, `- Done: ${answer.done ? 'yes' : 'no'}`);
           out.push(...written('Notes', answer.notes), ...written('Message, edited by the user', answer.message), '');
           break;
         }
@@ -35,7 +37,7 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
             .filter((o) => !selected.includes(o.label))
             .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
           out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
-          out.push(`- Choice: ${selected.join(', ') || UNDECIDED}`, ...written('Notes', answer.notes));
+          out.push(...pictures, `- Choice: ${selected.join(', ') || UNDECIDED}`, ...written('Notes', answer.notes));
           if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
           out.push('');
           break;
@@ -44,7 +46,7 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
           const answer = sent.concerns.find((c) => c.id === item.id);
           if (!answer) break;
           out.push(`### ${ws.name}: ${item.title}`, '', `Proposal: ${item.proposal}`, '');
-          out.push(`- Response: ${answer.response ?? UNDECIDED}`, ...written('Notes', answer.notes), '');
+          out.push(...pictures, `- Response: ${answer.response ?? UNDECIDED}`, ...written('Notes', answer.notes), '');
           break;
         }
         default: {

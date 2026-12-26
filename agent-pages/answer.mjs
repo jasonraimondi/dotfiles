@@ -7,8 +7,15 @@ const FIELDS = ['picked', 'notes', 'edit'];
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** Whether an item still asks the same, so its answer stands. The answers of other agents can come later. */
-export const sameWords = (a, b) => same({ ...a, panel: undefined }, { ...b, panel: undefined });
+const withoutFiles = (entries) => entries?.map((e) => (e.image ? { picture: e.label } : e));
+const wordsOf = (item) =>
+  ({ ...item, panel: undefined, context: withoutFiles(item?.context), images: withoutFiles(item?.images) });
+
+/**
+ * Whether an item still asks the same, so its answer stands. The answers of other agents can come later, and a picture
+ * can be taken again.
+ */
+export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.

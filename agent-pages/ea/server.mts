@@ -13,11 +13,22 @@ import { sameWords } from '../answer.mjs';
 import { show } from '../excerpt.mts';
 import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
+import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
-import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
+import {
+  type Brief,
+  DONE,
+  figuresOf,
+  type Item,
+  itemsOf,
+  parseBrief,
+  picturesOf,
+  unfinishedNeeds,
+  type Workstream,
+} from './brief.mts';
 import type { Answered } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -193,7 +204,7 @@ function tookOver(sent: Answer, before: Item | undefined, after: Item): boolean 
   if (!sent.edit || !sent.picked.length || before?.kind !== 'action') return false;
   const message = messageOf(after);
   return !isEdit(message, sent.edit.text) &&
-    JSON.stringify({ ...before, item: { ...before.item, message } }) === JSON.stringify(after);
+    sameWords({ ...before.item, message }, after.item);
 }
 
 function editAfter(edit: Edit | undefined, before: Item | undefined, after: Item): Edit | undefined {
@@ -353,6 +364,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
   const id = deskId(dir);
+  keepPictures(dir, picturesOf(brief));
   const before = currentBrief(dir);
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
   writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
@@ -458,10 +470,14 @@ const submit = (dir: string, body: Record<string, unknown>) => {
 const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
-  const contexts = current.brief.workstreams.flatMap((ws) =>
-    ws.questions.map((q) => [`${ws.id}/${q.id}`, q.context.map(show)])
-  );
   const at = `${base}${MOUNT}${id}/api/`;
+  const shown = (of: Workstream | Item['item']) =>
+    figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`));
+  // Keyed "workstream/item", and "workstream" for its own.
+  const contexts = current.brief.workstreams.flatMap((ws) => [
+    [ws.id, shown(ws)],
+    ...itemsOf(ws).map(({ item }) => [`${ws.id}/${item.id}`, shown(item)]),
+  ]);
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
   // A server from before edits drops them, so the page lets the user edit only when it finds `edit`.
   const links: Links = { draft: post('draft'), edit: post('draft'), note: post('note'), submit: post('submit') };
@@ -522,6 +538,8 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':
       return sendSource(res, dir, query);
+    case 'GET api/picture':
+      return sendPicture(res, dir, query.get('name'));
     case 'POST api/draft': {
       const body = await readJsonBody(req);
       const before = waitingOn(dir);

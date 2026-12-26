@@ -24,6 +24,7 @@ node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories
 node --test tests/agent-pages-server.test.mts  # Shared scripts, tenant routes, and when a push opens a tab
 node --test tests/agent-pages-browser.test.mts  # Both pages in a Chrome without a window; skipped where there is none
 node --test tests/agent-pages-start.test.mts  # The start page at / and the cookie that opens it
+node --test tests/agent-pages-pictures.test.mts  # Which pictures a push takes, and how it copies them
 node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
 node --test tests/grill-blank.test.mts  # What counts as answered in a grill round (agent-pages/blank.mjs)
 node --test tests/agent-pages-settings.test.mts  # The theme and notification settings of a browser (agent-pages/settings.mjs)

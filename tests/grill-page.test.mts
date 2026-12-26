@@ -5,6 +5,7 @@ import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { png } from './picture-files.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
@@ -1076,4 +1077,50 @@ test('a round that cannot be read costs only its own grill the unread line', asy
   assert.equal((await call('api/sessions')).status, 200);
   assert.equal(await broken.unread(), null);
   assert.deepEqual((await whole.unread()).late, [1]);
+});
+
+test('a round shows copies of its pictures, serves only those, and log names them by their labels', async () => {
+  const dir = join(scratch, 'pictures');
+  const file = join(scratch, 'after.png');
+  const context = [{ image: file, label: 'After, at 390px' }, { label: 'code', code: 'x' }];
+  writeFileSync(file, png(30, 20, 1));
+  const pushed = await run('round', dir, roundFile('pic.json', [question('look', { context })]), '--topic', 'pictures');
+  assert.equal(pushed.code, 0, pushed.stderr);
+  writeFileSync(file, png(30, 20, 2));
+  await run('round', dir, roundFile('pic2.json', [question('again', { context }), question('without')]), '--topic', 'pictures');
+  rmSync(file);
+
+  const session = await sessionFor('pictures');
+  const { rounds: [round] } = await (await call(`api/session?id=${session}`)).json();
+  for (const [i, shade] of [1, 2].entries()) {
+    const { caption, picture } = round.questions[i].context[0];
+    assert.deepEqual([caption, picture.width, picture.height], ['After, at 390px', 30, 20]);
+    const res = await fetch(new URL(picture.href, base));
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), png(30, 20, shade));
+  }
+  const stored = JSON.parse(readFileSync(join(dir, 'rounds', '1.json'), 'utf8'));
+  assert.deepEqual(stored.questions[2].context, []);
+  assert.ok(!JSON.stringify(stored).includes(file));
+
+  const status = async (query: Record<string, string>) => (await call(`api/picture?${new URLSearchParams(query)}`)).status;
+  const name = stored.questions[0].context[0].image;
+  assert.equal(await status({ session, name }), 200);
+  assert.equal(await status({ session, name: '../rounds/1.json' }), 404);
+  await run('round', join(scratch, 'pictures-other'), roundFile('pic3.json', [question('a')]), '--topic', 'pictures-other');
+  assert.equal(await status({ session: await sessionFor('pictures-other'), name }), 404);
+  assert.equal(await status({ session: 'none', name }), 404);
+
+  await call('api/submit', { session, round: 1 });
+  assert.match((await run('log', dir)).stdout, /^Question look\?\n\n- Picture: After, at 390px\n- Choice: skipped/m);
+});
+
+test('a bad picture is refused with its question and field, and starts no round', async () => {
+  const dir = join(scratch, 'bad-picture');
+  const context = [{ image: join(scratch, 'nowhere.png'), label: 'x' }];
+  const { code, stderr } = await run('round', dir, roundFile('bad-pic.json', [question('a', { context })]));
+  assert.equal(code, 1);
+  assert.match(stderr, /questions\[0\] \("a"\)\.context\[0\]\.image: no file .*nowhere\.png/);
+  assert.equal(existsSync(dir), false);
 });

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
-import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { acceptedBlank, isBlank } from '../blank.mjs';
 import { show } from '../excerpt.mts';
@@ -10,9 +10,11 @@ import {
   readBody,
   readJsonBody,
   sendAsset,
+  sendFileIn,
   sendJson,
   sendText,
 } from '../http.mts';
+import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
 import { lenient, parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
@@ -180,7 +182,7 @@ export function roundLog(round: Round): string {
       : skipped(q)
       ? `skipped, so the recommendation: ${accepted}`
       : q.draft.selected.join(', ') || 'none';
-    out.push(`- Choice: ${choice}`);
+    out.push(...pictureLines(q.context), `- Choice: ${choice}`);
     if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
     const rejected = q.options
       .filter((o) => !q.draft.selected.includes(o.label))
@@ -296,14 +298,6 @@ function parseRound(
     settled,
   };
 }
-
-const IMAGE_TYPES: Record<string, string> = {
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-};
 
 function groupOf(s: Session, open: boolean): Group {
   if (open) return 'active';
@@ -508,6 +502,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
       questions: incoming.questions,
     };
   }
+  keepPictures(dir, incoming.questions.flatMap((q) => q.context.filter(isPicture)));
   writeJson(roundPath(dir, round.n), round);
 
   const sessions = readSessions();
@@ -687,29 +682,10 @@ const sendHandoff = (res: ServerResponse, query: URLSearchParams) => {
   sendText(res, 200, readFileSync(handoff));
 };
 
-const sendFile = (res: ServerResponse, query: URLSearchParams) => {
-  const session = sessionById(query.get('session'));
-  let real: string;
-  try {
-    real = realpathSync(query.get('path') ?? '');
-  } catch {
-    throw new HttpError(404, 'no such file');
-  }
-  if (dirname(real) !== realpathSync(join(session.dir, 'attachments'))) {
-    throw new HttpError(404, 'no such file');
-  }
-  const type = IMAGE_TYPES[extname(real).toLowerCase()];
-  res.writeHead(200, {
-    'content-type': type ?? 'application/octet-stream',
-    'x-content-type-options': 'nosniff',
-    ...(type ? {} : { 'content-disposition': 'attachment' }),
-  });
-  res.end(readFileSync(real));
-};
-
 const sessionView = (id: string | null, { base, related }: Site) => {
   const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
+  const pictureHref = (name: string) => `${base}api/picture?${new URLSearchParams({ session: session.id, name })}`;
   const rounds = allRounds(session.dir).map((round) => ({
     ...round,
     links: roundLinks(round, base),
@@ -718,7 +694,7 @@ const sessionView = (id: string | null, { base, related }: Site) => {
       : 'Decided without you',
     questions: round.questions.map((q) => ({
       ...q,
-      context: q.context.map(show),
+      context: q.context.map((c) => show(c, pictureHref)),
       draft: {
         ...q.draft,
         attachments: q.draft.attachments.map((a) => attachmentView(session.id, a, base)),
@@ -749,7 +725,9 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/session':
       return sendJson(res, sessionView(query.get('id'), site));
     case 'GET api/file':
-      return sendFile(res, query);
+      return sendFileIn(res, join(sessionById(query.get('session')).dir, 'attachments'), query.get('path') ?? '');
+    case 'GET api/picture':
+      return sendPicture(res, sessionById(query.get('session')).dir, query.get('name'));
     case 'GET api/handoff':
       return sendHandoff(res, query);
     case 'POST api/push':
