@@ -39,7 +39,7 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
           out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
           const choice = unclear ? 'unclear, so ask again' : selected.join(', ') || UNDECIDED;
           out.push(...pictures, `- Choice: ${choice}`, ...written('Notes', answer.notes));
-          if (!unclear && selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
+          if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
           out.push('');
           break;
         }

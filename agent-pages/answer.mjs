@@ -78,13 +78,16 @@ export function enter(answer, values) {
   for (const field of Object.keys(values)) answer.savedAt[field] = Infinity;
 }
 
-/** What a save sends. It leaves out an edit or a mark the server has, so it never undoes one made on another page. */
+/**
+ * What a save sends. It leaves out an edit or a mark the server has, so it never undoes one made on another page. The
+ * server takes a mark that is left out from the sent answer, so a save always names one that was taken back.
+ */
 export const toSave = (answer) => ({
   picked: answer.picked,
   notes: answer.notes,
   reopened: answer.reopened,
   ...(answer.savedAt.edit === Infinity ? { edit: edited(answer) ? answer.edit : null } : {}),
-  ...(answer.savedAt.unclear === Infinity ? { unclear: answer.unclear } : {}),
+  ...(answer.savedAt.unclear === Infinity || (answer.sent?.unclear && !answer.unclear) ? { unclear: answer.unclear } : {}),
 });
 
 /** Takes the server's word at time `now` that it has `sent`. What the user changed since stays unsaved. */

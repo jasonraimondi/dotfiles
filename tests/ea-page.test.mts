@@ -1656,7 +1656,7 @@ test('a question the user does not understand reaches the agent as unclear, and 
   assert.deepEqual(JSON.parse((await wait(dir)).stdout).workstreams, [{
     id: 'api',
     answers: [
-      { id: 'gate', escalated: true, selected: ['No'], notes: 'what is a gate?', skipped: false, unclear: true },
+      { id: 'gate', escalated: true, selected: [], notes: 'what is a gate?', skipped: false, unclear: true },
       { id: 'plain', escalated: false, selected: [], notes: '', skipped: false, unclear: true },
     ],
     concerns: [],
@@ -1690,7 +1690,7 @@ test('a veto of a decision made without the user reaches the agent, and no decis
   const shown = await view(url);
   assert.equal(shown.links.veto.method, 'POST');
   assert.deepEqual(shown.workstreams[0].settled, [RETRY, { id: 'name', decision: 'Call it shop', reason: '' }]);
-  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 3 decisions the user can still veto\n`);
 
   await post(url, 'draft', veto('it fires on 503s'));
   await post(url, 'draft', { ...veto(), key: 'other/settled/retry' });
@@ -1716,19 +1716,27 @@ test('a veto of a decision made without the user reaches the agent, and no decis
   assert.deepEqual(Object.keys((await view(url)).sent), ['api/settled/retry']);
 });
 
-test('a veto that was taken back is not sent, and its reason stays until the next submit', async () => {
+test('a veto that was taken back is not sent, and its reason stays through a submit of something else', async () => {
   const dir = join(scratch, 'veto-back');
   const url = await push(dir, settledIn([RETRY]));
+  const canVeto = 'note 1 decision the user can still veto\n';
+  assert.equal(await next(dir), canVeto);
   await post(url, 'draft', veto('it fires'));
-  assert.equal(await next(dir), 'do start a wait: a draft is not sent and no wait is running\nnote 1 draft not sent\n');
+  assert.equal(await next(dir), `do start a wait: a draft is not sent and no wait is running\n${canVeto}note 1 draft not sent\n`);
   await post(url, 'draft', veto('it fires', []));
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), canVeto);
   assert.equal((await view(url)).drafts['api/settled/retry'].notes, 'it fires');
   assert.equal(await post(url, 'submit', { brief: 1 }), 400);
   await post(url, 'note', { notes: 'ok' });
   assert.equal(await post(url, 'submit', { brief: 1 }), 200);
   assert.deepEqual(JSON.parse((await wait(dir)).stdout).workstreams, []);
-  assert.deepEqual((await view(url)).sent, {});
+  const { sent, drafts } = await view(url);
+  assert.deepEqual([sent, drafts], [{}, { 'api/settled/retry': { picked: [], notes: 'it fires' } }]);
+  await post(url, 'draft', veto('it fires'));
+  await post(url, 'submit', { brief: 1 });
+  await wait(dir);
+  await pushHandled(dir, '1,2');
+  assert.equal(await next(dir), 'note nothing to do\n');
 });
 
 test('a workstream that only lists decisions asks nothing, and a wrong decision is refused with its field', async () => {

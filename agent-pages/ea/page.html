@@ -213,6 +213,8 @@
   .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
   .tools { display: flex; flex-wrap: wrap; align-items: end; justify-content: end; gap: 0.25rem 0.75rem; min-height: 1.75rem; }
   .tools .notes { margin-inline-end: auto; }
+  /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
+  .tools .wide { display: none; }
   .notes { font-size: var(--small); color: var(--muted); }
   textarea { display: block; width: 100%; min-height: 2.25rem; field-sizing: content; margin-block-start: 0.2rem; padding: 0.4rem 0.6rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
   textarea:focus-visible { outline: 0; border-color: var(--accent); }
@@ -262,6 +264,7 @@
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
+    .tools .wide { display: inline; }
     [data-state="sent"] .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 50%; }
     .ln { padding-inline: 0.75rem; }
     .ln[data-n]::before { margin-inline-end: 2ch; }
@@ -532,8 +535,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
     answer.opened = !locked(answer);
     answer.saved = '';
     answer.badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
-    // The new words clear a veto, but the user may be typing its reason.
-    answer.keepsReason = reworded && answer.notes !== '';
+    if (locked(answer)) answer.typesReason = false;
   }
   if (locked(answer)) answer.draft.cancel();
   // The server refuses a save made on the brief before this one.
@@ -606,10 +608,10 @@ function Item({ answer }) {
       </fieldset>
       <div class="tools">
         <label class="notes" for=${`${key}/notes`}>Notes</label>
-        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} onClick=${clear}>Clear selection</button>
+        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
           <button type="button" aria-pressed=${String(answer.unclear)}
-            title="Mark this question as unclear, so the agent explains it and asks again"
+            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
@@ -632,9 +634,14 @@ function Settled({ answer }) {
 
   function toggle(e) {
     const picked = e.currentTarget.checked ? ['Veto'] : [];
-    answer.keepsReason = false;
+    answer.typesReason = false;
     changed(answer, { picked }, 0);
     if (picked.length) document.getElementById(field).focus();
+  }
+  function type(e) {
+    // The new words of a push clear the veto, and the field must not go when he then empties it to type another reason.
+    answer.typesReason = true;
+    changed(answer, { notes: e.currentTarget.value }, 600);
   }
   function change() {
     changed(answer, { picked: answer.picked, notes }, 0);
@@ -653,10 +660,10 @@ function Settled({ answer }) {
           <div class="sent"><span>${notes.trim() ? `✓ Sent. Your reason: ${notes.trim()}` : '✓ Sent'}</span><button type="button" onClick=${change}>Change</button></div>
         ` : null}
         ${kept ? html`<div class="sent">Your sent veto stays. To take it back, write a note to your EA below.</div>` : null}
+        ${!vetoed && !kept && notes.trim() ? html`<div class="sent">Not vetoed, so Submit does not send your reason.</div>` : null}
       </div>
       <textarea id=${field} rows="1" placeholder="Why veto it? (optional)" aria-label="Why veto it?" aria-describedby=${words}
-        hidden=${isLocked || !(vetoed || answer.keepsReason)} value=${notes}
-        onInput=${(e) => changed(answer, { notes: e.currentTarget.value }, 600)} onBlur=${answer.draft.save}></textarea>
+        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${answer.draft.save}></textarea>
       <div class=${savedClass(answer.draft)} aria-live="polite">${answer.saved}</div>
     </li>
   `;

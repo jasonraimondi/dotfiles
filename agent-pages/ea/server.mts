@@ -171,8 +171,9 @@ export function deskFacts(dir: string): DeskFacts {
   return {
     unread: all.filter((n) => !claimed.includes(n)).map(at),
     unhandled: unhandled.map(at),
-    // Unlike `waitingIn`: a draft can still change, and a note alone or a question he does not understand is not decided.
-    open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length || desk.sent[key].unclear).length,
+    // Unlike `waitingIn`: a draft can still change, and a note alone or "Explain this" decides nothing.
+    open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
+    vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
     drafts: draftsIn(brief, desk),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
@@ -254,6 +255,9 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   return next;
 }
 
+/** An agent could take a pick on a question that the user does not understand for an approval, so it gets none. */
+const decided = ({ picked, unclear }: Answer) => unclear ? [] : picked;
+
 function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission {
   const workstreams = brief.workstreams.map((ws): SentWorkstream => {
     const sent: SentWorkstream = { id: ws.id, answers: [], concerns: [], actions: [] };
@@ -265,7 +269,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
       switch (kind) {
         case 'question':
           sent.answers.push({
-            id, escalated: item.escalated, selected: picked, notes, skipped: false, ...(unclear && { unclear }),
+            id, escalated: item.escalated, selected: decided(draft), notes, skipped: false, ...(unclear && { unclear }),
           });
           break;
         case 'concern':
@@ -489,13 +493,18 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   writeJson(join(folder, `${n}.json`), { brief: body.brief, submission });
   const sent = { ...desk.sent };
   const undone = { ...desk.undone };
+  const drafts: Desk['drafts'] = {};
   for (const [key, item] of answerable(brief)) {
     const draft = desk.drafts[key];
-    if (!draft || !sends(item, draft)) continue;
-    sent[key] = { ...draft, at };
+    if (!draft) continue;
+    if (!sends(item, draft)) {
+      drafts[key] = draft;
+      continue;
+    }
+    sent[key] = { ...draft, picked: decided(draft), at };
     delete undone[key];
   }
-  writeDesk(dir, { notes: '', drafts: {}, sent, undone });
+  writeDesk(dir, { notes: '', drafts, sent, undone });
 };
 
 const view = (id: string, dir: string, { base, related }: Site) => {
