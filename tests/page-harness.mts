@@ -361,6 +361,6 @@ async function openPage(
   };
   // Before this the page would miss what another page or a push changes.
   await within(connected.promise, 'the event stream of the page');
-  await page.until(() => document.querySelector('main .round, main .item') !== null, true);
+  await page.until(() => document.querySelector('main .round, main .workstream') !== null, true);
   return page;
 }

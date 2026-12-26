@@ -567,3 +567,44 @@ test('a request that got no answer, or one from a server in trouble, can work ag
   assert.equal(lostConnection(Object.assign(new Error('another page has saved a newer answer'), { status: 412 })), false);
   assert.equal(lostConnection(new TypeError('session is undefined')), false);
 });
+
+test('"Explain this" is an answer that a save sends once, and it goes with the words it is about', () => {
+  const question = (values = {}, view = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), ...view }), { kind: 'question' });
+    if (Object.keys(values).length) enter(answer, values);
+    return answer;
+  };
+  const marked = question({ unclear: true });
+  assert.deepEqual([ready(marked), waiting(marked), toSave(marked).unclear], [true, false, true]);
+  save(marked, 2);
+  // Another page may take the mark back, so a later save of a note must not name it.
+  enter(marked, { notes: 'why?' });
+  assert.equal('unclear' in toSave(marked), false);
+  arrive(marked, { item: action('One'), draft: { picked: [], notes: '' } }, 3);
+  assert.deepEqual([marked.unclear, marked.notes], [false, 'why?']);
+
+  const late = question({ unclear: true, picked: ['Yes'], notes: 'why?' });
+  arrive(late, { item: action('One') }, 2);
+  assert.deepEqual([late.unclear, late.picked], [true, ['Yes']]);
+  arrive(late, { item: action('Two') }, 3);
+  assert.deepEqual([late.unclear, late.picked, late.notes], [false, [], 'why?']);
+
+  const sent = question({}, { sent: { picked: [], notes: '', unclear: true, at: '10:00' } });
+  assert.deepEqual([locked(sent), sent.unclear, waiting(sent)], [true, true, false]);
+  enter(sent, { unclear: false });
+  assert.deepEqual([keepsSent(sent), waiting(sent)], [true, false]);
+});
+
+test('a decision made without the user never waits, and only a veto of it is an answer', () => {
+  const make = (values = {}, view = {}) => {
+    const answer = Object.assign(shown({ item: action('One'), ...view }), { kind: 'decision' });
+    if (Object.keys(values).length) enter(answer, values);
+    return [ready(answer), waiting(answer), keepsSent(answer)];
+  };
+  const sent = { picked: ['Veto'], notes: 'No', at: '10:00' };
+  assert.deepEqual(make(), [false, false, false]);
+  assert.deepEqual(make({ picked: ['Veto'], notes: '' }), [true, false, false]);
+  assert.deepEqual(make({ picked: [], notes: 'No' }), [false, false, false]);
+  assert.deepEqual(make({}, { sent }), [false, false, false]);
+  assert.deepEqual(make({ picked: [], notes: 'No' }, { sent }), [false, false, true]);
+});

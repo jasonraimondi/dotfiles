@@ -3,7 +3,7 @@
 // It uses no browser API, so Node can test it.
 import { isEdit } from './message.mjs';
 
-const FIELDS = ['picked', 'notes', 'edit'];
+const FIELDS = ['picked', 'notes', 'edit', 'unclear'];
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -19,6 +19,7 @@ export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.
+ * `unclear` says that the user asked the agent to explain the question.
  * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `sent` is the answer the agent holds, or null.
@@ -26,8 +27,8 @@ export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
  */
 export const emptyAnswer = () =>
   ({
-    item: null, mode: 'open', picked: [], notes: '', edit: null, editing: false, reopened: undefined, sent: null, agentText: null,
-    savedAt: {},
+    item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
+    agentText: null, savedAt: {},
   });
 
 export const locked = (answer) => answer.mode !== 'open';
@@ -35,8 +36,10 @@ export const edited = ({ item, edit }) => edit !== null && isEdit(item.message, 
 export const messageText = (answer) => (edited(answer) ? answer.edit.text : answer.item.message ?? '');
 /** Whether the agent holds an edited message that is not the text shown here. */
 export const agentHasOther = (answer) => answer.agentText !== null && answer.agentText !== messageText(answer);
+/** The reason for a veto that the user took back is no answer. */
 export const answered = (answer) =>
-  answer.picked.length > 0 || answer.notes.trim() !== '' || edited(answer);
+  answer.picked.length > 0 ||
+  (answer.kind !== 'decision' && (answer.notes.trim() !== '' || edited(answer) || answer.unclear));
 export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
 
 /** Whether Submit sends this answer. */
@@ -45,10 +48,14 @@ export const ready = (answer) => !locked(answer) && answered(answer);
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
   !locked(answer) && !answered(answer) && answer.sent !== null &&
-  (answer.sent.picked.length > 0 || answer.sent.notes.trim() !== '');
+  (answer.sent.picked.length > 0 || answer.sent.notes.trim() !== '' || answer.sent.unclear === true);
 
-/** Whether an item still waits on the user. A note answers a question or a concern, but it does no action. */
+/**
+ * Whether an item still waits on the user. A note answers a question or a concern, but it does no action, and a decision
+ * made without him never waits.
+ */
 export function waiting(answer) {
+  if (answer.kind === 'decision') return false;
   const kept = keepsSent(answer);
   if (answer.kind === 'action') return (kept ? answer.sent : answer).picked.length === 0;
   return !kept && !answered(answer);
@@ -71,12 +78,13 @@ export function enter(answer, values) {
   for (const field of Object.keys(values)) answer.savedAt[field] = Infinity;
 }
 
-/** What a save sends. It leaves out an edit the server has, so it never undoes one made on another page. */
+/** What a save sends. It leaves out an edit or a mark the server has, so it never undoes one made on another page. */
 export const toSave = (answer) => ({
   picked: answer.picked,
   notes: answer.notes,
   reopened: answer.reopened,
   ...(answer.savedAt.edit === Infinity ? { edit: edited(answer) ? answer.edit : null } : {}),
+  ...(answer.savedAt.unclear === Infinity ? { unclear: answer.unclear } : {}),
 });
 
 /** Takes the server's word at time `now` that it has `sent`. What the user changed since stays unsaved. */
@@ -96,7 +104,10 @@ export function merge(old, { item, draft, sent, undone }, asked) {
   const agentText = undone ?? sent?.edit?.text ?? null;
   const isUnsaved = (field) => (old.savedAt[field] ?? 0) > asked;
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
-    return { item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, editing: false, sent, agentText };
+    return {
+      item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
+      editing: false, sent, agentText,
+    };
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
   const own = (field) => isUnsaved(field) || (!draft && sent);
@@ -104,8 +115,9 @@ export function merge(old, { item, draft, sent, undone }, asked) {
   return {
     item,
     mode: 'open',
-    // A pick answers the exact words it was made on.
+    // A pick answers the exact words it was made on, and "Explain this" is about them.
     picked: !own('picked') ? draft?.picked ?? [] : reworded ? [] : old.picked,
+    unclear: !own('unclear') ? draft?.unclear ?? false : !reworded && old.unclear,
     notes: own('notes') ? old.notes : draft?.notes ?? '',
     edit: mergeEdit(old, item.message, (draft ?? sent)?.edit ?? null, isUnsaved('edit')),
     editing: old.editing,
