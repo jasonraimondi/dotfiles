@@ -107,7 +107,8 @@ export function toSave(answer) {
     base[field] = structuredClone(answer.base[field]);
   }
   // When no draft exists on the server, saving any field makes the server inherit omitted fields from `sent`.
-  if (!answer.hasServerDraft && answer.sent) {
+  // Only synthesize fallback bases for the sent answer this page actually reopened, never for a newer submission.
+  if (!answer.hasServerDraft && answer.sent && answer.reopened === answer.sent.at) {
     const fallback = serverValues(null, answer.sent);
     for (const field of FIELDS) {
       const value = fieldValue(answer, field);
@@ -141,9 +142,11 @@ export function confirmSaved(answer, sent, now) {
     remainingSent = remainingSent.picked.length === 0 && remainingSent.notes.trim() === ''
       ? null
       : { ...remainingSent, edit: undefined };
+    answer.sent = remainingSent;
   }
   // Saving an all-blank draft deletes desk.drafts[key] on the server, so server state falls back to desk.sent[key].
-  const server = emptyDraft && remainingSent ? serverValues(null, remainingSent) : nextKnown;
+  const fellBack = emptyDraft && remainingSent !== null;
+  const server = fellBack ? serverValues(null, remainingSent) : nextKnown;
   for (const field of fields) {
     const sentVal = nextKnown[field];
     answer.known[field] = server[field];
@@ -151,6 +154,17 @@ export function confirmSaved(answer, sent, now) {
     if (same(sentVal, fieldValue(answer, field))) delete answer.base[field];
     else if (field in answer.base) {
       answer.base[field] = same(sentVal, server[field]) ? [sentVal] : [sentVal, server[field]];
+    }
+  }
+  if (fellBack) {
+    for (const field of FIELDS) {
+      if (fields.includes(field)) continue;
+      const oldKnown = answer.known[field];
+      answer.known[field] = server[field];
+      answer.savedAt[field] = now;
+      if (field in answer.base && mayReplace(answer.base[field], oldKnown) && !mayReplace(answer.base[field], server[field])) {
+        answer.base[field].push(server[field]);
+      }
     }
   }
   answer.hasServerDraft = !emptyDraft;
@@ -205,26 +219,29 @@ export function merge(old, { item, draft, sent, undone }, asked) {
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
-      editing: false, sent, agentText, attachments: sent.attachments ?? [],
+      editing: false, reopened: undefined, sent, agentText, attachments: sent.attachments ?? [],
       known, base, hasServerDraft, serverEditNewer, unsure,
     };
   }
-  // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
-  const own = (field) => isUnsaved(field) || (!draft && sent);
+  const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
+  // A sent answer this page reopened is not what this open item holds, so it changes no pick and no note;
+  // a newer submission from another page is a real remote change.
+  const own = (field) => isUnsaved(field) || sameReopened;
+  const remote = draft ?? sent;
   return {
     item,
     mode: 'open',
     // A pick answers the exact words it was made on, and "Explain this" is about them.
-    picked: !own('picked') ? draft?.picked ?? [] : reworded ? [] : old.picked,
-    unclear: !own('unclear') ? draft?.unclear ?? false : !reworded && old.unclear,
-    notes: own('notes') ? old.notes : draft?.notes ?? '',
-    edit: mergeEdit(old, item.message, (draft ?? sent)?.edit ?? null, isUnsaved('edit')),
+    picked: !own('picked') ? remote?.picked ?? [] : reworded ? [] : old.picked,
+    unclear: !own('unclear') ? remote?.unclear ?? false : !reworded && old.unclear,
+    notes: own('notes') ? old.notes : remote?.notes ?? '',
+    edit: mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit')),
     editing: old.editing,
     reopened: draft && sent ? sent.at : old.reopened,
     sent: sent ?? null,
     agentText,
     attachments: mergeAttachments(
-      (draft ?? (own('notes') ? sent : null))?.attachments,
+      remote?.attachments,
       own('notes') || draft ? old.attachments : [],
     ),
     known,
@@ -351,8 +368,12 @@ export function takeTheirs(answer) {
     }
     delete answer.base[field];
   }
+  for (const field of changedInput(answer)) {
+    if (same(fieldValue(answer, field), answer.known[field])) delete answer.base[field];
+  }
   if (!answer.hasServerDraft && answer.sent && changedInput(answer).length === 0) {
     answer.mode = answer.sent.at;
+    answer.reopened = undefined;
     answer.picked = answer.sent.picked;
     answer.notes = answer.sent.notes;
     answer.edit = answer.sent.edit ?? null;

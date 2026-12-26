@@ -567,7 +567,13 @@ function makeAnswer(key, kind) {
       if (answer.unsure) load({ resend: false });
     },
     failed(err) {
-      if (err.status === 409) load({ resend: false });
+      if (err.status !== 409) return;
+      const before = answer.sent?.at;
+      load({ resend: false }).then(() => {
+        if (!locked(answer) && answer.draft.pending() && conflicts(answer).length === 0 && answer.sent?.at !== before) {
+          answer.draft.save();
+        }
+      });
     },
     show(text) {
       answer.saved = text;
@@ -604,13 +610,18 @@ function ItemConflict({ answer, name, field }) {
   if (conflicts(answer).length === 0) return null;
   function choose(settle) {
     settle(answer);
+    if (locked(answer) || (settle === takeTheirs && answer.picked.length === 0 && !answer.notes)) {
+      answer.typesReason = false;
+    }
     answer.saved = '';
     refused = null;
     if (changedInput(answer).length) answer.draft.changed(0);
     else answer.draft.cancel();
     draw();
-    const target = document.getElementById(field) ?? document.getElementById(`${answer.key}/summary`);
-    if (target?.checkVisibility()) target.focus();
+    const target = [field, `${answer.key}/notes`, `${answer.key}/veto`, `${answer.key}/change`, `${answer.key}/summary`]
+      .map((id) => document.getElementById(id))
+      .find((el) => el?.checkVisibility());
+    target?.focus();
   }
   return html`
     <${ConflictBanner} name=${name} newer=${newerAnswer(answer)}
@@ -815,7 +826,7 @@ function Settled({ answer }) {
         <span id=${words}><span class="decision">${rich(item.decision)}</span>${item.reason ? html`<span class="why">${' — '}${rich(item.reason)}</span>` : null}</span>
         ${badge ? html`${' '}<span class="tag">${badge}</span>` : null}
         ${isLocked ? html`
-          <div class="sent"><span>${notes.trim() ? `✓ Sent. Your reason: ${notes.trim()}` : '✓ Sent'}</span><button type="button" onClick=${change}>Change</button></div>
+          <div class="sent"><span>${notes.trim() ? `✓ Sent. Your reason: ${notes.trim()}` : '✓ Sent'}</span><button type="button" id=${`${key}/change`} onClick=${change}>Change</button></div>
         ` : null}
         ${kept ? html`<div class="sent">Your sent veto stays. To take it back, write a note to your EA below.</div>` : null}
         ${!vetoed && !kept && notes.trim() ? html`<div class="sent">Not vetoed, so Submit does not send your reason.</div>` : null}

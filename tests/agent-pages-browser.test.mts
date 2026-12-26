@@ -1556,4 +1556,172 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.equal(await mine.value('[id="a/gate/notes"]'), 'mine');
     assert.deepEqual(await conflict(mine), ['Newer: theirs']);
   });
+
+  test('clearing a reopened sent answer field by field and picking again on one tab causes no false conflict', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('reopen-clear', workstream('a', decision));
+    const page = await browser.page(t, url);
+    const notes = '[id="a/gate/notes"]';
+
+    await page.click('[id="a/gate/Yes"]');
+    await page.click(notes);
+    await page.type('orig');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+
+    await page.click('[id="a/gate/summary"]');
+    await page.click('button', 'Change');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('button', 'Clear selection');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click(notes);
+    await page.eval((s) => (document.querySelector(s) as HTMLTextAreaElement).select(), notes);
+    await page.press('Backspace');
+    assert.equal(await page.value(notes), '');
+    await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], undefined);
+
+    // Picking another option after the all-blank draft deleted desk.drafts must save cleanly with zero conflict.
+    await page.click('[id="a/gate/No"]');
+    await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], { picked: ['No'], notes: '' });
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    assert.deepEqual(await conflict(page), []);
+    assert.equal(await page.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+  });
+
+  test('reconnecting after clearing a reopened pick does not overwrite another device\'s newly submitted pick', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('reconnect-submit', workstream('a', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const notes = '[id="a/gate/notes"]';
+
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click(notes);
+    await mine.type('orig');
+    await mine.click('#send .primary');
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+
+    await mine.click('[id="a/gate/summary"]');
+    await mine.click('button', 'Change');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    await mine.click('button', 'Clear selection');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    await until(() => other.eval(() => !(document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
+
+    // Device A goes offline and edits notes while Device B picks No and submits.
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(notes);
+    await mine.type(' offline');
+    await offline.hit();
+    await until(() => mine.texts('.item .saved'), ['Not saved: Failed to fetch']);
+
+    await other.click('[id="a/gate/No"]');
+    await other.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: No · orig']);
+
+    // Reconnect: Device A adopts Device B's submitted No and saves its own notes without overwriting No with [].
+    offline.end();
+    await mine.eval(() => window.dispatchEvent(new Event('online')));
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    assert.deepEqual(await conflict(mine), []);
+    assert.equal(await mine.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+    assert.deepEqual((await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], { picked: ['No'], notes: 'orig offline' });
+    await until(() => other.value(notes), 'orig offline');
+    assert.equal(await other.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+  });
+
+  test('Take theirs after offline Change re-locks without reopening on other devices, and keeps focus inside settled vetoes', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('relock-focus', workstream('a', {
+      ...decision,
+      settled: [
+        { id: 's1', decision: 'Drop retries', reason: 'Unused.' },
+        { id: 's2', decision: 'Rename flag', reason: 'Clearer.' },
+      ],
+    }));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const serverView = async () => (await fetch(`${url}api/view`)).json();
+
+    // 1. Offline Change on a submitted question -> Take theirs re-locks cleanly without saving a new draft.
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('orig');
+    await mine.click('#send .primary');
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+
+    await mine.click('[id="a/gate/summary"]');
+    const qOffline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('.item button', 'Change');
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type(' mine');
+    await qOffline.hit();
+
+    await other.click('[id="a/gate/summary"]');
+    await other.click('.item button', 'Change');
+    await other.click('[id="a/gate/notes"]');
+    await other.type(' theirs');
+    await other.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+
+    qOffline.end();
+    await mine.eval(() => window.dispatchEvent(new Event('online')));
+    await until(() => mine.texts('.item .conflict .newer'), ['Newer: orig theirs']);
+    await mine.click('.item .conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+    assert.equal((await serverView()).drafts['a/gate'], undefined);
+    assert.deepEqual(await other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+
+    // 2. Settled veto re-locked by Take theirs -> re-locks cleanly and moves focus to its Change button.
+    await mine.click('[id="a/settled/s1/veto"]');
+    await mine.type('orig');
+    await mine.click('#send .primary');
+    const s1Sent = 'Vetoed Drop retries — Unused. ✓ Sent. Your reason: orig Change';
+    for (const p of [mine, other]) await until(async () => (await vetoes(p))[0], s1Sent);
+
+    const s1Offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('[id="a/settled/s1/change"]');
+    await mine.click('[id="a/settled/s1/notes"]');
+    await mine.type(' mine');
+    await s1Offline.hit();
+
+    await other.click('[id="a/settled/s1/change"]');
+    await other.click('[id="a/settled/s1/notes"]');
+    await other.type(' theirs');
+    await other.click('#send .primary');
+    const s1Updated = 'Vetoed Drop retries — Unused. ✓ Sent. Your reason: orig theirs Change';
+    await until(async () => (await vetoes(other))[0], s1Updated);
+
+    s1Offline.end();
+    await mine.eval(() => window.dispatchEvent(new Event('online')));
+    await until(() => mine.texts('.settled .conflict .newer'), ['Newer: orig theirs']);
+    await mine.click('.settled .conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    await until(async () => (await vetoes(mine))[0], s1Updated);
+    assert.equal((await serverView()).drafts['a/settled/s1'], undefined);
+    assert.equal(await mine.eval(focused), 'a/settled/s1/change');
+
+    // 3. Settled veto unvetoed with no reason by Take theirs -> hides textarea and moves focus to its Veto checkbox.
+    await mine.click('[id="a/settled/s2/veto"]');
+    await mine.type('orig');
+    await until(() => other.value('[id="a/settled/s2/notes"]'), 'orig');
+
+    const s2Offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('[id="a/settled/s2/notes"]');
+    await mine.type(' mine');
+    await s2Offline.hit();
+
+    await other.click('[id="a/settled/s2/notes"]');
+    await other.eval(() => (document.getElementById('a/settled/s2/notes') as HTMLTextAreaElement).select());
+    await other.press('Backspace');
+    await other.click('[id="a/settled/s2/veto"]');
+    await until(async () => (await serverView()).drafts['a/settled/s2'], undefined);
+
+    s2Offline.end();
+    await mine.eval(() => window.dispatchEvent(new Event('online')));
+    await until(() => mine.texts('.settled .conflict .newer'), ['Newer: no text']);
+    await mine.click('.settled .conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    assert.equal(await mine.eval(() => document.getElementById('a/settled/s2/notes')!.hidden), true);
+    assert.equal(await mine.eval(focused), 'a/settled/s2/veto');
+  });
 });

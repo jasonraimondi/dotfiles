@@ -410,7 +410,7 @@ async function openPage(
     },
     async press(key, { alt = false } = {}) {
       const codes: Record<string, number> = {
-        ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27,
+        Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27,
       };
       const modifiers = alt ? 1 : 0;
       const windowsVirtualKeyCode = codes[key] ?? 0;
