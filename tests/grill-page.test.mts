@@ -618,6 +618,24 @@ test('the settled heading names the panel only when the round has panel answers'
   assert.equal(await heading('panel'), 'Settled by the panel');
 });
 
+test('a round takes an optional field of the wrong type as left out', async () => {
+  const pushed = await run('round', join(scratch, 'loose'), writeRound('loose.json', {
+    questions: [{
+      id: 'a', header: null, question: 'Go?', multiSelect: 'yes', escalated: 1,
+      options: [{ label: 'Yes', description: null, recommended: true }, { label: 'No', description: 5, recommended: 'no' }],
+      panel: [{ name: 'panel-opus', answer: 'Yes', reason: null, evidence: ['', ' '] }],
+    }],
+  }), '--topic', 'loose');
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const { rounds } = await (await call(`api/session?id=${await sessionFor('loose')}`)).json();
+  const { header, multiSelect, escalated, options, panel } = rounds[0].questions[0];
+  assert.deepEqual({ header, multiSelect, escalated, options, panel }, {
+    header: '', multiSelect: false, escalated: false,
+    options: [{ label: 'Yes', description: '', recommended: true }, { label: 'No', description: '', recommended: false }],
+    panel: [{ name: 'panel-opus', answer: 'Yes', confidence: '', reason: '', evidence: ['', ' '] }],
+  });
+});
+
 test('a panel answer with an unknown confidence is rejected', async () => {
   const result = await run('round', join(scratch, 'bad-panel'), roundFile('p.json', [
     question('x', { panel: [{ name: 'panel-opus', answer: 'Yes', confidence: 'sure' }] }),

@@ -1,5 +1,5 @@
 // What the pages share: the header of the sidebar, which names the tenant and lists whatever pages the server has,
-// the circles that move between tenants, and the drawer.
+// the circles that move between tenants, the drawer, and the look of the groups in its list.
 import { h, render } from 'preact';
 import htm from 'htm';
 import { followScheme } from './settings.mjs';
@@ -36,6 +36,20 @@ style.textContent = `
   /* Fixed, because the column clips what leaves it. */
   #tenants .name { display: none; position: fixed; position-anchor: --tenant; position-area: block-end; z-index: 3; margin: 0.25rem; padding: 0.2rem 0.5rem; max-width: 16rem; overflow-wrap: anywhere; font-size: var(--small); font-weight: 500; color: var(--editor); background: var(--text); border-radius: 4px; pointer-events: none; }
   #tenants a:focus-visible .name { display: block; }
+  /* The name of a group in the list of a page, and the fold that holds what is done. */
+  .group-name { flex: none; display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
+  .group-name .count { font-weight: 400; font-variant-numeric: tabular-nums; }
+  .shelf { border-block-start: 1px solid var(--line); }
+  .shelf summary { cursor: pointer; }
+  .shelf summary::-webkit-details-marker { display: none; }
+  .shelf summary.group-name::before { content: none; }
+  .shelf summary::after { content: '▸' / ''; margin-inline-start: auto; font-size: var(--fs); }
+  .shelf[open] summary::after { content: '▾' / ''; }
+  .shelf summary:focus-visible { outline-offset: -1px; }
+  .shelf:not([open]):has([aria-current="page"]) summary { position: relative; color: inherit; background: var(--selected); }
+  .shelf:not([open]):has([aria-current="page"]) summary::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  .shelf ul { border-block-start: 1px solid var(--line-soft); }
+  .shelf li:last-child { border-block-end: 0; }
   /* Where a page puts its list beside the content, the header names the tenant and the circles are a column. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
     #page-header { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; }
@@ -54,6 +68,7 @@ style.textContent = `
     #pages a:hover { color: var(--text); }
     #header-icons > :hover { color: var(--text); background: var(--hover); }
     #tenants a:hover .name { display: block; }
+    .shelf summary:hover { color: var(--text); background: var(--hover); }
   }
 `;
 document.head.append(style);

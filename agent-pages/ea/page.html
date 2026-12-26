@@ -167,6 +167,12 @@
   .ln.hit { background: var(--hit); box-shadow: inset 2px 0 var(--warn); }
   .ln.hit::before { color: var(--text); opacity: 1; }
   .error { color: var(--error); padding: 0.4rem 0.75rem; }
+  .panel { display: grid; gap: 0.25rem; margin-block: 0.5rem; font-size: var(--fs-note); overflow-wrap: anywhere; }
+  .panel .why { color: var(--muted); }
+  .conf, .peer { display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--line); border-radius: 3px; }
+  .conf { margin-inline: 0.4rem; color: var(--muted); }
+  .conf.low { color: var(--error); border-color: currentColor; }
+  .peer { margin-inline-start: 0.4rem; background: var(--panel); }
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -246,11 +252,12 @@
     :root { scroll-padding-block-start: 0; }
     body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
     #tenants { position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
+    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     .sidebar[data-open]::after { content: none; }
-    #page-header { height: calc(2 * var(--bar) - 1px); }
+    #page-header { flex: none; height: calc(2 * var(--bar) - 1px); }
     #drawer-toggle { display: none; }
-    #drawer, [data-open] > #drawer { display: block; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
+    #drawer, [data-open] > #drawer { flex: 1 0 auto; display: flex; flex-direction: column; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
+    #done { margin-block-start: auto; }
     main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
     .workstream > header { position: sticky; top: 0; z-index: 1; }
     .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
@@ -303,7 +310,7 @@
     <span class="waiting" hidden></span>
     <span class="status" hidden></span>
   </button>
-  <nav id="drawer" aria-label="Workstreams"><ul id="tabs"></ul></nav>
+  <nav id="drawer" aria-label="Workstreams"></nav>
 </div>
 <main>
   <p id="empty" class="empty">Loading the brief…</p>
@@ -317,10 +324,12 @@ import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
-  ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
+  ready, sameWords, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
+import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
+  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
+  UnreadLine,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -362,7 +371,9 @@ const answers = new Map();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { notes: '', saved: '' };
+const overall = { notes: '', saved: '', savedAt: 0 };
+// Tells this page's own saves from those of another page.
+const PAGE = Math.random().toString(36).slice(2);
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
@@ -425,6 +436,7 @@ const PARTS = {
     body: [
       html`<p>${rich(q.question)}</p>`,
       (view.contexts[key] ?? []).map((c) => html`<${ContextFigure} context=${c} />`),
+      q.panel ? html`<${PanelAnswers} panel=${q.panel} />` : null,
     ],
     legend: q.multiSelect ? 'Pick any' : 'Pick one',
     choices: q.options,
@@ -462,7 +474,7 @@ function makeAnswer(key, kind) {
   const answer = { ...emptyAnswer(), key, kind };
   answer.draft = autosave({
     link: () => view.links.draft,
-    body: () => ({ brief: view.n, key, ...toSave(answer) }),
+    body: () => ({ brief: view.n, key, ...toSave(answer), page: PAGE }),
     confirmed: (sent) => confirmSaved(answer, sent, ++clock),
     show(text) {
       answer.saved = text;
@@ -479,7 +491,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
   const { item: before, mode } = answer;
   Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked));
   answers.set(key, answer);
-  const reworded = old && JSON.stringify(before) !== JSON.stringify(item);
+  const reworded = old && !sameWords(before, item);
   if (!old || reworded || mode !== answer.mode) {
     // The new number gives the item new elements on the page.
     answer.n = ++made;
@@ -551,7 +563,7 @@ function Item({ answer }) {
               checked=${answer.picked.includes(c.label)} disabled=${isLocked}
               onPointerDown=${(e) => { answer.pressed = e.currentTarget.checked ? c.label : null; }}
               onClick=${(e) => pick(e, c)} />
-            <span>${c.label}${c.recommended ? html`<span class="recommended">Recommended</span>` : null}</span>
+            <span>${c.label}${c.recommended ? html`<span class="recommended">Recommended</span>` : null}${peerTags(item.panel ?? [], c.label)}</span>
             ${c.description ? html`<span class="desc">${rich(c.description)}</span>` : null}
           </label>
         `)}
@@ -687,24 +699,39 @@ function Workstream({ ws }) {
   `;
 }
 
+function Tab({ ws }) {
+  const own = answersOf(ws);
+  const open = own.filter(waiting).length;
+  const done = own.filter(ready).length;
+  return html`
+    <li>
+      <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
+        <span class="waiting" hidden=${open === 0}>${open}</span>
+        ${ws.name}
+        <span class="status" data-status=${ws.status}>
+          ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
+        </span>
+        ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
+      </a>
+    </li>
+  `;
+}
+
+const isDone = (ws) => ws.status === 'done';
+
 function Tabs() {
-  return view.workstreams.map((ws) => {
-    const own = answersOf(ws);
-    const open = own.filter(waiting).length;
-    const done = own.filter(ready).length;
-    return html`
-      <li key=${ws.id}>
-        <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
-          <span class="waiting" hidden=${open === 0}>${open}</span>
-          ${ws.name}
-          <span class="status" data-status=${ws.status}>
-            ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
-          </span>
-          ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
-        </a>
-      </li>
-    `;
-  });
+  const done = view.workstreams.filter(isDone);
+  const open = done.flatMap(answersOf).filter(waiting).length;
+  const tabs = (workstreams) => workstreams.map((ws) => html`<${Tab} key=${ws.id} ws=${ws} />`);
+  return html`
+    <ul id="tabs">${tabs(view.workstreams.filter((ws) => !isDone(ws)))}</ul>
+    ${done.length ? html`
+      <details id="done" class="shelf">
+        <summary id="done-name" class="group-name">Done <span class="count">${done.length}</span><span class="waiting" hidden=${open === 0}>${open}</span></summary>
+        <ul>${tabs(done)}</ul>
+      </details>
+    ` : null}
+  `;
 }
 
 function Brief() {
@@ -770,7 +797,7 @@ function Brief() {
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
-      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>Submit</button>
+      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -798,7 +825,7 @@ function drawToggle() {
 function draw() {
   render(html`<${Brief} />`, $('main'));
   if (!view) return;
-  render(html`<${Tabs} />`, $('#tabs'));
+  render(html`<${Tabs} />`, $('#drawer'));
   const open = [...answers.values()].filter(waiting).length;
   document.title = (open ? `(${open}) ` : '') + view.title;
   drawToggle();
@@ -835,7 +862,8 @@ function showItem(key) {
 
 const overallDraft = autosave({
   link: () => view.links.note,
-  body: () => ({ notes: overall.notes }),
+  body: () => ({ notes: overall.notes, page: PAGE }),
+  confirmed: () => { overall.savedAt = ++clock; },
   show(text) {
     overall.saved = text;
     draw();
@@ -846,7 +874,8 @@ function show(next, asked) {
   const focused = document.activeElement;
   const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const newBrief = view !== null && next.n !== view.n;
-  view = next;
+  // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
+  view = { ...next, workstreams: [...next.workstreams.filter((ws) => !isDone(ws)), ...next.workstreams.filter(isDone)] };
   const keys = new Set();
   for (const ws of view.workstreams) {
     for (const group of GROUPS) {
@@ -861,21 +890,25 @@ function show(next, asked) {
     answer.draft.cancel();
     answers.delete(key);
   }
-  if (!overallDraft.pending() && overall.notes !== view.notes) {
+  if (!overallDraft.unsaved() && overall.savedAt <= asked && overall.notes !== view.notes) {
     overall.notes = view.notes;
     overall.saved = '';
   }
   loaded = true;
   select();
   holdStill(draw);
-  // A save the server refused, or one made on the brief before this one.
-  for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
-    const again = document.getElementById(focused.id);
+    // The fold goes when nothing is done any more.
+    const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : focused.id);
+    // A workstream that is done now can have taken its link into the closed fold.
+    const again = same?.closest('#done:not([open])') ? $('#done-name') : same;
     again?.focus({ preventScroll: true });
     if (caret && again) again.setSelectionRange(...caret);
+  } else if (caret && focused.selectionStart !== caret[0]) {
+    // Another page changed the text, which moves the caret to its end.
+    focused.setSelectionRange(...caret);
   }
 }
 
@@ -890,11 +923,13 @@ const askUnreadLater = askLater(async () => {
   askUnreadLater(unread?.askAgainIn);
 });
 
-function load() {
+function load({ resend = true } = {}) {
   loading = loading.then(async () => {
     try {
       const asked = ++clock;
       show(await request('api/view'), asked);
+      // A save the server refused, or one made on the brief before this one.
+      if (resend) for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
       askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
       if (loaded) throw err;
@@ -953,8 +988,12 @@ addEventListener('pagehide', () => {
 
 const events = new EventSource('events');
 events.addEventListener('open', () => { load(); refreshPages(); });
-events.addEventListener('links', () => { load(); refreshPages(); });
-events.addEventListener('message', load);
+// Another page may just have saved a newer answer, which a failed save sent again now would replace.
+events.addEventListener('links', () => { load({ resend: false }); refreshPages(); });
+events.addEventListener('message', (e) => {
+  const { kind, page } = JSON.parse(e.data);
+  if (page !== PAGE) load({ resend: kind !== 'draft' });
+});
 </script>
 </body>
 </html>
