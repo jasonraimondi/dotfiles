@@ -21,6 +21,7 @@ node --test tests/grill-page.test.mts  # Drive the grill-page server through its
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
 node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories and worktrees
+node --test tests/agent-pages-tenant-order.test.mts  # Saved order of tenants and how it merges
 node --test tests/agent-pages-server.test.mts  # Shared scripts, tenant routes, and when a push opens a tab
 node --test tests/agent-pages-browser.test.mts  # Both pages in a Chrome without a window; skipped where there is none
 node --test tests/agent-pages-start.test.mts  # The start page at / and the cookie that opens it

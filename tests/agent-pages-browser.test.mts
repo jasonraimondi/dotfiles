@@ -1073,4 +1073,160 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await pages.brief('notify-brief', a({ headline: 'Absent.' }), b({ actions: [{ id: 'ship3', text: 'Ship third.' }] }));
     await until(() => page.texts('.headline'), ['Absent.']);
   });
+
+  const tenantCircles = (page: Page) => page.eval(() =>
+    [...document.querySelectorAll('#tenants a .circle')].map((el) => el.textContent!.trim()));
+
+  async function threeTenantBriefs(pages: Awaited<ReturnType<typeof startPages>>) {
+    const atlas = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('routing', decision));
+    const blog = await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
+    const shop = await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', decision));
+    return { atlas, blog, shop };
+  }
+
+  test('dragging a tenant circle reorders without navigating, survives reload, syncs via SSE, and normal click still navigates', async (t) => {
+    const pages = await startPages(t);
+    const { blog, shop } = await threeTenantBriefs(pages);
+    const [desktop, phone] = await Promise.all([
+      browser.page(t, shop),
+      browser.page(t, shop, { width: 390 }),
+    ]);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+
+    const shopPath = new URL(shop).pathname;
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    assert.equal(await desktop.eval(() => location.pathname), shopPath, 'drag suppresses link navigation');
+    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+
+    await desktop.reload();
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+
+    // Normal click without drag navigates immediately to the clicked tenant.
+    const blogTenantPath = new URL('../..', blog).pathname;
+    await desktop.click('#tenants a[data-tenant^="blog-"]');
+    await desktop.until((prefix) => location.pathname.startsWith(prefix), true, blogTenantPath);
+  });
+
+  test('Alt+Arrow keys reorder a focused tenant, keep focus, never move past All, and persist', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const [desktop, other] = await Promise.all([browser.page(t, shop), browser.page(t, shop)]);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => document.querySelector<HTMLElement>('#tenants a[data-tenant^="shop-"]')!.focus());
+    await desktop.press('ArrowUp', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
+
+    await desktop.press('ArrowUp', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await desktop.press('ArrowUp', { alt: true });
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL'], 'All stays pinned first');
+    assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
+    await until(() => tenantCircles(other), ['All', 'SH', 'AT', 'BL']);
+
+    await desktop.press('ArrowRight', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    await until(() => tenantCircles(other), ['All', 'AT', 'SH', 'BL']);
+
+    await desktop.reload();
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+  });
+
+  test('touch dragging on the mobile horizontal tenant strip reorders and syncs to desktop', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const [phone, desktop] = await Promise.all([
+      browser.page(t, shop, { width: 390 }),
+      browser.page(t, shop),
+    ]);
+    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+    const shopPath = new URL(shop).pathname;
+
+    await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true });
+    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+    assert.equal(await phone.eval(() => location.pathname), shopPath, 'touch drag suppresses tap navigation');
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+  });
+
+  test('SSE refresh during active drag does not clobber drag, and failed save re-syncs from server', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    const held = await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { hold: true });
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    assert.deepEqual(
+      await desktop.eval(() => [
+        document.querySelector('#tenants')!.hasAttribute('data-dragging'),
+        document.querySelector('#tenant-drag-ghost') !== null,
+        document.querySelector('#tenants a.drag-slot')?.getAttribute('data-tenant')?.startsWith('shop-') ?? false,
+      ]),
+      [true, true, true],
+    );
+
+    // Push a brief update mid-drag so SSE `links` arrives and triggers refreshPages().
+    await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', { ...decision, headline: 'Updated mid-drag.' }));
+    await until(() => desktop.texts('.headline'), ['Updated mid-drag.']);
+    assert.equal(await desktop.eval(() => document.querySelector('#tenants')!.hasAttribute('data-dragging')), true);
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+
+    // Fail the reorder POST on drop and confirm the rail re-syncs cleanly back to the server order.
+    const failed = desktop.fault('api/tenants/order', 500);
+    await held.release();
+    await failed.hit();
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    assert.equal(await desktop.eval(() => document.querySelector('#tenant-drag-ghost')), null);
+  });
+
+  test('an older server without a reorder link disables tenant dragging cleanly', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/tenants')) return res;
+        return Response.json(await res.json());
+      };
+    });
+    await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', { ...decision, headline: 'Older server.' }));
+    await until(() => desktop.texts('.headline'), ['Older server.']);
+    await desktop.until(() => document.querySelector('#tenants')!.hasAttribute('data-reorder'), false);
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+  });
+
+  test('a single in-flight tenant reorder flushes via sendBeacon on pagehide', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => {
+      (window as any).__beacons = [];
+      const realBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
+        (window as any).__beacons.push(String(url));
+        return realBeacon(url, data);
+      };
+    });
+
+    const hung = desktop.fault('api/tenants/order', 'hang');
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    await hung.hit();
+    await desktop.eval(() => window.dispatchEvent(new Event('pagehide')));
+    const beacons = await desktop.eval(() => (window as any).__beacons as string[]);
+    assert.equal(beacons.length, 1);
+    assert.ok(beacons[0].endsWith('/api/tenants/order'));
+
+    const fresh = await browser.page(t, shop);
+    await until(() => tenantCircles(fresh), ['All', 'SH', 'AT', 'BL']);
+  });
 });

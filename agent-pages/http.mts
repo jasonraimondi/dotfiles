@@ -60,8 +60,8 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   return value;
 }
 
-export function sendJson(res: ServerResponse, value: unknown): void {
-  res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+export function sendJson(res: ServerResponse, value: unknown, headers?: Record<string, string>): void {
+  res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
   res.end(JSON.stringify(value));
 }
 

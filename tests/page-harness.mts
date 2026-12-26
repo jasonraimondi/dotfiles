@@ -94,13 +94,15 @@ function guard(folder: string, command: string[], env: NodeJS.ProcessEnv = proce
 
 export type Pages = {
   /** Pushes a round to the grill `name` and returns the address of the grill. */
-  round(name: string, round: object): Promise<string>;
+  round(name: string, round: object, tenant?: string): Promise<string>;
   /** Ends the grill `name`, as its agent does. */
   done(name: string): Promise<void>;
   /** Pushes a brief to the desk `name` and returns the address of the desk. */
   brief(name: string, ...workstreams: object[]): Promise<string>;
   /** Pushes a brief to the desk `name` with extra push fields (such as `agentPane`) and returns its address. */
   briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
+  /** Pushes a brief for a specific tenant and returns the address of the desk. */
+  briefIn(tenant: string, name: string, ...workstreams: object[]): Promise<string>;
   /** What the server saved for one question of the first round of the grill `name`. */
   draft(name: string, question: string): { selected: string[]; notes: string };
 };
@@ -137,23 +139,21 @@ export async function startPages(t: TestContext): Promise<Pages> {
     assert.equal(res.status, 200, await res.text());
   }
   const dir = (name: string) => join(scratch, name);
-  const tenant = '/projects/shop';
+  const defaultTenant = '/projects/shop';
+  const pushBrief = async (tenant: string, name: string, workstreams: object[], extra: Record<string, unknown> = {}) => {
+    const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
+    await post('ea/api/push', { dir: dir(name), tenant, ...extra, brief });
+    return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
+  };
   return {
-    async round(name, round) {
+    async round(name, round, tenant = defaultTenant) {
       await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
     },
     done: (name) => post('api/done', { session: dirId(dir(name)) }),
-    async briefWith(name, extra, ...workstreams) {
-      const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
-      await post('ea/api/push', { dir: dir(name), tenant, ...extra, brief });
-      return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
-    },
-    async brief(name, ...workstreams) {
-      const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
-      await post('ea/api/push', { dir: dir(name), tenant, brief });
-      return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
-    },
+    brief: (name, ...workstreams) => pushBrief(defaultTenant, name, workstreams),
+    briefWith: (name, extra, ...workstreams) => pushBrief(defaultTenant, name, workstreams, extra),
+    briefIn: (tenant, name, ...workstreams) => pushBrief(tenant, name, workstreams),
     draft: (name, question) =>
       JSON.parse(readFileSync(join(dir(name), 'rounds', '1.json'), 'utf8')).questions
         .find((q: { id: string }) => q.id === question).draft,
@@ -181,6 +181,12 @@ export type Page = {
   value(selector: string): Promise<string>;
   /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
   click(selector: string, text?: string): Promise<void>;
+  /** Drags from one visible element to another with real mouse or touch input. */
+  drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean }): Promise<{ release(): Promise<void> }>;
+  /** Presses a keyboard key with optional modifiers. */
+  press(key: string, options?: { alt?: boolean }): Promise<void>;
+  /** Reloads the current page and waits for it to reconnect and draw. */
+  reload(): Promise<void>;
   /** Types into whatever has the focus, one key at a time. */
   type(text: string): Promise<void>;
   /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`. */
@@ -261,6 +267,7 @@ async function openPage(
   const losing = new Map<string, Rule>();
   const connected = Promise.withResolvers<void>();
   connected.promise.catch(() => {});
+  let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
     // A page that closes takes its paused requests with it.
@@ -286,7 +293,7 @@ async function openPage(
 
   listen((method, params) => {
     if (method === 'Fetch.requestPaused') intercept(params);
-    if (method === 'Network.responseReceived' && params.type === 'EventSource') connected.resolve();
+    if (method === 'Network.responseReceived' && params.type === 'EventSource') onEventSource();
     if (method === 'Runtime.exceptionThrown') {
       const error = params.exceptionDetails.exception?.description ?? params.exceptionDetails.text;
       errors.push(error);
@@ -346,6 +353,72 @@ async function openPage(
       for (const type of ['mousePressed', 'mouseReleased']) {
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
+    },
+    async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false } = {}) {
+      const locate = async (selector: string) => {
+        let at: Awaited<ReturnType<typeof target>> = null;
+        const deadline = Date.now() + TIMEOUT_MS;
+        while (!(at = await page.eval(target, selector)) && Date.now() < deadline) await sleep(POLL_MS);
+        assert.ok(at, `nothing to drag: ${selector}`);
+        return at;
+      };
+      const from = await locate(fromSelector);
+      const to = await locate(toSelector);
+      if (touch) {
+        await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y, id: 1 }] });
+        for (let i = 1; i <= steps; i += 1) {
+          const t = i / steps;
+          await send('Input.dispatchTouchEvent', {
+            type: 'touchMove',
+            touchPoints: [{ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, id: 1 }],
+          });
+        }
+        const release = async () => {
+          await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        };
+        if (!hold) await release();
+        return { release };
+      }
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from.x, y: from.y });
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: from.x, y: from.y, button: 'left', buttons: 1, clickCount: 1 });
+      for (let i = 1; i <= steps; i += 1) {
+        const t = i / steps;
+        await send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: from.x + (to.x - from.x) * t,
+          y: from.y + (to.y - from.y) * t,
+          button: 'left',
+          buttons: 1,
+        });
+      }
+      const release = async () => {
+        await send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: to.x,
+          y: to.y,
+          button: 'left',
+          buttons: 0,
+          clickCount: 1,
+        });
+      };
+      if (!hold) await release();
+      return { release };
+    },
+    async press(key, { alt = false } = {}) {
+      const codes: Record<string, number> = {
+        ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27,
+      };
+      const modifiers = alt ? 1 : 0;
+      const windowsVirtualKeyCode = codes[key] ?? 0;
+      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, modifiers, windowsVirtualKeyCode });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, modifiers, windowsVirtualKeyCode });
+    },
+    async reload() {
+      const reconnected = Promise.withResolvers<void>();
+      onEventSource = () => reconnected.resolve();
+      await send('Page.reload');
+      await within(reconnected.promise, 'the event stream after reload');
+      await page.until(() => document.querySelector('main .round, main .workstream') !== null, true);
     },
     async type(text) {
       for (const key of text) {
