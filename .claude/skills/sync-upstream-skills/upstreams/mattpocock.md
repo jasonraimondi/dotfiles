@@ -7,7 +7,7 @@
 
 ## Invocation
 
-`nix/skills.nix` links `vendor-mattpocock/` live with its frontmatter as written, so each skill keeps the invocation choice it has locally. User-invoked skills (`ea`, `grill-me`, `retro`, `teach`, `to-questionnaire`, `wait-what`, `wizard`) carry `disable-model-invocation: true` in `SKILL.md` and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`. The rest carry neither.
+`nix/skills.nix` links `vendor-mattpocock/` live with its frontmatter as written, so each skill keeps the invocation choice it has locally. User-invoked skills (`ea`, `grill-me`, `retro`, `teach`, `wait-what`, `wizard`) carry `disable-model-invocation: true` in `SKILL.md` and `policy.allow_implicit_invocation: false` in `agents/openai.yaml`. The rest carry neither.
 
 ## Fetch
 
@@ -29,7 +29,6 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 | `vendor-mattpocock/grill-with-docs` | `skills/engineering/grill-with-docs` | also loads the personal `grill-page` skill, which puts each round on the question page, and updates the glossary between rounds; keep both and add upstream changes around them |
 | `vendor-mattpocock/handoff` | `skills/productivity/handoff` | files a `handoff` note through the notebook skill, not the OS temp dir. Ends with a "How Jason checks this" section when a grill agreed one, a numbered "Decisions for Jason" list asked as the next session's first grill-page round, and a `Start with:` line |
 | `vendor-mattpocock/teach` | `skills/productivity/teach` | none |
-| `vendor-mattpocock/to-questionnaire` | `skills/productivity/to-questionnaire` | none |
 | `vendor-mattpocock/wait-what` | `skills/productivity/wait-what` | none |
 | `vendor-mattpocock/wizard` | `skills/engineering/wizard` | none |
 | `vendor-mattpocock/codebase-design` | `skills/engineering/codebase-design` | none |
@@ -47,4 +46,5 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 
 ## Related, not tracked
 
+- `skills/productivity/to-questionnaire`: removed here because it was never used. Do not add it back unless the user asks.
 - `vendor/show-me`: credited to humanlayer, not upstream. Upstream's `skills/engineering/pr` adapts its Summary visuals and overlaps `personal/pr-template`. Compare for ideas.

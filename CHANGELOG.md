@@ -1,8 +1,8 @@
 # Changelog
 
-## 2026-12-25: `image-magick` skill removed
+## 2026-12-25: six skills removed
 
-The `image-magick` skill was removed: it held only general `magick` usage. The `imagemagick` package stays installed.
+The `image-magick`, `tailwind`, `documentation`, `best-practices-rust`, `best-practices-better-auth` and `to-questionnaire` skills were removed. The `imagemagick` package stays installed.
 
 From the checkout, run `bash setup-home.sh -s` to relink the skills, then restart your coding agent.
 
