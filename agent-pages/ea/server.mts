@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import { sameWords } from '../answer.mjs';
 import { show } from '../excerpt.mts';
 import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
@@ -209,7 +210,7 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = itemsByKey(before);
   const next: Desk = { notes: desk.notes, drafts: {}, sent: {}, undone: {} };
   for (const [key, item] of itemsByKey(after)) {
-    const same = JSON.stringify(old.get(key)) === JSON.stringify(item);
+    const same = sameWords(old.get(key)?.item, item.item);
     const draft = desk.drafts[key];
     const edit = editAfter(draft?.edit, old.get(key), item);
     if (draft && (same || draft.notes || edit)) {

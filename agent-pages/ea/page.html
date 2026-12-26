@@ -324,7 +324,7 @@ import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
-  ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
+  ready, sameWords, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
@@ -489,7 +489,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
   const { item: before, mode } = answer;
   Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked));
   answers.set(key, answer);
-  const reworded = old && JSON.stringify(before) !== JSON.stringify(item);
+  const reworded = old && !sameWords(before, item);
   if (!old || reworded || mode !== answer.mode) {
     // The new number gives the item new elements on the page.
     answer.n = ++made;

@@ -1373,6 +1373,22 @@ test('an answer to a question without a panel stays, because the stored shape of
   assert.deepEqual(Object.keys((await view(url)).sent), ['api/gate']);
 });
 
+test('an answer stays when the answers of other agents are added, changed or dropped later', async () => {
+  const dir = join(scratch, 'panel-late');
+  const asked = (panel?: unknown) => workstream({ questions: [question('gate', { panel }), question('plain', { panel })] });
+  const url = await push(dir, asked());
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['No'], notes: 'why' });
+  for (const panel of [[{ name: 'panel-opus', answer: 'Yes' }], [{ name: 'panel-opus', answer: 'No' }], undefined]) {
+    await push(dir, asked(panel));
+    const { workstreams: [ws], drafts, sent } = await view(url);
+    assert.equal(ws.questions[0].panel?.[0].answer, panel?.[0].answer);
+    assert.deepEqual(drafts, { 'api/plain': { picked: ['No'], notes: 'why' } });
+    assert.deepEqual(Object.keys(sent), ['api/gate']);
+  }
+});
+
 test('log prints each submission with the words of the brief it answered', async () => {
   const dir = join(scratch, 'log');
   const url = await push(dir, workstream({

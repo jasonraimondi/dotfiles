@@ -293,6 +293,31 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.deepEqual(await page.texts('.option:has([value=No]) .peer'), []);
   });
 
+  test('an answer of another agent that comes late keeps the pick, the note and the sent answer of the user', async (t) => {
+    const pages = await startPages(t);
+    const [ask] = decision.questions;
+    const brief = (extra = {}) =>
+      pages.brief('late', workstream('a', { questions: [{ ...ask, ...extra }, { ...ask, id: 'other', ...extra }] }));
+    const page = await browser.page(t, await brief());
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    const states = () => page.eval(() => [...document.querySelectorAll<HTMLElement>('.item')].map((e) => e.dataset.state));
+    await until(states, ['sent', 'open']);
+    await page.click('[id="a/other/No"]');
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click('[id="a/other/notes"]');
+    await page.type('half');
+    await offline.hit();
+    await brief({ panel: [{ name: 'panel-opus', answer: 'Yes' }] });
+    await until(() => page.texts('.panel li'), ['panel-opus Yes']);
+    await page.type(' typed');
+    assert.deepEqual(await states(), ['sent', 'ready']);
+    assert.equal(await page.value('[id="a/other/notes"]'), 'half typed');
+    assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
+    assert.deepEqual(await page.texts('.state.fresh'), []);
+    offline.end();
+  });
+
   test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {
     const pages = await startPages(t);
     const [a, b] = ['a', 'b'].map((id) => workstream(id, decision));
