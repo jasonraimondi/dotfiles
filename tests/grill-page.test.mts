@@ -282,7 +282,26 @@ test('log does not record a recommendation the user never accepted', async () =>
   assert.doesNotMatch(section('a'), /recommend|Rejected/);
   assert.match(section('b'), /- Choice: skipped, still undecided/);
   assert.doesNotMatch(section('b'), /recommend|Rejected/);
-  assert.match(section('c'), /- Choice: skipped, so the recommendation: Yes/);
+  assert.match(section('c'), /- Choice: skipped, still undecided/);
+  assert.doesNotMatch(section('c'), /recommend|Rejected/);
+});
+
+test('a round submitted when a blank question took the recommendation keeps its history', async () => {
+  const { dir, session } = await startSession('old-rule', 'a');
+  await call('api/submit', { session, round: 1 });
+  const path = join(dir, 'rounds', '1.json');
+  const { blanksStayOpen, ...old } = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(blanksStayOpen, true);
+  writeFileSync(path, JSON.stringify(old));
+  await run('round', dir, roundFile('old-rule-2.json', [question('b')]));
+  await call('api/submit', { session, round: 2 });
+
+  const { stdout } = await run('log', dir);
+  const section = (id: string) => stdout.split(`### ${id}\n`)[1].split('###')[0];
+  assert.match(section('a'), /- Choice: skipped, so the recommendation: Yes\n- Rejected: No/);
+  assert.match(section('b'), /- Choice: skipped, still undecided/);
+  const { rounds } = await (await call(`api/session?id=${session}`)).json();
+  assert.deepEqual(rounds.map((r: { blanksStayOpen?: boolean }) => r.blanksStayOpen), [undefined, true]);
 });
 
 test('requests without the token get nothing', async () => {
@@ -537,7 +556,7 @@ test('log prints answered rounds as markdown', async () => {
   assert.match(out, /^- Notes: it hides bugs$/m);
   assert.match(out, /^- Rejected: Yes \(recommended\)$/m);
   assert.match(out, /^### Retry$/m);
-  assert.match(out, /^- Choice: skipped, so the recommendation: Yes$/m);
+  assert.match(out, /^- Choice: skipped, still undecided, so ask again$/m);
   assert.match(out, /^- S1: Rename the flag — clearer \(kept\)$/m);
   assert.match(out, /^- S2: Drop the retry — never fires \(vetoed: it fires on 503s\)$/m);
   assert.doesNotMatch(out, /Round 2/);
