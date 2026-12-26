@@ -268,6 +268,7 @@ EOF
   assert_agy "$home" '.permissions.allow | index("command(make test)") and (map(select(. == "command(ls)")) | length == 1)' "the allow rules were not merged"
   assert_agy "$home" '.permissions.deny | index("command(rm)") and (["ssh", "aws", "gnupg", "pi/agent"] - map(ltrimstr("read_file(\($home)/.") | rtrimstr(")")) == [])' "the deny rules were not merged with the home directory filled in"
   jq -e --arg src "$src" '.permissions.deny | index("read_file(\($src)/ssh/config)")' "$settings" > /dev/null || fail "the dotfiles ssh/config deny rule was not filled in with the checkout path"
+  assert_agy "$home" '.permissions.deny | any(startswith("command(regex:") and contains("ssh/+config"))' "the ssh/+config command regex deny rule was not merged"
   assert_agy "$home" '[.permissions[][]] | any(contains("DOTFILES_HOME")) | not' "an unexpanded DOTFILES_HOME rule was written"
   assert_agy "$home" '.permissions.ask | index("command(shipit deploy)") and index("command(shipit db:push)")' "the Claude ask rules were not converted"
   assert_agy "$home" '.permissions.ask | all(contains("notes") or contains("Bash") | not)' "a rule was copied in Claude's form"
