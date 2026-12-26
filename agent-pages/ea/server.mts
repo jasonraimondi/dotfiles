@@ -11,7 +11,7 @@ import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { sameWords } from '../answer.mjs';
 import { show } from '../excerpt.mts';
-import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
+import { HttpError, isRecord, readJsonBody, sendAsset, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
@@ -28,10 +28,11 @@ import {
   itemsOf,
   parseBrief,
   picturesOf,
+  settledKey,
   unfinishedNeeds,
   type Workstream,
 } from './brief.mts';
-import type { Answered } from './log.mts';
+import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
 /** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
@@ -49,7 +50,7 @@ type Desk = {
   /** The edited messages that the user sent and then undid. The agent still has them. */
   undone: Record<string, string>;
 };
-type SentWorkstream = {
+export type SentWorkstream = {
   id: string;
   answers: { id: string; escalated: boolean; selected: string[]; notes: string; skipped: false; unclear?: true }[];
   concerns: { id: string; response: string | null; notes: string }[];
@@ -129,16 +130,99 @@ export function claimSubmission(dir: string): Submission | null {
   return null;
 }
 
+const isStringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+function validWorkstream(ws: unknown): ws is SentWorkstream {
+  if (
+    !isRecord(ws) || typeof ws.id !== 'string' ||
+    !Array.isArray(ws.actions) || !Array.isArray(ws.answers) || !Array.isArray(ws.concerns) ||
+    (ws.vetoes !== undefined && !Array.isArray(ws.vetoes))
+  ) return false;
+  return ws.actions.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && typeof a.notes === 'string' &&
+    (a.message === undefined || typeof a.message === 'string')
+  ) && ws.answers.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && isStringList(a.selected) && typeof a.notes === 'string'
+  ) && ws.concerns.every((a) =>
+    isRecord(a) && typeof a.id === 'string' && (a.response === null || typeof a.response === 'string') &&
+    typeof a.notes === 'string'
+  ) && (ws.vetoes ?? []).every((a) =>
+    isRecord(a) && typeof a.id === 'string' && typeof a.reason === 'string'
+  );
+}
+
+function readSubmission(dir: string, n: number): { brief: number; submission: Submission } {
+  const stored: unknown = JSON.parse(readFileSync(join(dir, 'submissions', `${n}.json`), 'utf8'));
+  if (
+    !isRecord(stored) || typeof stored.brief !== 'number' || !Number.isInteger(stored.brief) ||
+    !isRecord(stored.submission) || typeof stored.submission.submittedAt !== 'string' || !stored.submission.submittedAt ||
+    !Array.isArray(stored.submission.workstreams) || !stored.submission.workstreams.every(validWorkstream)
+  ) {
+    throw new Error(`submission ${n} is damaged`);
+  }
+  return stored as { brief: number; submission: Submission };
+}
+
+function readAnswered(dir: string, n: number): Answered {
+  const { brief, submission } = readSubmission(dir, n);
+  return { n, submission, briefNumber: brief, brief: readBrief(dir, brief) };
+}
+
 /** Every submission, claimed or not, with the brief it answers. */
-export function allSubmissions(dir: string): Answered[] {
-  const folder = join(dir, 'submissions');
-  return numbered(folder).map((n) => {
-    const { brief, submission } = JSON.parse(readFileSync(join(folder, `${n}.json`), 'utf8')) as {
-      brief: number;
-      submission: Submission;
-    };
-    return { n, submission, briefNumber: brief, brief: readBrief(dir, brief) };
+export const allSubmissions = (dir: string): Answered[] =>
+  numbered(join(dir, 'submissions')).map((n) => readAnswered(dir, n));
+
+/** Whether an answer is past: the brief does not show it as sent, because the item went, changed or got a newer answer. */
+const isPast = (desk: Desk, key: string, { submittedAt }: Submission) =>
+  !desk.sent[key] || desk.sent[key].at !== submittedAt;
+
+/** Without the folder there is no past answer, and the page must still show the brief. */
+function submissionsOf(dir: string): number[] {
+  try {
+    return numbered(join(dir, 'submissions'));
+  } catch {
+    return [];
+  }
+}
+
+/** The number of past answers by workstream, and how many submissions could not be read. It reads no brief, because each view asks for it. */
+function pastCounts(dir: string, desk: Desk): { counts: Map<string, number>; unreadable: number } {
+  const counts = new Map<string, number>();
+  let unreadable = 0;
+  for (const n of submissionsOf(dir)) {
+    try {
+      const { submission } = readSubmission(dir, n);
+      const found = submission.workstreams.map((ws): [string, number] => {
+        const keys = [
+          ...[...ws.actions, ...ws.answers, ...ws.concerns].map(({ id }) => `${ws.id}/${id}`),
+          ...(ws.vetoes ?? []).map((decision) => settledKey(ws, decision)),
+        ];
+        return [ws.id, keys.filter((key) => isPast(desk, key, submission)).length];
+      });
+      for (const [id, count] of found) counts.set(id, (counts.get(id) ?? 0) + count);
+    } catch {
+      unreadable += 1;
+    }
+  }
+  return { counts, unreadable };
+}
+
+/** The past answers of a workstream, newest first, and the submissions that a damaged or missing file hides. */
+function pastOf(dir: string, workstream: string): { answers: PastAnswer[]; unreadable: number[] } {
+  const desk = readDesk(dir);
+  const unreadable: number[] = [];
+  const answers = submissionsOf(dir).reverse().flatMap((n) => {
+    try {
+      const { submission } = readSubmission(dir, n);
+      if (!submission.workstreams.some((ws) => ws.id === workstream)) return [];
+      return pastAnswers(readAnswered(dir, n), workstream, (key) => isPast(desk, key, submission));
+    } catch {
+      unreadable.push(n);
+      return [];
+    }
   });
+  return { answers, unreadable };
 }
 
 /** Throws unless a `wait` has claimed submission `n`. */
@@ -202,7 +286,7 @@ function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
   }
 }
 
-/** All that the user can answer. An id holds no "/", so a decision never has the key of an item with the same id. */
+/** All that the user can answer. */
 function answerable(brief: Brief): Map<string, Item | Decision> {
   return new Map(
     brief.workstreams.flatMap((ws): [string, Item | Decision][] => [
@@ -211,8 +295,6 @@ function answerable(brief: Brief): Map<string, Item | Decision> {
     ]),
   );
 }
-
-const settledKey = (ws: Workstream, { id }: { id: string }) => `${ws.id}/settled/${id}`;
 
 const messageOf = (item: Item | Decision | undefined) => item?.kind === 'action' ? item.item.message : undefined;
 
@@ -511,6 +593,8 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
+  const desk = readDesk(dir);
+  const { counts, unreadable } = pastCounts(dir, desk);
   const shown = (of: Workstream | Item['item']) =>
     figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`));
   // Keyed "workstream/item", and "workstream" for its own.
@@ -518,6 +602,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     [ws.id, shown(ws)],
     ...itemsOf(ws).map(({ item }) => [`${ws.id}/${item.id}`, shown(item)]),
   ]);
+  const ofWorkstream = (path: string, ws: { id: string }) => `${at}${path}?${new URLSearchParams({ workstream: ws.id })}`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
@@ -529,16 +614,23 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   return {
     n: current.n,
     ...current.brief,
-    ...readDesk(dir),
+    ...desk,
     contexts: Object.fromEntries(contexts),
-    workstreams: current.brief.workstreams.map((ws) => ({
-      ...ws,
-      tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
-      sources: ws.sources.map((s) => ({
-        ...s,
-        href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
-      })),
-    })),
+    workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
+      const count = counts.get(ws.id) ?? 0;
+      return {
+        ...ws,
+        ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
+        ...((count > 0 || unreadable > 0) && {
+          past: { count, ...(unreadable > 0 && { unreadable }), href: ofWorkstream('past', ws) },
+        }),
+        tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
+        sources: ws.sources.map((s) => ({
+          ...s,
+          href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
+        })),
+      };
+    }),
     links,
     unread: unreadIn(dir),
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
@@ -553,6 +645,9 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
   if (!path || !listed || !existsSync(path)) throw new HttpError(404, 'no such file');
   sendText(res, 200, readFileSync(path));
 };
+
+const handoffOf = (dir: string, workstream: string | null) =>
+  currentBrief(dir)?.brief.workstreams.find((ws) => ws.id === workstream)?.handoff;
 
 async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
@@ -581,6 +676,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':
       return sendSource(res, dir, query);
+    case 'GET api/handoff':
+      return sendHandoff(res, handoffOf(dir, query.get('workstream')));
+    case 'GET api/past':
+      return sendJson(res, pastOf(dir, query.get('workstream') ?? ''));
     case 'GET api/picture':
       return sendPicture(res, dir, query.get('name'));
     case 'POST api/draft': {

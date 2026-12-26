@@ -69,6 +69,8 @@ export type Workstream = {
   settled?: Settled[];
   sessions: AgentSession[];
   sources: Source[];
+  /** The document for the next agent. Left out when there is none, as in a workstream stored before there were any. */
+  handoff?: string;
 };
 export type Brief = { title: string; asOf: string; summary: string; workstreams: Workstream[] };
 
@@ -96,6 +98,9 @@ export function itemsOf(ws: Workstream): Item[] {
     ...ws.concerns.map((item): Item => ({ kind: 'concern', item, choices: RESPONSES, many: false })),
   ];
 }
+
+/** The key of an answer to a decision. An id holds no "/", so no item has it, whatever its id. */
+export const settledKey = (ws: { id: string }, decision: { id: string }) => `${ws.id}/settled/${decision.id}`;
 
 /** What the page shows with the words of a workstream or of one of its items. */
 export const figuresOf = (shown: Workstream | Item['item']): Context[] =>
@@ -255,12 +260,20 @@ function parseSource(value: unknown, at: string): Source {
     throw new InputError(`${at} needs either "path" or "url"`);
   }
   if (s.url !== undefined) return { label, url: webUrl(s, `${at}.`) };
-  const path = text(s, 'path', `${at}.`);
-  if (!isAbsolute(path)) throw new InputError(`${at}.path must be absolute`);
-  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) {
-    throw new InputError(`${at}.path: no file ${path}`);
-  }
-  return { label, path };
+  return { label, path: filePath(s, 'path', `${at}.`) };
+}
+
+function filePath(from: Record<string, unknown>, key: string, at: string): string {
+  const path = text(from, key, at);
+  if (!isAbsolute(path)) throw new InputError(`${at}${key} must be absolute`);
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new InputError(`${at}${key}: no file ${path}`);
+  return path;
+}
+
+function parseHandoff(w: Record<string, unknown>, at: string): { handoff?: string } {
+  if (w.handoff === undefined) return {};
+  if (w.status !== 'done') throw new InputError(`${at}handoff is only for a workstream with the status done`);
+  return { handoff: filePath(w, 'handoff', at) };
 }
 
 function parseWorkstream(value: unknown, position: string): Workstream {
@@ -310,6 +323,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
       };
     }),
     sources: list(w, 'sources', at, parseSource),
+    ...parseHandoff(w, at),
   };
   refuseDuplicates(itemsOf(ws).map((i) => i.item.id), at);
   refuseDuplicates(settled.map((s) => s.id), `${at}settled: `);

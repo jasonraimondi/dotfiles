@@ -11,6 +11,7 @@ import {
   readJsonBody,
   sendAsset,
   sendFileIn,
+  sendHandoff,
   sendJson,
   sendText,
 } from '../http.mts';
@@ -676,12 +677,6 @@ const move = async (tabs: Tabs, req: Request['req']) => {
   announce(tabs, session, { kind: 'moved' });
 };
 
-const sendHandoff = (res: ServerResponse, query: URLSearchParams) => {
-  const handoff = sessionById(query.get('session')).done?.handoff;
-  if (!handoff || !existsSync(handoff)) throw new HttpError(404, 'no handoff');
-  sendText(res, 200, readFileSync(handoff));
-};
-
 const sessionView = (id: string | null, { base, related }: Site) => {
   const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
@@ -729,7 +724,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/picture':
       return sendPicture(res, sessionById(query.get('session')).dir, query.get('name'));
     case 'GET api/handoff':
-      return sendHandoff(res, query);
+      return sendHandoff(res, sessionById(query.get('session')).done?.handoff);
     case 'POST api/push':
       return sendJson(res, await push(tabs, req));
     case 'POST api/draft':

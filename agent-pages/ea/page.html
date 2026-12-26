@@ -117,6 +117,9 @@
   .headline { font-size: var(--fs-lead); }
   .workstream > .links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-block-start: 0.5rem; }
   .links li { display: flex; overflow-wrap: anywhere; }
+  .handoff { padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); overflow-wrap: anywhere; }
+  .handoff p { margin-block-start: 0.3rem; }
+  .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 0.75rem; }
   .next { padding: 0.6rem 1rem; border: 1px solid var(--line); border-radius: 6px; }
   .next dl { display: grid; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: calc(var(--fs) * 1.5); }
@@ -229,6 +232,18 @@
   .reference details ul, .tasks details ul { display: grid; gap: 0.4rem; padding: 0.2rem 0.5rem 0.75rem 1.4rem; }
   .reference strong { color: var(--text); font-weight: 600; }
 
+  .past { border-block-start: 1px solid var(--line-soft); font-size: var(--fs-note); }
+  .past > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
+  .past > :is(p, ul) { padding-inline: 1.4rem 0.5rem; }
+  .past > p { padding-block: 0.3rem; color: var(--muted); }
+  .past > ul > li { display: grid; gap: 0.25rem; padding-block: 0.6rem; overflow-wrap: anywhere; }
+  .past > ul > li + li { border-block-start: 1px solid var(--line-soft); }
+  .past > ul > li > * { min-width: 0; }
+  .past > ul > li > p { white-space: pre-wrap; }
+  .past time { font-size: var(--small); color: var(--muted); }
+  .past h4 { font-size: inherit; }
+  .past .note { display: block; }
+
   .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; flex: 1 1 100%; font-size: var(--small); font-weight: 600; }
@@ -240,6 +255,8 @@
   button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
   button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
   button[aria-pressed="true"]::before { content: '✓ ' / ''; }
+
+  .unsent { margin-block-start: 0.2rem; font-size: var(--small); color: var(--muted); }
 
   .settled { margin-block: 0.6rem; border: 1px solid var(--line); border-radius: 6px; }
   .settled li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.75rem; padding: 0.35rem 0.75rem; overflow-wrap: anywhere; }
@@ -317,7 +334,7 @@
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
     nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
-    .reference summary, .tasks summary { padding-block: 0.7rem; }
+    :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
     .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
@@ -354,7 +371,7 @@ import {
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, autosave, CopyButton, elements, Figures, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
+  askLater, autosave, CopyButton, elements, Figures, follow, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich,
   UnreadLine,
 } from '../../ui.js';
 
@@ -399,6 +416,8 @@ let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
 const overall = { notes: '', saved: '', savedAt: 0 };
+// The past answers that were loaded, by workstream. The server sends them only when the user opens their fold.
+const past = new Map();
 // Tells this page's own saves from those of another page.
 const PAGE = Math.random().toString(36).slice(2);
 
@@ -617,6 +636,7 @@ function Item({ answer }) {
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
       <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
+      ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
       <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : answer.saved}</div>
     </details>
   `;
@@ -746,6 +766,63 @@ function relatedLists(ws) {
   ]);
 }
 
+const pastFold = (ws) => document.getElementById(`${ws.id}/past-answers`)?.parentElement;
+
+/** Loads the past answers of a workstream. What was loaded before stays on the page until the answer comes. */
+async function loadPast({ id, past: { count, unreadable: missing = 0, href } }) {
+  const { answers = [], unreadable = [] } = past.get(id) ?? {};
+  const asked = { answers, unreadable, count, missing, status: answers.length || unreadable.length ? '' : 'Loading…' };
+  past.set(id, asked);
+  draw();
+  const answer = await request(href)
+    .then(
+      (found) => ({ ...found, count, missing, status: '' }),
+      (err) => ({ ...asked, count: null, missing: null, status: `Not loaded: ${err.message}` }),
+    );
+  if (past.get(id) !== asked) return;
+  past.set(id, answer);
+  holdStill(draw);
+}
+
+/** Loads the open folds again whose answers are not the ones that the view counts. */
+function refreshPast() {
+  for (const ws of view.workstreams) {
+    const shown = past.get(ws.id);
+    if (ws.past && pastFold(ws).open && (shown?.count !== ws.past.count || shown?.missing !== (ws.past.unreadable ?? 0))) {
+      loadPast(ws);
+    }
+  }
+}
+
+function PastAnswers({ ws }) {
+  const { answers = [], unreadable = [], status } = past.get(ws.id) ?? {};
+  const badge = ws.past.count || !ws.past.unreadable ? ws.past.count : `${ws.past.unreadable} unreadable`;
+  return html`
+    <details class="past" onToggle=${(e) => { if (e.currentTarget.open) loadPast(ws); }}>
+      <summary id=${`${ws.id}/past-answers`}>Past answers <span>${badge}</span></summary>
+      ${status ? html`<p key="status">${status}</p>` : null}
+      ${unreadable.length ? html`<p key="unreadable">${`Some answers can be missing here. The page cannot read these submissions: ${unreadable.join(', ')}.`}</p>` : null}
+      <ul key="answers">${answers.map((a) => html`
+        <li key=${a.key}>
+          <time datetime=${a.at}>${new Date(a.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>
+          ${a.title ? html`<h4>${rich(a.title)}</h4>` : null}
+          ${a.text ? html`<p>${rich(a.text)}</p>` : null}
+          ${a.proposal ? html`<p class="proposal"><span class="label">Proposal</span>${rich(a.proposal)}</p>` : null}
+          ${a.answer.length || a.notes.trim() ? html`
+            <p><span class="label">Your answer</span><strong>${a.answer.join(' · ')}</strong><span class="note">${a.notes.trim()}</span></p>
+          ` : null}
+          ${a.message === undefined ? null : html`
+            <div class="message">
+              <header><label>Message, edited by you</label></header>
+              <div class="formatted">${elements(blocks(a.message))}</div>
+            </div>
+          `}
+        </li>
+      `)}</ul>
+    </details>
+  `;
+}
+
 function Workstream({ ws }) {
   const headingId = `${ws.id}/heading`;
   const own = answersOf(ws);
@@ -766,6 +843,12 @@ function Workstream({ ws }) {
       <p class="headline">${rich(ws.headline)}</p>
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
       <${Figures} contexts=${view.contexts[ws.id]} />
+      ${ws.handoff ? html`
+        <section class="handoff">
+          <h3>Handoff</h3>
+          <${Handoff} href=${ws.handoff.href} path=${ws.handoff.path} origin=${`It comes from the workstream “${ws.name}” of my brief.`} />
+        </section>
+      ` : null}
       ${GROUPS.map((group) => {
         const mine = own.filter((answer) => answer.kind === group.kind);
         const n = mine.filter(waiting).length;
@@ -792,6 +875,7 @@ function Workstream({ ws }) {
       </section>
       <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} tasks=${ws.tasks} /></section>
       <section class="reference"><${Reference} ws=${ws} /></section>
+      ${ws.past ? html`<${PastAnswers} ws=${ws} />` : null}
     </section>
   `;
 }
@@ -992,6 +1076,7 @@ function show(next, asked) {
   loaded = true;
   select();
   holdStill(draw);
+  refreshPast();
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
