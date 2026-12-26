@@ -202,8 +202,9 @@
   .notes { font-size: var(--small); color: var(--muted); }
   textarea { display: block; width: 100%; min-height: 2.25rem; field-sizing: content; margin-block-start: 0.2rem; padding: 0.4rem 0.6rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
   textarea:focus-visible { outline: 0; border-color: var(--accent); }
-  .saved { font-size: var(--small); color: var(--muted); }
-  .saved:not(:empty) { margin-block-start: 0.2rem; }
+  .saved { box-sizing: content-box; font-size: var(--small); color: var(--muted); }
+  /* The line has its height from the first key on: were it to grow when the user leaves the field, what he clicks would move. */
+  .saved:is(.due, :not(:empty)) { min-height: 1lh; margin-block-start: 0.2rem; }
 
   .reference { padding-block-start: 0.5rem; font-size: var(--fs-note); color: var(--muted); }
   .reference h3 { font-size: var(--fs-note); margin-block-end: 0.3rem; }
@@ -364,6 +365,7 @@ let made = 0;
 let clock = 0;
 const overall = { notes: '', saved: '' };
 
+const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
@@ -412,7 +414,7 @@ function Message({ answer }) {
       ${editing ? html`
         <textarea key="field" id=${field} rows=${text.split('\n').length} value=${edit?.text ?? text}
           onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${answer.draft.save}></textarea>
-        <div class="saved" aria-live="polite">${answer.saved}</div>
+        <div class=${savedClass(answer.draft)} aria-live="polite">${answer.saved}</div>
       ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
     </div>
   `;
@@ -562,7 +564,7 @@ function Item({ answer }) {
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
       <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
-      <div class="saved" aria-live="polite">${answer.editing ? '' : answer.saved}</div>
+      <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : answer.saved}</div>
     </details>
   `;
 }
@@ -763,7 +765,7 @@ function Brief() {
     <div id="overall" class="overall" hidden=${view === null}>
       <label class="notes" for="overall-notes">Note to your EA on this whole submission</label>
       <textarea id="overall-notes" value=${overall.notes} onInput=${type} onBlur=${overallDraft.save}></textarea>
-      <div class="saved" aria-live="polite">${overall.saved}</div>
+      <div class=${savedClass(overallDraft)} aria-live="polite">${overall.saved}</div>
     </div>
     <div id="send" class="send" hidden=${view === null}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
