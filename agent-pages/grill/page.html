@@ -347,7 +347,9 @@ import {
 import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import { notificationState } from './settings.mjs';
-import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
+import {
+  askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, PanelAnswers, peerTags, request, rich, UnreadLine,
+} from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -781,17 +783,7 @@ function Question({ round, q, number }) {
       </summary>
       <p class="text">${rich(q.question)}</p>
       ${card.context.map((c) => html`<${ContextFigure} context=${c} />`)}
-      ${q.panel.length ? html`
-        <ul class="panel">${q.panel.map((p) => html`
-          <li>
-            <strong>${p.name}</strong>
-            ${p.confidence ? html`<span class=${`conf ${p.confidence}`}>${p.confidence}</span>` : ' '}
-            ${rich(p.answer)}
-            ${p.reason ? html`<span class="why">${' — '}${rich(p.reason)}</span>` : null}
-            ${p.evidence.map((e) => [' ', html`<code>${e}</code>`])}
-          </li>
-        `)}</ul>
-      ` : null}
+      ${q.panel.length ? html`<${PanelAnswers} panel=${q.panel} />` : null}
       <fieldset>
         <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>
         ${q.options.map((o) => html`
@@ -803,7 +795,7 @@ function Question({ round, q, number }) {
             <span>
               ${o.label}
               ${o.recommended ? html`<span class="recommended">Recommended</span>` : null}
-              ${q.panel.filter((p) => p.answer === o.label).map((p) => html`<span class="peer">${p.name}</span>`)}
+              ${peerTags(q.panel, o.label)}
             </span>
             ${o.description ? html`<span class="desc">${rich(o.description)}</span>` : null}
           </label>

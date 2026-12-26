@@ -3,7 +3,7 @@ import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { acceptedBlank, isBlank } from '../blank.mjs';
-import { type Context, parseContext, show } from '../excerpt.mts';
+import { show } from '../excerpt.mts';
 import {
   HttpError,
   isRecord,
@@ -13,6 +13,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
+import { parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
@@ -21,7 +22,6 @@ import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
 
 export { sessionId };
 
-type Option = { label: string; description: string; recommended: boolean };
 type Attachment = {
   marker: string;
   kind: 'image' | 'file';
@@ -34,25 +34,7 @@ type Draft = {
   unclear: boolean;
   attachments: Attachment[];
 };
-/** One panel member's answer to a question, shown above the options. */
-type Peer = {
-  name: string;
-  answer: string;
-  confidence: string;
-  reason: string;
-  evidence: string[];
-};
-type Question = {
-  id: string;
-  header: string;
-  question: string;
-  context: Context[];
-  options: Option[];
-  multiSelect: boolean;
-  escalated: boolean;
-  panel: Peer[];
-  draft: Draft;
-};
+type Question = AskedQuestion & { panel: Peer[]; draft: Draft };
 /** A decision made without the user, shown so they can veto it. */
 type Settled = {
   id: string;
@@ -240,32 +222,6 @@ function optionalArray(value: unknown, at: string): unknown[] {
   return value;
 }
 
-const CONFIDENCE = ['high', 'medium', 'low'];
-
-function parsePeer(p: unknown, at: string): Peer {
-  if (!isRecord(p)) throw new HttpError(400, `${at} is not an object`);
-  if (typeof p.name !== 'string' || p.name === '') {
-    throw new HttpError(400, `${at}.name must be a non-empty string`);
-  }
-  if (typeof p.answer !== 'string' || p.answer === '') {
-    throw new HttpError(400, `${at}.answer must be a non-empty string`);
-  }
-  if (p.confidence !== undefined && !CONFIDENCE.includes(p.confidence as string)) {
-    throw new HttpError(400, `${at}.confidence must be high, medium or low`);
-  }
-  const evidence = optionalArray(p.evidence, `${at}.evidence`);
-  if (!evidence.every((e) => typeof e === 'string')) {
-    throw new HttpError(400, `${at}.evidence must list strings`);
-  }
-  return {
-    name: p.name,
-    answer: p.answer,
-    confidence: (p.confidence as string | undefined) ?? '',
-    reason: typeof p.reason === 'string' ? p.reason : '',
-    evidence: evidence as string[],
-  };
-}
-
 function parseSettled(s: unknown, at: string): Settled {
   if (!isRecord(s)) throw new HttpError(400, `${at} is not an object`);
   if (typeof s.id !== 'string' || s.id === '') {
@@ -282,55 +238,11 @@ function parseSettled(s: unknown, at: string): Settled {
   };
 }
 
-function parseQuestion(q: unknown, at: string): Question {
-  if (!isRecord(q)) throw new HttpError(400, `${at} is not an object`);
-  if (typeof q.id !== 'string' || q.id === '') {
-    throw new HttpError(400, `${at}.id must be a non-empty string`);
-  }
-  if (typeof q.question !== 'string' || q.question === '') {
-    throw new HttpError(400, `${at}.question must be a non-empty string`);
-  }
-  if (
-    !Array.isArray(q.options) || q.options.length < 2 || q.options.length > 4
-  ) {
-    throw new HttpError(400, `${at}.options needs 2 to 4 options`);
-  }
-  const options = q.options.map((o, j): Option => {
-    if (!isRecord(o) || typeof o.label !== 'string' || o.label === '') {
-      throw new HttpError(400, `${at}.options[${j}] needs a "label"`);
-    }
-    return {
-      label: o.label,
-      description: typeof o.description === 'string' ? o.description : '',
-      recommended: o.recommended === true,
-    };
-  });
-  if (new Set(options.map((o) => o.label)).size !== options.length) {
-    throw new HttpError(400, `${at}.options have duplicate labels`);
-  }
-  const recommended = options.filter((o) => o.recommended).length;
-  if (recommended !== 1) {
-    throw new HttpError(
-      400,
-      `${at}.options need exactly one recommended option, not ${recommended}`,
-    );
-  }
-  return {
-    id: q.id,
-    header: typeof q.header === 'string' ? q.header : '',
-    question: q.question,
-    context: optionalArray(q.context, `${at}.context`).map((c, j) =>
-      parseContext(c, `${at}.context[${j}]`)
-    ),
-    options,
-    multiSelect: q.multiSelect === true,
-    escalated: q.escalated === true,
-    panel: optionalArray(q.panel, `${at}.panel`).map((p, j) =>
-      parsePeer(p, `${at}.panel[${j}]`)
-    ),
-    draft: { selected: [], notes: '', unclear: false, attachments: [] },
-  };
-}
+const newQuestion = (value: unknown, at: string): Question => ({
+  panel: [],
+  ...parseQuestion(value, at),
+  draft: { selected: [], notes: '', unclear: false, attachments: [] },
+});
 
 function parseAgentPane(p: unknown): AgentPane | null {
   if (p === undefined || p === null) return null;
@@ -367,7 +279,7 @@ function parseRound(
 ): { title?: string; questions: Question[]; settled: Settled[] } {
   if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
   const questions = optionalArray(input.questions, 'questions').map((q, i) =>
-    parseQuestion(q, `questions[${i}]`)
+    newQuestion(q, `questions[${i}]`)
   );
   const settled = optionalArray(input.settled, 'settled').map((s, i) =>
     parseSettled(s, `settled[${i}]`)

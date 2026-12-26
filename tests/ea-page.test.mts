@@ -1338,3 +1338,37 @@ test('a brief warns about a wait on the user that nothing on the page asks him a
     tasks: [task({ id: 'build', state: 'doing' }), task({ needs: ['build'], waitsOn: 'your approval' })],
   }), '', 'he cannot approve what is not built yet');
 });
+
+test('a question brings the answers of other agents to the page, and a wrong one is refused', async () => {
+  const dir = join(scratch, 'panel');
+  const panel = [
+    { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+    { name: 'panel-sol', answer: 'Neither' },
+  ];
+  const asked = (peers: unknown) => workstream({ questions: [question('gate', { panel: peers })] });
+  const url = await push(dir, asked(panel));
+  assert.deepEqual((await view(url)).workstreams[0].questions[0].panel, [
+    { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+    { name: 'panel-sol', answer: 'Neither', confidence: '', reason: '', evidence: [] },
+  ]);
+  await assert.rejects(
+    push(dir, asked([{ name: 'panel-opus', answer: 'Yes', confidence: 'sure' }])),
+    /workstream "api": questions\[0\] \("gate"\)\.panel\[0\]\.confidence must be high, medium or low/,
+  );
+  await assert.rejects(push(dir, workstream({ questions: [question('a/b')] })), /id "a\/b" may hold only/);
+});
+
+test('an answer to a question without a panel stays, because the stored shape of the question has not grown', async () => {
+  const dir = join(scratch, 'panel-old');
+  const url = await push(dir, workstream({ questions: [question('gate')] }));
+  const [stored] = JSON.parse(readFileSync(join(dir, 'briefs', '1.json'), 'utf8')).workstreams;
+  assert.deepEqual(stored.questions, [{
+    id: 'gate', header: '', question: 'Question gate?', context: [],
+    options: [{ label: 'Yes', description: '', recommended: true }, { label: 'No', description: '', recommended: false }],
+    multiSelect: false, escalated: false,
+  }]);
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'submit', { brief: 1 });
+  await push(dir, workstream({ questions: [question('gate', { panel: [] })] }));
+  assert.deepEqual(Object.keys((await view(url)).sent), ['api/gate']);
+});

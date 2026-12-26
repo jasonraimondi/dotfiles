@@ -233,4 +233,16 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('.workstream h2'), ['alpha']);
     await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
   });
+
+  test('a question on a brief shows the answers of other agents, and names them at the option they chose', async (t) => {
+    const pages = await startPages(t);
+    const panel = [
+      { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+      { name: 'panel-sol', answer: 'Neither' },
+    ];
+    const page = await browser.page(t, await pages.brief('panel', workstream('a', { questions: [{ ...decision.questions[0], panel }] })));
+    assert.deepEqual(await page.texts('.panel li'), ['panel-opushighYes — cheap src/a.ts:12', 'panel-sol Neither']);
+    assert.deepEqual(await page.texts('.option:has([value=Yes]) .peer'), ['panel-opus']);
+    assert.deepEqual(await page.texts('.option:has([value=No]) .peer'), []);
+  });
 });

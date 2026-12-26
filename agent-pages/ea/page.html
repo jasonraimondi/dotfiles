@@ -167,6 +167,12 @@
   .ln.hit { background: var(--hit); box-shadow: inset 2px 0 var(--warn); }
   .ln.hit::before { color: var(--text); opacity: 1; }
   .error { color: var(--error); padding: 0.4rem 0.75rem; }
+  .panel { display: grid; gap: 0.25rem; margin-block: 0.5rem; font-size: var(--fs-note); overflow-wrap: anywhere; }
+  .panel .why { color: var(--muted); }
+  .conf, .peer { display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--line); border-radius: 3px; }
+  .conf { margin-inline: 0.4rem; color: var(--muted); }
+  .conf.low { color: var(--error); border-color: currentColor; }
+  .peer { margin-inline-start: 0.4rem; background: var(--panel); }
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -320,7 +326,8 @@ import {
   ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import {
-  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
+  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
+  UnreadLine,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -425,6 +432,7 @@ const PARTS = {
     body: [
       html`<p>${rich(q.question)}</p>`,
       (view.contexts[key] ?? []).map((c) => html`<${ContextFigure} context=${c} />`),
+      q.panel ? html`<${PanelAnswers} panel=${q.panel} />` : null,
     ],
     legend: q.multiSelect ? 'Pick any' : 'Pick one',
     choices: q.options,
@@ -551,7 +559,7 @@ function Item({ answer }) {
               checked=${answer.picked.includes(c.label)} disabled=${isLocked}
               onPointerDown=${(e) => { answer.pressed = e.currentTarget.checked ? c.label : null; }}
               onClick=${(e) => pick(e, c)} />
-            <span>${c.label}${c.recommended ? html`<span class="recommended">Recommended</span>` : null}</span>
+            <span>${c.label}${c.recommended ? html`<span class="recommended">Recommended</span>` : null}${peerTags(item.panel ?? [], c.label)}</span>
             ${c.description ? html`<span class="desc">${rich(c.description)}</span>` : null}
           </label>
         `)}

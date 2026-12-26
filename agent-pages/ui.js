@@ -172,3 +172,22 @@ export function ContextFigure({ context }) {
     </figure>
   `;
 }
+
+/** The answers of other agents to a question. */
+export function PanelAnswers({ panel }) {
+  return html`
+    <ul class="panel">${panel.map((p) => html`
+      <li>
+        <strong>${p.name}</strong>
+        ${p.confidence ? html`<span class=${`conf ${p.confidence}`}>${p.confidence}</span>` : ' '}
+        ${rich(p.answer)}
+        ${p.reason ? html`<span class="why">${' — '}${rich(p.reason)}</span>` : null}
+        ${p.evidence.map((e) => [' ', html`<code>${e}</code>`])}
+      </li>
+    `)}</ul>
+  `;
+}
+
+/** The names of the agents whose answer is this option. */
+export const peerTags = (panel, label) =>
+  panel.filter((p) => p.answer === label).map((p) => html`<span class="peer">${p.name}</span>`);
