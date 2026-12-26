@@ -11,7 +11,7 @@ import {
   runCli,
   UsageError,
 } from '../client.mts';
-import { lanHost, pageUrl } from '../store.mts';
+import { pageUrls } from '../store.mts';
 import { tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { nextLines } from './next.mts';
@@ -35,6 +35,8 @@ const USAGE = `usage:
       starting the server if needed. A new brief replaces the last one, and the
       notes and message edits the user has typed stay on every item whose id
       still exists.
+      It prints each address of the page, the one to give the user first.
+      AGENT_PAGES_URL adds the base address of a reverse proxy.
       It warns when a workstream waits on the user but has no item for him.
       --handled marks submissions you claimed with wait and have acted on.
   ea-page wait <dir> [--timeout seconds]
@@ -82,7 +84,7 @@ async function brief(args: string[]): Promise<number> {
   });
   for (const n of handled) markHandled(dir, n);
   for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
-  console.log(pageUrl(info, deskPath(dir), await lanHost()));
+  console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   await announce(info, deskPath(dir));
   return 0;
 }

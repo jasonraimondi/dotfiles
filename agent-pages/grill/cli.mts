@@ -12,7 +12,7 @@ import {
   readJsonFile,
   runCli,
 } from '../client.mts';
-import { lanHost, pageUrl, readServerInfo } from '../store.mts';
+import { pageUrls, readServerInfo } from '../store.mts';
 import { shows, tenantKey, tenantOf } from '../tenant.mts';
 import {
   adoptSessions,
@@ -33,10 +33,13 @@ const USAGE = `usage:
   grill-page round <dir> <file> [--topic text]
       Show a round of questions in the session <dir>, starting the server if
       needed. While the session's latest round is still open, the questions
-      are added to the bottom of it.
+      are added to the bottom of it. It prints each address of the page, the
+      one to give the user first. AGENT_PAGES_URL adds the base address of a
+      reverse proxy.
   grill-page wait <dir> [--timeout seconds]
       Print the round's answers as JSON once it is submitted (exit 0). A
       submitted round that no wait has printed yet comes before a newer one.
+      "skipped": true marks a question left blank, which is still undecided.
       Exit 2 if the timeout passes first, 3 if the user aborted the round,
       4 if close ended it.
   grill-page close <dir> [--note text]
@@ -94,7 +97,7 @@ async function round(args: string[]): Promise<number> {
     ? `Added to round ${pushed.round}`
     : `Round ${pushed.round}`;
   const path = sessionPath(dir);
-  console.log(`${where}: ${pageUrl(info, path, await lanHost())}`);
+  console.log(`${where}: ${(await pageUrls(info, path)).join('\n')}`);
   await announce(info, path);
   return 0;
 }
@@ -163,14 +166,14 @@ async function list(args: string[]): Promise<number> {
   const onlyOpen = args[0] === '--open';
   positional(args, onlyOpen ? 1 : 0);
   const info = readServerInfo();
-  const host = await lanHost();
+  const root = info && (await pageUrls(info, ''))[0];
   // A server from before tenants may still run, and only a new server adopts on its own.
   adoptSessions();
   const key = tenantKey(tenantOf(process.cwd()));
   for (const s of readSessions().filter((s) => shows(key, s.tenant))) {
     const latest = latestRound(s.dir);
     if (!latest || (onlyOpen && latest.status !== 'open')) continue;
-    const where = info ? pageUrl(info, sessionHref('', s), host) : s.dir;
+    const where = root ? root + sessionHref('', s) : s.dir;
     console.log(`${s.topic}\tround ${latest.n} ${latest.status}\t${where}`);
   }
   return 0;

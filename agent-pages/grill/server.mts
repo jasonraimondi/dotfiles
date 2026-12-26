@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import type { ServerResponse } from 'node:http';
 import { basename, dirname, extname, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
-import { isBlank } from '../blank.mjs';
+import { acceptedBlank, isBlank } from '../blank.mjs';
 import { type Context, parseContext, show } from '../excerpt.mts';
 import {
   HttpError,
@@ -13,7 +13,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
-import type { Links, Page, Related, Request, Site, Tabs } from '../server.mts';
+import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
@@ -70,6 +70,8 @@ export type Round = {
   closeNote?: string;
   /** False until `wait` prints how the round ended. Rounds from older versions lack it. */
   delivered?: boolean;
+  /** Set by Submit. A round submitted without it took the recommendation for each blank question that was not escalated. */
+  blanksStayOpen?: true;
   settled: Settled[];
   questions: Question[];
 };
@@ -185,17 +187,16 @@ export function roundLog(round: Round): string {
   if (round.notes.trim()) out.push(round.notes.trim(), '');
   for (const q of round.questions) {
     out.push(`### ${q.header || q.id}`, '', q.question, '');
-    const recommended = q.options.find((o) => o.recommended)?.label;
-    const undecided = q.draft.unclear ||
-      (skipped(q) && (round.status === 'closed' || q.escalated));
+    const accepted = acceptedBlank(round, q);
+    const undecided = q.draft.unclear || (skipped(q) && accepted === null);
     const choice = q.draft.unclear
       ? 'unclear, so ask again'
       : skipped(q) && round.status === 'closed'
       ? 'answered in chat'
-      : skipped(q) && q.escalated
+      : skipped(q) && accepted === null
       ? 'skipped, still undecided, so ask again'
       : skipped(q)
-      ? `skipped, so the recommendation: ${recommended}`
+      ? `skipped, so the recommendation: ${accepted}`
       : q.draft.selected.join(', ') || 'none';
     out.push(`- Choice: ${choice}`);
     if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
@@ -456,6 +457,17 @@ function related(terminal: string, root: string): Related[] {
     });
 }
 
+const openItems = (root: string): OpenItem[] =>
+  summaries(null)
+    .filter((s) => s.group === 'active')
+    .map((s) => ({
+      kind: 'Grill',
+      title: s.topic,
+      href: sessionHref(root, s),
+      tenant: s.tenant,
+      waiting: s.unanswered,
+    }));
+
 const get = (href: string) => ({ href, method: 'GET' as const });
 const post = (href: string) => ({ href, method: 'POST' as const });
 
@@ -532,7 +544,8 @@ const close = (tabs: Tabs, body: Record<string, unknown>, status: Status) => {
   const closeNote = status === 'closed' && typeof body.note === 'string'
     ? { closeNote: body.note }
     : {};
-  writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote });
+  const blankRule = status === 'submitted' ? { blanksStayOpen: true } : {};
+  writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote, ...blankRule });
   touch(session);
   announce(tabs, session, { kind: status });
 };
@@ -881,5 +894,6 @@ export const grillPage: Page = {
   waiting,
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   related,
+  openItems,
   handle,
 };

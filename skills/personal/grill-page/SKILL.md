@@ -11,7 +11,7 @@ Every agent puts each question only Jason can answer on this page, from a grill 
 
 1. **Make one session folder** for this agent session and reuse it for every round: `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/<slug>/<stamp>-grill-page/`, where `<slug>` is the notebook topic of the work and `<stamp>` is the time you made it, as `YYYY-MM-DD-HHMM`. With no topic, use `_bulk/inbox/<stamp>-grill-page/`.
 2. **Write the round** to a JSON file in that folder, in the format below. Link every ticket, PR, doc, or other reference the user needs to make the decision. Use `[label](https://...)` in the round title or where the reference appears in the question text. Look up the actual URL rather than guessing from an ID. If a reference appears only in `--topic`, link it in the round title too; the sidebar topic is plain text.
-3. **Show it:** `grill-page round <dir> <file> --topic "<ticket and work>"`. Pass the same `--topic` every round: it names the session in the page's sidebar. If the output says it couldn't open a browser, ask the user to open the URL.
+3. **Show it:** `grill-page round <dir> <file> --topic "<ticket and work>"`. Pass the same `--topic` every round: it names the session in the page's sidebar. It prints each address of the page: give the user the first one. If the output says it couldn't open a browser, ask the user to open the URL.
 4. **Wait for Submit** while you work:
    - Keep one `grill-page wait <dir>` active for each open round, including gates. A new round needs a new wait. An append does not.
    - In Pi, send the link as a progress message, then run `grill-page wait <dir>` in the foreground without a timeout. Do not end the turn with an open round. If a tool timeout or an interruption stops the wait, resume it for the same directory before you finish the turn. Exit 2 means wait again, not that the user must prompt you.
@@ -24,8 +24,7 @@ Every agent puts each question only Jason can answer on this page, from a grill 
    - The output looks like `{ round, roundNotes, vetoes: [{ id, decision, reason }], answers: [{ id, escalated, selected, notes, skipped, unclear, attachments }] }`.
    - Notes can refine or override the selection, so read them as closely as the choice. `roundNotes` is the user's note on the whole round and can change any answer.
    - An attachment shows in the notes as a marker such as `[Image #1]` or `[File #2: notes.txt]`. Its `path` is in `attachments`: read every one before acting on that answer.
-   - A question is still undecided when it is `unclear` (the user pressed "Explain this") or its note is only a question. Explain it, and ask it again next round.
-   - A `skipped` question means "go with your recommendation". Say in one line which questions you settled that way. A skipped `escalated` question is the exception: it is still undecided, so ask it again next round.
+   - A question is still undecided when it is `skipped` (left blank), `unclear` (the user pressed "Explain this"), or its note is only a question. Do nothing that depends on it, your recommendation included. Ask it again next round, improved with what the other answers said, and with the explanation the user asked for. Never move it to `settled` yourself.
    - Each entry in `vetoes` reopens that settled decision; the skill that settled it says what follows.
 6. **Exit 3 means the user aborted:** stop the grill there and say so in one line. Don't call `wait` or push another round.
 7. **Mark the session done** once nothing more waits on the user, the start gate included: `grill-page done <dir> --handoff <absolute path>`. The page then shows the grill as finished and links the handoff. Without a handoff, run it bare.
@@ -66,7 +65,7 @@ If a new question or settled decision arrives while a round is still open, for e
   - Inline `code` with a `label`, for code that doesn't exist yet.
 - **`options`:** 2–4, with exactly one marked `recommended`. Leave out "Other": every question has a notes field.
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
-- **`escalated: true`** marks a question the user must decide: the page labels it "Your call", and skipping it decides nothing.
+- **`escalated: true`** marks a question the user must decide, such as a gate: the page labels it "Your call".
 - **`panel`** (optional) lists other agents' answers to a question, shown above its options: `{ "name": "panel-opus", "answer": "<option label or free text>", "confidence": "high|medium|low", "reason": "...", "evidence": ["src/a.ts:12"] }`. An `answer` that matches an option's label also tags that option with the name.
 - **Inline formatting:** Backticks render as code, `**text**` as bold, and `[label](https://...)` as an HTTP(S) link that opens in a new tab. Use these in the round title, question header and text, option descriptions, settled decisions and reasons, and panel answers and reasons.
 
@@ -81,7 +80,7 @@ The user makes the call without knowing the code, so lead with the **consequence
 - **Options carry the trade-off:** one short line each, saying what changes and what it costs.
 - **Keep it short:** a sentence or two per question. A question that needs a paragraph is two questions.
 - **Expand only the question that turns on something the user may not know:** where it sits in the system, what rides on the choice, and a sketch of each proposal in an inline `code` context entry, labelled as an illustration.
-- **Give the recommendation a one-clause reason.** On a question that is not `escalated`, make it safe to skip.
+- **Give the recommendation a one-clause reason.**
 
 Write every word the user reads in Simplified Technical English (ASD-STE100): titles, questions, options, and each settled decision and its reason. Rewrite a peer's or sub-agent's words into it. Code, file paths and technical names stay exact, in backticks.
 
@@ -94,7 +93,7 @@ Write every word the user reads in Simplified Technical English (ASD-STE100): ti
 
 ## Gate rounds
 
-A **gate** is a question whose answer lets you act or closes a check: starting a build, sending a draft, passing a test. Mark every gate `escalated: true`, so a skipped one stays undecided, and act only on an option the user selected. Recommend the option named below, which claims and sends nothing, unless you have evidence for another.
+A **gate** is a question whose answer lets you act or closes a check: starting a build, sending a draft, passing a test. Mark every gate `escalated: true`, and act only on an option the user selected. Recommend the option named below, which claims and sends nothing, unless you have evidence for another.
 
 - **Start gate**, once a handoff is written: "Start the build?" Attach the handoff's task list as a `context` file range and give its path. Options: `Build here`, `New session`, `Use a fleet`, `Not yet` (recommend by the size of the work).
 - **Check round**, once work is built: one question per check that only the user can make. Run every check you can yourself first. Give the exact steps, the URL or command, the stage it must be deployed to, and what the user should see. Options: `Pass`, `Fail`, `Not tested` (recommended). Invite a screenshot in the notes. Fix each `Fail`, then ask that check again.

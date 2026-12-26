@@ -9,7 +9,7 @@ An interview in rounds that settles the decisions of a plan before work starts.
 _Avoid_: grill-me session, Q&A
 
 **Round**:
-One set of questions in a **Grill**: every decision that can be asked now.
+One set of questions in a **Grill**: every decision that can be asked now. A question left blank stays undecided and comes back in the next round.
 
 **Draft**:
 An answer Jason typed on a page and has not submitted. The page keeps it, so a reload does not lose it.
@@ -36,7 +36,7 @@ The last **Round** of a **Grill**: it confirms the scope to keep and how Jason w
 _Avoid_: wrap-up, sign-off
 
 **Gate**:
-A question whose answer lets an agent act or closes a check: start a build, send a draft, pass a test. A skipped gate stays undecided.
+A question whose answer lets an agent act or closes a check: start a build, send a draft, pass a test.
 _Avoid_: approval prompt, confirmation
 
 **Standing orders**:

@@ -164,13 +164,10 @@
   .chip { display: flex; align-items: center; gap: 0.4rem; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
   .chip img { height: 2.5rem; border-radius: 3px; }
   .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
-  .question-foot { display: flex; gap: 0.75rem; }
   .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
   .settled .conflict { grid-column: 2; }
   .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
   .conflict summary { cursor: pointer; }
-  .if-blank { flex: 1; min-width: 0; margin: 0.2rem 0 0; overflow-wrap: anywhere; font-size: var(--small); color: var(--muted); }
-  .if-blank strong { font-weight: 600; color: var(--text); }
   .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
   .submit-hint:empty, .closed .submit-hint { display: none; }
   .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
@@ -248,7 +245,7 @@
 
   /* A narrow bar has room for the question that Abort asks only if the count gives way, and the buttons must not move under the finger. */
   @container content (width < 36rem) {
-    .actions .primary { flex: none; max-width: 12em; line-height: 1.25; text-wrap: balance; }
+    .actions .primary { flex: none; max-width: 8em; line-height: 1.25; text-wrap: balance; }
     .actions:has([role="status"]:not(:empty)) { justify-content: end; }
     .actions:has([role="status"]:not(:empty)) .count { flex-basis: 100%; }
     .actions:has([data-confirm]) { flex-wrap: nowrap; justify-content: end; }
@@ -347,7 +344,7 @@ import {
   actualInput, changedInput, confirmInput, conflicts, enterInput, followInput, inputCard, inputToSave, keepMine,
   lostConnection, newerAnswer, releaseInput, takeNewer,
 } from './answer.mjs';
-import { blankEffect, isBlank, pastTally, submitLabel } from './blank.mjs';
+import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import { notificationState } from './settings.mjs';
 import { askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, request, rich, UnreadLine } from './ui.js';
@@ -696,10 +693,8 @@ function finalAnswer(round, q) {
   const parts = [...selected, unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean);
   if (parts.length) return parts.join(' · ');
   if (round.status === 'closed') return 'Answered in chat';
-  const recommended = q.options.filter((o) => o.recommended).map((o) => o.label);
-  return round.status === 'submitted' && !q.escalated && recommended.length
-    ? `Skipped, went with: ${recommended.join(' · ')}`
-    : 'Not answered';
+  const accepted = acceptedBlank(round, q);
+  return accepted === null ? 'Not answered' : `Skipped, went with: ${accepted}`;
 }
 
 /** Folded with the browser's own search still able to find the text, where the browser can do that. */
@@ -709,7 +704,6 @@ function Question({ round, q, number }) {
   const card = cards.get(questionKey(round, q));
   const id = questionId(round, q);
   const open = isOpen(round);
-  const blank = open && !answers(card);
   const showInput = showsInput(round, card);
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
@@ -798,7 +792,7 @@ function Question({ round, q, number }) {
           </li>
         `)}</ul>
       ` : null}
-      <fieldset aria-describedby=${blank ? `${id}-if-blank` : null}>
+      <fieldset>
         <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>
         ${q.options.map((o) => html`
           <label class="option">
@@ -834,10 +828,7 @@ function Question({ round, q, number }) {
           <span class="chip" key=${a.marker}>${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}${a.marker}</span>
         `)}
       </div>
-      <div class="question-foot">
-        ${blank ? html`<p id=${`${id}-if-blank`} class="if-blank">If skipped: <strong>${blankEffect(q)}</strong></p>` : null}
-        <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
-      </div>
+      <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>
   `;
@@ -901,7 +892,7 @@ function goToChoice(choice) {
   choice.focus({ preventScroll: true, focusVisible: true });
 }
 
-function Actions({ round, blank, tally, hint }) {
+function Actions({ round, answered, blankHint, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const body = { session: shown.id, round: round.n };
@@ -950,14 +941,14 @@ function Actions({ round, blank, tally, hint }) {
   }
   return html`
     <span class="count">
-      <span class="short">${tally}</span>
-      <span class="full">${[tally, hint].filter(Boolean).join(' ')}</span>
+      <span class="short">${blankHint}</span>
+      <span class="full">${[blankHint, hint].filter(Boolean).join(' ')}</span>
       ${' '}<span role="status">${refused?.key === submitKey(round) ? `Not submitted: ${refused.why}` : ''}</span>
     </span>
     <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
       ${confirming ? 'Click again to abort the grill' : 'Abort'}
     </button>
-    <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(blank)}</button>
+    <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(answered, round.questions.length)}</button>
   `;
 }
 
@@ -965,13 +956,11 @@ function Round({ round, before }) {
   const open = isOpen(round);
   const unanswered = open ? unansweredIn(round) : [];
   const vetoed = round.settled.filter((s) => actualInput(cards.get(settledKey(round, s))).vetoed).length;
-  // A narrow bar keeps only the tally, and the page shows the rest above the bar.
   const unsettled = open ? round.questions.filter((q) => conflicts(cards.get(questionKey(round, q))).length && !unanswered.includes(q)) : [];
-  const tally = `${round.questions.length - unanswered.length - unsettled.length} of ${round.questions.length} answered.`;
-  const hint = open ? [
-    unanswered.some((q) => q.escalated) ? 'Unanswered “your call” questions come back next round.' : '',
-    vetoed ? `${vetoed} vetoed.` : '',
-  ].filter(Boolean).join(' ') : '';
+  const answered = round.questions.length - unanswered.length - unsettled.length;
+  // A narrow bar keeps only what becomes of blank questions, and the page shows the vetoes above the bar.
+  const blankHint = unanswered.length ? 'Blank questions come back next round.' : '';
+  const hint = open && vetoed ? `${vetoed} vetoed.` : '';
   const folded = !open && !unfolded.has(round.n);
   // Input that never reached the server stays in view, because this page is the only place that has it.
   const hidden = (...keys) => folded && !keys.some((key) => cards.get(key)?.draft.unsaved()) ? FOLDED : null;
@@ -1009,7 +998,7 @@ function Round({ round, before }) {
       <div class="part" hidden=${hidden(noteKey(round))}><${RoundNote} round=${round} /></div>
       <p class="submit-hint">${hint}</p>
       <div class="actions">
-        ${open ? html`<${Actions} round=${round} blank=${unanswered} tally=${tally} hint=${hint} />` : null}
+        ${open ? html`<${Actions} round=${round} answered=${answered} blankHint=${blankHint} hint=${hint} />` : null}
       </div>
     </section>
   `;
