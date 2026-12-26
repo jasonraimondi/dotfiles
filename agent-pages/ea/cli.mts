@@ -11,6 +11,7 @@ import {
   runCli,
   UsageError,
 } from '../client.mts';
+import { detectPane } from '../hosts.mts';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
@@ -91,6 +92,7 @@ async function brief(args: string[]): Promise<number> {
   await call(info, 'ea/api/push', {
     dir,
     tenant: tenantOf(process.cwd()),
+    agentPane: detectPane(process.env),
     brief: content,
   });
   for (const n of handled) markHandled(dir, n);

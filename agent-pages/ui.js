@@ -5,6 +5,7 @@ import htm from 'htm';
 import { lostConnection } from './answer.mjs';
 import { inline } from './message.mjs';
 import { copyText } from './pages.js';
+import { notificationState } from './settings.mjs';
 
 export const html = htm.bind(h);
 
@@ -119,6 +120,35 @@ export function CopyButton({ label, text, types, name }) {
     setTimeout(() => setResult(null), 2000);
   }
   return html`<button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>`;
+}
+
+/** Brings the user back to the agent's terminal pane. */
+export function GoButton({ link, label, body = {} }) {
+  const [result, setResult] = useState(null);
+  if (!link) return null;
+  async function go() {
+    try {
+      const { result } = await follow(link, body);
+      if (result === 'gone') setResult('That pane is gone');
+    } catch (err) {
+      setResult('Failed: ' + err.message);
+    }
+    setTimeout(() => setResult(null), 4000);
+  }
+  return html`
+    <button class="go" type="button" title=${`Go to ${label}`} onClick=${go}>${result ?? 'Go to session'}</button>
+  `;
+}
+
+/** Shows a browser notification when the user has turned them on, and focuses the page on click. */
+export function sendNotification(title, options, onClick) {
+  if (notificationState() !== 'on') return;
+  try {
+    const n = new Notification(title, options);
+    n.onclick = () => { window.focus(); onClick?.(); n.close(); };
+  } catch {
+    // Mobile browsers can expose Notification while refusing direct construction.
+  }
 }
 
 /** The document that a finished piece of work leaves for the next agent. `origin` says in a sentence where it comes from. */

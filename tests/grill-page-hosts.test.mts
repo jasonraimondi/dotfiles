@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { type AgentPane, detectPane, focusPane, type Runner } from '../agent-pages/grill/hosts.mts';
+import { type AgentPane, detectPane, focusPane, parseAgentPane, type Runner } from '../agent-pages/hosts.mts';
 
 const which = (name: string) => `/bin/${name}`;
 
@@ -72,4 +72,22 @@ test('an app pane only raises the app', async () => {
   const { run, calls } = fakeRunner();
   assert.equal(await focusPane({ host: 'app', id: 'iTerm.app', label: 'iTerm', raise: ['-a', 'iTerm'] }, run), 'shown');
   assert.deepEqual(calls, ['open -a iTerm']);
+});
+
+test('parseAgentPane accepts valid panes and refuses forged commands or shapes', () => {
+  assert.equal(parseAgentPane(undefined), null);
+  assert.equal(parseAgentPane(null), null);
+  assert.deepEqual(parseAgentPane(herdr), herdr);
+  const appPane = { host: 'app', id: 'iTerm.app', label: 'iTerm', raise: ['-a', 'iTerm'] };
+  assert.deepEqual(parseAgentPane(appPane), appPane);
+  for (const bad of [
+    'herdr',
+    { host: 'other', id: 't1', label: 'x', raise: ['-a', 'x'] },
+    { host: 'herdr', id: '', label: 'x', bin: '/bin/herdr-app', raise: ['-b', 'dev.herdr.app'] },
+    { host: 'herdr', id: 't1', label: 'x', bin: '/bin/rm', raise: ['-b', 'dev.herdr.app'] },
+    { host: 'herdr', id: 't1', label: 'x', bin: 'herdr-app', raise: ['-b', 'dev.herdr.app'] },
+    { host: 'herdr', id: 't1', label: 'x', bin: '/bin/herdr-app', raise: ['-x', 'dev.herdr.app'] },
+  ]) {
+    assert.throws(() => parseAgentPane(bad), /agentPane/);
+  }
 });

@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, isAbsolute, join } from 'node:path';
+import { InputError, isRecord } from './http.mts';
 
 /**
- * Where a grill-page session's agent runs, recorded at push so the page can
- * bring the user back to it. `bin` is an absolute path because the server runs
- * detached, with whatever PATH it started with.
+ * Where an agent runs, recorded at push so a page can bring the user back to
+ * it. `bin` is an absolute path because the server runs detached, with
+ * whatever PATH it started with.
  */
 export type AgentPane = {
   host: 'herdr' | 'rex' | 'app';
@@ -104,6 +105,33 @@ export function which(name: string, path = process.env.PATH ?? ''): string | und
 /** The agent pane of the calling process, from the environment its host sets. */
 export function detectPane(env: Env, find: Which = which): AgentPane | undefined {
   return herdr.detect(env, find) ?? rex.detect(env, find) ?? app.detect(env, find);
+}
+
+/** Checks a pane sent on a push before storing it, so focus only ever runs a known host command. */
+export function parseAgentPane(p: unknown): AgentPane | null {
+  if (p === undefined || p === null) return null;
+  const bad = (why: string) => new InputError(`agentPane ${why}`);
+  if (!isRecord(p)) throw bad('is not an object');
+  const { host, id, label, bin, raise } = p;
+  if (host !== 'herdr' && host !== 'rex' && host !== 'app') {
+    throw bad('.host must be herdr, rex or app');
+  }
+  if (typeof id !== 'string' || id === '' || typeof label !== 'string') {
+    throw bad('needs an "id" and a "label"');
+  }
+  if (
+    !Array.isArray(raise) || raise.length !== 2 ||
+    (raise[0] !== '-a' && raise[0] !== '-b') || typeof raise[1] !== 'string'
+  ) {
+    throw bad('.raise must be ["-a", app] or ["-b", bundle id]');
+  }
+  if (host === 'app') return { host, id, label, raise };
+  if (
+    typeof bin !== 'string' || !isAbsolute(bin) || basename(bin) !== PANE_COMMANDS[host]
+  ) {
+    throw bad(`.bin must be an absolute path to ${PANE_COMMANDS[host]}`);
+  }
+  return { host, id, label, bin, raise };
 }
 
 const execRunner: Runner = (bin, args) =>

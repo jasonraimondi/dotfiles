@@ -1946,3 +1946,113 @@ test('a done workstream serves the handoff that its current brief names, and no 
   await push(dir, workstream({ status: 'done' }));
   assert.equal((await get()).status, 404);
 });
+
+test('brief records the agent pane, and focus checks the token, origin and pane presence', async () => {
+  const dir = join(scratch, 'pane-desk');
+  const bin = join(scratch, 'pane-bin');
+  const log = join(scratch, 'pane-calls.log');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'herdr-app'), `#!/bin/sh\necho "$*" >> "${log}"\nexit 0\n`);
+  chmodSync(join(bin, 'herdr-app'), 0o755);
+  const file = join(scratch, 'pane-brief.json');
+  writeFileSync(file, JSON.stringify({
+    title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream()],
+  }));
+  const herdr = { HC_TERMINAL_ID: 't-ea', PATH: `${bin}:${env.PATH}` };
+  const pushed = await runCli(cli, herdr, 'brief', dir, file);
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const url = pushed.stdout.split('\n')[0];
+  const shown = await view(url);
+  assert.deepEqual(shown.agentPane, {
+    host: 'herdr', id: 't-ea', label: 'Herdr t-ea', bin: join(bin, 'herdr-app'), raise: ['-b', 'dev.herdr.app'],
+  });
+  assert.equal(shown.links.focus.method, 'POST');
+
+  const focusUrl = new URL(shown.links.focus.href, url).href;
+  const focused = await fetch(focusUrl, { method: 'POST', body: '{}' });
+  assert.equal(focused.status, 200);
+  assert.deepEqual(await focused.json(), { result: 'shown' });
+  assert.equal(readFileSync(log, 'utf8').trim(), 'do agent.focus --terminal t-ea');
+
+  writeFileSync(join(bin, 'herdr-app'), '#!/bin/sh\nexit 1\n');
+  const gone = await fetch(focusUrl, { method: 'POST', body: '{}' });
+  assert.deepEqual([gone.status, await gone.json()], [200, { result: 'gone' }]);
+
+  const { origin, pathname } = new URL(focusUrl);
+  const [, token] = pathname.split('/');
+  assert.equal((await fetch(`${origin}${pathname.replace(token, 'wrong')}`, { method: 'POST', body: '{}' })).status, 404);
+  const foreign = await new Promise<number | undefined>((resolve, reject) => {
+    request(focusUrl, { method: 'POST', headers: { origin: 'https://evil.example' } }, (res) => resolve(res.statusCode))
+      .on('error', reject)
+      .end('{}');
+  });
+  assert.equal(foreign, 403);
+
+  const bare = { HC_TERMINAL_ID: '', REX_BLOCK: '', TERM_PROGRAM: '', __CFBundleIdentifier: '' };
+  assert.equal((await runCli(cli, bare, 'brief', dir, file)).code, 0);
+  const cleared = await view(url);
+  assert.equal('agentPane' in cleared, false);
+  assert.equal('focus' in cleared.links, false);
+  assert.equal((await fetch(focusUrl, { method: 'POST', body: '{}' })).status, 404);
+});
+
+test('a forged agentPane on brief push is refused and leaves the existing brief intact', async () => {
+  const dir = join(scratch, 'forged-pane');
+  const url = await push(dir, workstream());
+  const root = new URL('../../../..', url).href;
+  const res = await fetch(`${root}ea/api/push`, {
+    method: 'POST',
+    body: JSON.stringify({
+      dir,
+      brief: { title: 'Changed', asOf: '2026-01-02T03:04:05Z', summary: 'No.', workstreams: [workstream()] },
+      agentPane: { host: 'herdr', id: 't1', label: 'x', bin: '/bin/rm', raise: ['-b', 'dev.herdr.app'] },
+    }),
+  });
+  assert.equal(res.status, 400);
+  assert.match(await res.text(), /agentPane/);
+  assert.equal((await view(url)).n, 1);
+});
+
+test('an old desk saved without agentPane opens cleanly with no focus link', async () => {
+  const dir = join(scratch, 'old-no-pane');
+  const url = await push(dir, workstream());
+  const id = url.split('/').at(-2)!;
+  const desksFile = join(env.AGENT_PAGES_HOME, 'desks.json');
+  const saved = JSON.parse(readFileSync(desksFile, 'utf8'));
+  delete saved[id].agentPane;
+  writeFileSync(desksFile, JSON.stringify(saved));
+
+  const shown = await view(url);
+  assert.equal('agentPane' in shown, false);
+  assert.equal('focus' in shown.links, false);
+  assert.equal(await post(url, 'focus', {}), 404);
+});
+
+test('brief SSE events tell a push apart from a submit', async () => {
+  const dir = join(scratch, 'event-kinds');
+  const url = await push(dir, workstream());
+  const abort = new AbortController();
+  const stream = (await fetch(`${url}events`, { signal: abort.signal })).body!.getReader();
+  const decode = new TextDecoder();
+  await stream.read();
+  const nextData = async () => {
+    let buf = '';
+    while (true) {
+      buf += decode.decode((await stream.read()).value, { stream: true });
+      const match = /^data: (.+)$/m.exec(buf);
+      if (match) return JSON.parse(match[1]);
+    }
+  };
+
+  const pushed = nextData();
+  await push(dir, workstream({ headline: 'Second.' }));
+  assert.deepEqual(await pushed, { kind: 'brief' });
+
+  await post(url, 'note', { notes: 'hi' });
+  const submitted = nextData();
+  await post(url, 'submit', { brief: 2 });
+  let event = await submitted;
+  if (event.kind === 'draft') event = await nextData();
+  assert.deepEqual(event, { kind: 'submitted' });
+  abort.abort();
+});

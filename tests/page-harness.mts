@@ -99,6 +99,8 @@ export type Pages = {
   done(name: string): Promise<void>;
   /** Pushes a brief to the desk `name` and returns the address of the desk. */
   brief(name: string, ...workstreams: object[]): Promise<string>;
+  /** Pushes a brief to the desk `name` with extra push fields (such as `agentPane`) and returns its address. */
+  briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
   /** What the server saved for one question of the first round of the grill `name`. */
   draft(name: string, question: string): { selected: string[]; notes: string };
 };
@@ -142,6 +144,11 @@ export async function startPages(t: TestContext): Promise<Pages> {
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
     },
     done: (name) => post('api/done', { session: dirId(dir(name)) }),
+    async briefWith(name, extra, ...workstreams) {
+      const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
+      await post('ea/api/push', { dir: dir(name), tenant, ...extra, brief });
+      return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
+    },
     async brief(name, ...workstreams) {
       const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
       await post('ea/api/push', { dir: dir(name), tenant, brief });

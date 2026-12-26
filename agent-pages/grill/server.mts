@@ -21,7 +21,7 @@ import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../ser
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
-import { type AgentPane, focusPane, PANE_COMMANDS } from './hosts.mts';
+import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 
 export { sessionId };
 
@@ -246,32 +246,6 @@ const newQuestion = (value: unknown, at: string): Question => ({
   ...parseQuestion(value, at, lenient),
   draft: { selected: [], notes: '', unclear: false, attachments: [] },
 });
-
-function parseAgentPane(p: unknown): AgentPane | null {
-  if (p === undefined || p === null) return null;
-  const bad = (why: string) => new HttpError(400, `agentPane ${why}`);
-  if (!isRecord(p)) throw bad('is not an object');
-  const { host, id, label, bin, raise } = p;
-  if (host !== 'herdr' && host !== 'rex' && host !== 'app') {
-    throw bad('.host must be herdr, rex or app');
-  }
-  if (typeof id !== 'string' || id === '' || typeof label !== 'string') {
-    throw bad('needs an "id" and a "label"');
-  }
-  if (
-    !Array.isArray(raise) || raise.length !== 2 ||
-    (raise[0] !== '-a' && raise[0] !== '-b') || typeof raise[1] !== 'string'
-  ) {
-    throw bad('.raise must be ["-a", app] or ["-b", bundle id]');
-  }
-  if (host === 'app') return { host, id, label, raise };
-  if (
-    typeof bin !== 'string' || !isAbsolute(bin) || basename(bin) !== PANE_COMMANDS[host]
-  ) {
-    throw bad(`.bin must be an absolute path to ${PANE_COMMANDS[host]}`);
-  }
-  return { host, id, label, bin, raise };
-}
 
 function firstDuplicate(ids: string[]): string | undefined {
   return ids.find((id, i) => ids.indexOf(id) !== i);

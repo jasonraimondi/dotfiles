@@ -11,6 +11,7 @@ import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { sameWords } from '../answer.mjs';
 import { show } from '../excerpt.mts';
+import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { HttpError, isRecord, readJsonBody, sendAsset, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -385,6 +386,8 @@ type DeskEntry = {
   dir: string;
   /** The tenant of the first brief. Desks from older versions lack it and show only where every tenant does. */
   tenant?: string;
+  /** The pane of the agent that pushed the latest brief, when there was one. */
+  agentPane?: AgentPane;
 };
 
 /** Every desk by id. A desk saved by an older version is only its folder. */
@@ -469,6 +472,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     throw new HttpError(400, '"dir" must be an absolute path');
   }
   const brief = parseBrief(body.brief);
+  const agentPane = parseAgentPane(body.agentPane);
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
   const id = deskId(dir);
@@ -478,8 +482,12 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
   const { [id]: existing, ...others } = desks();
   const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
-  writeJson(desksPath(), { ...others, [id]: { dir, tenant: existing?.tenant ?? pushed } });
-  tabs.send(id, 'changed');
+  const tenant = existing?.tenant ?? pushed;
+  writeJson(desksPath(), {
+    ...others,
+    [id]: { dir, ...(tenant && { tenant }), ...(agentPane && { agentPane }) },
+  });
+  tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
 };
 
@@ -602,12 +610,14 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     [ws.id, shown(ws)],
     ...itemsOf(ws).map(({ item }) => [`${ws.id}/${item.id}`, shown(item)]),
   ]);
+  const agentPane = desks()[id]?.agentPane;
   const ofWorkstream = (path: string, ws: { id: string }) => `${at}${path}?${new URLSearchParams({ workstream: ws.id })}`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     note: post('note'), submit: post('submit'),
+    ...(agentPane && { focus: post('focus') }),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
@@ -615,6 +625,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     n: current.n,
     ...current.brief,
     ...desk,
+    ...(agentPane && { agentPane }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
       const count = counts.get(ws.id) ?? 0;
@@ -696,9 +707,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       announceDraft(tabs, id, body);
       return sendJson(res, { ok: true });
     }
+    case 'POST api/focus': {
+      const pane = desks()[id]?.agentPane;
+      if (!pane) throw new HttpError(404, 'this desk has no agent pane');
+      return sendJson(res, { result: await focusPane(pane) });
+    }
     case 'POST api/submit':
       submit(dir, await readJsonBody(req));
-      tabs.send(id, 'changed');
+      tabs.send(id, { kind: 'submitted' });
       return sendJson(res, { ok: true });
     default:
       return sendText(res, 404, 'not found');

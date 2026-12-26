@@ -341,9 +341,9 @@ import {
 } from './answer.mjs';
 import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
-import { notificationState } from './settings.mjs';
 import {
-  askLater, autosave, CopyButton, Figures, follow, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich, UnreadLine,
+  askLater, autosave, CopyButton, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich,
+  sendNotification, UnreadLine,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -554,23 +554,6 @@ const unansweredIn = (round) =>
 
 const waitingLabel = (s) => (s.unanswered ? `${s.unanswered} to answer` : 'Ready to submit');
 
-function GoButton({ session }) {
-  const [result, setResult] = useState(null);
-  if (!session.links.focus) return null;
-  async function go() {
-    try {
-      const { result } = await follow(session.links.focus, { session: session.id });
-      if (result === 'gone') setResult('That pane is gone');
-    } catch (err) {
-      setResult('Failed: ' + err.message);
-    }
-    setTimeout(() => setResult(null), 4000);
-  }
-  return html`
-    <button class="go" type="button" title=${`Go to ${session.agentPane.label}`} onClick=${go}>${result ?? 'Go to session'}</button>
-  `;
-}
-
 function moveTo({ id, links }, group) {
   sessions = sessions.map((s) => s.id === id ? { ...s, group } : s);
   follow(links.move, { session: id, group }).catch(refresh);
@@ -620,7 +603,7 @@ function SessionRow({ s }) {
         ${move ? null : html`<div class="stays">${stays}</div>`}
         ${focus || move ? html`
           <div class="row-actions">
-            <${GoButton} session=${s} />
+            <${GoButton} link=${focus} label=${s.agentPane?.label} body=${{ session: s.id }} />
             ${move ? html`<${MoveButton} s=${s} />` : null}
           </div>
         ` : null}
@@ -1008,7 +991,7 @@ function Session() {
   return html`
     <div class="session-bar">
       ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
-      ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} session=${shown} /></span>` : null}
+      ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
     </div>
     ${done ? html`<${DoneBanner} />` : null}
     ${rounds.map((round, i) => html`
@@ -1175,12 +1158,11 @@ async function refresh() {
 
 function notify(message) {
   if (!document.hidden && message.session === current) return;
-  if (notificationState() !== 'on') return;
   const topic = sessions.find((s) => s.id === message.session)?.topic ?? 'grill';
-  const n = message.kind === 'done'
-    ? new Notification(`${topic}: grill finished`, { body: 'The handoff is ready.', tag: message.session })
-    : new Notification(`${topic}: your turn`, { body: 'New questions are waiting.', tag: message.session });
-  n.onclick = () => { window.focus(); location.hash = message.session; n.close(); };
+  const [title, body] = message.kind === 'done'
+    ? [`${topic}: grill finished`, 'The handoff is ready.']
+    : [`${topic}: your turn`, 'New questions are waiting.'];
+  sendNotification(title, { body, tag: message.session }, () => { location.hash = message.session; });
 }
 
 drawHeader();
