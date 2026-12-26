@@ -1,6 +1,6 @@
 ---
 name: react
-description: React component structure, state machines, and performance. Use when writing or editing React components, restructuring one that mixes hooks into its JSX, deciding what belongs in the controller vs the view, modeling component state with useReducer, or reviewing or fixing React performance — request waterfalls, bundle size, re-renders, slow rendering.
+description: "React component structure, state and performance. Use when writing, restructuring or reviewing React components, modeling state with useReducer, or fixing request waterfalls, bundle size or re-renders."
 ---
 
 # React

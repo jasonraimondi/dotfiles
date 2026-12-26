@@ -1,6 +1,6 @@
 ---
 name: css
-description: Produce idiomatic, browser-aware modern CSS with progressive-enhancement fallbacks for vanilla CSS and Svelte styling tasks. Use for layout, spacing, typography, color/theming, responsive/container-query work, selector/specificity cleanup, interactive UI styling, and motion design — transitions, keyframes, `linear()` easing, transform strategy, View Transitions choreography — plus browser-support lookups (tier, `bcd_id`, `@supports` fallbacks) for any CSS feature.
+description: "Modern CSS with progressive-enhancement fallbacks. Use when writing or reviewing styles in CSS or Svelte: layout, typography, color, responsive work, selectors, animation and view transitions, or checking browser support for a CSS feature."
 ---
 
 # CSS Best Practices

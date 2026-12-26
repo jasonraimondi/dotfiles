@@ -1,6 +1,6 @@
 ---
 name: html
-description: HTML and template markup conventions. Use when writing or refactoring HTML or template markup (including Svelte), choosing between div/section/article/ul/li, cleaning up div soup, fixing heading or landmark structure, labeling forms, deciding between buttons and links, embedding images or media, adding ARIA, or replacing custom controls with native HTML. Also use for UI/accessibility review, or checking UI code against best practices.
+description: "HTML and template markup conventions. Use when writing, refactoring or reviewing markup (including Svelte): element choice, headings and landmarks, forms, buttons and links, media, ARIA, or accessibility."
 ---
 
 # HTML Best Practices
