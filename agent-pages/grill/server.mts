@@ -13,7 +13,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
-import { parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
+import { lenient, parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
@@ -240,7 +240,7 @@ function parseSettled(s: unknown, at: string): Settled {
 
 const newQuestion = (value: unknown, at: string): Question => ({
   panel: [],
-  ...parseQuestion(value, at),
+  ...parseQuestion(value, at, lenient),
   draft: { selected: [], notes: '', unclear: false, attachments: [] },
 });
 
