@@ -13,7 +13,7 @@ description: Change Jason's macOS dotfiles in ~/dotfiles. Use when asked to add 
 2. **Edit** in `~/dotfiles`. Match the neighbouring style. Add a tool init as a `_source_cached` line the way `02-setup.zsh` does.
 3. **Verify** with the command for that row. Done when it exits 0 and the new thing resolves.
 4. **Apply.** An edit to an existing file needs nothing, and neither does a new file inside a directory `nix/links.nix` links whole (`zsh/dot-zsh/`, `config/mise/`); tell the user `exec zsh` for shell changes. Any other new file needs its own line in `nix/links.nix`, then `bash setup-home.sh -n` and `bash setup-home.sh`. A run that stops on an existing file means a real file sits where a symlink belongs: report it and leave it in place.
-5. **Commit** to `macos` as `type(scope): description`. Scope is the package directory, or the app name under `config/`. `git status --short` first, and stage only your change.
+5. **Commit** as `type(scope): description`. Scope is the package directory, or the app name under `config/`. `git status --short` first, and stage only your change.
 
 ## Routing
 

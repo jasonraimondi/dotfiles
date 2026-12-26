@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-25: six skills removed
+
+The `image-magick`, `tailwind`, `documentation`, `best-practices-rust`, `best-practices-better-auth` and `to-questionnaire` skills were removed. The `imagemagick` package stays installed.
+
+From the checkout, run `bash setup-home.sh -s` to relink the skills, then restart your coding agent.
+
 ## 2026-12-23: the `pi-peer` extension is removed, and `agy` gets settings and hooks
 
 The Pi extension in `pi/extensions/pi-peer/` is gone, with its `peer_sessions` tool and `bridge.ts`. Agent sessions message each other through the terminal host, Herdr or Rex. The other Pi extensions stay.
