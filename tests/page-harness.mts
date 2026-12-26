@@ -1,0 +1,366 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { dirId } from '../agent-pages/store.mts';
+import { tenantPath } from '../agent-pages/tenant.mts';
+
+const TIMEOUT_MS = 15_000;
+const POLL_MS = 15;
+
+/** The browser the tests drive, or undefined on a machine that has none. */
+export const chrome = [
+  process.env.CHROME_PATH,
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+].find((path) => path && existsSync(path));
+
+/** Asks again until `read` gives `expected`, and fails with the difference when it never does. */
+export async function until<T>(read: () => T | Promise<T>, expected: T): Promise<void> {
+  const deadline = Date.now() + TIMEOUT_MS;
+  let last = await read();
+  while (!isDeepStrictEqual(last, expected) && Date.now() < deadline) {
+    await sleep(POLL_MS);
+    last = await read();
+  }
+  assert.deepEqual(last, expected);
+}
+
+/** Fails with the name of what did not happen in time. */
+async function within<T>(promise: Promise<T>, what: string): Promise<T> {
+  let timer: NodeJS.Timeout;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`never happened: ${what}`)), TIMEOUT_MS);
+  });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+const cleanups = new WeakMap<TestContext, (() => Promise<void>)[]>();
+
+/** Runs `clean` after the test, the last one first, so a page closes before the server that it talks to. */
+function cleanUp(t: TestContext, clean: () => Promise<void>): void {
+  const all = cleanups.get(t) ?? [];
+  all.unshift(clean);
+  if (cleanups.has(t)) return;
+  cleanups.set(t, all);
+  t.after(async () => {
+    const failures: unknown[] = [];
+    for (const step of all) await step().catch((err) => failures.push(err));
+    if (failures.length) throw failures[0];
+  });
+}
+
+/**
+ * Runs a program that ends, and whose folder goes, when `stop` is called or this process ends, however it ends.
+ * A shell in a process group of its own waits for that, because a killed test run cannot clean up.
+ */
+function guard(folder: string, command: string[], env: NodeJS.ProcessEnv = process.env) {
+  const script = `
+    folder=$1; shift
+    "$@" & program=$!
+    exec 2>/dev/null 3>&- 4>&-
+    read -r _
+    kill $program
+    { sleep 5; kill -KILL $program; } & force=$!
+    wait $program
+    kill $force
+    rm -rf "$folder" || { sleep 1; rm -rf "$folder"; }
+  `;
+  const child = spawn('/bin/sh', ['-c', script, 'sh', folder, ...command], {
+    env, detached: true, stdio: ['pipe', 'ignore', 'pipe', 'pipe', 'pipe'],
+  });
+  const [stdin, , stderr, input, output] = child.stdio as any[];
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const ended = Promise.withResolvers<never>();
+  ended.promise.catch(() => {});
+  let log = '';
+  stderr.setEncoding('utf8').on('data', (text: string) => { log = (log + text).slice(-2000); });
+  stderr.on('close', () => ended.reject(new Error(`${command.join(' ')} ended: ${log}`)));
+  return {
+    input,
+    output,
+    /** Rejects with what the program wrote to stderr, once it ends. */
+    ended: ended.promise,
+    stop() {
+      stdin.end();
+      return exited;
+    },
+  };
+}
+
+export type Pages = {
+  /** Pushes a round to the grill `name` and returns the address of the grill. */
+  round(name: string, round: object): Promise<string>;
+  /** Ends the grill `name`, as its agent does. */
+  done(name: string): Promise<void>;
+  /** Pushes a brief to the desk `name` and returns the address of the desk. */
+  brief(name: string, ...workstreams: object[]): Promise<string>;
+  /** What the server saved for one question of the first round of the grill `name`. */
+  draft(name: string, question: string): { selected: string[]; notes: string };
+};
+
+/**
+ * Starts a server for one test, on a free port, with a home and an `open` that touch nothing of the user.
+ * Tests that run at once must not share one: each would move the lists and get the news of the others.
+ */
+export async function startPages(t: TestContext): Promise<Pages> {
+  const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-harness-')));
+  const home = join(scratch, 'home');
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const server = guard(scratch, [process.execPath, join(import.meta.dirname, '..', 'agent-pages', 'serve.mts')], {
+    ...process.env,
+    AGENT_PAGES_HOME: home,
+    AGENT_PAGES_HOST: '127.0.0.1',
+    AGENT_PAGES_URL: '',
+    AGENT_PAGES_PORT: '0',
+    PATH: `${scratch}:${process.env.PATH}`,
+  });
+  cleanUp(t, server.stop);
+  let death: Error | undefined;
+  server.ended.catch((err) => { death = err; });
+  await until(() => {
+    if (death) throw death;
+    return existsSync(join(home, 'server.json'));
+  }, true);
+  const { port, token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
+  const root = `http://127.0.0.1:${port}/${token}/`;
+
+  // It does not push with the command-line tools: one that is cut off can start a new server, which nothing would stop.
+  async function post(path: string, body: object) {
+    const res = await fetch(root + path, { method: 'POST', body: JSON.stringify(body) });
+    assert.equal(res.status, 200, await res.text());
+  }
+  const dir = (name: string) => join(scratch, name);
+  const tenant = '/projects/shop';
+  return {
+    async round(name, round) {
+      await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
+      return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
+    },
+    done: (name) => post('api/done', { session: dirId(dir(name)) }),
+    async brief(name, ...workstreams) {
+      const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
+      await post('ea/api/push', { dir: dir(name), tenant, brief });
+      return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
+    },
+    draft: (name, question) =>
+      JSON.parse(readFileSync(join(dir(name), 'rounds', '1.json'), 'utf8')).questions
+        .find((q: { id: string }) => q.id === question).draft,
+  };
+}
+
+/**
+ * What happens to a request: the server never sees it (`lost-request`), the server takes it but the page gets no
+ * answer (`lost-reply`), it waits until `end()` (`hold`), or the page gets this HTTP status.
+ */
+export type Outcome = 'lost-request' | 'lost-reply' | 'hold' | number;
+export type Fault = {
+  /** Waits until the first request has met the outcome. */
+  hit(): Promise<void>;
+  /** Lets every request through again, the held ones too. */
+  end(): void;
+};
+
+export type Page = {
+  /** Runs `fn` in the page. It cannot see variables of the test, so pass them as `args`. */
+  eval<A extends unknown[], T>(fn: (...args: A) => T, ...args: A): Promise<Awaited<T>>;
+  until<A extends unknown[], T>(fn: (...args: A) => T, expected: Awaited<T>, ...args: A): Promise<void>;
+  /** The text of each visible element that matches. */
+  texts(selector: string): Promise<string[]>;
+  value(selector: string): Promise<string>;
+  /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
+  click(selector: string, text?: string): Promise<void>;
+  /** Types into whatever has the focus, one key at a time. */
+  type(text: string): Promise<void>;
+  /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`. */
+  fault(path: string, outcome: Outcome, times?: number): Fault;
+};
+
+export type Browser = {
+  /** Opens a page in a context of its own, as another device would, and closes it after the test. */
+  page(t: TestContext, url: string, options?: { width?: number }): Promise<Page>;
+  stop(): Promise<void>;
+};
+
+type Send = (method: string, params?: object) => Promise<any>;
+type Listener = (method: string, params: any) => void;
+
+/** Starts Chrome without a window and with a new profile, and talks to it over a pipe, so it needs no port. */
+export async function startBrowser(): Promise<Browser> {
+  if (!chrome) throw new Error('no Chrome found, set CHROME_PATH');
+  const profile = mkdtempSync(join(tmpdir(), 'page-harness-chrome-'));
+  const { input, output, ended, stop } = guard(profile, [
+    chrome, '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
+    '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
+    // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
+    '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
+    '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
+  ]);
+
+  let id = 0;
+  let rest = '';
+  const replies = new Map<number, PromiseWithResolvers<any>>();
+  const listeners = new Map<string, Listener>();
+  input.on('error', () => {});
+  output.setEncoding('utf8').on('data', (chunk: string) => {
+    const messages = (rest + chunk).split('\0');
+    rest = messages.pop()!;
+    for (const { id, sessionId, method, params, error, result } of messages.map((text) => JSON.parse(text))) {
+      if (!id) {
+        listeners.get(sessionId)?.(method, params);
+        continue;
+      }
+      if (error) replies.get(id)?.reject(new Error(error.message));
+      else replies.get(id)?.resolve(result);
+      replies.delete(id);
+    }
+  });
+  function send(method: string, params: object = {}, sessionId?: string): Promise<any> {
+    const reply = Promise.withResolvers<any>();
+    replies.set(++id, reply);
+    input.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+    return within(Promise.race([reply.promise, ended]), `an answer of Chrome to ${method}`);
+  }
+
+  return {
+    async page(t, url, { width = 1280 } = {}) {
+      const { browserContextId } = await send('Target.createBrowserContext');
+      const errors: string[] = [];
+      cleanUp(t, async () => {
+        await send('Target.disposeBrowserContext', { browserContextId });
+        assert.deepEqual(errors, [], 'the page threw');
+      });
+      const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+      const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+      return openPage(
+        (method, params) => send(method, params, sessionId),
+        (listener) => listeners.set(sessionId, listener),
+        errors, url, width,
+      );
+    },
+    stop,
+  };
+}
+
+async function openPage(
+  send: Send, listen: (listener: Listener) => void, errors: string[], url: string, width: number,
+): Promise<Page> {
+  type Rule = { path: string; outcome: Outcome; left: number; hit(): void; held: (() => void)[] };
+  const rules: Rule[] = [];
+  const losing = new Map<string, Rule>();
+  const connected = Promise.withResolvers<void>();
+  connected.promise.catch(() => {});
+
+  function intercept({ requestId, request, responseStatusCode }: any) {
+    // A page that closes takes its paused requests with it.
+    const act = (method: string, params = {}) => void send(`Fetch.${method}`, { requestId, ...params }).catch(() => {});
+    const fail = () => act('failRequest', { errorReason: 'ConnectionReset' });
+    if (responseStatusCode !== undefined) {
+      fail();
+      return losing.get(requestId)?.hit();
+    }
+    const path = request.url.slice(request.url.indexOf('/api/') + 1);
+    const rule = rules.find((r) => r.left > 0 && path.startsWith(r.path));
+    if (!rule) return act('continueRequest');
+    rule.left -= 1;
+    if (rule.outcome === 'lost-reply') {
+      losing.set(requestId, rule);
+      return act('continueRequest', { interceptResponse: true });
+    }
+    if (rule.outcome === 'hold') rule.held.push(() => act('continueRequest'));
+    else if (rule.outcome === 'lost-request') fail();
+    else act('fulfillRequest', { responseCode: rule.outcome, body: Buffer.from('refused').toString('base64') });
+    rule.hit();
+  }
+
+  listen((method, params) => {
+    if (method === 'Fetch.requestPaused') intercept(params);
+    if (method === 'Network.responseReceived' && params.type === 'EventSource') connected.resolve();
+    if (method === 'Runtime.exceptionThrown') {
+      const error = params.exceptionDetails.exception?.description ?? params.exceptionDetails.text;
+      errors.push(error);
+      connected.reject(new Error(`the page threw: ${error}`));
+    }
+  });
+  await Promise.all([
+    send('Page.enable'),
+    send('Runtime.enable'),
+    send('Network.enable'),
+    send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }] }),
+    send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 }),
+    // Every page acts as the one in front, so two of them can each have a focused field.
+    send('Emulation.setFocusEmulationEnabled', { enabled: true }),
+    send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),
+  ]);
+  await send('Page.navigate', { url });
+
+  /** The centre of the element, or null while it is missing, covered or moving. */
+  async function target(selector: string, text?: string) {
+    const element = [...document.querySelectorAll(selector)].find((e) =>
+      e.checkVisibility() && (text === undefined || e.textContent!.replace(/\s+/g, ' ').trim() === text));
+    if (!element) return null;
+    const centre = () => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    };
+    const isOnTop = ({ x, y }: { x: number; y: number }) => {
+      const top = document.elementFromPoint(x, y);
+      return top !== null && (element.contains(top) || top.contains(element));
+    };
+    // It scrolls only when it must, because the scroll place is what some tests check.
+    if (!isOnTop(centre())) element.scrollIntoView({ block: 'center', behavior: 'instant' });
+    const before = centre();
+    await new Promise(requestAnimationFrame);
+    const now = centre();
+    return isOnTop(now) && now.x === before.x && now.y === before.y ? now : null;
+  }
+
+  const page: Page = {
+    async eval(fn, ...args) {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', {
+        expression: `(${fn})(...${JSON.stringify(args)})`, awaitPromise: true, returnByValue: true,
+      });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    },
+    until: (fn, expected, ...args) => until(() => page.eval(fn, ...args), expected),
+    texts: (selector) => page.eval((s) =>
+      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility()).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
+    value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
+    async click(selector, ...text) {
+      let at: Awaited<ReturnType<typeof target>> = null;
+      const deadline = Date.now() + TIMEOUT_MS;
+      while (!(at = await page.eval(target, selector, ...text)) && Date.now() < deadline) await sleep(POLL_MS);
+      assert.ok(at, `nothing to click: ${selector} ${text}`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
+      }
+    },
+    async type(text) {
+      for (const key of text) {
+        await send('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key });
+        await send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+      }
+    },
+    fault(path, outcome, times = 1) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      const rule: Rule = { path, outcome, left: times, hit: resolve, held: [] };
+      rules.push(rule);
+      return {
+        hit: () => within(promise, `a request for ${path}`),
+        end() {
+          rule.left = 0;
+          for (const release of rule.held.splice(0)) release();
+        },
+      };
+    },
+  };
+  // Before this the page would miss what another page or a push changes.
+  await within(connected.promise, 'the event stream of the page');
+  await page.until(() => document.querySelector('main .round, main .item') !== null, true);
+  return page;
+}

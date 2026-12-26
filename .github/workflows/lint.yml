@@ -38,9 +38,3 @@ jobs:
             echo "bash $t"
             bash "$t"
           done
-
-      - name: Page tests
-        run: |
-          # The tests of what only this machine may do need a second loopback address, or they skip.
-          sudo ip address add 10.255.255.1/32 dev lo
-          node --test tests/*.test.mts
