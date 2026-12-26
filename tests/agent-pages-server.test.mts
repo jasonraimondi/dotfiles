@@ -112,17 +112,26 @@ test('a page loads the shared scripts and the library below every tenant, and no
   assert.match(tenantRoot, /\/t\/[^/]+\/$/);
   const root = tenantRoot.replace(/t\/[^/]+\/$/, '');
   for (const base of [root, tenantRoot]) {
-    for (const name of ['pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
+    for (const name of ['pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
       const res = await fetch(base + name);
       assert.equal(res.status, 200, base + name);
       assert.match(res.headers.get('content-type')!, /javascript/);
       assert.match(await res.text(), /export\b/, `${name} is a module`);
     }
+    const settings = await fetch(base + 'settings');
+    assert.equal(settings.status, 200);
+    assert.match(settings.headers.get('content-type')!, /html/);
+    const imported = (await settings.text()).match(/from '([^']*settings\.mjs)'/)![1];
+    assert.equal(new URL(imported, settings.url).href, base + 'settings.mjs', 'the settings page keeps the tenant');
     for (const name of ['server.mts', 'store.mts', 'vendor/LICENSE-preact', 'vendor/README.md', 'vendor/preact.mjs.map']) {
       assert.equal((await fetch(base + name)).status, 404, base + name);
     }
     for (const page of [base, base + brief.slice(tenantRoot.length)]) {
       const html = await (await fetch(page)).text();
+      for (const id of ['tenants', 'page-header']) {
+        const [, content] = html.split(new RegExp(`id="${id}"[^>]*>([^<]*<[^>]*)`));
+        assert.match(content, /^<\/(nav|header)$/, `${page} has one empty #${id} for pages.js to fill`);
+      }
       const map: Record<string, string> = JSON.parse(html.match(/<script type="importmap">([\s\S]*?)<\/script>/)![1]).imports;
       assert.deepEqual(Object.keys(map).sort(), ['htm', 'preact', 'preact/hooks']);
       const ui = html.match(/from '([^']*ui\.js)'/)![1];

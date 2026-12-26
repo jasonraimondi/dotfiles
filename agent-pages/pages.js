@@ -1,27 +1,29 @@
-// What the pages share: the bar that moves between them, which shows whatever pages the server lists,
-// the circles that move between tenants, the drawer and the dark-mode button.
+// What the pages share: the header of the sidebar, which names the tenant and lists whatever pages the server has,
+// the circles that move between tenants, and the drawer.
 import { h, render } from 'preact';
 import htm from 'htm';
+import { followScheme } from './settings.mjs';
 
 const html = htm.bind(h);
 
 const style = document.createElement('style');
 style.textContent = `
-  #pages { display: flex; align-self: stretch; min-width: 0; margin-inline-start: -0.75rem; overflow-x: auto; scrollbar-width: none; }
-  #pages a { flex: none; display: flex; align-items: center; gap: 0.35rem; padding: 0 0.75rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-block-end: 2px solid transparent; }
+  /* Each page's own styles hold the height, so that nothing moves when this script fills the header. */
+  #page-header { display: grid; grid-template-columns: auto minmax(6rem, 1fr); align-items: center; reading-flow: grid-rows; }
+  /* Over a drawer the circles alone name the tenant. */
+  #tenant { display: none; margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
+  #header-icons { order: 1; display: flex; justify-content: end; }
+  #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); padding: 0; color: var(--muted); border-radius: var(--radius); }
+  #header-icons :focus-visible { outline-offset: -1px; }
+  #header-icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #pages { align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  #pages a { position: relative; flex: none; display: flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0 0.5rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
   #pages a:focus-visible { outline-offset: -1px; }
-  #pages a[aria-current] { color: var(--text); background: none; border-color: var(--text); }
-  #pages .external { flex: none; display: flex; }
-  #pages .external a { font-weight: 400; }
-  #pages .external a::after { content: '↗' / ''; }
+  #pages a[aria-current] { font-weight: 600; color: var(--text); }
+  #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: 0; border-block-end: 2px solid var(--text); }
+  /* The top of the window is kept free for these, so focus on one that stands there does not move the page. */
+  #page-header a, #drawer-toggle { scroll-margin-block-start: calc(-1px - var(--bar)); }
   #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  :has(> #pages) { container-type: inline-size; }
-  /* The bar of the sidebar is too narrow for every link, so there they wrap. On a phone the links scroll sideways. */
-  header:has(> #pages) { height: auto; min-height: var(--bar); }
-  @container (width < 17rem) {
-    #pages { flex-wrap: wrap; }
-    #pages a { min-height: calc(var(--bar) - 1px); }
-  }
   /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
   #tenants[hidden] { display: none; }
   #tenants a { position: relative; flex: none; display: grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); background: none; text-decoration: none; anchor-name: --tenant; anchor-scope: --tenant; }
@@ -34,27 +36,28 @@ style.textContent = `
   /* Fixed, because the column clips what leaves it. */
   #tenants .name { display: none; position: fixed; position-anchor: --tenant; position-area: block-end; z-index: 3; margin: 0.25rem; padding: 0.2rem 0.5rem; max-width: 16rem; overflow-wrap: anywhere; font-size: var(--small); font-weight: 500; color: var(--editor); background: var(--text); border-radius: 4px; pointer-events: none; }
   #tenants a:focus-visible .name { display: block; }
-  /* Where a page puts its list beside the content, the circles are a column. */
+  /* Where a page puts its list beside the content, the header names the tenant and the circles are a column. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    #page-header { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; }
+    #tenant { display: block; }
+    #header-icons { order: 0; padding-inline-end: 0.375rem; }
+    #pages { grid-column: 1 / -1; }
+    #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; }
     #tenants a:first-child { box-shadow: 0 1px var(--line); }
     #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; border-block-end: 0; border-inline-start: 4px solid var(--text); border-radius: 0 4px 4px 0; }
     #tenants .name { position-area: inline-end; }
   }
+  @media (height < 28rem) and (pointer: coarse) {
+    #page-header a, #drawer-toggle { scroll-margin-block-start: 0; }
+  }
   @media (hover: hover) {
-    #pages a:hover { background: var(--hover); }
-    #pages a[aria-current]:hover { background: none; }
+    #pages a:hover { color: var(--text); }
+    #header-icons > :hover { color: var(--text); background: var(--hover); }
     #tenants a:hover .name { display: block; }
-  }
-  /* Forced colors paint a transparent border, which would mark every page as the current one. */
-  @media (forced-colors: active) {
-    #pages a:not([aria-current]) { border-color: Canvas; }
-  }
-  @media (pointer: coarse) {
-    #pages { margin-inline-start: -0.5rem; }
-    #pages a { padding-inline: 0.5rem; }
   }
 `;
 document.head.append(style);
+followScheme();
 
 /** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
 function tenantCircle({ name, href, waiting, current }, index) {
@@ -78,21 +81,40 @@ function showTenants(tenants) {
   if (first) nav.scrollTo(current.offsetLeft - nav.clientWidth / 2, current.offsetTop - nav.clientHeight / 2);
 }
 
-const EXTERNAL = { repository: 'Repository', pulls: 'Pull requests' };
+const EXTERNAL = {
+  repository: { name: 'Repository', icon: 'M4.5 1.8h8v12.4h-8A1.5 1.5 0 0 1 3 12.7V3.3a1.5 1.5 0 0 1 1.5-1.5ZM3 12.7a1.5 1.5 0 0 1 1.5-1.5h8M6 4.6h3.5' },
+  pulls: { name: 'Pull requests', icon: 'M4 5v6M12 11V6a2 2 0 0 0-2-2H7.5M9.3 2.2 7.5 4l1.8 1.8M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM2.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM10.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z' },
+};
+
+const Icon = ({ d }) => html`<svg viewBox="0 0 16 16" aria-hidden="true"><path d=${d} /></svg>`;
 
 /** The links that leave the pages, for what the server found of the tenant's repository. */
-function externalLinks(links) {
-  const group = document.createElement('span');
-  group.className = 'external';
-  group.append(...Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, label]) => {
-    const a = document.createElement('a');
-    a.href = links[rel].href;
-    a.target = '_blank';
-    a.rel = 'noreferrer';
-    a.textContent = label;
-    return a;
-  }));
-  return group;
+const externalLinks = (links) =>
+  Object.entries(EXTERNAL).filter(([rel]) => links[rel]).map(([rel, { name, icon }]) => {
+    const label = `${name}, opens a new tab`;
+    return html`<a key=${rel} href=${links[rel].href} target="_blank" rel="noreferrer" aria-label=${label} title=${label}><${Icon} d=${icon} /></a>`;
+  });
+
+const GEAR = 'M6.8 3.2L6.9 1.4L9.1 1.4L9.2 3.2L10.6 3.7L11.9 2.6L13.4 4.1L12.3 5.4L12.8 6.8L14.6 6.9L14.6 9.1L12.8 9.2L12.3 10.6L13.4 11.9L11.9 13.4L10.6 12.3L9.2 12.8L9.1 14.6L6.9 14.6L6.8 12.8L5.4 12.3L4.1 13.4L2.6 11.9L3.7 10.6L3.2 9.2L1.4 9.1L1.4 6.9L3.2 6.8L3.7 5.4L2.6 4.1L4.1 2.6L5.4 3.7ZM5.9 8a2.1 2.1 0 1 0 4.2 0 2.1 2.1 0 1 0-4.2 0Z';
+const settingsLink = html`<a key="settings" href=${new URL('settings', import.meta.url).href} aria-label="Settings" title="Settings"><${Icon} d=${GEAR} /></a>`;
+
+const pageTab = ({ name, href, waiting }, current) => html`
+  <a key=${href} href=${href} aria-current=${current ? 'true' : null}>
+    ${name} ${waiting ? html`<span class="n" title=${`${waiting} waiting on you`}>${waiting}</span>` : null}
+  </a>
+`;
+
+// What the header shows: the tenant and the pages that the server listed last.
+let shown = { tenant: { name: '' }, pages: [] };
+
+/** Draws the header of the sidebar, on every page the same. */
+export function drawHeader() {
+  const { tenant, pages, current } = shown;
+  render(html`
+    <p id="tenant" title=${tenant.name}>${tenant.name}</p>
+    <div id="header-icons">${externalLinks(tenant.links ?? {})}${settingsLink}</div>
+    <div id="pages">${pages.map((p) => pageTab(p, p === current))}</div>
+  `, document.querySelector('#page-header'));
 }
 
 export async function refreshPages() {
@@ -105,22 +127,9 @@ export async function refreshPages() {
   const current = pages
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
-  const links = tenants.find((t) => t.current)?.links;
   showTenants(tenants);
-  document.querySelector('#pages').replaceChildren(...pages.map((p) => {
-    const a = document.createElement('a');
-    a.href = p.href;
-    a.textContent = p.name;
-    if (p === current) a.setAttribute('aria-current', 'true');
-    if (p.waiting) {
-      const n = document.createElement('span');
-      n.className = 'n';
-      n.textContent = p.waiting;
-      n.title = `${p.waiting} waiting on you`;
-      a.append(n);
-    }
-    return a;
-  }), ...(links ? [externalLinks(links)] : []));
+  shown = { tenant: tenants.find((t) => t.current), pages, current };
+  drawHeader();
 }
 
 /**
@@ -156,32 +165,6 @@ export function drawer(toggle, panel) {
     if (isOpen() && e.relatedTarget && !host.contains(e.relatedTarget)) set(false);
   });
   addEventListener('hashchange', () => set(false));
-}
-
-/**
- * Makes the button switch between light and dark, and keeps its `.sun` or `.moon` icon and its
- * label in step. The choice lives under the `scheme` key, which each page reads before first paint.
- */
-export function darkToggle(button) {
-  const systemDark = matchMedia('(prefers-color-scheme: dark)');
-  const isDark = () => (localStorage.getItem('scheme') ?? (systemDark.matches ? 'dark' : 'light')) === 'dark';
-  const show = () => {
-    const label = isDark() ? 'Switch to light mode' : 'Switch to dark mode';
-    button.title = label;
-    button.setAttribute('aria-label', label);
-    button.querySelector('.sun').style.display = isDark() ? '' : 'none';
-    button.querySelector('.moon').style.display = isDark() ? 'none' : '';
-  };
-  button.addEventListener('click', () => {
-    const dark = !isDark();
-    // Choosing what the system already uses goes back to following it.
-    if (dark === systemDark.matches) localStorage.removeItem('scheme');
-    else localStorage.setItem('scheme', dark ? 'dark' : 'light');
-    document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';
-    show();
-  });
-  systemDark.addEventListener('change', show);
-  show();
 }
 
 /**

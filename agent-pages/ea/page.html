@@ -35,7 +35,8 @@
     --bar: 2.25rem;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    /* Keyboard focus stops above the Submit bar, not behind it. */
+    /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
+    scroll-padding-block-start: calc(var(--bar) + 1px);
     scroll-padding-block-end: calc(var(--bar) + 3rem + env(safe-area-inset-bottom));
   }
   :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 6rem + env(safe-area-inset-bottom)); }
@@ -62,18 +63,19 @@
   code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
 
   #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  .sidebar { position: relative; z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
+  /* The button of the drawer stays, and the header above it scrolls away, unless the keyboard is in it. */
+  .sidebar { position: sticky; top: calc(-1 * var(--bar)); z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
+  .sidebar:has(#page-header :focus-visible) { top: 0; }
   .sidebar[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  .sidebar header { display: flex; align-items: center; justify-content: space-between; height: var(--bar); padding-inline: 0.75rem; font-size: var(--small); font-weight: 500; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  #dark { display: flex; padding: 0.25rem; background: none; border-color: transparent; }
-  #dark svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+  #page-header { height: var(--bar); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
   #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
   #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
   #drawer-toggle:focus-visible { outline-offset: -1px; }
   #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #drawer { display: none; }
-  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
+  /* The height leaves room for all that can stand above the list, so its end is in reach wherever the page is scrolled. */
+  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; max-height: calc(100vh - 2.75rem - 2 * var(--bar) - 2px); max-height: calc(100dvh - 2.75rem - 2 * var(--bar) - 2px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav li { border-block-end: 1px solid var(--line-soft); }
   nav a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a[aria-current="page"] { position: relative; background: var(--selected); }
@@ -108,7 +110,7 @@
   .tally button.waiting:focus-visible { outline-width: 2px; outline-offset: 2px; }
   .tally .parts { color: var(--muted); }
 
-  .workstream > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block: 1px solid var(--line); }
+  .workstream > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block: 1px solid var(--line); }
   .workstream > header h2:focus { outline: 0; }
   .workstream > header .waiting { margin-inline-start: auto; }
   .workstream > :not(header) { max-width: 58rem; margin: 1rem var(--gutter) 0; }
@@ -133,7 +135,7 @@
   .group > h3 { display: flex; align-items: baseline; gap: 0.6rem; }
   .group > h3 span { font-size: var(--small); font-weight: 400; color: var(--muted); }
 
-  .item { --pad: 0.75rem; margin-block: 0.6rem; padding: 0 var(--pad) 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 6px; scroll-margin-block-start: calc(var(--bar) + 1rem); container: card / inline-size; }
+  .item { --pad: 0.75rem; margin-block: 0.6rem; padding: 0 var(--pad) 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 6px; scroll-margin-block-start: 1rem; container: card / inline-size; }
   .item[data-state="ready"] { border-inline-start-color: var(--ok); }
   .item[data-state="sent"] { border-inline-start-color: var(--line); }
   .item > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.6rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 0 5px 0 0; cursor: pointer; }
@@ -241,21 +243,30 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    :root { scroll-padding-block-start: 0; }
     body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
     #tenants { position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
     .sidebar[data-open]::after { content: none; }
+    #page-header { height: calc(2 * var(--bar) - 1px); }
     #drawer-toggle { display: none; }
-    #drawer, [data-open] > #drawer { display: block; position: static; border: 0; box-shadow: none; }
+    #drawer, [data-open] > #drawer { display: block; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
     main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
+    .workstream > header { position: sticky; top: 0; z-index: 1; }
+    .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
   }
-  /* A phone on its side has no height to give to a fixed header. */
+  /* The button of the drawer names the workstream, so there its header is only for a screen reader and for focus. */
+  @media (width < 48rem), (height < 28rem) and (pointer: coarse) {
+    .workstream { display: flow-root; }
+    .workstream > header { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
+  }
+  /* A phone on its side has no height to give to a fixed bar. */
   @media (height < 28rem) and (pointer: coarse) {
-    .workstream > header { position: static; }
+    :root { scroll-padding-block-start: 0; }
+    .sidebar { position: relative; top: 0; }
   }
 
   @media (hover: hover) {
-    #dark:hover { background: var(--hover); }
     #drawer-toggle:hover { background: var(--hover); }
     nav a:hover { background: var(--hover); }
     nav a[aria-current="page"]:hover { background: var(--selected); }
@@ -272,8 +283,6 @@
     :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
     a, button, summary, label, input { touch-action: manipulation; }
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
-    #dark { align-items: center; justify-content: center; }
-    #dark svg { width: 20px; height: 20px; }
     nav a { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     .reference summary, .tasks summary { padding-block: 0.7rem; }
@@ -287,17 +296,12 @@
 <body>
 <nav id="tenants" aria-label="Tenants"></nav>
 <div class="sidebar">
-  <header>
-    <div id="pages"></div>
-    <button id="dark" type="button">
-      <svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 9.8A6 6 0 0 1 6.2 2.5a6 6 0 1 0 7.3 7.3Z"/></svg>
-      <svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="3"/><path d="M8 1v1.5M8 13.5V15M1 8h1.5M13.5 8H15M3 3l1.1 1.1M11.9 11.9 13 13M13 3l-1.1 1.1M4.1 11.9 3 13"/></svg>
-    </button>
-  </header>
+  <header id="page-header"></header>
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
     <span class="current">Workstreams</span>
     <span class="ready" hidden></span>
     <span class="waiting" hidden></span>
+    <span class="status" hidden></span>
   </button>
   <nav id="drawer" aria-label="Workstreams"><ul id="tabs"></ul></nav>
 </div>
@@ -309,11 +313,11 @@
 </script>
 <script type="module">
 import { render } from 'preact';
-import { darkToggle, drawer, refreshPages } from '../../pages.js';
+import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
-  ready, shownWorkstream, toSave, unsaved, waiting,
+  ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import {
   askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, request, rich, UnreadLine,
@@ -644,6 +648,7 @@ function Workstream({ ws }) {
   const headingId = `${ws.id}/heading`;
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
+  const status = statusBesideCount(ws.status, open);
   const related = relatedLists(ws);
   const links = ws.sources.filter((s) => s.url);
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
@@ -651,7 +656,7 @@ function Workstream({ ws }) {
     <section class="workstream" aria-labelledby=${headingId} hidden=${ws.id !== current}>
       <header>
         <h2 id=${headingId} tabindex="-1">${ws.name}</h2>
-        <span class="status" data-status=${ws.status}>${STATUS[ws.status]}</span>
+        ${status ? html`<span class="status" data-status=${status}>${STATUS[status]}</span>` : null}
         <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
       </header>
       <p class="headline">${rich(ws.headline)}</p>
@@ -780,10 +785,14 @@ function drawToggle() {
     badge.hidden = n === 0;
     return badge.textContent;
   });
+  const status = $('#drawer-toggle .status');
+  status.hidden = own.some(waiting);
+  status.dataset.status = ws.status;
+  status.textContent = STATUS[ws.status];
   $('#drawer-toggle .current').textContent = ws.name;
   // Without this the button's name is only the workstream, and nothing says that it opens the list.
   $('#drawer-toggle').setAttribute('aria-label',
-    ['Workstreams: ' + ws.name, ...badges].filter(Boolean).join(', '));
+    ['Workstreams: ' + ws.name, ...badges, status.hidden ? '' : status.textContent].filter(Boolean).join(', '));
 }
 
 function draw() {
@@ -817,9 +826,10 @@ function showItem(key) {
   const summary = document.getElementById(`${key}/summary`);
   const item = summary.parentElement;
   item.open = true;
+  item.scrollIntoView();
   // A long name makes the sticky header higher than any margin in the styles.
-  const header = $('header', item.closest('.workstream'));
-  scrollBy(0, item.getBoundingClientRect().top - header.offsetHeight - 16);
+  const header = $('header', item.closest('.workstream')).getBoundingClientRect();
+  scrollBy(0, Math.min(0, item.getBoundingClientRect().top - header.bottom - 16));
   summary.focus({ preventScroll: true, focusVisible: true });
 }
 
@@ -920,7 +930,7 @@ async function submit() {
   }
 }
 
-darkToggle($('#dark'));
+drawHeader();
 drawer($('#drawer-toggle'), $('#drawer'));
 draw();
 
