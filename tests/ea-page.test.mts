@@ -19,6 +19,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
+import { png } from './picture-files.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
 const pages = join(import.meta.dirname, '..', 'agent-pages');
@@ -1494,4 +1495,146 @@ test('list names a desk with a damaged brief and goes on', async () => {
   assert.equal(code, 0, stderr);
   assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\n`);
   assert.match(stderr, /^warning: cannot read the latest brief in .*list-broken: /);
+});
+
+test('a brief shows copies of its pictures, which stay when the files are gone', async () => {
+  const dir = join(scratch, 'pictures');
+  const file = join(scratch, 'after.png');
+  const entry = (label: string) => ({ image: file, label });
+  writeFileSync(file, png(30, 20, 1));
+  const url = await push(dir, workstream({
+    images: [entry('The page')],
+    actions: [{ id: 'send', text: 'Send it.', images: [entry('The mail')] }],
+    concerns: [{ id: 'risk', level: 'high', title: 'A risk', proposal: 'Fix it.', images: [entry('The risk')] }],
+    questions: [question('gate', { context: [entry('After'), { label: 'code', code: 'x' }] })],
+  }));
+  rmSync(file);
+  const { contexts } = await view(url);
+  assert.deepEqual(
+    Object.entries<{ caption: string }[]>(contexts).map(([key, shown]) => [key, shown.map((c) => c.caption)]),
+    [['api', ['The page']], ['api/send', ['The mail']], ['api/gate', ['After', 'code']], ['api/risk', ['The risk']]],
+  );
+  const { href, width, height } = contexts['api/gate'][0].picture;
+  assert.deepEqual([width, height], [30, 20]);
+  assert.deepEqual(contexts['api/gate'][0].rows, [], 'a tab from before pictures cannot draw a card without rows');
+  const res = await fetch(new URL(href, url));
+  assert.deepEqual(Buffer.from(await res.arrayBuffer()), png(30, 20, 1));
+  assert.equal(res.headers.get('content-type'), 'image/png');
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(readdirSync(join(dir, 'pictures')).length, 1);
+  assert.ok(!readFileSync(join(dir, 'briefs', '1.json'), 'utf8').includes(file));
+});
+
+test('a picture is served only with the token, and only from the folder of its desk', async () => {
+  const dir = join(scratch, 'picture-route');
+  const file = join(scratch, 'mine.png');
+  const other = join(scratch, 'theirs.png');
+  writeFileSync(file, png(4, 4, 3));
+  writeFileSync(other, png(4, 4, 4));
+  const url = await push(dir, workstream({ images: [{ image: file, label: 'Mine' }] }));
+  const elsewhere = await push(join(scratch, 'picture-other'), workstream({ images: [{ image: other, label: 'Theirs' }] }));
+  const nameIn = async (at: string) => new URL((await view(at)).contexts.api[0].picture.href, at).searchParams.get('name')!;
+  const [mine, theirs] = [await nameIn(url), await nameIn(elsewhere)];
+  symlinkSync(other, join(dir, 'pictures', 'link.png'));
+  const status = async (name: string) => (await fetch(`${url}api/picture?${new URLSearchParams({ name })}`)).status;
+  assert.equal(await status(mine), 200);
+  const refused = [theirs, 'link.png', other, `../../picture-other/pictures/${theirs}`, '../briefs/1.json', '..', '.', '', 'a\0.png'];
+  for (const name of refused) assert.equal(await status(name), 404, name);
+  assert.equal((await fetch(`${url}api/picture`)).status, 404);
+  const token = new URL(url).pathname.split('/')[1];
+  assert.equal((await fetch(`${url.replace(token, 'wrong')}api/picture?name=${mine}`)).status, 404);
+  assert.equal((await fetch(`${new URL(url).origin}/ea/api/picture?name=${mine}`)).status, 404);
+});
+
+test('a folder or a named pipe among the pictures is not served, and does not stop the server', async () => {
+  const dir = join(scratch, 'picture-pipe');
+  const url = await push(dir, workstream());
+  mkdirSync(join(dir, 'pictures', 'folder.png'), { recursive: true });
+  execFileSync('mkfifo', [join(dir, 'pictures', 'pipe.png')]);
+  for (const name of ['folder.png', 'pipe.png']) {
+    const res = await fetch(`${url}api/picture?name=${name}`, { signal: AbortSignal.timeout(3000) });
+    assert.equal(res.status, 404, name);
+  }
+});
+
+test('pictures in the field of another kind of item are refused with the right field', async () => {
+  const dir = join(scratch, 'wrong-field');
+  for (const [extra, message] of [
+    [{ questions: [question('gate', { images: [] })] }, 'questions[0] ("gate").images is not a field of a question: put its pictures in context'],
+    [{ context: [] }, 'context is only a field of a question: put pictures in images here'],
+    [{ actions: [{ id: 'send', text: 'x', context: [] }] }, 'actions[0] ("send").context is only a field of a question'],
+    [{ concerns: [{ id: 'risk', level: 'low', title: 'x', proposal: 'y', context: [] }] }, 'concerns[0] ("risk").context is only a field of a question'],
+  ] as const) {
+    await assert.rejects(push(dir, workstream(extra)), (err: Error) => err.message.includes(`workstream "api": ${message}`));
+  }
+});
+
+test('a picture taken again shows with the next push and keeps the answers, and one with another label does not', async () => {
+  const dir = join(scratch, 'retaken');
+  const file = join(scratch, 'retaken.png');
+  const pushed = async (shade: number, label = 'After') => {
+    writeFileSync(file, png(4, 4, shade));
+    const images = [{ image: file, label }];
+    return await push(dir, workstream({
+      actions: [{ id: 'send', text: 'Send it.', message: shade === 1 ? 'Hi' : 'Hi Sam', images }],
+      questions: [question('gate', { context: images }), question('plain', { context: images })],
+    }));
+  };
+  const url = await pushed(1);
+  const shown = async () => {
+    const { href } = (await view(url)).contexts['api/gate'][0].picture;
+    return Buffer.from(await (await fetch(new URL(href, url))).arrayBuffer());
+  };
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: '', edit: { text: 'Hi Sam', newer: false } });
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['No'], notes: 'why' });
+  await pushed(2);
+  assert.deepEqual(await shown(), png(4, 4, 2));
+  const kept = await view(url);
+  assert.deepEqual(Object.keys(kept.sent).sort(), ['api/gate', 'api/send']);
+  assert.deepEqual(kept.drafts, { 'api/plain': { picked: ['No'], notes: 'why' } });
+
+  await pushed(2, 'After, on a phone');
+  const { drafts, sent } = await view(url);
+  assert.deepEqual([drafts, sent], [{ 'api/plain': { picked: [], notes: 'why' } }, {}]);
+});
+
+test('a brief without pictures is stored as before there were any', async () => {
+  const dir = join(scratch, 'no-pictures');
+  await push(dir, workstream({ actions: [{ id: 'send', text: 'Send it.', images: [] }] }));
+  const [stored] = JSON.parse(readFileSync(join(dir, 'briefs', '1.json'), 'utf8')).workstreams;
+  assert.deepEqual(stored.actions, [{ id: 'send', text: 'Send it.', detail: '', command: '' }]);
+  assert.deepEqual(stored.concerns, [{ id: 'risk', level: 'high', title: 'A risk', detail: '', proposal: 'Fix it.' }]);
+  assert.deepEqual(Object.keys(stored), [
+    'id', 'name', 'status', 'headline', 'nextStep', 'tasks', 'progress', 'actions', 'concerns', 'questions', 'sessions', 'sources',
+  ]);
+  assert.equal(existsSync(join(dir, 'pictures')), false);
+});
+
+test('a bad picture is refused with the workstream and field, and log names a good one by its label', async () => {
+  const dir = join(scratch, 'picture-log');
+  const file = join(scratch, 'log.png');
+  writeFileSync(file, png(4, 4, 5));
+  const images = [{ image: file, label: 'Before' }, { image: file, label: 'After' }];
+  for (const [extra, field] of [
+    [{ images: [{ image: 'log.png', label: 'x' }] }, 'images[0].image must be absolute'],
+    [{ actions: [{ id: 'send', text: 'Send it.', images: [{ image: file }] }] }, 'actions[0] ("send").images[0].label must be a non-empty string'],
+    [{ concerns: [{ id: 'risk', level: 'low', title: 'x', proposal: 'y', images: 'x' }] }, 'concerns[0] ("risk").images must be an array'],
+  ] as const) {
+    await assert.rejects(push(dir, workstream(extra)), (err: Error) => err.message.includes(`workstream "api": ${field}`));
+  }
+  const url = await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', images }],
+    concerns: [{ id: 'risk', level: 'high', title: 'A risk', proposal: 'Fix it.', images }],
+    questions: [question('gate', { context: images })],
+  }));
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'submit', { brief: 1 });
+  const { stdout } = await run('log', dir);
+  for (const line of ['Done: yes', 'Response: Do it', 'Choice: Yes']) {
+    assert.ok(stdout.includes(`\n\n- Picture: Before\n- Picture: After\n- ${line}\n`), line);
+  }
 });

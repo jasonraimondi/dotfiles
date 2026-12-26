@@ -161,10 +161,23 @@ export function holdStill(change) {
   if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
 }
 
-export function ContextFigure({ context }) {
+function Figure({ context }) {
+  const { caption, picture } = context;
+  if (picture) {
+    // An image that gets a new address keeps the proportions of the old picture until the new one loads, so the key
+    // gives it a new element.
+    return html`
+      <figure class="picture">
+        <figcaption>${caption}</figcaption>
+        <a href=${picture.href} target="_blank" rel="noreferrer">
+          <img key=${picture.href} src=${picture.href} alt=${caption} width=${picture.width} height=${picture.height} />
+        </a>
+      </figure>
+    `;
+  }
   return html`
     <figure>
-      <figcaption>${context.caption}</figcaption>
+      <figcaption>${caption}</figcaption>
       ${context.error
         ? html`<div class="error">${context.error}</div>`
         : html`<pre>${context.rows.map((row) =>
@@ -172,6 +185,10 @@ export function ContextFigure({ context }) {
     </figure>
   `;
 }
+
+/** The code and pictures that go with a text. A server from before pictures sends none for most texts. */
+export const Figures = ({ contexts }) =>
+  contexts?.length ? html`<div class="figures">${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>` : null;
 
 /** The answers of other agents to a question. */
 export function PanelAnswers({ panel }) {

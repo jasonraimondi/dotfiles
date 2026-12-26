@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { type Browser, chrome, type Page, startBrowser, startPages, until } from './page-harness.mts';
+import { png } from './picture-files.mts';
 
 let browser: Browser;
 
@@ -365,6 +369,135 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await other.type('ef');
     await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
     assert.deepEqual([await mine.eval(focused), await mine.eval(caret)], ['a/send/notes', 2]);
+  });
+
+  test('a picture keeps its place before it loads, so loading one moves nothing under the caret of the user', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const image = join(folder, 'after.png');
+    const brief = (shade: number, height: number) => {
+      writeFileSync(image, png(1200, height, shade));
+      const context = [{ image, label: 'After' }];
+      // They give the page the height to scroll, so the browser can hold the field in place.
+      const actions = ['one', 'two'].map((id) => ({ id, text: `Do ${id}.` }));
+      const concerns = ['three', 'four'].map((id) => ({ id, level: 'low', title: id, proposal: 'Wait.' }));
+      return pages.brief('pictures', workstream('a', { actions, questions: [{ ...decision.questions[0], context }], concerns }));
+    };
+    const page = await browser.page(t, await brief(1, 900), { width: 390 });
+    const shown = () => page.eval(() => {
+      const img = document.querySelector<HTMLImageElement>('.item img')!;
+      return { loaded: img.complete && img.naturalHeight, ratio: Math.round(100 * img.clientWidth / img.clientHeight), alt: img.alt };
+    });
+    await until(shown, { loaded: 900, ratio: 133, alt: 'After' });
+    assert.deepEqual(await page.texts('.item figcaption'), ['After']);
+
+    await page.click('[id="a/gate/notes"]');
+    await page.type('half');
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    const place = () => page.eval(() => {
+      const field = document.activeElement as HTMLTextAreaElement;
+      return [field.id, field.value, field.selectionStart, Math.round(field.getBoundingClientRect().top)];
+    });
+    const start = await place();
+    assert.deepEqual(start.slice(0, 3), ['a/gate/notes', 'half', 2]);
+    // One of the same shape, and one of another, which moves what is below it when the push comes but not when it loads.
+    for (const [shade, height, ratio] of [[2, 900, 133], [3, 600, 200]]) {
+      const old = await page.eval(() => document.querySelector<HTMLImageElement>('.item img')!.src);
+      const held = page.fault('api/picture', 'hold');
+      await brief(shade, height);
+      await held.hit();
+      await page.until((src) => document.querySelector<HTMLImageElement>('.item img')!.src !== src, true, old);
+      const waiting = await place();
+      assert.deepEqual(height === 900 ? waiting : waiting.slice(0, 3), height === 900 ? start : start.slice(0, 3));
+      held.end();
+      await until(shown, { loaded: height, ratio, alt: 'After' });
+      await page.eval(() => new Promise(requestAnimationFrame));
+      assert.deepEqual(await place(), waiting);
+    }
+  });
+
+  test('a picture opens in full in a new tab, and one that does not load shows its label', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const image = join(folder, 'after.png');
+    writeFileSync(image, png(1200, 900, 1));
+    const url = await pages.round('picture', questions('a'));
+    const page = await browser.page(t, url);
+    const broken = page.fault('api/picture', 500, Infinity);
+    await pages.round('picture', { questions: [{ ...question('b'), context: [{ image, label: 'After' }] }] });
+    await broken.hit();
+    await page.until(() => document.querySelector<HTMLImageElement>('.picture img')!.complete, true);
+    assert.deepEqual(await page.texts('.picture figcaption'), ['After']);
+    const link = await page.eval(() => {
+      const a = document.querySelector<HTMLAnchorElement>('.picture a')!;
+      return [a.target, a.href === a.querySelector('img')!.src];
+    });
+    assert.deepEqual(link, ['_blank', true]);
+  });
+
+  test('a picture fits the window, takes its space before it loads and is never larger than it is', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const picture = (label: string, content: Buffer) => {
+      const image = join(folder, `${label}.png`);
+      writeFileSync(image, content);
+      return { image, label };
+    };
+    const lying = png(1, 1, 1);
+    lying.writeUInt32BE(0xffffffff, 20);
+    const tall = picture('tall', png(300, 3000, 1));
+    const small = picture('small', png(40, 30, 1));
+    const context = [tall, small, picture('lying', lying)];
+    const boxes = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll<HTMLImageElement>('.picture img')].map((img) => [img.alt, img.clientWidth, img.clientHeight]));
+    const loaded = (page: Page) => page.until(() =>
+      [...document.querySelectorAll<HTMLImageElement>('.picture img')].every((img) => img.complete), true);
+    // 591 is 70% of the 844 pixels that the window is high.
+    const [tallBox, smallBox, lyingBox] = [['tall', 300, 591], ['small', 40, 30], ['lying', 1, 591]];
+
+    const grill = await browser.page(t, await pages.round('sizes', questions('a')));
+    const held = grill.fault('api/picture', 'hold', Infinity);
+    await pages.round('sizes', { questions: [{ ...question('b'), context }] });
+    await until(() => boxes(grill), [tallBox, smallBox, lyingBox]);
+    held.end();
+    await loaded(grill);
+    assert.deepEqual(await boxes(grill), [tallBox, smallBox, lyingBox]);
+
+    const brief = await browser.page(t, await pages.brief('sizes-desk', workstream('a', {
+      images: [tall],
+      actions: [{ id: 'send', text: 'Send it.', images: [small] }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.', images: [small] }],
+    })));
+    await loaded(brief);
+    assert.deepEqual(await boxes(brief), [tallBox, smallBox, smallBox]);
+    assert.deepEqual(await brief.texts('.workstream > .figures figcaption'), ['tall']);
+    assert.deepEqual(await brief.texts('.item figcaption'), ['small', 'small']);
+  });
+
+  test('a brief draws from a server that is older than pictures', async (t) => {
+    const pages = await startPages(t);
+    const context = [{ label: 'The rule', code: 'x' }];
+    const brief = (id: string) => pages.brief('older', workstream(id, {
+      questions: [{ ...decision.questions[0], context }],
+      actions: [{ id: 'send', text: 'Send it.' }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+    }));
+    const page = await browser.page(t, await brief('now'));
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const view = await res.json();
+        return Response.json({ ...view, contexts: { 'later/gate': view.contexts['later/gate'] } });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('[aria-labelledby="later/heading"] .item h4'), ['Send it.', 'Gate?', 'Risk']);
+    assert.deepEqual(await page.texts('.item figcaption'), ['The rule']);
   });
 
   test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {

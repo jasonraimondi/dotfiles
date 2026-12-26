@@ -2,15 +2,19 @@ import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { InputError, isRecord } from './http.mts';
+import { isPicture, parsePicture, type Picture } from './pictures.mts';
 
-/** Code shown as evidence: a range of a file, read when the page is, or text the agent sent. */
+/** Shown as evidence: a range of a file, read when the page is, code the agent sent, or a picture. */
 export type Context =
   | { path: string; lines?: string; highlight?: string }
-  | { label: string; code: string };
+  | { label: string; code: string }
+  | Picture;
 
 export type Shown =
   | { caption: string; rows: { n: number | null; text: string; hit: boolean }[] }
-  | { caption: string; error: string };
+  | { caption: string; error: string }
+  /** A tab from before pictures draws the empty `rows`, and without them no card at all. */
+  | { caption: string; rows: []; picture: { href: string; width: number; height: number } };
 
 const MAX_SHOWN_LINES = 400;
 const SPAN = /^\d+(-\d+)?$/;
@@ -56,10 +60,15 @@ export function parseContext(c: unknown, at: string): Context {
   if (typeof c.label === 'string' && typeof c.code === 'string') {
     return { label: c.label, code: c.code };
   }
-  throw new InputError(`${at} needs either an absolute "path" or both "label" and "code"`);
+  if (c.image !== undefined) return parsePicture(c, at);
+  throw new InputError(`${at} needs an absolute "path", both "label" and "code", or both "label" and "image"`);
 }
 
-export function show(c: Context): Shown {
+/** `pictureHref` gives the address of a picture from the name of its copy. */
+export function show(c: Context, pictureHref: (name: string) => string): Shown {
+  if (isPicture(c)) {
+    return { caption: c.label, rows: [], picture: { href: pictureHref(c.image), width: c.width, height: c.height } };
+  }
   if ('code' in c) {
     return {
       caption: c.label,

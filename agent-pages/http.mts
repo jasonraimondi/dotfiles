@@ -1,7 +1,17 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { dirname, extname } from 'node:path';
 
 const MAX_JSON_BYTES = 1024 * 1024;
+
+/** The images a page shows. An SVG can hold a script, so it is not one of them. */
+export const IMAGE_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+};
 
 export class HttpError extends Error {
   status: number;
@@ -66,4 +76,26 @@ export function sendText(res: ServerResponse, status: number, text: string | Buf
 export function sendAsset(res: ServerResponse, type: 'html' | 'javascript', file: string): void {
   res.writeHead(200, { 'content-type': `text/${type}; charset=utf-8`, 'cache-control': 'no-store' });
   res.end(readFileSync(file));
+}
+
+/** Sends a file only when it is right in `folder` once every link is followed. */
+export function sendFileIn(res: ServerResponse, folder: string, path: string): void {
+  let real: string;
+  let bytes: Buffer;
+  try {
+    real = realpathSync(path);
+    if (dirname(real) !== realpathSync(folder)) throw new Error('outside the folder');
+    // Reading a named pipe would stop the server.
+    if (!statSync(real).isFile()) throw new Error('not a file');
+    bytes = readFileSync(real);
+  } catch {
+    throw new HttpError(404, 'no such file');
+  }
+  const type = IMAGE_TYPES[extname(real).toLowerCase()];
+  res.writeHead(200, {
+    'content-type': type ?? 'application/octet-stream',
+    'x-content-type-options': 'nosniff',
+    ...(type ? {} : { 'content-disposition': 'attachment' }),
+  });
+  res.end(bytes);
 }

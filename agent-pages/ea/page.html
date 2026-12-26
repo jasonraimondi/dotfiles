@@ -160,6 +160,13 @@
   .label { display: block; font-size: var(--small); color: var(--muted); }
 
   figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .figures { display: flex; flex-wrap: wrap; align-items: start; gap: 0.75rem; margin-block: 0.75rem; }
+  .figures figure { flex: 1 1 100%; min-width: 0; margin: 0; }
+  .figures .picture { flex-basis: 18rem; }
+  .picture a { display: block; }
+  .picture a:focus-visible { outline-offset: -2px; }
+  /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
+  .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
   figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
   pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
   .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }
@@ -329,7 +336,7 @@ import {
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
+  askLater, autosave, CopyButton, elements, Figures, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
   UnreadLine,
 } from '../../ui.js';
 
@@ -437,7 +444,7 @@ const PARTS = {
     title: [rich(q.header || q.question), q.escalated ? html`<span class="tag escalated">Your call</span>` : null],
     body: [
       html`<p>${rich(q.question)}</p>`,
-      (view.contexts[key] ?? []).map((c) => html`<${ContextFigure} context=${c} />`),
+      html`<${Figures} contexts=${view.contexts[key]} />`,
       q.panel ? html`<${PanelAnswers} panel=${q.panel} />` : null,
     ],
     legend: q.multiSelect ? 'Pick any' : 'Pick one',
@@ -445,11 +452,12 @@ const PARTS = {
     many: q.multiSelect,
     todo: 'To answer',
   }),
-  concern: (c) => ({
+  concern: (c, key) => ({
     before: html`<span class=${`tag ${c.level}`}>${c.level[0].toUpperCase() + c.level.slice(1)}</span>`,
     title: rich(c.title),
     body: [
       c.detail ? html`<p>${rich(c.detail)}</p>` : null,
+      html`<${Figures} contexts=${view.contexts[key]} />`,
       html`<p class="proposal"><span class="label">Proposal</span>${rich(c.proposal)}</p>`,
     ],
     legend: 'Your response',
@@ -461,6 +469,7 @@ const PARTS = {
     title: rich(a.text),
     body: [
       a.detail ? html`<p>${rich(a.detail)}</p>` : null,
+      html`<${Figures} contexts=${view.contexts[key]} />`,
       a.message || answer?.edit ? html`<${Message} answer=${answer} />` : null,
       a.command
         ? html`<div class="command"><pre>${a.command}</pre><${CopyButton} label="Copy" name="Copy the command" text=${a.command} /></div>`
@@ -675,6 +684,7 @@ function Workstream({ ws }) {
       </header>
       <p class="headline">${rich(ws.headline)}</p>
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
+      <${Figures} contexts=${view.contexts[ws.id]} />
       ${GROUPS.map((group) => {
         const mine = own.filter((answer) => answer.kind === group.kind);
         const n = mine.filter(waiting).length;

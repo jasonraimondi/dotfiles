@@ -129,6 +129,13 @@
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; }
   figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .figures { display: flex; flex-wrap: wrap; align-items: start; gap: 0.75rem; margin-block: 0.75rem; }
+  .figures figure { flex: 1 1 100%; min-width: 0; margin: 0; }
+  .figures .picture { flex-basis: 18rem; }
+  .picture a { display: block; }
+  .picture a:focus-visible { outline-offset: -2px; }
+  /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
+  .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
   figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
   pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
   .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }
@@ -336,7 +343,7 @@ import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import { notificationState } from './settings.mjs';
 import {
-  askLater, autosave, ContextFigure, CopyButton, follow, holdStill, html, PanelAnswers, peerTags, request, rich, UnreadLine,
+  askLater, autosave, CopyButton, Figures, follow, holdStill, html, PanelAnswers, peerTags, request, rich, UnreadLine,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -770,7 +777,7 @@ function Question({ round, q, number }) {
         <span class="state" title=${open ? '' : label}>${label}</span>
       </summary>
       <p class="text">${rich(q.question)}</p>
-      ${card.context.map((c) => html`<${ContextFigure} context=${c} />`)}
+      <${Figures} contexts=${card.context} />
       ${q.panel.length ? html`<${PanelAnswers} panel=${q.panel} />` : null}
       <fieldset>
         <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>

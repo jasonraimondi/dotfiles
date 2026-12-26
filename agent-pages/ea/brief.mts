@@ -1,7 +1,9 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { line, list, oneOf, optionalFlag, optionalText, record, text } from '../fields.mts';
+import type { Context } from '../excerpt.mts';
 import { InputError } from '../http.mts';
+import { isPicture, parsePicture, type Picture } from '../pictures.mts';
 import { parseQuestion, type Question } from '../question.mts';
 
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
@@ -16,6 +18,8 @@ export type Concern = {
   title: string;
   detail: string;
   proposal: string;
+  /** Left out when there are none, as in every item and workstream stored before pictures existed. */
+  images?: Picture[];
 };
 export type Action = {
   id: string;
@@ -24,6 +28,7 @@ export type Action = {
   command: string;
   /** Left out when there is none, so an action stored before messages existed still compares equal. */
   message?: string;
+  images?: Picture[];
 };
 export type Task = {
   id: string;
@@ -50,6 +55,7 @@ export type Workstream = {
   name: string;
   status: typeof STATUSES[number];
   headline: string;
+  images?: Picture[];
   nextStep: { goal: string; doneWhen: string; freeze: string } | null;
   tasks: Task[];
   progress: { done: string[]; inFlight: string[]; waitingOnOthers: Waiting[] };
@@ -79,6 +85,13 @@ export function itemsOf(ws: Workstream): Item[] {
     ...ws.concerns.map((item): Item => ({ kind: 'concern', item, choices: RESPONSES, many: false })),
   ];
 }
+
+/** What the page shows with the words of a workstream or of one of its items. */
+export const figuresOf = (shown: Workstream | Item['item']): Context[] =>
+  'context' in shown ? shown.context : shown.images ?? [];
+
+export const picturesOf = (brief: Brief): Picture[] =>
+  brief.workstreams.flatMap((ws) => [ws, ...itemsOf(ws).map((i) => i.item)].flatMap(figuresOf).filter(isPicture));
 
 /** Finds the texts of the tasks a task still comes after. A dropped task holds nothing up. */
 export function unfinishedNeeds(brief: Brief): (task: Task) => string[] {
@@ -125,8 +138,20 @@ function refuseDuplicates(ids: string[], at: string): void {
 
 /** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
 function parseBriefQuestion(value: unknown, at: string): Question {
-  parseId(record(value, at), `${at}.`);
+  const q = record(value, at);
+  const id = parseId(q, `${at}.`);
+  if (q.images !== undefined) {
+    throw new InputError(`${at} ("${id}").images is not a field of a question: put its pictures in context`);
+  }
   return parseQuestion(value, at);
+}
+
+function parseImages(from: Record<string, unknown>, at: string): { images?: Picture[] } {
+  if (from.context !== undefined) {
+    throw new InputError(`${at}context is only a field of a question: put pictures in images here`);
+  }
+  const images = list(from, 'images', at, parsePicture);
+  return images.length ? { images } : {};
 }
 
 function parseConcern(value: unknown, at: string): Concern {
@@ -139,6 +164,7 @@ function parseConcern(value: unknown, at: string): Concern {
     title: text(c, 'title', where),
     detail: optionalText(c, 'detail', where),
     proposal: text(c, 'proposal', where),
+    ...parseImages(c, where),
   };
 }
 
@@ -152,6 +178,7 @@ function parseAction(value: unknown, at: string): Action {
     detail: optionalText(a, 'detail', where),
     command: optionalText(a, 'command', where),
     ...(a.message === undefined ? {} : { message: text(a, 'message', where) }),
+    ...parseImages(a, where),
   };
 }
 
@@ -229,6 +256,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
     name: text(w, 'name', at),
     status: oneOf(w, 'status', STATUSES, at),
     headline: text(w, 'headline', at),
+    ...parseImages(w, at),
     nextStep: next && {
       goal: text(next, 'goal', `${at}nextStep.`),
       doneWhen: text(next, 'doneWhen', `${at}nextStep.`),
