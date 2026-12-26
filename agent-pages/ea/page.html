@@ -165,7 +165,8 @@
   .figures .picture { flex-basis: 18rem; }
   .picture a { display: block; }
   .picture a:focus-visible { outline-offset: -2px; }
-  .picture img { display: block; max-width: 100%; height: auto; margin-inline: auto; }
+  /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
+  .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
   figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
   pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
   .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }

@@ -13,7 +13,8 @@ export type Context =
 export type Shown =
   | { caption: string; rows: { n: number | null; text: string; hit: boolean }[] }
   | { caption: string; error: string }
-  | { caption: string; picture: { href: string; width: number; height: number } };
+  /** A tab from before pictures draws the empty `rows`, and without them no card at all. */
+  | { caption: string; rows: []; picture: { href: string; width: number; height: number } };
 
 const MAX_SHOWN_LINES = 400;
 const SPAN = /^\d+(-\d+)?$/;
@@ -34,7 +35,6 @@ function lineSet(spec: string): Set<number> {
 
 export function parseContext(c: unknown, at: string): Context {
   if (!isRecord(c)) throw new InputError(`${at} must be an object`);
-  if (c.image !== undefined) return parsePicture(c, at);
   if (typeof c.path === 'string') {
     if (!isAbsolute(c.path)) throw new InputError(`${at}.path must be absolute`);
     const { lines, highlight } = c;
@@ -60,13 +60,14 @@ export function parseContext(c: unknown, at: string): Context {
   if (typeof c.label === 'string' && typeof c.code === 'string') {
     return { label: c.label, code: c.code };
   }
+  if (c.image !== undefined) return parsePicture(c, at);
   throw new InputError(`${at} needs an absolute "path", both "label" and "code", or both "label" and "image"`);
 }
 
 /** `pictureHref` gives the address of a picture from the name of its copy. */
 export function show(c: Context, pictureHref: (name: string) => string): Shown {
   if (isPicture(c)) {
-    return { caption: c.label, picture: { href: pictureHref(c.image), width: c.width, height: c.height } };
+    return { caption: c.label, rows: [], picture: { href: pictureHref(c.image), width: c.width, height: c.height } };
   }
   if ('code' in c) {
     return {

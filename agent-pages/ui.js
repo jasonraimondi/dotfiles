@@ -186,9 +186,9 @@ function Figure({ context }) {
   `;
 }
 
-/** The code and pictures that go with a text. */
+/** The code and pictures that go with a text. A server from before pictures sends none for most texts. */
 export const Figures = ({ contexts }) =>
-  contexts.length ? html`<div class="figures">${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>` : null;
+  contexts?.length ? html`<div class="figures">${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>` : null;
 
 /** The answers of other agents to a question. */
 export function PanelAnswers({ panel }) {

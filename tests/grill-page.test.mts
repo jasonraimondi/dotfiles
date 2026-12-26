@@ -1116,6 +1116,13 @@ test('a round shows copies of its pictures, serves only those, and log names the
   assert.match((await run('log', dir)).stdout, /^Question look\?\n\n- Picture: After, at 390px\n- Choice: skipped/m);
 });
 
+test('a round that was good before there were pictures still is', async () => {
+  const context = [{ label: 'code', code: 'x', image: 'none' }];
+  const file = roundFile('before-pictures.json', [question('a', { images: 'none', context })]);
+  const { code, stderr } = await run('round', join(scratch, 'before-pictures'), file);
+  assert.equal(code, 0, stderr);
+});
+
 test('a bad picture is refused with its question and field, and starts no round', async () => {
   const dir = join(scratch, 'bad-picture');
   const context = [{ image: join(scratch, 'nowhere.png'), label: 'x' }];
