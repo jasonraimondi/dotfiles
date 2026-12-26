@@ -214,11 +214,14 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => mine.texts('.item .saved'), ['Saved']);
     const other = await browser.page(t, url);
     await until(() => other.texts('.message .formatted'), ['One mine']);
+    const behind = mine.fault('api/view', 'hold', Infinity);
     await other.click('button', 'Edit');
     await other.type(' and theirs');
     await other.click('button', 'Finish editing');
     await until(() => other.texts('.item .saved'), ['Saved']);
+    await behind.hit();
     await mine.click('.primary');
+    behind.end();
     await until(async () => (await mine.texts('#send .count'))[0].startsWith('Not submitted: '), true);
     await until(() => mine.texts('.message .formatted'), ['One mine and theirs']);
     assert.equal(await itemState(mine), 'ready');
@@ -251,4 +254,160 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       assert.equal(await page.eval(checked, 'api/send/Done'), true, `from the message to Done at ${width}px`);
     }
   });
+
+  test('Submit on a brief says what it sends', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('label', workstream('a', decision), workstream('b', decision)));
+    const label = (text: string) => until(() => page.texts('#send .primary'), [text]);
+    await label('Submit');
+    await page.click('#overall-notes');
+    await page.type('hi');
+    await label('Submit your note');
+    await page.click('[id="a/gate/Yes"]');
+    await label('Submit 1 answer');
+    await page.eval(() => { location.hash = 'b'; });
+    await page.click('[id="b/gate/notes"]');
+    await page.type('why');
+    await label('Submit 2 answers');
+    await page.click('#send .primary');
+    await label('Submit');
+  });
+
+  test('a done workstream moves into a fold, and takes neither the caret nor the focus of the user', async (t) => {
+    const pages = await startPages(t);
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => workstream(id, decision));
+    const done = (ws: object) => ({ ...ws, status: 'done' });
+    const page = await browser.page(t, await pages.brief('done', done(a), b, c));
+    const links = () => page.texts('#drawer li a');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+    assert.deepEqual(await links(), ['1 b Waiting on you', '1 c Waiting on you']);
+    assert.deepEqual(await page.texts('#done summary'), ['Done 1 1']);
+
+    await page.click('[id="b/gate/notes"]');
+    await page.type('half');
+    await pages.brief('done', done(a), done(b), c);
+    await until(() => page.texts('#done summary'), ['Done 2 1']);
+    await page.type(' typed');
+    assert.equal(await page.value('[id="b/gate/notes"]'), 'half typed');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+
+    await page.eval(() => document.getElementById('c/tab')!.focus());
+    await pages.brief('done', done(a), done(b), done(c));
+    await until(links, []);
+    assert.equal(await page.eval(() => document.activeElement?.closest('#done')?.firstElementChild === document.activeElement), true);
+
+    await page.click('#done summary');
+    await pages.brief('done', done(a), done(b), done({ ...c, headline: 'Shipped.' }));
+    await page.until(() => document.querySelector('[aria-labelledby="c/heading"] .headline')!.textContent, 'Shipped.');
+    assert.deepEqual(await links(), ['1 a Done', 'b Done 1 ready', '1 c Done']);
+  });
+
+  test('a question on a brief shows the answers of other agents, and names them at the option they chose', async (t) => {
+    const pages = await startPages(t);
+    const panel = [
+      { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+      { name: 'panel-sol', answer: 'Neither' },
+    ];
+    const page = await browser.page(t, await pages.brief('panel', workstream('a', { questions: [{ ...decision.questions[0], panel }] })));
+    assert.deepEqual(await page.texts('.panel li'), ['panel-opushighYes — cheap src/a.ts:12', 'panel-sol Neither']);
+    assert.deepEqual(await page.texts('.option:has([value=Yes]) .peer'), ['panel-opus']);
+    assert.deepEqual(await page.texts('.option:has([value=No]) .peer'), []);
+  });
+
+  test('an answer of another agent that comes late keeps the pick, the note and the sent answer of the user', async (t) => {
+    const pages = await startPages(t);
+    const [ask] = decision.questions;
+    const brief = (extra = {}) =>
+      pages.brief('late', workstream('a', { questions: [{ ...ask, ...extra }, { ...ask, id: 'other', ...extra }] }));
+    const page = await browser.page(t, await brief());
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    const states = () => page.eval(() => [...document.querySelectorAll<HTMLElement>('.item')].map((e) => e.dataset.state));
+    await until(states, ['sent', 'open']);
+    await page.click('[id="a/other/No"]');
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click('[id="a/other/notes"]');
+    await page.type('half');
+    await offline.hit();
+    await brief({ panel: [{ name: 'panel-opus', answer: 'Yes' }] });
+    await until(() => page.texts('.panel li'), ['panel-opus Yes']);
+    await page.type(' typed');
+    assert.deepEqual(await states(), ['sent', 'ready']);
+    assert.equal(await page.value('[id="a/other/notes"]'), 'half typed');
+    assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
+    assert.deepEqual(await page.texts('.state.fresh'), []);
+    offline.end();
+  });
+
+  test('Submit counts what another device saved, and that device disturbs no typing, caret or scroll', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('devices', workstream('a', { ...decision, actions: [{ id: 'send', text: 'Send it.' }] }));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    const label = () => mine.texts('#send .primary');
+    await other.click('[id="a/gate/Yes"]');
+    await until(label, ['Submit 1 answer']);
+
+    const held = mine.fault('api/note', 'hold');
+    await mine.click('#overall-notes');
+    await mine.type('mine');
+    await held.hit();
+    const scroll = await mine.eval(() => scrollY);
+    assert.ok(scroll > 0);
+    await other.click('[id="a/send/notes"]');
+    await other.type('abcd');
+    await until(label, ['Submit 2 answers']);
+    assert.deepEqual([await mine.value('#overall-notes'), await mine.eval(caret), await mine.eval(() => scrollY)], ['mine', 4, scroll]);
+    held.end();
+    await until(() => other.value('#overall-notes'), 'mine');
+
+    await mine.click('[id="a/send/notes"]');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await other.type('ef');
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
+    assert.deepEqual([await mine.eval(focused), await mine.eval(caret)], ['a/send/notes', 2]);
+  });
+
+  test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {
+    const pages = await startPages(t);
+    const [a, b] = ['a', 'b'].map((id) => workstream(id, decision));
+    const page = await browser.page(t, await pages.brief('undone', a, { ...b, status: 'done' }));
+    await page.click('#done summary');
+    await pages.brief('undone', a, b);
+    await page.until(() => document.querySelector('#done') === null, true);
+    await page.until(focused, 'a/tab');
+  });
+
+  for (const picked of [true, false]) {
+    test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
+      const pages = await startPages(t);
+      const url = await pages.brief('newer', workstream('a', decision));
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const notes = '[id="a/gate/notes"]';
+      const saved = () => mine.texts('.item .saved');
+      if (picked) {
+        await other.click('[id="a/gate/Yes"]');
+        await until(() => mine.eval(() => (document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
+      }
+      const lost = mine.fault('api/draft', 'lost-request');
+      await mine.click(notes);
+      await mine.type('OLD');
+      await lost.hit();
+      await until(saved, ['Not saved: Failed to fetch']);
+
+      await other.click(notes);
+      await other.type('NEW');
+      await until(() => other.texts('.item .saved'), ['Saved']);
+      // This note is saved after NEW, so a page that shows it has also dealt with the notice of NEW.
+      await other.click('#overall-notes');
+      await other.type('after');
+      await until(() => mine.value('#overall-notes'), 'after');
+      const third = await browser.page(t, url);
+      assert.deepEqual([await third.value(notes), await other.value(notes)], ['NEW', 'NEW']);
+      assert.deepEqual([await mine.value(notes), await saved()], ['OLD', ['Not saved: Failed to fetch']]);
+
+      await mine.type('ER');
+      await until(() => other.value(notes), 'OLDER');
+      await until(saved, ['Saved']);
+    });
+  }
 });

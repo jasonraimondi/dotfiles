@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import { sameWords } from '../answer.mjs';
 import { show } from '../excerpt.mts';
 import { HttpError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
@@ -17,6 +18,7 @@ import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { shows, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import { type Brief, DONE, type Item, itemsOf, parseBrief, unfinishedNeeds, type Workstream } from './brief.mts';
+import type { Answered } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
 /** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
@@ -61,13 +63,16 @@ export function numbered(folder: string): number[] {
 
 export const hasBrief = (dir: string) => numbered(join(dir, 'briefs')).length > 0;
 
-function currentBrief(dir: string): { n: number; brief: Brief } | null {
-  const n = numbered(join(dir, 'briefs')).at(-1);
-  if (n === undefined) return null;
+function readBrief(dir: string, n: number): Brief {
   const brief = JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')) as Brief;
   // Briefs from older versions have no tasks.
   for (const ws of brief.workstreams) ws.tasks ??= [];
-  return { n, brief };
+  return brief;
+}
+
+function currentBrief(dir: string): { n: number; brief: Brief } | null {
+  const n = numbered(join(dir, 'briefs')).at(-1);
+  return n === undefined ? null : { n, brief: readBrief(dir, n) };
 }
 
 function readDesk(dir: string): Desk {
@@ -99,6 +104,18 @@ export function claimSubmission(dir: string): Submission | null {
     return stored.submission;
   }
   return null;
+}
+
+/** Every submission, claimed or not, with the brief it answers. */
+export function allSubmissions(dir: string): Answered[] {
+  const folder = join(dir, 'submissions');
+  return numbered(folder).map((n) => {
+    const { brief, submission } = JSON.parse(readFileSync(join(folder, `${n}.json`), 'utf8')) as {
+      brief: number;
+      submission: Submission;
+    };
+    return { n, submission, briefNumber: brief, brief: readBrief(dir, brief) };
+  });
 }
 
 /** Throws unless a `wait` has claimed submission `n`. */
@@ -193,7 +210,7 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = itemsByKey(before);
   const next: Desk = { notes: desk.notes, drafts: {}, sent: {}, undone: {} };
   for (const [key, item] of itemsByKey(after)) {
-    const same = JSON.stringify(old.get(key)) === JSON.stringify(item);
+    const same = sameWords(old.get(key)?.item, item.item);
     const draft = desk.drafts[key];
     const edit = editAfter(draft?.edit, old.get(key), item);
     if (draft && (same || draft.notes || edit)) {
@@ -279,6 +296,17 @@ function waitingOn(dir: string): number {
   return (currentBrief(dir)?.brief.workstreams ?? [])
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
+
+/** What `list` prints for each desk of a tenant, the one with the newest brief last. */
+export const listDesks = (tenant: string) =>
+  shownDesks(tenant).map(({ dir }) => {
+    try {
+      const { n, brief } = currentBrief(dir)!;
+      return { dir, title: brief.title, n, waiting: waitingOn(dir) };
+    } catch (err) {
+      return { dir, damage: (err as Error).message };
+    }
+  });
 
 function waiting(tenant: string | null): number | null {
   const newest = shownDesks(tenant).at(-1);
@@ -389,6 +417,10 @@ const saveNote = (dir: string, body: Record<string, unknown>) => {
   writeDesk(dir, { ...readDesk(dir), notes: body.notes });
 };
 
+/** Tells the open pages of the desk what Submit now sends. `page` lets the one that saved it skip that. */
+const announceDraft = (tabs: Tabs, id: string, { page }: Record<string, unknown>) =>
+  tabs.send(id, { kind: 'draft', page });
+
 /** Refuses a submit from a page that shows another message than it would send. An older page sends no `edits`. */
 const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
   if (!isRecord(edits)) return;
@@ -494,12 +526,16 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       const body = await readJsonBody(req);
       const before = waitingOn(dir);
       saveDraft(dir, body);
+      announceDraft(tabs, id, body);
       if (waitingOn(dir) !== before) tabs.linksChanged();
       return sendJson(res, { ok: true });
     }
-    case 'POST api/note':
-      saveNote(dir, await readJsonBody(req));
+    case 'POST api/note': {
+      const body = await readJsonBody(req);
+      saveNote(dir, body);
+      announceDraft(tabs, id, body);
       return sendJson(res, { ok: true });
+    }
     case 'POST api/submit':
       submit(dir, await readJsonBody(req));
       tabs.send(id, 'changed');

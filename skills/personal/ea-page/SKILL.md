@@ -20,7 +20,9 @@ The page finds the active grills of every session in `sessions` by its `terminal
 
 If Jason says the page is gone, run `ea-page open <desk>`.
 
-A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. When you reword an item, his note and his unsent edit of its message stay but his pick clears, and an item he already sent opens again, unless he marked it done and your only change is that `message` is now the text he posted. Drop an item once it is settled.
+To look up what he answered before, for example when you take over a desk, run `ea-page log <desk>`: it prints every submission as markdown, in the words he read. To find which desks of this repository still wait on him, and their addresses, run `ea-page list --open`.
+
+A push replaces the whole brief, so send every workstream each time. Keep the `id` and the exact words of an item that has not changed: its answer stays. A `panel` can arrive or change later without clearing it. When you reword an item, his note and his unsent edit of its message stay but his pick clears, and an item he already sent opens again, unless he marked it done and your only change is that `message` is now the text he posted. Drop an item once it is settled.
 
 ## Read a submission
 
@@ -72,10 +74,10 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 
 - **`sessions`:** only agents in their own terminal, with `terminal` exactly as `hc ls` (Herdr) or `rex block ls --short=false` (Rex) prints it, or the page cannot find the session's grills. The work of a background subagent has no terminal: make it a task.
 - **`tasks`:** the order of work, in the order you will do it. This is its one place: the headline says where the workstream stands, and `inFlight` holds only work that is not a task. `state` is `todo`, `doing`, `done` or `dropped`. `needs` lists tasks of any workstream that must be done or dropped first. `waitsOn` names any other wait in words that follow "waits on", and a wait on Jason starts with "your", because `ea-page brief` warns about one that no item asks him about; remove it when the wait is over. `ea-page next` says to start every `todo` task with neither, so give a task that needs Jason's go-ahead a `waitsOn` until his answer authorizes it.
-- **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. **`level`:** `high`, `medium` or `low`.
+- **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. `done` moves the workstream into a closed fold below the others, so set it once nothing in it waits on Jason. **`level`:** `high`, `medium` or `low`.
 - **`id`:** letters, digits, `.`, `_` and `-`, unique within its workstream across actions, questions and concerns. A task's `id` is unique among the tasks of the whole brief.
 - **`sources`:** put each workstream's PRs, tickets and other useful pages here with a `url`, because the page shows those links at the top of the card. A `path` goes in the reference block at the bottom.
 - **`actions`:** only what Jason alone can do. A message for him to send goes in `message`, the exact text and nothing else, and `detail` holds the explanation. `message` and `command` get a copy button, and a message pastes with its formatting. Write it in Markdown: paragraphs, bold, links, bare URLs, nested lists, `code` and code blocks. He can edit it on the page. When his notes ask you for a change, make it in his text if he edited it, and push a new brief.
-- **`questions`:** the question format of the grill-page skill, without `panel`. Set `escalated: true` on every question whose answer lets you act.
+- **`questions`:** the question format of the grill-page skill, `panel` included, for the answers of other agents. Set `escalated: true` on every question whose answer lets you act.
 - **Optional:** `nextStep`, `freeze`, `detail`, `message`, `command`, and every list.
 - Backticks, `**bold**` and `[label](https://...)` links work in all prose.

@@ -1,7 +1,8 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { type Context, parseContext } from '../excerpt.mts';
-import { InputError, isRecord } from '../http.mts';
+import { line, list, oneOf, optionalFlag, optionalText, record, text } from '../fields.mts';
+import { InputError } from '../http.mts';
+import { parseQuestion, type Question } from '../question.mts';
 
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
 export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
@@ -9,16 +10,6 @@ export const LEVELS = ['high', 'medium', 'low'] as const;
 export const RESPONSES = ['Do it', 'Leave it', 'Talk it through'];
 export const DONE = 'Done';
 
-type Option = { label: string; description: string; recommended: boolean };
-export type Question = {
-  id: string;
-  header: string;
-  question: string;
-  context: Context[];
-  options: Option[];
-  multiSelect: boolean;
-  escalated: boolean;
-};
 export type Concern = {
   id: string;
   level: typeof LEVELS[number];
@@ -119,61 +110,6 @@ export function unaskedWaits(brief: Brief): string[] {
   });
 }
 
-function record(value: unknown, at: string): Record<string, unknown> {
-  if (!isRecord(value)) throw new InputError(`${at} must be an object`);
-  return value;
-}
-
-function text(from: Record<string, unknown>, key: string, at: string): string {
-  const value = from[key];
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new InputError(`${at}${key} must be a non-empty string`);
-  }
-  return value;
-}
-
-function optionalText(from: Record<string, unknown>, key: string, at: string): string {
-  return from[key] === undefined ? '' : text(from, key, at);
-}
-
-function optionalFlag(from: Record<string, unknown>, key: string, at: string): boolean {
-  const value = from[key];
-  if (value !== undefined && typeof value !== 'boolean') {
-    throw new InputError(`${at}${key} must be true or false`);
-  }
-  return value === true;
-}
-
-function oneOf<T extends string>(
-  from: Record<string, unknown>,
-  key: string,
-  allowed: readonly T[],
-  at: string,
-): T {
-  const value = allowed.find((a) => a === from[key]);
-  if (!value) throw new InputError(`${at}${key} must be one of ${allowed.join(', ')}`);
-  return value;
-}
-
-function list<T>(
-  from: Record<string, unknown>,
-  key: string,
-  at: string,
-  parse: (entry: unknown, at: string) => T,
-): T[] {
-  const value = from[key];
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new InputError(`${at}${key} must be an array`);
-  return value.map((entry, i) => parse(entry, `${at}${key}[${i}]`));
-}
-
-function line(value: unknown, at: string): string {
-  if (typeof value !== 'string' || value.trim() === '') {
-    throw new InputError(`${at} must be a non-empty string`);
-  }
-  return value;
-}
-
 function parseId(from: Record<string, unknown>, at: string): string {
   const id = text(from, 'id', at);
   if (!/^[\w.-]+$/.test(id)) {
@@ -187,37 +123,10 @@ function refuseDuplicates(ids: string[], at: string): void {
   if (dupe) throw new InputError(`${at}id "${dupe}" appears twice`);
 }
 
-function parseQuestion(value: unknown, at: string): Question {
-  const q = record(value, at);
-  const id = parseId(q, `${at}.`);
-  const where = `${at} ("${id}").`;
-  const options = list(q, 'options', where, (entry, optionAt): Option => {
-    const o = record(entry, optionAt);
-    return {
-      label: text(o, 'label', `${optionAt}.`),
-      description: optionalText(o, 'description', `${optionAt}.`),
-      recommended: optionalFlag(o, 'recommended', `${optionAt}.`),
-    };
-  });
-  if (options.length < 2 || options.length > 4) {
-    throw new InputError(`${where}options needs 2 to 4 options, not ${options.length}`);
-  }
-  if (new Set(options.map((o) => o.label)).size !== options.length) {
-    throw new InputError(`${where}options have duplicate labels`);
-  }
-  const recommended = options.filter((o) => o.recommended).length;
-  if (recommended !== 1) {
-    throw new InputError(`${where}options need exactly one recommended option, not ${recommended}`);
-  }
-  return {
-    id,
-    header: optionalText(q, 'header', where),
-    question: text(q, 'question', where),
-    context: list(q, 'context', where, parseContext),
-    options,
-    multiSelect: optionalFlag(q, 'multiSelect', where),
-    escalated: optionalFlag(q, 'escalated', where),
-  };
+/** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
+function parseBriefQuestion(value: unknown, at: string): Question {
+  parseId(record(value, at), `${at}.`);
+  return parseQuestion(value, at);
 }
 
 function parseConcern(value: unknown, at: string): Concern {
@@ -340,7 +249,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
     },
     actions: list(w, 'actions', at, parseAction),
     concerns: list(w, 'concerns', at, parseConcern),
-    questions: list(w, 'questions', at, parseQuestion),
+    questions: list(w, 'questions', at, parseBriefQuestion),
     sessions: list(w, 'sessions', at, (entry, where) => {
       const s = record(entry, where);
       return {

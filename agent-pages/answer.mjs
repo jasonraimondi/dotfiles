@@ -7,6 +7,9 @@ const FIELDS = ['picked', 'notes', 'edit'];
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+/** Whether an item still asks the same, so its answer stands. The answers of other agents can come later. */
+export const sameWords = (a, b) => same({ ...a, panel: undefined }, { ...b, panel: undefined });
+
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.
  * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
@@ -90,7 +93,7 @@ export function merge(old, { item, draft, sent, undone }, asked) {
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
   const own = (field) => isUnsaved(field) || (!draft && sent);
-  const reworded = JSON.stringify(old.item) !== JSON.stringify(item);
+  const reworded = !sameWords(old.item, item);
   return {
     item,
     mode: 'open',
