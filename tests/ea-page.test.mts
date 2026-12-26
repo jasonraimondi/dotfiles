@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -2055,4 +2056,198 @@ test('brief SSE events tell a push apart from a submit', async () => {
   if (event.kind === 'draft') event = await nextData();
   assert.deepEqual(event, { kind: 'submitted' });
   abort.abort();
+});
+
+test('attachments on brief items and overall notes survive saves, pushes, rewords, submits, log and past answers', async () => {
+  const dir = join(scratch, 'attach-full');
+  const url = await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }],
+  }));
+  const initial = await view(url);
+  assert.equal(initial.links.attach.method, 'POST');
+  const attachUrl = (params: Record<string, string>) =>
+    `${new URL(initial.links.attach.href, url)}?${new URLSearchParams(params)}`;
+  const upload = (params: Record<string, string>, body: Uint8Array | string, type: string, extraHeaders: Record<string, string> = {}) =>
+    fetch(attachUrl(params), { method: 'POST', headers: { 'content-type': type, ...extraHeaders }, body });
+
+  // Upload image to question (no pick, only marker in notes -> counts as answer!).
+  const imgBytes = png(20, 10, 42);
+  const r1 = await upload({ brief: '1', key: 'api/gate', name: 'shot.png' }, imgBytes, 'image/png');
+  assert.equal(r1.status, 200);
+  const a1 = await r1.json();
+  assert.equal(a1.marker, '[Image #1]');
+  assert.equal(a1.kind, 'image');
+  assert.equal(a1.name, 'shot.png');
+  assert.deepEqual(readFileSync(a1.path), imgBytes);
+
+  // Image serves inline with nosniff; non-image serves as download with nosniff.
+  const servedImg = await fetch(new URL(a1.href, url));
+  assert.equal(servedImg.status, 200);
+  assert.equal(servedImg.headers.get('content-type'), 'image/png');
+  assert.equal(servedImg.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(servedImg.headers.get('content-disposition'), null);
+  assert.deepEqual(Buffer.from(await servedImg.arrayBuffer()), imgBytes);
+
+  const r2 = await upload({ brief: '1', key: 'api/send', name: 'notes.txt' }, 'hello log', 'text/plain');
+  assert.equal(r2.status, 200);
+  const a2 = await r2.json();
+  assert.equal(a2.marker, '[File #2: notes.txt]');
+  assert.equal(a2.kind, 'file');
+  const servedFile = await fetch(new URL(a2.href, url));
+  assert.equal(servedFile.status, 200);
+  assert.equal(servedFile.headers.get('content-type'), 'application/octet-stream');
+  assert.equal(servedFile.headers.get('content-disposition'), 'attachment');
+  assert.equal(servedFile.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await servedFile.text(), 'hello log');
+
+  // Upload to concern and to overall submission note.
+  const a3 = await (await upload({ brief: '1', key: 'api/risk', name: 'risk.png' }, imgBytes, 'image/png')).json();
+  assert.equal(a3.marker, '[Image #3]');
+  const a4 = await (await upload({ brief: '1', overall: '1', name: 'summary.txt' }, 'overall', 'text/plain')).json();
+  assert.equal(a4.marker, '[File #4: summary.txt]');
+
+  // Save drafts: gate has ONLY the marker (no pick), send has edit + marker, risk removes marker (excluded!), overall has marker.
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/gate', picked: [], notes: `${a1.marker}` }), 200);
+  assert.equal(await post(url, 'draft', {
+    brief: 1, key: 'api/send', picked: ['Done'], notes: `attached ${a2.marker}`, edit: { text: 'Hi Sam, fixed', newer: false },
+  }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'dropped marker' }), 200);
+  assert.equal(await post(url, 'note', { notes: `see ${a4.marker}` }), 200);
+
+  // Brief push (rewording gate!) must preserve notes + attachments on gate, send, and overall note, and never leak internal counters.
+  await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }],
+    questions: [question('gate', { escalated: true, question: 'Reworded gate?' }), question('plain')],
+  }));
+  const afterPush = await view(url);
+  assert.equal('nextAttachment' in afterPush, false);
+  assert.equal('uploads' in afterPush, false);
+  assert.equal(afterPush.drafts['api/gate'].attachments.length, 1);
+  assert.equal(afterPush.drafts['api/gate'].attachments[0].marker, '[Image #1]');
+  assert.equal(afterPush.drafts['api/send'].attachments[0].marker, '[File #2: notes.txt]');
+  assert.equal('attachments' in afterPush.drafts['api/risk'], false);
+  assert.equal(afterPush.attachments[0].marker, '[File #4: summary.txt]');
+
+  // Submit brief 2 and verify submission JSON, log, and past answers.
+  assert.equal(await post(url, 'submit', { brief: 2 }), 200);
+  const sub = JSON.parse((await wait(dir)).stdout);
+  assert.deepEqual(sub.attachments, [{ marker: a4.marker, kind: 'file', name: 'summary.txt', path: a4.path }]);
+  const [ws] = sub.workstreams;
+  assert.deepEqual(ws.answers, [{
+    id: 'gate', escalated: true, selected: [], notes: '[Image #1]', skipped: false,
+    attachments: [{ marker: a1.marker, kind: 'image', name: 'shot.png', path: a1.path }],
+  }]);
+  assert.deepEqual(ws.actions, [{
+    id: 'send', done: true, notes: 'attached [File #2: notes.txt]', message: 'Hi Sam, fixed',
+    attachments: [{ marker: a2.marker, kind: 'file', name: 'notes.txt', path: a2.path }],
+  }]);
+  assert.deepEqual(ws.concerns, [{ id: 'risk', response: 'Do it', notes: 'dropped marker' }]);
+  assert.equal('attachments' in ws.concerns[0], false);
+
+  // ea-page log renders attachments cleanly.
+  const log = (await run('log', dir)).stdout;
+  assert.match(log, new RegExp(`- Attachment: \\[File #4: summary\\.txt\\] \\(\`${a4.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\)`));
+  assert.match(log, new RegExp(`- Attachment: \\[Image #1\\] \\(\`${a1.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\)`));
+  assert.match(log, new RegExp(`- Attachment: \\[File #2: notes\\.txt\\] \\(\`${a2.path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\`\\)`));
+
+  // Action message tookOver on next brief preserves sent.attachments; dropped gate moves to past answers with attachments.
+  await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam, fixed' }],
+    questions: [],
+    concerns: [],
+  }));
+  const afterTakeOver = await view(url);
+  assert.equal(afterTakeOver.sent['api/send'].attachments[0].marker, '[File #2: notes.txt]');
+  const pastList = await past(url, 'api');
+  const pastGate = pastList.answers.find((a) => a.text === 'Reworded gate?') as any;
+  assert.equal(pastGate.attachments.length, 1);
+  assert.equal(pastGate.attachments[0].marker, '[Image #1]');
+  assert.equal((await fetch(new URL(pastGate.attachments[0].href, url))).status, 200);
+
+  // Attachment numbers are NEVER reused across briefs/submissions (next must be #5, even after clearing/submitting).
+  const a5 = await (await upload({ brief: '3', key: 'api/send', name: 'again.png' }, imgBytes, 'image/png')).json();
+  assert.equal(a5.marker, '[Image #5]');
+});
+
+test('brief attach and file routes enforce security guards, limits, and concurrent upload numbering', async () => {
+  const dir = join(scratch, 'attach-guards');
+  const url = await push(dir, workstream({
+    settled: [{ id: 's1', decision: 'Keep it' }],
+  }));
+  const { links } = await view(url);
+  const attachHref = new URL(links.attach.href, url).href;
+
+  // Missing token -> 404.
+  const { origin, pathname } = new URL(attachHref);
+  const [, token] = pathname.split('/');
+  assert.equal((await fetch(`${origin}${pathname.replace(token, 'bad')}`, { method: 'POST', body: 'x' })).status, 404);
+
+  // Wrong Origin -> 403; matching Origin (including HTTPS proxy + x-forwarded-for!) -> 200.
+  const postRaw = (pathAndQuery: string, headers: Record<string, string>, body: string | Buffer) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      request(pathAndQuery, { method: 'POST', headers }, async (res) => {
+        let text = '';
+        for await (const chunk of res) text += chunk;
+        resolve({ status: res.statusCode ?? 0, body: text });
+      }).on('error', reject).end(body);
+    });
+  const q = `${attachHref}?brief=1&key=api%2Fgate&name=shot.png`;
+  assert.equal((await postRaw(q, { host: 'pages.example', origin: 'https://evil.example', 'content-type': 'image/png' }, 'x')).status, 403);
+  const proxied = await postRaw(q, {
+    host: 'pages.example', origin: 'https://pages.example', 'x-forwarded-for': '192.0.2.10', 'content-type': 'image/png',
+  }, 'x');
+  assert.equal(proxied.status, 200);
+  assert.equal(JSON.parse(proxied.body).marker, '[Image #1]');
+
+  // Invalid targets: settled decision (400), unknown key (404), stale brief (409).
+  assert.equal((await fetch(`${attachHref}?brief=1&key=api%2Fsettled%2Fs1&name=a.png`, { method: 'POST', body: 'x' })).status, 400);
+  assert.equal((await fetch(`${attachHref}?brief=1&key=api%2Fnope&name=a.png`, { method: 'POST', body: 'x' })).status, 404);
+  assert.equal((await fetch(`${attachHref}?brief=99&key=api%2Fgate&name=a.png`, { method: 'POST', body: 'x' })).status, 409);
+
+  // Path traversal in filename is sanitized and stored directly inside attachments/.
+  const weird = await (await fetch(`${attachHref}?brief=1&key=api%2Fgate&name=${encodeURIComponent('../../evil name.txt')}`, {
+    method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'safe',
+  })).json();
+  assert.ok(weird.path.startsWith(realpathSync(join(dir, 'attachments'))));
+  assert.equal(readFileSync(weird.path, 'utf8'), 'safe');
+
+  // Oversized upload (> 25 MB) is refused with 413.
+  const tooBig = await fetch(`${attachHref}?brief=1&key=api%2Fgate&name=big.bin`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: Buffer.alloc(25 * 1024 * 1024 + 1),
+  });
+  assert.equal(tooBig.status, 413);
+
+  // SVG upload is stored as a downloadable file, never an inline image.
+  const svg = await (await fetch(`${attachHref}?brief=1&key=api%2Fgate&name=x.svg`, {
+    method: 'POST', headers: { 'content-type': 'image/svg+xml' }, body: '<svg/>',
+  })).json();
+  assert.equal(svg.kind, 'file');
+  const servedSvg = await fetch(new URL(svg.href, url));
+  assert.equal(servedSvg.headers.get('content-disposition'), 'attachment');
+  assert.equal(servedSvg.headers.get('content-type'), 'application/octet-stream');
+
+  // File route refuses files outside attachments/ and symlinks pointing outside.
+  assert.equal((await fetch(`${url}api/file?path=${encodeURIComponent('/etc/hosts')}`)).status, 404);
+  const escapeLink = join(dir, 'attachments', 'escape.png');
+  symlinkSync('/etc/hosts', escapeLink);
+  assert.equal((await fetch(`${url}api/file?path=${encodeURIComponent(escapeLink)}`)).status, 404);
+
+  // Concurrent uploads under the same filename keep distinct numbers and both files.
+  const slow = (bytes: string) => new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request(`${attachHref}?brief=1&key=api%2Fgate&name=image.png`, {
+      method: 'POST', headers: { 'content-type': 'image/png' },
+    }, async (res) => {
+      let text = '';
+      for await (const chunk of res) text += chunk;
+      resolve({ status: res.statusCode ?? 0, body: text });
+    });
+    req.on('error', reject);
+    req.write(bytes.slice(0, 1));
+    setTimeout(() => req.end(bytes.slice(1)), 50);
+  });
+  const [c1, c2] = await Promise.all([slow('first'), slow('second')]);
+  assert.deepEqual([c1.status, c2.status], [200, 200]);
+  const [m1, m2] = [JSON.parse(c1.body), JSON.parse(c2.body)];
+  assert.deepEqual([m1.marker, m2.marker].sort(), ['[Image #4]', '[Image #5]']);
+  assert.deepEqual([readFileSync(m1.path, 'utf8'), readFileSync(m2.path, 'utf8')].sort(), ['first', 'second']);
 });
