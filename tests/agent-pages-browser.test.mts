@@ -234,6 +234,53 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
   });
 
+  test('Submit on a brief says what it sends', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('label', workstream('a', decision), workstream('b', decision)));
+    const label = (text: string) => until(() => page.texts('#send .primary'), [text]);
+    await label('Submit');
+    await page.click('#overall-notes');
+    await page.type('hi');
+    await label('Submit your note');
+    await page.click('[id="a/gate/Yes"]');
+    await label('Submit 1 answer');
+    await page.eval(() => { location.hash = 'b'; });
+    await page.click('[id="b/gate/notes"]');
+    await page.type('why');
+    await label('Submit 2 answers');
+    await page.click('#send .primary');
+    await label('Submit');
+  });
+
+  test('a done workstream moves into a fold, and takes neither the caret nor the focus of the user', async (t) => {
+    const pages = await startPages(t);
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => workstream(id, decision));
+    const done = (ws: object) => ({ ...ws, status: 'done' });
+    const page = await browser.page(t, await pages.brief('done', done(a), b, c));
+    const links = () => page.texts('#drawer li a');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+    assert.deepEqual(await links(), ['1 b Waiting on you', '1 c Waiting on you']);
+    assert.deepEqual(await page.texts('#done summary'), ['Done (1) 1']);
+
+    await page.click('[id="b/gate/notes"]');
+    await page.type('half');
+    await pages.brief('done', done(a), done(b), c);
+    await until(() => page.texts('#done summary'), ['Done (2) 1']);
+    await page.type(' typed');
+    assert.equal(await page.value('[id="b/gate/notes"]'), 'half typed');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+
+    await page.eval(() => document.getElementById('c/tab')!.focus());
+    await pages.brief('done', done(a), done(b), done(c));
+    await until(links, []);
+    assert.equal(await page.eval(() => document.activeElement?.closest('#done')?.firstElementChild === document.activeElement), true);
+
+    await page.click('#done summary');
+    await pages.brief('done', done(a), done(b), done({ ...c, headline: 'Shipped.' }));
+    await page.until(() => document.querySelector('[aria-labelledby="c/heading"] .headline')!.textContent, 'Shipped.');
+    assert.deepEqual(await links(), ['1 a Done', 'b Done 1 ready', '1 c Done']);
+  });
+
   test('a question on a brief shows the answers of other agents, and names them at the option they chose', async (t) => {
     const pages = await startPages(t);
     const panel = [

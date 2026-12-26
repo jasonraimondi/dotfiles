@@ -80,7 +80,11 @@
   nav a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a[aria-current="page"] { position: relative; background: var(--selected); }
   nav a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  nav a:focus-visible { outline-offset: -1px; }
+  nav :is(a, summary):focus-visible { outline-offset: -1px; }
+  nav summary { position: relative; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; font-size: var(--small); border-block-end: 1px solid var(--line-soft); cursor: pointer; }
+  nav summary .waiting { margin-inline-start: auto; }
+  #done:not([open]):has([aria-current="page"]) summary { background: var(--selected); }
+  #done:not([open]):has([aria-current="page"]) summary::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   .waiting { padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
   nav .ready { margin-inline-start: auto; }
@@ -289,7 +293,7 @@
     :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
     a, button, summary, label, input { touch-action: manipulation; }
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
-    nav a { padding-block: 0.7rem; }
+    nav :is(a, summary) { padding-block: 0.7rem; }
     .item > summary, .option { padding-block: 0.65rem; }
     .reference summary, .tasks summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
@@ -309,7 +313,7 @@
     <span class="waiting" hidden></span>
     <span class="status" hidden></span>
   </button>
-  <nav id="drawer" aria-label="Workstreams"><ul id="tabs"></ul></nav>
+  <nav id="drawer" aria-label="Workstreams"></nav>
 </div>
 <main>
   <p id="empty" class="empty">Loading the brief…</p>
@@ -325,6 +329,7 @@ import {
   agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
   ready, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
 } from '../../answer.mjs';
+import { submitLabel } from '../../blank.mjs';
 import {
   askLater, autosave, ContextFigure, CopyButton, elements, follow, holdStill, html, PanelAnswers, peerTags, request, rich,
   UnreadLine,
@@ -695,24 +700,39 @@ function Workstream({ ws }) {
   `;
 }
 
+function Tab({ ws }) {
+  const own = answersOf(ws);
+  const open = own.filter(waiting).length;
+  const done = own.filter(ready).length;
+  return html`
+    <li>
+      <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
+        <span class="waiting" hidden=${open === 0}>${open}</span>
+        ${ws.name}
+        <span class="status" data-status=${ws.status}>
+          ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
+        </span>
+        ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
+      </a>
+    </li>
+  `;
+}
+
+const isDone = (ws) => ws.status === 'done';
+
 function Tabs() {
-  return view.workstreams.map((ws) => {
-    const own = answersOf(ws);
-    const open = own.filter(waiting).length;
-    const done = own.filter(ready).length;
-    return html`
-      <li key=${ws.id}>
-        <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
-          <span class="waiting" hidden=${open === 0}>${open}</span>
-          ${ws.name}
-          <span class="status" data-status=${ws.status}>
-            ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
-          </span>
-          ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
-        </a>
-      </li>
-    `;
-  });
+  const done = view.workstreams.filter(isDone);
+  const open = done.flatMap(answersOf).filter(waiting).length;
+  const tabs = (workstreams) => workstreams.map((ws) => html`<${Tab} key=${ws.id} ws=${ws} />`);
+  return html`
+    <ul id="tabs">${tabs(view.workstreams.filter((ws) => !isDone(ws)))}</ul>
+    ${done.length ? html`
+      <details id="done">
+        <summary>${`Done (${done.length})`}<span class="waiting" hidden=${open === 0}>${open}</span></summary>
+        <ul>${tabs(done)}</ul>
+      </details>
+    ` : null}
+  `;
 }
 
 function Brief() {
@@ -778,7 +798,7 @@ function Brief() {
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
-      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>Submit</button>
+      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -806,7 +826,7 @@ function drawToggle() {
 function draw() {
   render(html`<${Brief} />`, $('main'));
   if (!view) return;
-  render(html`<${Tabs} />`, $('#tabs'));
+  render(html`<${Tabs} />`, $('#drawer'));
   const open = [...answers.values()].filter(waiting).length;
   document.title = (open ? `(${open}) ` : '') + view.title;
   drawToggle();
@@ -854,7 +874,8 @@ function show(next, asked) {
   const focused = document.activeElement;
   const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const newBrief = view !== null && next.n !== view.n;
-  view = next;
+  // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
+  view = { ...next, workstreams: [...next.workstreams.filter((ws) => !isDone(ws)), ...next.workstreams.filter(isDone)] };
   const keys = new Set();
   for (const ws of view.workstreams) {
     for (const group of GROUPS) {
@@ -881,7 +902,9 @@ function show(next, asked) {
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
-    const again = document.getElementById(focused.id);
+    const same = document.getElementById(focused.id);
+    // A workstream that is done now can have taken its link into the closed fold.
+    const again = same?.closest('#done:not([open])') ? $('#done summary') : same;
     again?.focus({ preventScroll: true });
     if (caret && again) again.setSelectionRange(...caret);
   }
