@@ -40,7 +40,7 @@ Send each peer one standing brief:
 - Per question: an answer, confidence (high, medium, low), `file:line` evidence for every fact, and `needs-user: <reason>` when the call belongs to the user under the escalation rule below (inline the rule).
 - Then any branches the tree is missing, one line each.
 - With `domain-modeling` loaded: the glossary path, and a one-line flag for each term an answer or question uses that conflicts with the glossary or is used loosely.
-- ≤400 words per reply.
+- Only the fields above in each reply, with no preamble.
 - The reply destination and delivery method, per the current host's agent controls.
 
 ## 3. Run a round
@@ -79,7 +79,7 @@ The user vetoes a settled decision with its Veto toggle while its round is open,
 The grill closes when the frontier is empty and no veto is pending.
 
 1. Write the handoff per `grilling`.
-2. Send every peer the handoff path for one review: gaps, contradictions with the log, and facts the code disputes, with `file:line`, ≤400 words. A gap that needs a decision reopens the grill; fix the rest in the handoff.
+2. Send every peer the handoff path for one review: gaps, contradictions with the log, and facts the code disputes, with `file:line`. A gap that needs a decision reopens the grill; fix the rest in the handoff.
 3. Show the user the handoff path, its summary, and the list of `(panel)` decisions.
 4. Close the panel sessions per the current host's agent controls, unless the user asked to keep them.
 
