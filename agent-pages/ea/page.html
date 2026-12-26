@@ -211,7 +211,10 @@
   .option input { margin-block-start: 0.25rem; }
   .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
   .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
-  .tools { display: flex; align-items: end; justify-content: space-between; gap: 0.75rem; min-height: 1.75rem; }
+  .tools { display: flex; flex-wrap: wrap; align-items: end; justify-content: end; gap: 0.25rem 0.75rem; min-height: 1.75rem; }
+  .tools .notes { margin-inline-end: auto; }
+  /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
+  .tools .wide { display: none; }
   .notes { font-size: var(--small); color: var(--muted); }
   textarea { display: block; width: 100%; min-height: 2.25rem; field-sizing: content; margin-block-start: 0.2rem; padding: 0.4rem 0.6rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
   textarea:focus-visible { outline: 0; border-color: var(--accent); }
@@ -235,6 +238,19 @@
   button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
   button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
   button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
+  button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
+  button[aria-pressed="true"]::before { content: '✓ ' / ''; }
+
+  .settled { margin-block: 0.6rem; border: 1px solid var(--line); border-radius: 6px; }
+  .settled li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.75rem; padding: 0.35rem 0.75rem; overflow-wrap: anywhere; }
+  .settled li + li { border-block-start: 1px solid var(--line-soft); }
+  .settled .why { color: var(--muted); }
+  .settled .vetoed .decision { text-decoration: line-through; }
+  .settled :is(textarea, .saved) { grid-column: 2; }
+  .settled .sent { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; font-size: var(--small); color: var(--muted); }
+  .settled .sent span { min-width: 0; white-space: pre-wrap; }
+  .veto { display: flex; align-items: center; align-self: start; gap: 0.3rem; min-width: 4em; min-height: 1.5rem; font-size: var(--small); color: var(--muted); white-space: nowrap; }
+  .vetoed span.veto { font-weight: 600; color: var(--text); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
   @container content (width >= 36rem) {
@@ -248,6 +264,7 @@
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
+    .tools .wide { display: inline; }
     [data-state="sent"] .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 50%; }
     .ln { padding-inline: 0.75rem; }
     .ln[data-n]::before { margin-inline-end: 2ch; }
@@ -303,7 +320,8 @@
     .reference summary, .tasks summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
-    .option input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
+    .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
+    .veto { min-height: var(--tap); }
     textarea { min-height: var(--tap); }
   }
 </style>
@@ -374,7 +392,8 @@ let lastSent = null;
 let problem = null;
 let refused = null;
 let sending = false;
-// What this browser holds for each item, keyed "workstream/item".
+// What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
+// "workstream/settled/decision".
 const answers = new Map();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
@@ -386,7 +405,14 @@ const PAGE = Math.random().toString(36).slice(2);
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
-const answersOf = (ws) => GROUPS.flatMap((group) => group.items(ws).map((item) => answers.get(keyOf(ws, item))));
+const settledKey = (ws, s) => `${ws.id}/settled/${s.id}`;
+const settledOf = (ws) => (view.links.veto ? ws.settled ?? [] : []);
+/** All that the user can answer in a workstream. */
+const entriesOf = (ws) => [
+  ...GROUPS.flatMap(({ kind, items }) => items(ws).map((item) => ({ key: keyOf(ws, item), kind, item }))),
+  ...settledOf(ws).map((item) => ({ key: settledKey(ws, item), kind: 'decision', item })),
+];
+const answersOf = (ws) => entriesOf(ws).map(({ key }) => answers.get(key));
 
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
@@ -509,6 +535,7 @@ function updateAnswer(key, kind, item, asked, newBrief) {
     answer.opened = !locked(answer);
     answer.saved = '';
     answer.badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
+    if (locked(answer)) answer.typesReason = false;
   }
   if (locked(answer)) answer.draft.cancel();
   // The server refuses a save made on the brief before this one.
@@ -517,8 +544,8 @@ function updateAnswer(key, kind, item, asked, newBrief) {
 
 function changed(answer, values, delay) {
   enter(answer, values);
-  // An updated item has lost its pick, so the badge stays until there is a new one.
-  if (answer.badge === 'New' || answer.picked.length > 0) answer.badge = null;
+  // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
+  if (answer.badge === 'New' || answer.picked.length > 0 || answer.unclear) answer.badge = null;
   answer.draft.changed(delay);
   refused = null;
   draw();
@@ -530,9 +557,9 @@ function Item({ answer }) {
   const isLocked = locked(answer);
   const kept = keepsSent(answer);
   const state = isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
-  const { picked, notes } = kept ? answer.sent : answer;
+  const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
-    [...picked, edited(answer) ? 'Edited message' : '', notes.trim()].filter(Boolean).join(' · ');
+    [...picked, edited(answer) ? 'Edited message' : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
 
   function pick(e, choice) {
@@ -549,7 +576,7 @@ function Item({ answer }) {
     focusFirst();
   }
   function change() {
-    changed(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit }, 0);
+    changed(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit, unclear: answer.unclear }, 0);
     focusFirst();
   }
   function type(e) {
@@ -581,12 +608,64 @@ function Item({ answer }) {
       </fieldset>
       <div class="tools">
         <label class="notes" for=${`${key}/notes`}>Notes</label>
-        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} onClick=${clear}>Clear selection</button>
+        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+        ${kind === 'question' && view.links.explain && !isLocked ? html`
+          <button type="button" aria-pressed=${String(answer.unclear)}
+            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
+            onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
+        ` : null}
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
       <textarea id=${`${key}/notes`} value=${answer.notes} readOnly=${isLocked} onInput=${type} onBlur=${answer.draft.save}></textarea>
       <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : answer.saved}</div>
     </details>
+  `;
+}
+
+/** A decision made without the user, with its veto. */
+function Settled({ answer }) {
+  const { key, item, notes, badge } = answer;
+  const isLocked = locked(answer);
+  const kept = keepsSent(answer);
+  const vetoed = answer.picked.length > 0;
+  const box = `${key}/veto`;
+  const field = `${key}/notes`;
+  const words = `${key}/words`;
+
+  function toggle(e) {
+    const picked = e.currentTarget.checked ? ['Veto'] : [];
+    answer.typesReason = false;
+    changed(answer, { picked }, 0);
+    if (picked.length) document.getElementById(field).focus();
+  }
+  function type(e) {
+    // The new words of a push clear the veto, and the field must not go when he then empties it to type another reason.
+    answer.typesReason = true;
+    changed(answer, { notes: e.currentTarget.value }, 600);
+  }
+  function change() {
+    changed(answer, { picked: answer.picked, notes }, 0);
+    document.getElementById(box).focus();
+  }
+
+  return html`
+    <li class=${vetoed ? 'vetoed' : null}>
+      ${isLocked
+        ? html`<span class="veto">Vetoed</span>`
+        : html`<label class="veto"><input type="checkbox" id=${box} aria-describedby=${words} checked=${vetoed} onChange=${toggle} />Veto</label>`}
+      <div>
+        <span id=${words}><span class="decision">${rich(item.decision)}</span>${item.reason ? html`<span class="why">${' — '}${rich(item.reason)}</span>` : null}</span>
+        ${badge ? html`${' '}<span class="tag">${badge}</span>` : null}
+        ${isLocked ? html`
+          <div class="sent"><span>${notes.trim() ? `✓ Sent. Your reason: ${notes.trim()}` : '✓ Sent'}</span><button type="button" onClick=${change}>Change</button></div>
+        ` : null}
+        ${kept ? html`<div class="sent">Your sent veto stays. To take it back, write a note to your EA below.</div>` : null}
+        ${!vetoed && !kept && notes.trim() ? html`<div class="sent">Not vetoed, so Submit does not send your reason.</div>` : null}
+      </div>
+      <textarea id=${field} rows="1" placeholder="Why veto it? (optional)" aria-label="Why veto it?" aria-describedby=${words}
+        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${answer.draft.save}></textarea>
+      <div class=${savedClass(answer.draft)} aria-live="polite">${answer.saved}</div>
+    </li>
   `;
 }
 
@@ -672,6 +751,8 @@ function Workstream({ ws }) {
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
   const status = statusBesideCount(ws.status, open);
+  const settled = own.filter((answer) => answer.kind === 'decision');
+  const vetoes = settled.filter((answer) => answer.picked.length > 0).length;
   const related = relatedLists(ws);
   const links = ws.sources.filter((s) => s.url);
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
@@ -695,6 +776,10 @@ function Workstream({ ws }) {
           </section>
         `;
       })}
+      <section class="group" hidden=${settled.length === 0}>
+        <h3>Decided without you<span>${vetoes ? `${vetoes} vetoed` : 'veto what you do not want'}</span></h3>
+        <ul class="settled">${settled.map((answer) => html`<${Settled} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}</ul>
+      </section>
       <section class="related" hidden=${related.length === 0}>${related}</section>
       <section class="next" hidden=${!ws.nextStep}>
         ${ws.nextStep ? html`
@@ -757,7 +842,7 @@ function Brief() {
     ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
     : lastSent ?? 'Answer what you can and submit.';
   const cleared = all.filter(keepsSent).length;
-  const hasBlank = all.some((answer) => !locked(answer) && !answered(answer) && !keepsSent(answer));
+  const hasBlank = all.some((answer) => answer.kind !== 'decision' && !locked(answer) && !answered(answer) && !keepsSent(answer));
   const blanks = [
     hasBlank ? 'Blank items stay open.' : '',
     cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
@@ -890,11 +975,9 @@ function show(next, asked) {
   view = { ...next, workstreams: [...next.workstreams.filter((ws) => !isDone(ws)), ...next.workstreams.filter(isDone)] };
   const keys = new Set();
   for (const ws of view.workstreams) {
-    for (const group of GROUPS) {
-      for (const item of group.items(ws)) {
-        keys.add(keyOf(ws, item));
-        updateAnswer(keyOf(ws, item), group.kind, item, asked, newBrief);
-      }
+    for (const { key, kind, item } of entriesOf(ws)) {
+      keys.add(key);
+      updateAnswer(key, kind, item, asked, newBrief);
     }
   }
   for (const [key, answer] of [...answers]) {

@@ -20,6 +20,8 @@ import { shows, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
+  type Decision,
+  decisionsOf,
   DONE,
   figuresOf,
   type Item,
@@ -34,9 +36,12 @@ import type { DeskFacts } from './next.mts';
 
 /** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
 type Edit = { text: string; newer: boolean };
-/** What the user has entered for one item: the labels they picked, a note, and their edit of a message. */
-type Answer = { picked: string[]; notes: string; edit?: Edit };
-/** What the page keeps between submissions, keyed "workstream/item". */
+/**
+ * What the user has entered for one item: the labels they picked, a note, their edit of a message, and whether they
+ * asked to explain it. A field that few answers have is left out of the others.
+ */
+type Answer = { picked: string[]; notes: string; edit?: Edit; unclear?: true };
+/** What the page keeps between submissions, keyed "workstream/item", or "workstream/settled/decision". */
 type Desk = {
   notes: string;
   drafts: Record<string, Answer>;
@@ -46,10 +51,12 @@ type Desk = {
 };
 type SentWorkstream = {
   id: string;
-  answers: { id: string; escalated: boolean; selected: string[]; notes: string; skipped: false }[];
+  answers: { id: string; escalated: boolean; selected: string[]; notes: string; skipped: false; unclear?: true }[];
   concerns: { id: string; response: string | null; notes: string }[];
   /** `message` is the user's text, only when they edited the agent's. */
   actions: { id: string; done: boolean; notes: string; message?: string }[];
+  /** Left out when there are none. */
+  vetoes?: { id: string; decision: string; reason: string }[];
 };
 export type Submission = { submittedAt: string; notes: string; workstreams: SentWorkstream[] };
 
@@ -92,7 +99,12 @@ function readDesk(dir: string): Desk {
   return { notes: '', drafts: {}, sent: {}, undone: {}, ...saved };
 }
 
-const draftsIn = (desk: Desk) => Object.keys(desk.drafts).length + (desk.notes.trim() ? 1 : 0);
+/** A veto that the user took back keeps its reason as a draft, but there is nothing to send. */
+const sends = ({ kind }: Item | Decision, { picked }: Answer) => kind !== 'decision' || picked.length > 0;
+
+const draftsIn = (brief: Brief, desk: Desk) =>
+  [...answerable(brief)].filter(([key, item]) => desk.drafts[key] && sends(item, desk.drafts[key])).length +
+  (desk.notes.trim() ? 1 : 0);
 
 const writeDesk = (dir: string, desk: Desk) => writeJson(join(dir, 'desk.json'), desk);
 
@@ -154,14 +166,15 @@ export function deskFacts(dir: string): DeskFacts {
   const at = (n: number) => ({ n, path: join(folder, `${n}.json`) });
   const desk = readDesk(dir);
   const { brief } = currentBrief(dir)!;
-  const keys = [...itemsByKey(brief).keys()];
+  const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
   const after = unfinishedNeeds(brief);
   return {
     unread: all.filter((n) => !claimed.includes(n)).map(at),
     unhandled: unhandled.map(at),
-    // Unlike `waitingIn`: a draft can still change, and a note alone decides nothing.
+    // Unlike `waitingIn`: a draft can still change, and a note alone or "Explain this" decides nothing.
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
-    drafts: draftsIn(desk),
+    vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
+    drafts: draftsIn(brief, desk),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
 }
@@ -189,25 +202,29 @@ function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
   }
 }
 
-function itemsByKey(brief: Brief): Map<string, Item> {
+/** All that the user can answer. An id holds no "/", so a decision never has the key of an item with the same id. */
+function answerable(brief: Brief): Map<string, Item | Decision> {
   return new Map(
-    brief.workstreams.flatMap((ws) =>
-      itemsOf(ws).map((i): [string, Item] => [`${ws.id}/${i.item.id}`, i])
-    ),
+    brief.workstreams.flatMap((ws): [string, Item | Decision][] => [
+      ...itemsOf(ws).map((i): [string, Item] => [`${ws.id}/${i.item.id}`, i]),
+      ...decisionsOf(ws).map((d): [string, Decision] => [settledKey(ws, d.item), d]),
+    ]),
   );
 }
 
-const messageOf = (item: Item | undefined) => item?.kind === 'action' ? item.item.message : undefined;
+const settledKey = (ws: Workstream, { id }: { id: string }) => `${ws.id}/settled/${id}`;
+
+const messageOf = (item: Item | Decision | undefined) => item?.kind === 'action' ? item.item.message : undefined;
 
 /** Whether the only change to an action the user did is that its message is now the text they posted. */
-function tookOver(sent: Answer, before: Item | undefined, after: Item): boolean {
+function tookOver(sent: Answer, before: Item | Decision | undefined, after: Item | Decision): boolean {
   if (!sent.edit || !sent.picked.length || before?.kind !== 'action') return false;
   const message = messageOf(after);
   return !isEdit(message, sent.edit.text) &&
     sameWords({ ...before.item, message }, after.item);
 }
 
-function editAfter(edit: Edit | undefined, before: Item | undefined, after: Item): Edit | undefined {
+function editAfter(edit: Edit | undefined, before: Item | Decision | undefined, after: Item | Decision): Edit | undefined {
   const message = messageOf(after);
   if (!edit || after.kind !== 'action' || !isEdit(message, edit.text)) return undefined;
   return { text: edit.text, newer: edit.newer || messageOf(before) !== message };
@@ -215,12 +232,12 @@ function editAfter(edit: Edit | undefined, before: Item | undefined, after: Item
 
 /**
  * Moves the desk to a new brief. A pick answers the exact words it was made on,
- * so only a note and an edit survive a change to their item.
+ * and "Explain this" is about them too, so only a note and an edit survive a change to their item.
  */
 function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
-  const old = itemsByKey(before);
+  const old = answerable(before);
   const next: Desk = { notes: desk.notes, drafts: {}, sent: {}, undone: {} };
-  for (const [key, item] of itemsByKey(after)) {
+  for (const [key, item] of answerable(after)) {
     const same = sameWords(old.get(key)?.item, item.item);
     const draft = desk.drafts[key];
     const edit = editAfter(draft?.edit, old.get(key), item);
@@ -238,17 +255,22 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   return next;
 }
 
+/** An agent could take a pick on a question that the user does not understand for an approval, so it gets none. */
+const decided = ({ picked, unclear }: Answer) => unclear ? [] : picked;
+
 function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission {
   const workstreams = brief.workstreams.map((ws): SentWorkstream => {
     const sent: SentWorkstream = { id: ws.id, answers: [], concerns: [], actions: [] };
     for (const { kind, item } of itemsOf(ws)) {
       const draft = desk.drafts[`${ws.id}/${item.id}`];
       if (!draft) continue;
-      const { picked, notes, edit } = draft;
+      const { picked, notes, edit, unclear } = draft;
       const { id } = item;
       switch (kind) {
         case 'question':
-          sent.answers.push({ id, escalated: item.escalated, selected: picked, notes, skipped: false });
+          sent.answers.push({
+            id, escalated: item.escalated, selected: decided(draft), notes, skipped: false, ...(unclear && { unclear }),
+          });
           break;
         case 'concern':
           sent.concerns.push({ id, response: picked[0] ?? null, notes });
@@ -261,13 +283,17 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
         }
       }
     }
-    return sent;
+    const vetoes = decisionsOf(ws).flatMap((d) => {
+      const draft = desk.drafts[settledKey(ws, d.item)];
+      return draft && sends(d, draft) ? [{ id: d.item.id, decision: d.item.decision, reason: draft.notes }] : [];
+    });
+    return { ...sent, ...(vetoes.length && { vetoes }) };
   });
   return {
     submittedAt,
     notes: desk.notes,
     workstreams: workstreams.filter((w) =>
-      w.answers.length + w.concerns.length + w.actions.length > 0
+      w.answers.length + w.concerns.length + w.actions.length + (w.vetoes?.length ?? 0) > 0
     ),
   };
 }
@@ -298,7 +324,7 @@ function waitingIn(ws: Workstream, desk: Desk): number {
     const key = `${ws.id}/${item.id}`;
     const answer = desk.drafts[key] ?? desk.sent[key];
     if (!answer) return true;
-    return answer.picked.length === 0 && (kind === 'action' || answer.notes.trim() === '');
+    return answer.picked.length === 0 && (kind === 'action' || (answer.notes.trim() === '' && !answer.unclear));
   }).length;
 }
 
@@ -384,7 +410,7 @@ const briefFor = (dir: string, body: Record<string, unknown>): Brief => {
   return current.brief;
 };
 
-function parseEdit(value: unknown, item: Item): Edit | undefined {
+function parseEdit(value: unknown, item: Item | Decision): Edit | undefined {
   if (value === null) return undefined;
   if (item.kind !== 'action' || !isRecord(value) || typeof value.text !== 'string' || typeof value.newer !== 'boolean') {
     throw new HttpError(400, '"edit" must be null, or the "text" of an action\'s message and whether there is a "newer" one');
@@ -396,9 +422,16 @@ function parseEdit(value: unknown, item: Item): Edit | undefined {
   return isEdit(messageOf(item), text) ? { text, newer } : undefined;
 }
 
+function parseUnclear(value: unknown, item: Item | Decision): true | undefined {
+  if (typeof value !== 'boolean' || (value && item.kind !== 'question')) {
+    throw new HttpError(400, '"unclear" must be a boolean, and only a question can be unclear');
+  }
+  return value || undefined;
+}
+
 const saveDraft = (dir: string, body: Record<string, unknown>) => {
   const { key, picked, notes } = body;
-  const item = typeof key === 'string' ? itemsByKey(briefFor(dir, body)).get(key) : undefined;
+  const item = typeof key === 'string' ? answerable(briefFor(dir, body)).get(key) : undefined;
   if (typeof key !== 'string' || !item) throw new HttpError(404, `no item ${String(key)}`);
   if (
     !Array.isArray(picked) || !picked.every((p) => item.choices.includes(p)) ||
@@ -408,10 +441,10 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
   }
   if (typeof notes !== 'string') throw new HttpError(400, '"notes" must be a string');
   const desk = readDesk(dir);
-  // A page that has not touched the edit, or is older than edits, sends none.
-  const edit = body.edit === undefined
-    ? (desk.drafts[key] ?? desk.sent[key])?.edit
-    : parseEdit(body.edit, item);
+  const saved: Answer | undefined = desk.drafts[key] ?? desk.sent[key];
+  // A page that has not touched the edit or the mark, or is older than them, sends none.
+  const edit = body.edit === undefined ? saved?.edit : parseEdit(body.edit, item);
+  const unclear = body.unclear === undefined ? saved?.unclear : parseUnclear(body.unclear, item);
   const sent = desk.sent[key];
   // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
   if (body.edit === null && sent?.edit && sent.at === body.reopened) {
@@ -419,8 +452,8 @@ const saveDraft = (dir: string, body: Record<string, unknown>) => {
     delete sent.edit;
     if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
   }
-  if (picked.length === 0 && notes.trim() === '' && !edit) delete desk.drafts[key];
-  else desk.drafts[key] = { picked, notes, ...(edit && { edit }) };
+  if (picked.length === 0 && notes.trim() === '' && !edit && !unclear) delete desk.drafts[key];
+  else desk.drafts[key] = { picked, notes, ...(edit && { edit }), ...(unclear && { unclear }) };
   writeDesk(dir, desk);
 };
 
@@ -460,11 +493,18 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   writeJson(join(folder, `${n}.json`), { brief: body.brief, submission });
   const sent = { ...desk.sent };
   const undone = { ...desk.undone };
-  for (const [key, draft] of Object.entries(desk.drafts)) {
-    sent[key] = { ...draft, at };
+  const drafts: Desk['drafts'] = {};
+  for (const [key, item] of answerable(brief)) {
+    const draft = desk.drafts[key];
+    if (!draft) continue;
+    if (!sends(item, draft)) {
+      drafts[key] = draft;
+      continue;
+    }
+    sent[key] = { ...draft, picked: decided(draft), at };
     delete undone[key];
   }
-  writeDesk(dir, { notes: '', drafts: {}, sent, undone });
+  writeDesk(dir, { notes: '', drafts, sent, undone });
 };
 
 const view = (id: string, dir: string, { base, related }: Site) => {
@@ -479,8 +519,11 @@ const view = (id: string, dir: string, { base, related }: Site) => {
     ...itemsOf(ws).map(({ item }) => [`${ws.id}/${item.id}`, shown(item)]),
   ]);
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
-  // A server from before edits drops them, so the page lets the user edit only when it finds `edit`.
-  const links: Links = { draft: post('draft'), edit: post('draft'), note: post('note'), submit: post('submit') };
+  // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
+  const links: Links = {
+    draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
+    note: post('note'), submit: post('submit'),
+  };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
   return {

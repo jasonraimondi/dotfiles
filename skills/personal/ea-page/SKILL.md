@@ -33,7 +33,8 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
     "id": "search",
     "answers": [{ "id": "start-prototype", "escalated": true, "selected": ["Start the prototype now"], "notes": "", "skipped": false }],
     "concerns": [{ "id": "slow-query", "response": "Do it", "notes": "" }],
-    "actions": [{ "id": "send-message", "done": true, "notes": "", "message": "Hi Sam, the **index** is ready." }]
+    "actions": [{ "id": "send-message", "done": true, "notes": "", "message": "Hi Sam, the **index** is ready." }],
+    "vetoes": [{ "id": "cache", "decision": "Keep results for one hour", "reason": "Too long." }]
   }]
 }
 ```
@@ -41,6 +42,8 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - It holds only what Jason answered this time. Everything else is still open: an absent question is undecided, and does not mean "go with the recommendation".
 - Notes can refine or override a pick. A question or concern with a note and no pick is still undecided: reply to the note, then ask again.
 - **Only a selected option on an `escalated` question authorizes an action**, and only the action its words name. `Do it` on a concern agrees with the proposal as a plan. If the proposal sends, creates, merges, closes or starts something, ask for that as an `escalated` question in the next brief.
+- **`unclear: true` on an answer** means he pressed "Explain this". The question is undecided and authorizes nothing, and `selected` is always empty. In the next brief, explain what he did not understand in the text of the question, starting from his note, and ask it again. The new words open it for him.
+- **`vetoes`** lists the decisions of `settled` he refused, and is there only when he vetoed one. A veto reopens the decision: stop the work that rests on it, then either follow his `reason` or, when it does not say what he wants, ask him in `questions`. It authorizes no action, not even undoing one: ask for that as an `escalated` question. In the next brief, remove the entry or list the decision that replaces it.
 - `done: true` means Jason did the action himself. `done: false` with a note or a `message` means it is still open.
 - **`message` on an action is Jason's edit of your message**, and is there only when he changed it. With `done: true` it is what he posted. His text replaces yours, word for word, in the next brief and anywhere else you use the message. It does not authorize you to send it.
 - The desk keeps each submission as `submissions/<n>.json`, with the number of the brief it answers (`briefs/<n>.json`).
@@ -65,6 +68,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
     "actions": [{ "id": "send-message", "text": "Send the message to Sam.", "detail": "…", "message": "Hi Sam,\n\n- The **index** is ready", "command": "hc read --lines 200 t12" }],
     "questions": [],
     "concerns": [{ "id": "slow-query", "level": "high", "title": "…", "detail": "…", "proposal": "What you will do if he picks Do it." }],
+    "settled": [{ "id": "cache", "decision": "Keep results for one hour", "reason": "…" }],
     "progress": { "done": ["…"], "inFlight": ["…"], "waitingOnOthers": [{ "who": "Sam", "text": "…", "asked": false }] },
     "sessions": [{ "terminal": "t12", "name": "research", "agent": "pi", "worktree": "api-research", "state": "…", "closeWhen": "…" }],
     "sources": [{ "label": "Team brief", "path": "/abs/path.md" }, { "label": "INT-123", "url": "https://…" }]
@@ -79,6 +83,7 @@ A push replaces the whole brief, so send every workstream each time. Keep the `i
 - **`sources`:** put each workstream's PRs, tickets and other useful pages here with a `url`, because the page shows those links at the top of the card. A `path` goes in the reference block at the bottom.
 - **`actions`:** only what Jason alone can do. A message for him to send goes in `message`, the exact text and nothing else, and `detail` holds the explanation. `message` and `command` get a copy button, and a message pastes with its formatting. Write it in Markdown: paragraphs, bold, links, bare URLs, nested lists, `code` and code blocks. He can edit it on the page. When his notes ask you for a change, make it in his text if he edited it, and push a new brief.
 - **`questions`:** the question format of the grill-page skill, `panel` included, for the answers of other agents. Set `escalated: true` on every question whose answer lets you act.
+- **`settled`:** the key decisions you or your agents made without him, each with a Veto toggle. List one when he would want to know of it before the work goes further: it changes what users see, the scope, the cost or the plan, or it is hard to change later. Keep the small ones out. It does not count as waiting on him, and his silence is not approval, so a decision that needs his go-ahead is an `escalated` question. Keep an entry, in the same words, until he has sent a submission on a brief that showed it, then remove it. Its `id` is unique among the `settled` entries of its workstream.
 - **`images`:** on a workstream, an action or a concern, the pictures to show there, as `[{ "image": "/abs/path/after.png", "label": "After, at 1440px" }]`. A question takes the same entries in its `context`. The grill-page skill has the rules for a picture. A picture you take again keeps his answer while its `label` stays the same.
 - **Optional:** `nextStep`, `freeze`, `detail`, `message`, `command`, and every list.
 - Backticks, `**bold**` and `[label](https://...)` links work in all prose.

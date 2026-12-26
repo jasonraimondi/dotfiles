@@ -11,6 +11,7 @@ export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
 export const LEVELS = ['high', 'medium', 'low'] as const;
 export const RESPONSES = ['Do it', 'Leave it', 'Talk it through'];
 export const DONE = 'Done';
+export const VETO = 'Veto';
 
 export type Concern = {
   id: string;
@@ -30,6 +31,8 @@ export type Action = {
   message?: string;
   images?: Picture[];
 };
+/** A decision made without the user, shown so they can veto it. */
+type Settled = { id: string; decision: string; reason: string };
 export type Task = {
   id: string;
   text: string;
@@ -62,6 +65,8 @@ export type Workstream = {
   actions: Action[];
   concerns: Concern[];
   questions: Question[];
+  /** Left out when there are none, as in a workstream stored before a brief could list them. */
+  settled?: Settled[];
   sessions: AgentSession[];
   sources: Source[];
 };
@@ -72,6 +77,12 @@ export type Item =
   | { kind: 'question'; item: Question; choices: string[]; many: boolean }
   | { kind: 'concern'; item: Concern; choices: string[]; many: false }
   | { kind: 'action'; item: Action; choices: string[]; many: false };
+
+/** A veto is an answer the user can give, but a decision asks for none, so it is no item. */
+export type Decision = { kind: 'decision'; item: Settled; choices: string[]; many: false };
+
+export const decisionsOf = (ws: Workstream): Decision[] =>
+  (ws.settled ?? []).map((item) => ({ kind: 'decision', item, choices: [VETO], many: false }));
 
 export function itemsOf(ws: Workstream): Item[] {
   return [
@@ -182,6 +193,13 @@ function parseAction(value: unknown, at: string): Action {
   };
 }
 
+function parseSettled(value: unknown, at: string): Settled {
+  const s = record(value, at);
+  const id = parseId(s, `${at}.`);
+  const where = `${at} ("${id}").`;
+  return { id, decision: text(s, 'decision', where), reason: optionalText(s, 'reason', where) };
+}
+
 function parseTask(value: unknown, at: string): Task {
   const t = record(value, at);
   const id = parseId(t, `${at}.`);
@@ -250,6 +268,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
   const id = parseId(w, `${position}.`);
   const at = `workstream "${id}": `;
   const next = w.nextStep === undefined ? null : record(w.nextStep, `${at}nextStep`);
+  const settled = list(w, 'settled', at, parseSettled);
   const progress = w.progress === undefined ? {} : record(w.progress, `${at}progress`);
   const ws: Workstream = {
     id,
@@ -278,6 +297,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
     actions: list(w, 'actions', at, parseAction),
     concerns: list(w, 'concerns', at, parseConcern),
     questions: list(w, 'questions', at, parseBriefQuestion),
+    ...(settled.length ? { settled } : {}),
     sessions: list(w, 'sessions', at, (entry, where) => {
       const s = record(entry, where);
       return {
@@ -292,6 +312,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
     sources: list(w, 'sources', at, parseSource),
   };
   refuseDuplicates(itemsOf(ws).map((i) => i.item.id), at);
+  refuseDuplicates(settled.map((s) => s.id), `${at}settled: `);
   return ws;
 }
 

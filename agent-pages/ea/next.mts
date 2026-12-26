@@ -7,6 +7,8 @@ export type DeskFacts = {
   /** Claimed submissions that no brief has marked handled. */
   unhandled: Submission[];
   open: number;
+  /** Decisions made without the user that he has not vetoed. */
+  vetoable: number;
   drafts: number;
   /** In the order of the brief, with the texts of the unfinished tasks each one comes after. */
   tasks: (Task & { after: string[] })[];
@@ -28,7 +30,7 @@ function reason({ after, waitsOn }: DeskTask): string {
  * What a session that picks the desk up has to know, most urgent first. The pids in `waiters` come
  * before the work, because another session may already be doing it.
  */
-export function nextLines({ unread, unhandled, open, drafts, tasks }: DeskFacts, waiters: number[]): string[] {
+export function nextLines({ unread, unhandled, open, vetoable, drafts, tasks }: DeskFacts, waiters: number[]): string[] {
   const todo = tasks.filter((t) => t.state === 'todo');
   const lines = [
     ...waiters.map((pid) => `note a wait already runs on this desk: pid ${pid}`),
@@ -40,13 +42,16 @@ export function nextLines({ unread, unhandled, open, drafts, tasks }: DeskFacts,
     ),
     ...todo.filter((t) => !blocked(t)).map((t) => `do start task ${t.id}: ${t.text}`),
   ];
-  if (open && !waiters.length) lines.push('do start a wait: items are open and no wait is running');
+  // He may still send a draft when nothing is open, such as a veto of a decision.
+  const expected = open ? 'items are open' : drafts ? 'a draft is not sent' : '';
+  if (expected && !waiters.length) lines.push(`do start a wait: ${expected} and no wait is running`);
   if (open) lines.push(`wait ${open} open for the user`);
   lines.push(
     ...todo.filter(blocked).map((t) => `wait task ${t.id}: ${t.text}${reason(t)}`),
     ...tasks.filter((t) => t.state === 'doing')
       .map((t) => `note task ${t.id} is in work: ${t.text}${reason(t)}`),
   );
+  if (vetoable) lines.push(`note ${vetoable} ${vetoable === 1 ? 'decision' : 'decisions'} the user can still veto`);
   if (drafts) lines.push(`note ${drafts} ${drafts === 1 ? 'draft' : 'drafts'} not sent`);
   return lines.length ? lines : ['note nothing to do'];
 }

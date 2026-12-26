@@ -510,6 +510,220 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.until(focused, 'a/tab');
   });
 
+  const settled = [{ id: 'gate', decision: 'Drop the retry', reason: 'It never fires.' }, { id: 'name', decision: 'Call it shop' }];
+  const REASON = '[id="a/settled/gate/notes"]';
+  const vetoBox = '[id="a/settled/gate/veto"]';
+  const label = (page: Page) => page.texts('#send .primary');
+  const vetoes = (page: Page) => page.texts('.settled li');
+
+  test('"Explain this" on a brief is an answer that leaves the pick and the note, and shows as sent', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('explain', workstream('a', {
+      ...decision, actions: [{ id: 'send', text: 'Send it.' }], concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+    }));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    const pressed = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll('[aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
+    assert.deepEqual(await pressed(mine), ['false']);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('what gate?');
+    await mine.click('button', 'Explain this');
+    assert.deepEqual(await pressed(mine), ['true']);
+    await until(() => pressed(other), ['true']);
+    assert.deepEqual(await label(other), ['Submit 1 answer']);
+    await other.click('[id="a/gate/No"]');
+    await until(() => mine.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+    assert.deepEqual([await pressed(mine), await pressed(other)], [['true'], ['true']]);
+    assert.deepEqual(await mine.texts('.tally .waiting'), ['2 waiting on you']);
+
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain · what gate?']);
+    await other.click('[id="a/gate/summary"]');
+    await other.click('.item[data-state=sent] button', 'Change');
+    assert.deepEqual(await pressed(other), ['true']);
+    await other.click('button', 'Explain this');
+    await until(() => pressed(mine), ['false']);
+    assert.deepEqual(await label(mine), ['Submit 1 answer']);
+  });
+
+  test('a veto counts on the button of each device, goes out with Submit and stays through a push', async (t) => {
+    const pages = await startPages(t);
+    // The question has the id of a decision.
+    const brief = (extra = {}) => pages.brief('veto', workstream('a', { ...decision, settled, ...extra }));
+    const url = await brief();
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(await mine.texts('.tally .waiting'), ['1 waiting on you']);
+    assert.deepEqual(await vetoes(mine), ['Veto Drop the retry — It never fires.', 'Veto Call it shop']);
+    await mine.click(vetoBox);
+    await mine.until(focused, 'a/settled/gate/notes');
+    await mine.type('it fires');
+    await until(() => label(other), ['Submit 1 answer']);
+    await until(() => other.value(REASON), 'it fires');
+    await other.click('[id="a/gate/Yes"]');
+    await until(() => label(mine), ['Submit 2 answers']);
+    await other.click('#send .primary');
+    const sent = 'Vetoed Drop the retry — It never fires. ✓ Sent. Your reason: it fires Change';
+    for (const page of [mine, other]) await until(() => vetoes(page), [sent, 'Veto Call it shop']);
+    assert.deepEqual(await mine.texts('.tally .nothing'), ['Nothing waits on you']);
+    assert.deepEqual(await mine.texts('#send .count'), ['Answer what you can and submit.']);
+
+    await brief({ headline: 'Moved on.' });
+    await until(() => mine.texts('.headline'), ['Moved on.']);
+    assert.deepEqual(await vetoes(mine), [sent, 'Veto Call it shop']);
+    await brief({ settled: [{ ...settled[0], decision: 'Keep one retry' }, settled[1]] });
+    await until(() => vetoes(mine), ['Veto Keep one retry — It never fires. Updated', 'Veto Call it shop']);
+  });
+
+  test('a push takes neither the caret nor the text of a reason, also when it words the decision again', async (t) => {
+    const pages = await startPages(t);
+    const brief = (decided: object[], extra = {}) => pages.brief('reason', workstream('a', { settled: decided, ...decision, ...extra }));
+    const page = await browser.page(t, await brief(settled), { width: 390 });
+    await page.click(vetoBox);
+    await page.type('half');
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await brief([{ id: 'new', decision: 'Use tabs' }, ...settled], { headline: 'One more.' });
+    await until(() => page.texts('.headline'), ['One more.']);
+    const place = () => page.eval(() => {
+      const field = document.activeElement as HTMLTextAreaElement;
+      return [field.id, field.value, field.selectionStart];
+    });
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'half', 2]);
+    assert.deepEqual(await label(page), ['Submit 1 answer']);
+
+    await brief([{ ...settled[0], decision: 'Keep one retry' }], { headline: 'Reworded.' });
+    await until(() => page.texts('.headline'), ['Reworded.']);
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'half', 2]);
+    await page.type('X');
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'haXlf', 3]);
+    assert.deepEqual(await label(page), ['Submit']);
+    await page.click(vetoBox);
+    assert.equal(await page.value(REASON), 'haXlf');
+    await until(() => label(page), ['Submit 1 answer']);
+  });
+
+  test('a click lands on a veto and on "Explain this" when it makes the user leave a field that saves', async (t) => {
+    const pages = await startPages(t);
+    for (const width of [1280, 390]) {
+      const [gate] = decision.questions;
+      const url = await pages.brief(`press-${width}`, workstream('a', { questions: [gate, { ...gate, id: 'next' }], settled }));
+      const page = await browser.page(t, url, { width });
+      await page.click('[id="a/gate/notes"]');
+      await page.type('a');
+      await page.click('.item:has([id="a/next/notes"]) [aria-pressed]');
+      assert.equal(await page.eval(() => document.querySelectorAll('[aria-pressed=true]').length), 1, `Explain this at ${width}px`);
+      await page.click('[id="a/next/notes"]');
+      await page.type('b');
+      await page.click(vetoBox);
+      await page.type('c');
+      await page.click('[id="a/settled/name/veto"]');
+      assert.equal(await page.eval(() => document.querySelectorAll('.settled :checked').length), 2, `Veto at ${width}px`);
+      await until(() => label(page), ['Submit 4 answers']);
+    }
+  });
+
+  test('"Explain this" that is taken back after it was sent does not go out with the next answer', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unmark', workstream('a', decision)));
+    const sent = (text: string) => until(() => page.texts('.item[data-state=sent] .state'), [text]);
+    await page.click('button', 'Explain this');
+    await page.click('#send .primary');
+    await sent('Sent: Asked to explain');
+    await page.click('[id="a/gate/summary"]');
+    await page.click('button', 'Change');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const save = page.fault('api/draft', 'hold');
+    await page.click('button', 'Explain this');
+    await save.hit();
+    save.end();
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await sent('Sent: Yes');
+  });
+
+  test('the reason of a veto that a push cleared shows on each device, and stays when he submits something else', async (t) => {
+    const pages = await startPages(t);
+    const brief = (words: string) => pages.brief('kept', workstream('a', { ...decision, settled: [{ id: 'gate', decision: words }] }));
+    const url = await brief('Drop the retry');
+    const mine = await browser.page(t, url);
+    await mine.click(vetoBox);
+    await mine.type('it fires');
+    const before = await browser.page(t, url);
+    await until(() => before.value(REASON), 'it fires');
+    await brief('Keep one retry');
+    const hint = 'Not vetoed, so Submit does not send your reason.';
+    // The last save can end before or after the push, and only then does the page say so.
+    const shown = async (page: typeof mine) => (await vetoes(page)).map((text) => text.replace(/ Saved$/, ''));
+    await until(() => shown(mine), [`Veto Keep one retry Updated ${hint}`]);
+    const other = await browser.page(t, url);
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('#send .primary');
+    for (const page of [mine, other]) {
+      await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+      assert.match((await shown(page))[0], new RegExp(`${hint}$`));
+      assert.deepEqual([await page.value(REASON), (await page.texts(REASON)).length], ['it fires', 1]);
+    }
+  });
+
+  test('a pick does not wrap the row above the notes on a narrow phone', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('narrow', workstream('a', decision)), { width: 320 });
+    const height = () => page.eval(() => document.querySelector('.tools')!.getBoundingClientRect().height);
+    const before = await height();
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('button', 'Explain this');
+    assert.deepEqual(await page.texts('.tools button'), ['Clear', 'Explain this']);
+    assert.equal(await height(), before);
+  });
+
+  test('a veto that did not save stays on the page, and Submit does not send without it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unsaved', workstream('a', { settled })));
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click(vetoBox);
+    await offline.hit();
+    await until(() => page.texts('.settled .saved:not(:empty)'), ['Not saved: Failed to fetch']);
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: some answers did not save']);
+    offline.end();
+    await page.click('#send .primary');
+    await until(() => vetoes(page), ['Vetoed Drop the retry — It never fires. ✓ Sent Change', 'Veto Call it shop']);
+  });
+
+  test('a sent veto that is taken back stays as sent, and the page says so', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('back-veto', workstream('a', { settled })));
+    await page.click(vetoBox);
+    await page.click('#send .primary');
+    await page.click('.settled button', 'Change');
+    await page.until(focused, 'a/settled/gate/veto');
+    await until(() => label(page), ['Submit 1 answer']);
+    await page.eval(() => document.getElementById('a/settled/gate/veto')!.click());
+    assert.deepEqual(await label(page), ['Submit']);
+    assert.match((await vetoes(page))[0], /Your sent veto stays\./);
+  });
+
+  test('a brief draws from a server that is older than vetoes, and offers no answer that the server would drop', async (t) => {
+    const pages = await startPages(t);
+    const brief = (id: string) => pages.brief('older-veto', workstream(id, { ...decision, settled }));
+    const page = await browser.page(t, await brief('now'));
+    assert.equal((await page.texts('[aria-pressed]')).length, 1);
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const { links: { explain, veto, ...links }, ...view } = await res.json();
+        return Response.json({ ...view, links });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('.workstream h2'), ['later']);
+    assert.deepEqual([await page.texts('[aria-pressed]'), await vetoes(page)], [[], []]);
+    await page.click('[id="later/gate/Yes"]');
+    await until(() => label(page), ['Submit 1 answer']);
+  });
+
   for (const picked of [true, false]) {
     test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
       const pages = await startPages(t);

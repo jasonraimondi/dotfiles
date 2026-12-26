@@ -1638,3 +1638,115 @@ test('a bad picture is refused with the workstream and field, and log names a go
     assert.ok(stdout.includes(`\n\n- Picture: Before\n- Picture: After\n- ${line}\n`), line);
   }
 });
+
+const RETRY = { id: 'retry', decision: 'Drop the retry', reason: 'It never fires.' };
+const settledIn = (settled: unknown[], extra = {}) => workstream({ actions: [], questions: [], concerns: [], settled, ...extra });
+const veto = (notes = '', picked = ['Veto'], brief = 1) => ({ brief, key: 'api/settled/retry', picked, notes });
+
+test('a question the user does not understand reaches the agent as unclear, and stays open for the agent', async () => {
+  const dir = join(scratch, 'unclear');
+  const url = await push(dir, workstream({ actions: [], concerns: [] }));
+  assert.equal((await view(url)).links.explain.method, 'POST');
+  const gate = { brief: 1, key: 'api/gate', picked: ['No'], notes: 'what is a gate?' };
+  await post(url, 'draft', { ...gate, unclear: true });
+  // A page from before the button names no mark, and must not clear the one that another page made.
+  await post(url, 'draft', gate);
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: '', unclear: true });
+  assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).workstreams, [{
+    id: 'api',
+    answers: [
+      { id: 'gate', escalated: true, selected: [], notes: 'what is a gate?', skipped: false, unclear: true },
+      { id: 'plain', escalated: false, selected: [], notes: '', skipped: false, unclear: true },
+    ],
+    concerns: [],
+    actions: [],
+  }]);
+  assert.match((await run('list')).stdout, new RegExp(`nothing waits on the user\t.*${new URL(url).pathname.split('/').at(-2)}`));
+  await pushHandled(dir, '1');
+  assert.equal(await next(dir), `${START_WAIT}wait 2 open for the user\n`);
+  const log = (await run('log', dir)).stdout;
+  assert.match(log, /Question gate\?\n\n- Choice: unclear, so ask again\n- Notes: what is a gate\?\n\n/);
+
+  await post(url, 'draft', { ...gate, brief: 2, unclear: false });
+  assert.deepEqual((await view(url)).drafts['api/gate'], { picked: ['No'], notes: 'what is a gate?' });
+});
+
+test('a mark on a question goes when the agent words the question again, and only a question takes one', async () => {
+  const dir = join(scratch, 'unclear-reworded');
+  const url = await push(dir, workstream());
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: [], notes: 'which gate?', unclear: true });
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: '', unclear: true });
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/gate', picked: [], notes: '', unclear: 'yes' }), 400);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: [], notes: '', unclear: true }), 400);
+  await push(dir, workstream({ questions: [question('gate', { question: 'Reworded?' }), question('plain', { question: 'Too?' })] }));
+  assert.deepEqual((await view(url)).drafts, { 'api/gate': { picked: [], notes: 'which gate?' } });
+});
+
+test('a veto of a decision made without the user reaches the agent, and no decision waits on him', async () => {
+  const dir = join(scratch, 'veto');
+  const same = question('retry');
+  const url = await push(dir, settledIn([RETRY, { id: 'name', decision: 'Call it shop' }], { questions: [same] }), settledIn([RETRY], { id: 'other' }));
+  const shown = await view(url);
+  assert.equal(shown.links.veto.method, 'POST');
+  assert.deepEqual(shown.workstreams[0].settled, [RETRY, { id: 'name', decision: 'Call it shop', reason: '' }]);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 3 decisions the user can still veto\n`);
+
+  await post(url, 'draft', veto('it fires on 503s'));
+  await post(url, 'draft', { ...veto(), key: 'other/settled/retry' });
+  // A decision can have the id of a question.
+  await post(url, 'draft', { brief: 1, key: 'api/retry', picked: ['Yes'], notes: '' });
+  assert.equal(await post(url, 'draft', { ...veto(), key: 'api/settled/name', picked: ['Yes'] }), 400);
+  assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).workstreams, [
+    {
+      id: 'api',
+      answers: [{ id: 'retry', escalated: false, selected: ['Yes'], notes: '', skipped: false }],
+      concerns: [],
+      actions: [],
+      vetoes: [{ id: 'retry', decision: 'Drop the retry', reason: 'it fires on 503s' }],
+    },
+    { id: 'other', answers: [], concerns: [], actions: [], vetoes: [{ id: 'retry', decision: 'Drop the retry', reason: '' }] },
+  ]);
+  const log = (await run('log', dir)).stdout;
+  assert.match(log, /### API: Drop the retry\n\nIt never fires\.\n\n- Vetoed: yes\n- Reason: it fires on 503s\n\n/);
+
+  const now = [RETRY, { id: 'name', decision: 'Call it store' }];
+  await push(dir, settledIn(now, { headline: 'Moved on.' }), settledIn([{ ...RETRY, decision: 'Keep one retry' }], { id: 'other' }));
+  assert.deepEqual(Object.keys((await view(url)).sent), ['api/settled/retry']);
+});
+
+test('a veto that was taken back is not sent, and its reason stays through a submit of something else', async () => {
+  const dir = join(scratch, 'veto-back');
+  const url = await push(dir, settledIn([RETRY]));
+  const canVeto = 'note 1 decision the user can still veto\n';
+  assert.equal(await next(dir), canVeto);
+  await post(url, 'draft', veto('it fires'));
+  assert.equal(await next(dir), `do start a wait: a draft is not sent and no wait is running\n${canVeto}note 1 draft not sent\n`);
+  await post(url, 'draft', veto('it fires', []));
+  assert.equal(await next(dir), canVeto);
+  assert.equal((await view(url)).drafts['api/settled/retry'].notes, 'it fires');
+  assert.equal(await post(url, 'submit', { brief: 1 }), 400);
+  await post(url, 'note', { notes: 'ok' });
+  assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).workstreams, []);
+  const { sent, drafts } = await view(url);
+  assert.deepEqual([sent, drafts], [{}, { 'api/settled/retry': { picked: [], notes: 'it fires' } }]);
+  await post(url, 'draft', veto('it fires'));
+  await post(url, 'submit', { brief: 1 });
+  await wait(dir);
+  await pushHandled(dir, '1,2');
+  assert.equal(await next(dir), 'note nothing to do\n');
+});
+
+test('a workstream that only lists decisions asks nothing, and a wrong decision is refused with its field', async () => {
+  const dir = join(scratch, 'settled-parse');
+  const url = await push(dir, settledIn([RETRY]));
+  assert.match((await run('list')).stdout, new RegExp(`nothing waits on the user\t.*${new URL(url).pathname.split('/').at(-2)}`));
+  await assert.rejects(push(dir, settledIn([{ id: 'a' }])), /workstream "api": settled\[0\] \("a"\)\.decision must be/);
+  await assert.rejects(push(dir, settledIn([{ id: 'a/b', decision: 'x' }])), /settled\[0\]\.id "a\/b" may hold only/);
+  await assert.rejects(push(dir, settledIn([RETRY, RETRY])), /workstream "api": settled: id "retry" appears twice/);
+  const file = join(scratch, 'settled-brief.json');
+  writeFileSync(file, JSON.stringify({ title: 'B', asOf: '2026-01-02T03:04:05Z', summary: 'S.', workstreams: [settledIn([RETRY])] }));
+  assert.match((await run('brief', dir, file)).stderr, /the status is waiting-on-you, but the workstream has nothing/);
+});
