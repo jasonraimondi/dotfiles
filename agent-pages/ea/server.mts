@@ -417,6 +417,10 @@ const saveNote = (dir: string, body: Record<string, unknown>) => {
   writeDesk(dir, { ...readDesk(dir), notes: body.notes });
 };
 
+/** Tells the open pages of the desk what Submit now sends. `page` lets the one that saved it skip that. */
+const announceDraft = (tabs: Tabs, id: string, { page }: Record<string, unknown>) =>
+  tabs.send(id, { kind: 'draft', page });
+
 /** Refuses a submit from a page that shows another message than it would send. An older page sends no `edits`. */
 const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
   if (!isRecord(edits)) return;
@@ -522,12 +526,16 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       const body = await readJsonBody(req);
       const before = waitingOn(dir);
       saveDraft(dir, body);
+      announceDraft(tabs, id, body);
       if (waitingOn(dir) !== before) tabs.linksChanged();
       return sendJson(res, { ok: true });
     }
-    case 'POST api/note':
-      saveNote(dir, await readJsonBody(req));
+    case 'POST api/note': {
+      const body = await readJsonBody(req);
+      saveNote(dir, body);
+      announceDraft(tabs, id, body);
       return sendJson(res, { ok: true });
+    }
     case 'POST api/submit':
       submit(dir, await readJsonBody(req));
       tabs.send(id, 'changed');

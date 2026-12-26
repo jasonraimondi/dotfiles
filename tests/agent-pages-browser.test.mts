@@ -214,11 +214,14 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => mine.texts('.item .saved'), ['Saved']);
     const other = await browser.page(t, url);
     await until(() => other.texts('.message .formatted'), ['One mine']);
+    const behind = mine.fault('api/view', 'hold', Infinity);
     await other.click('button', 'Edit');
     await other.type(' and theirs');
     await other.click('button', 'Finish editing');
     await until(() => other.texts('.item .saved'), ['Saved']);
+    await behind.hit();
     await mine.click('.primary');
+    behind.end();
     await until(async () => (await mine.texts('#send .count'))[0].startsWith('Not submitted: '), true);
     await until(() => mine.texts('.message .formatted'), ['One mine and theirs']);
     assert.equal(await itemState(mine), 'ready');
@@ -316,6 +319,34 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
     assert.deepEqual(await page.texts('.state.fresh'), []);
     offline.end();
+  });
+
+  test('Submit counts what another device saved, and that device disturbs no typing, caret or scroll', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('devices', workstream('a', { ...decision, actions: [{ id: 'send', text: 'Send it.' }] }));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    const label = () => mine.texts('#send .primary');
+    await other.click('[id="a/gate/Yes"]');
+    await until(label, ['Submit 1 answer']);
+
+    const held = mine.fault('api/note', 'hold');
+    await mine.click('#overall-notes');
+    await mine.type('mine');
+    await held.hit();
+    const scroll = await mine.eval(() => scrollY);
+    assert.ok(scroll > 0);
+    await other.click('[id="a/send/notes"]');
+    await other.type('abcd');
+    await until(label, ['Submit 2 answers']);
+    assert.deepEqual([await mine.value('#overall-notes'), await mine.eval(caret), await mine.eval(() => scrollY)], ['mine', 4, scroll]);
+    held.end();
+    await until(() => other.value('#overall-notes'), 'mine');
+
+    await mine.click('[id="a/send/notes"]');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await other.type('ef');
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
+    assert.deepEqual([await mine.eval(focused), await mine.eval(caret)], ['a/send/notes', 2]);
   });
 
   test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {

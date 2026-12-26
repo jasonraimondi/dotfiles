@@ -371,7 +371,9 @@ const answers = new Map();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { notes: '', saved: '' };
+const overall = { notes: '', saved: '', savedAt: 0 };
+// Tells this page's own saves from those of another page.
+const PAGE = Math.random().toString(36).slice(2);
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
@@ -472,7 +474,7 @@ function makeAnswer(key, kind) {
   const answer = { ...emptyAnswer(), key, kind };
   answer.draft = autosave({
     link: () => view.links.draft,
-    body: () => ({ brief: view.n, key, ...toSave(answer) }),
+    body: () => ({ brief: view.n, key, ...toSave(answer), page: PAGE }),
     confirmed: (sent) => confirmSaved(answer, sent, ++clock),
     show(text) {
       answer.saved = text;
@@ -860,7 +862,8 @@ function showItem(key) {
 
 const overallDraft = autosave({
   link: () => view.links.note,
-  body: () => ({ notes: overall.notes }),
+  body: () => ({ notes: overall.notes, page: PAGE }),
+  confirmed: () => { overall.savedAt = ++clock; },
   show(text) {
     overall.saved = text;
     draw();
@@ -887,7 +890,7 @@ function show(next, asked) {
     answer.draft.cancel();
     answers.delete(key);
   }
-  if (!overallDraft.pending() && overall.notes !== view.notes) {
+  if (!overallDraft.unsaved() && overall.savedAt <= asked && overall.notes !== view.notes) {
     overall.notes = view.notes;
     overall.saved = '';
   }
@@ -986,7 +989,9 @@ addEventListener('pagehide', () => {
 const events = new EventSource('events');
 events.addEventListener('open', () => { load(); refreshPages(); });
 events.addEventListener('links', () => { load(); refreshPages(); });
-events.addEventListener('message', load);
+events.addEventListener('message', (e) => {
+  if (JSON.parse(e.data).page !== PAGE) load();
+});
 </script>
 </body>
 </html>
