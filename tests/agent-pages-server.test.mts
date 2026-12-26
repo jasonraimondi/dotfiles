@@ -275,3 +275,155 @@ test('a saved push succeeds when the server stops before it says whether a page 
   assert.match(stdout, /did not say whether a page is open/);
   assert.equal(opened().length, 1);
 });
+
+test('saved tenant order reorders api/tenants, keeps All first, persists across restart, keeps returning tenants in slot, and broadcasts SSE', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-order-'));
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const env = {
+    ...process.env,
+    AGENT_PAGES_HOME: join(scratch, 'home'),
+    AGENT_PAGES_HOST: '127.0.0.1',
+    AGENT_PAGES_URL: '',
+    AGENT_PAGES_PORT: '0',
+    PATH: `${scratch}:${process.env.PATH}`,
+  };
+  const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
+    join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
+  ], { encoding: 'utf8', cwd, env });
+  t.after(() => {
+    try { runIn(scratch, 'grill', 'stop'); } catch {}
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const round = join(scratch, 'round.json');
+  writeFileSync(round, JSON.stringify({
+    questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }],
+  }));
+  const pushGrill = (cwd: string, topic: string) =>
+    runIn(cwd, 'grill', 'round', join(scratch, 'sessions', topic), round, '--topic', topic).match(/http\S+/)![0];
+
+  const atlas = makeRepo(join(scratch, 'atlas'));
+  const blog = makeRepo(join(scratch, 'blog'));
+  const shop = makeRepo(join(scratch, 'shop'));
+  const atlasUrl = pushGrill(atlas, 'atlas-g');
+  const blogUrl = pushGrill(blog, 'blog-g');
+  const shopUrl = pushGrill(shop, 'shop-g');
+
+  const keyOf = (url: string) => url.match(/\/t\/([^/]+)\//)![1];
+  const [atlasKey, blogKey, shopKey] = [atlasUrl, blogUrl, shopUrl].map(keyOf);
+  const shopPage = shopUrl.split('#')[0];
+  const root = new URL('../..', shopPage).href;
+
+  type TenantEntry = { name: string; href: string; waiting: number; current: boolean; links?: Record<string, { href: string; method: string }> };
+  const listAt = async (base: string): Promise<TenantEntry[]> => (await fetch(`${base}api/tenants`)).json();
+
+  const initialRes = await fetch(`${root}api/tenants`);
+  const initial: TenantEntry[] = await initialRes.json();
+  assert.ok(Array.isArray(initial), 'api/tenants remains an array for backward compatibility');
+  assert.deepEqual(initial.map((e) => e.name), ['All tenants', 'atlas', 'blog', 'shop']);
+  assert.equal(initial[0].links, undefined, 'All tenants JSON shape stays unchanged');
+  const reorderHref = initialRes.headers.get('link')?.match(/<([^>]+)>;\s*rel="reorder"/)?.[1];
+  assert.ok(reorderHref, 'api/tenants exposes rel="reorder" Link header when 2+ tenants exist');
+
+  // Open an SSE stream to verify reordering broadcasts `event: links`.
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const sseRes = await fetch(`${root}events`, { signal: abort.signal });
+  const reader = sseRes.body!.getReader();
+  const decoder = new TextDecoder();
+  await reader.read(); // `: connected`
+
+  // Reorder as a proxied HTTPS/LAN device (must NOT be localOnly).
+  const reorderUrl = new URL(reorderHref, root);
+  const postRes = await fetch(reorderUrl, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-forwarded-for': '203.0.113.5',
+      origin: `https://${reorderUrl.host}`,
+    },
+    body: JSON.stringify({ order: [shopKey, atlasKey, blogKey] }),
+  });
+  assert.equal(postRes.status, 200, await postRes.text());
+
+  const sseChunk = decoder.decode((await reader.read()).value);
+  assert.match(sseChunk, /event: links/);
+  abort.abort();
+
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'shop', 'atlas', 'blog']);
+  assert.deepEqual((await listAt(shopPage)).map((e) => e.name), ['All tenants', 'shop', 'atlas', 'blog']);
+
+  // Hide atlas (close + done + dismiss), reorder remaining [blog, shop], then bring atlas back and add new zebra.
+  runIn(atlas, 'grill', 'close', join(scratch, 'sessions', 'atlas-g'));
+  runIn(atlas, 'grill', 'done', join(scratch, 'sessions', 'atlas-g'));
+  const atlasSessionId = new URL(atlasUrl).hash.slice(1);
+  const dismissRes = await fetch(`${root}api/dismiss`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ session: atlasSessionId }),
+  });
+  assert.equal(dismissRes.status, 200);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'shop', 'blog']);
+
+  const reorder2 = await fetch(`${shopPage}api/tenants/order`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ order: [blogKey, shopKey] }),
+  });
+  assert.equal(reorder2.status, 200);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'blog', 'shop']);
+
+  // Returning tenant keeps its middle slot; brand-new tenant appends at the end.
+  pushGrill(atlas, 'atlas-back');
+  const zebra = makeRepo(join(scratch, 'zebra'));
+  pushGrill(zebra, 'zebra-g');
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'blog', 'atlas', 'shop', 'zebra']);
+
+  // Saved order persists across a server stop and restart.
+  runIn(scratch, 'grill', 'stop');
+  const restarted = pushGrill(shop, 'shop-after-restart').split('#')[0];
+  const restartedRoot = new URL('../..', restarted).href;
+  assert.deepEqual((await listAt(restartedRoot)).map((e) => e.name), ['All tenants', 'blog', 'atlas', 'shop', 'zebra']);
+});
+
+test('POST api/tenants/order rejects wrong origin, missing token, wrong method, and invalid payloads', async (t) => {
+  const { pushRound } = scratchAgents(t);
+  const grills = pageOf(await pushRound('first'));
+  const root = new URL('../..', grills).href;
+  const originHost = new URL(root).origin;
+
+  // Missing or wrong token -> 404.
+  assert.equal((await fetch(`${originHost}/api/tenants/order`, { method: 'POST', body: '{"order":[]}' })).status, 404);
+  assert.equal((await fetch(`${originHost}/deadbeef/api/tenants/order`, { method: 'POST', body: '{"order":[]}' })).status, 404);
+
+  // Wrong HTTP method -> 405.
+  assert.equal((await fetch(`${root}api/tenants/order`)).status, 405);
+
+  // Cross-origin POST -> 403.
+  assert.equal((await fetch(`${root}api/tenants/order`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+    body: JSON.stringify({ order: ['shop-123456'] }),
+  })).status, 403);
+
+  // Invalid bodies -> 400.
+  const badBodies = [
+    'not-json',
+    JSON.stringify(['shop-123456']),
+    JSON.stringify({}),
+    JSON.stringify({ order: 'shop-123456' }),
+    JSON.stringify({ order: [123] }),
+    JSON.stringify({ order: [''] }),
+    JSON.stringify({ order: ['all'] }),
+    JSON.stringify({ order: ['All'] }),
+    JSON.stringify({ order: ['shop-123456', 'shop-123456'] }),
+    JSON.stringify({ order: ['bad/key'] }),
+  ];
+  for (const body of badBodies) {
+    const res = await fetch(`${root}api/tenants/order`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    });
+    assert.equal(res.status, 400, body);
+  }
+});
