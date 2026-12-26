@@ -15,9 +15,11 @@ export const IMAGE_TYPES: Record<string, string> = {
 
 export class HttpError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data?: Record<string, unknown>;
+  constructor(status: number, message: string, data?: Record<string, unknown>) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -63,8 +65,8 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   return value;
 }
 
-export function sendJson(res: ServerResponse, value: unknown, headers?: Record<string, string>): void {
-  res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
+export function sendJson(res: ServerResponse, value: unknown, headers?: Record<string, string>, status = 200): void {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
   res.end(JSON.stringify(value));
 }
 

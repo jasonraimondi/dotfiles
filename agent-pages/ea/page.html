@@ -144,6 +144,7 @@
   .item { --pad: 0.75rem; margin-block: 0.6rem; padding: 0 var(--pad) 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 6px; scroll-margin-block-start: 1rem; container: card / inline-size; }
   .item[data-state="ready"] { border-inline-start-color: var(--ok); }
   .item[data-state="sent"] { border-inline-start-color: var(--line); }
+  .item[data-state="conflict"] { border-inline-start-color: var(--accent); }
   .item > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.6rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 0 5px 0 0; cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
   summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
@@ -234,6 +235,10 @@
   .saved { box-sizing: content-box; font-size: var(--small); color: var(--muted); }
   /* The line has its height from the first key on: were it to grow when the user leaves the field, what he clicks would move. */
   .saved:is(.due, :not(:empty)) { min-height: 1lh; margin-block-start: 0.2rem; }
+  .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
+  .settled .conflict { grid-column: 2; }
+  .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
+  .conflict summary { cursor: pointer; }
 
   .reference { padding-block-start: 0.5rem; font-size: var(--fs-note); color: var(--muted); }
   .reference h3 { font-size: var(--fs-note); margin-block-end: 0.3rem; }
@@ -353,7 +358,7 @@
     .drop-hint { display: none; }
     .chip-remove { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.5rem; }
     nav a { padding-block: 0.7rem; }
-    .item > summary, .option { padding-block: 0.65rem; }
+    .item > summary, .option, .conflict summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
@@ -387,13 +392,15 @@ import { useRef, useState } from 'preact/hooks';
 import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  agentHasOther, answered, confirmSaved, edited, emptyAnswer, enter, keepsSent, locked, merge, messageText, nextWaiting,
-  ready, sameWords, shownWorkstream, statusBesideCount, toSave, unsaved, waiting,
+  agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
+  followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
+  nextWaiting, ready, sameWords, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, AttachmentChips, autosave, CopyButton, elements, Figures, follow, GoButton, Handoff, holdStill, html,
-  insertMarker, PanelAnswers, peerTags, removeMarker, request, rich, sendNotification, UnreadLine, uploadAttachment,
+  askLater, AttachmentChips, autosave, ConflictBanner, CopyButton, elements, Figures, follow, GoButton, Handoff,
+  holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich, sendNotification, UnreadLine,
+  uploadAttachment,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -426,6 +433,7 @@ const RESPONSES = [
 let view = null;
 let current = null;
 let loaded = false;
+let offlineLoad = false;
 let lastSent = null;
 let problem = null;
 let refused = null;
@@ -436,13 +444,14 @@ const answers = new Map();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { notes: '', attachments: [], saved: '', savedAt: 0 };
+const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', unsure: false };
 // The past answers that were loaded, by workstream. The server sends them only when the user opens their fold.
 const past = new Map();
 // Tells this page's own saves from those of another page.
 const PAGE = Math.random().toString(36).slice(2);
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
+const savedLine = (target) => (conflicts(target).length ? 'Not saved: another page has a newer answer.' : target.saved);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const settledKey = (ws, s) => `${ws.id}/settled/${s.id}`;
@@ -498,7 +507,7 @@ function Message({ answer }) {
       ${editing ? html`
         <textarea key="field" id=${field} rows=${text.split('\n').length} value=${edit?.text ?? text}
           onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${answer.draft.save}></textarea>
-        <div class=${savedClass(answer.draft)} aria-live="polite">${answer.saved}</div>
+        <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
       ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
     </div>
   `;
@@ -550,9 +559,16 @@ const PARTS = {
 function makeAnswer(key, kind) {
   const answer = { ...emptyAnswer(), key, kind };
   answer.draft = autosave({
+    retry: true,
     link: () => view.links.draft,
     body: () => ({ brief: view.n, key, ...toSave(answer), page: PAGE }),
-    confirmed: (sent) => confirmSaved(answer, sent, ++clock),
+    confirmed(sent) {
+      confirmSaved(answer, sent, ++clock);
+      if (answer.unsure) load({ resend: false });
+    },
+    failed(err) {
+      if (err.status === 409) load({ resend: false });
+    },
     show(text) {
       answer.saved = text;
       draw();
@@ -578,9 +594,45 @@ function updateAnswer(key, kind, item, asked, newBrief) {
     if (locked(answer)) answer.typesReason = false;
   }
   if (locked(answer)) answer.draft.cancel();
+  else if (conflicts(answer).length) answer.draft.pause();
   // The server refuses a save made on the brief before this one.
   else if (newBrief && unsaved(answer)) answer.draft.changed(0);
   return newBrief && (!old || Boolean(reworded)) && waiting(answer);
+}
+
+function ItemConflict({ answer, name, field }) {
+  if (conflicts(answer).length === 0) return null;
+  function choose(settle) {
+    settle(answer);
+    answer.saved = '';
+    refused = null;
+    if (changedInput(answer).length) answer.draft.changed(0);
+    else answer.draft.cancel();
+    draw();
+    const target = document.getElementById(field) ?? document.getElementById(`${answer.key}/summary`);
+    if (target?.checkVisibility()) target.focus();
+  }
+  return html`
+    <${ConflictBanner} name=${name} newer=${newerAnswer(answer)}
+      onKeepMine=${() => choose(keepMine)} onTakeTheirs=${() => choose(takeTheirs)} />
+  `;
+}
+
+function OverallConflict() {
+  if (conflicts(overall).length === 0) return null;
+  function choose(settle) {
+    settle(overall);
+    overall.saved = '';
+    refused = null;
+    if (changedInput(overall).length) overallDraft.changed(0);
+    else overallDraft.cancel();
+    draw();
+    document.getElementById('overall-notes')?.focus();
+  }
+  return html`
+    <${ConflictBanner} name="the submission note" newer=${newerAnswer(overall)}
+      onKeepMine=${() => choose(keepMine)} onTakeTheirs=${() => choose(takeNewer)} />
+  `;
 }
 
 function changed(answer, values, delay) {
@@ -598,7 +650,9 @@ function Item({ answer }) {
   const isLocked = locked(answer);
   const canAttach = Boolean(view.links.attach) && !isLocked;
   const kept = keepsSent(answer);
-  const state = isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const hasConflict = conflicts(answer).length > 0;
+  const state = hasConflict ? 'conflict' : isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const conflictName = kind === 'question' ? (item.header || item.question) : kind === 'concern' ? item.title : item.text;
   const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
     [...picked, edited(answer) ? 'Edited message' : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
@@ -681,8 +735,8 @@ function Item({ answer }) {
       <summary id=${`${key}/summary`}>
         ${parts.before}
         <h4>${parts.title}</h4>
-        <span class=${state !== 'sent' && answer.badge != null ? 'state fresh' : 'state'} title=${state === 'sent' ? sent : ''}>
-          ${state === 'sent' ? sent : answer.badge ?? (state === 'ready' ? '✓ Ready to submit' : parts.todo)}
+        <span class=${state !== 'sent' && !hasConflict && answer.badge != null ? 'state fresh' : 'state'} title=${state === 'sent' ? sent : ''}>
+          ${hasConflict ? 'Not saved' : state === 'sent' ? sent : answer.badge ?? (state === 'ready' ? '✓ Ready to submit' : parts.todo)}
         </span>
       </summary>
       ${parts.body}
@@ -720,7 +774,8 @@ function Item({ answer }) {
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
       ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
-      <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : answer.saved}</div>
+      <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : savedLine(answer)}</div>
+      <${ItemConflict} answer=${answer} name=${conflictName} field=${answer.editing ? `${key}/message` : notesId} />
     </details>
   `;
 }
@@ -767,7 +822,8 @@ function Settled({ answer }) {
       </div>
       <textarea id=${field} rows="1" placeholder="Why veto it? (optional)" aria-label="Why veto it?" aria-describedby=${words}
         hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${answer.draft.save}></textarea>
-      <div class=${savedClass(answer.draft)} aria-live="polite">${answer.saved}</div>
+      <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
+      <${ItemConflict} answer=${answer} name=${item.decision} field=${field} />
     </li>
   `;
 }
@@ -1003,8 +1059,9 @@ function Brief() {
   const all = [...answers.values()];
   const open = all.filter(waiting);
   const done = all.filter(ready).length;
+  const hasConflict = conflicts(overall).length > 0 || all.some((a) => conflicts(a).length > 0);
   const from = view?.workstreams.filter((ws) => answersOf(ws).some(ready)) ?? [];
-  const noted = overall.notes.trim() !== '';
+  const noted = overall.input.notes.trim() !== '' && conflicts(overall).length === 0;
   const where = from.length === 1 ? html`<span class="where">${from[0].name}</span>` : `${from.length} workstreams`;
   const tally = done || noted
     ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
@@ -1026,7 +1083,7 @@ function Brief() {
   const canAttach = Boolean(view?.links.attach);
 
   function type(e) {
-    overall.notes = e.currentTarget.value;
+    enterInput(overall, { notes: e.currentTarget.value });
     overallDraft.changed(600);
     refused = null;
     draw();
@@ -1043,9 +1100,10 @@ function Brief() {
         overall.attachments = [...overall.attachments, attachment];
       }
       const textarea = document.getElementById('overall-notes');
-      overall.notes = textarea
+      const nextNotes = textarea
         ? insertMarker(textarea, attachment.marker)
-        : (overall.notes ? `${overall.notes} ${attachment.marker} ` : `${attachment.marker} `);
+        : (overall.input.notes ? `${overall.input.notes} ${attachment.marker} ` : `${attachment.marker} `);
+      enterInput(overall, { notes: nextNotes });
       overallDraft.changed(0);
       refused = null;
       draw();
@@ -1077,7 +1135,7 @@ function Brief() {
     overallPicker.current.value = '';
   }
   function removeOverallAttachment(attachment) {
-    overall.notes = removeMarker(overall.notes, attachment.marker);
+    enterInput(overall, { notes: removeMarker(overall.input.notes, attachment.marker) });
     overallDraft.changed(0);
     refused = null;
     draw();
@@ -1086,7 +1144,7 @@ function Brief() {
 
   return html`
     <p id="empty" class="empty" hidden=${view !== null}>
-      ${problem ? 'This desk cannot be shown: ' + problem : 'Loading the brief…'}
+      ${offlineLoad ? 'No connection. Trying again…' : problem ? 'This desk cannot be shown: ' + problem : 'Loading the brief…'}
     </p>
     <header id="top" class="top" hidden=${view === null}>
       ${view ? html`
@@ -1123,18 +1181,19 @@ function Brief() {
           <input type="file" multiple hidden ref=${overallPicker} onChange=${chooseOverall} />
         ` : null}
       </div>
-      <textarea id="overall-notes" class=${droppingOverall ? 'dropping' : undefined} value=${overall.notes}
+      <textarea id="overall-notes" class=${droppingOverall ? 'dropping' : undefined} value=${overall.input.notes}
         onInput=${type} onBlur=${overallDraft.save} onPaste=${pasteOverall}
         onDragOver=${dragOverOverall} onDragLeave=${() => setDroppingOverall(false)} onDrop=${dropOverall}></textarea>
-      <${AttachmentChips} attachments=${overall.attachments} notes=${overall.notes} onRemove=${removeOverallAttachment} />
-      <div class=${savedClass(overallDraft)} aria-live="polite">${overall.saved}</div>
+      <${AttachmentChips} attachments=${overall.attachments} notes=${overall.input.notes} onRemove=${removeOverallAttachment} />
+      <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall)}</div>
+      <${OverallConflict} />
     </div>
     <div id="send" class="send" hidden=${view === null}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
       </span>
-      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -1198,9 +1257,16 @@ function showItem(key) {
 }
 
 const overallDraft = autosave({
+  retry: true,
   link: () => view.links.note,
-  body: () => ({ notes: overall.notes, page: PAGE }),
-  confirmed: () => { overall.savedAt = ++clock; },
+  body: () => ({ ...inputToSave(overall), page: PAGE }),
+  confirmed(sent) {
+    confirmInput(overall, sent, ++clock);
+    if (overall.unsure) load({ resend: false });
+  },
+  failed(err) {
+    if (err.status === 409) load({ resend: false });
+  },
   show(text) {
     overall.saved = text;
     draw();
@@ -1244,11 +1310,11 @@ function show(next, asked) {
     answer.draft.cancel();
     answers.delete(key);
   }
-  if (!overallDraft.unsaved() && overall.savedAt <= asked) {
-    if (overall.notes !== view.notes) {
-      overall.notes = view.notes;
-      overall.saved = '';
-    }
+  const beforeOverall = overall.input.notes;
+  overall.unsure = followInput(overall, { notes: view.notes }, asked);
+  if (overall.input.notes !== beforeOverall) overall.saved = '';
+  if (conflicts(overall).length) overallDraft.pause();
+  if (!overallDraft.unsaved() && conflicts(overall).length === 0) {
     overall.attachments = view.attachments ?? [];
   } else if (view.attachments?.length) {
     const known = new Set(overall.attachments.map((a) => a.marker));
@@ -1258,6 +1324,12 @@ function show(next, asked) {
   select();
   holdStill(draw);
   refreshPast();
+  if (
+    [...answers.values()].some((a) => a.unsure && !a.draft.unsaved()) ||
+    (overall.unsure && !overallDraft.unsaved())
+  ) {
+    load({ resend: false });
+  }
 
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
@@ -1274,7 +1346,9 @@ function show(next, asked) {
   if (before !== null && next.n > before.n) notify(fresh, freshCount);
 }
 
+const RETRY_MS = 3_000;
 let loading = Promise.resolve();
+const askViewLater = askLater(() => load({ resend: false }));
 const askUnreadLater = askLater(async () => {
   const asked = view;
   const unread = await request('api/unread');
@@ -1285,15 +1359,34 @@ const askUnreadLater = askLater(async () => {
   askUnreadLater(unread?.askAgainIn);
 });
 
+function retryPending() {
+  if (overallDraft.pending() && conflicts(overall).length === 0) overallDraft.save();
+  for (const answer of answers.values()) {
+    if (answer.draft.pending() && conflicts(answer).length === 0) answer.draft.save();
+  }
+}
+
 function load({ resend = true } = {}) {
   loading = loading.then(async () => {
     try {
       const asked = ++clock;
       show(await request('api/view'), asked);
+      offlineLoad = false;
+      problem = null;
+      askViewLater();
       // A save the server refused, or one made on the brief before this one.
-      if (resend) for (const answer of answers.values()) if (answer.draft.pending()) answer.draft.save();
+      if (resend) retryPending();
       askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
+      if (lostConnection(err)) {
+        if (!loaded) {
+          offlineLoad = true;
+          problem = null;
+          draw();
+        }
+        askViewLater(RETRY_MS);
+        return;
+      }
       if (loaded) throw err;
       problem = err.message;
       draw();
@@ -1302,28 +1395,77 @@ function load({ resend = true } = {}) {
   return loading;
 }
 
-async function submit() {
+function findConflict() {
+  const onPage = $('.workstream:not([hidden]) .conflict, #overall .conflict');
+  if (onPage) return onPage;
+  const ws = view?.workstreams.find((w) => answersOf(w).some((a) => conflicts(a).length > 0));
+  if (!ws) return null;
+  current = ws.id;
+  history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
+  draw();
+  return $('.workstream:not([hidden]) .conflict');
+}
+
+function goToChoice(choice) {
+  if (!choice) return;
+  const item = choice.closest('.item');
+  if (item) item.open = true;
+  choice.scrollIntoView({ block: 'center' });
+  choice.focus({ preventScroll: true, focusVisible: true });
+}
+
+function seenSnapshot() {
+  const drafts = {};
+  for (const ws of view.workstreams) {
+    for (const { key, kind } of entriesOf(ws)) {
+      const a = answers.get(key);
+      if (!a || locked(a) || !a.hasServerDraft) continue;
+      const { picked, notes, edit, unclear } = a.known;
+      if (kind === 'decision' && picked.length === 0) continue;
+      drafts[key] = { picked, notes, edit, unclear };
+    }
+  }
+  return { notes: overall.known.notes, drafts };
+}
+
+const anyConflict = () => conflicts(overall).length > 0 || [...answers.values()].some((a) => conflicts(a).length > 0);
+
+async function submit(e) {
   if (sending) return;
+  const button = e.currentTarget;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
   sending = true;
   refused = null;
   draw();
-  const drafts = [overallDraft, ...[...answers.values()].map((answer) => answer.draft)];
-  const count = [...answers.values()].filter(ready).length;
+  const drafts = [
+    ...(conflicts(overall).length ? [] : [overallDraft]),
+    ...[...answers.values()].filter((a) => conflicts(a).length === 0).map((a) => a.draft),
+  ];
   try {
+    if (anyConflict()) {
+      const choice = findConflict();
+      throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'resolve conflicts first');
+    }
     await Promise.all(drafts.map((d) => d.save()));
-    if (drafts.some((d) => d.pending())) throw new Error('some answers did not save');
-    await follow(view.links.submit, { brief: view.n, edits });
+    if (overallDraft.pending() || [...answers.values()].some((a) => a.draft.pending()) || anyConflict()) {
+      await load({ resend: false });
+      const choice = findConflict();
+      throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
+    }
+    const count = [...answers.values()].filter(ready).length;
+    await follow(view.links.submit, { brief: view.n, edits, seen: seenSnapshot() });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
     lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
     sending = false;
-    await load();
+    await load({ resend: false });
   } catch (err) {
+    if (!anyConflict()) await load({ resend: false });
     sending = false;
     refused = err.message;
-    await load();
     draw();
+    const { activeElement } = document;
+    if (activeElement === button || activeElement === document.body) goToChoice(findConflict());
   }
 }
 
@@ -1343,13 +1485,14 @@ addEventListener('hashchange', () => {
   heading.closest('.workstream').scrollIntoView();
   heading.focus({ preventScroll: true });
 });
+addEventListener('online', () => { load({ resend: true }); refreshPages(); });
 addEventListener('pagehide', () => {
-  overallDraft.beacon();
-  for (const answer of answers.values()) answer.draft.beacon();
+  if (conflicts(overall).length === 0) overallDraft.beacon();
+  for (const answer of answers.values()) if (conflicts(answer).length === 0) answer.draft.beacon();
 });
 
 const events = new EventSource('events');
-events.addEventListener('open', () => { load(); refreshPages(); });
+events.addEventListener('open', () => { load({ resend: true }); refreshPages(); });
 // Another page may just have saved a newer answer, which a failed save sent again now would replace.
 events.addEventListener('links', () => { load({ resend: false }); refreshPages(); });
 events.addEventListener('message', (e) => {

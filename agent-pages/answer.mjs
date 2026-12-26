@@ -17,10 +17,23 @@ const wordsOf = (item) =>
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
+const fieldValue = (answer, field) => (field === 'edit' ? (edited(answer) ? answer.edit.text : null) : answer[field]);
+
+const serverValues = (draft, sent) => {
+  const current = draft ?? sent;
+  return {
+    picked: current?.picked ?? [],
+    notes: current?.notes ?? '',
+    edit: current?.edit?.text ?? null,
+    unclear: Boolean(current?.unclear),
+  };
+};
+
 /**
  * `edit` is the text in the message field and may still be the agent's own text or empty.
  * `unclear` says that the user asked the agent to explain the question.
- * `savedAt` says for each field when the server confirmed it, and is Infinity while it has not.
+ * `savedAt` says for each field when the server last confirmed a save of it.
+ * `known` holds what the server last had for each field; `base` holds the values unsaved local input may replace.
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `sent` is the answer the agent holds, or null.
  * `agentText` is the edited message the agent holds, or null. It stays when the user undoes a sent edit.
@@ -29,6 +42,7 @@ export const emptyAnswer = () =>
   ({
     item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
     agentText: null, savedAt: {}, attachments: [],
+    known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, hasServerDraft: false, serverEditNewer: false, unsure: false,
   });
 
 export const locked = (answer) => answer.mode !== 'open';
@@ -40,10 +54,10 @@ export const agentHasOther = (answer) => answer.agentText !== null && answer.age
 export const answered = (answer) =>
   answer.picked.length > 0 ||
   (answer.kind !== 'decision' && (answer.notes.trim() !== '' || edited(answer) || answer.unclear));
-export const unsaved = (answer) => FIELDS.some((field) => answer.savedAt[field] === Infinity);
+export const unsaved = (answer) => FIELDS.some((field) => field in answer.base);
 
 /** Whether Submit sends this answer. */
-export const ready = (answer) => !locked(answer) && answered(answer);
+export const ready = (answer) => !locked(answer) && answered(answer) && conflicts(answer).length === 0;
 
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
@@ -75,27 +89,71 @@ export const shownWorkstream = (ids, current, named) => [current, named].find((i
 export function enter(answer, values) {
   if (locked(answer)) answer.reopened = answer.mode;
   Object.assign(answer, values, { mode: 'open' });
-  for (const field of Object.keys(values)) answer.savedAt[field] = Infinity;
+  for (const field of Object.keys(values)) {
+    answer.base[field] ??= [answer.known[field]];
+  }
 }
 
 /**
  * What a save sends. It leaves out an edit or a mark the server has, so it never undoes one made on another page. The
  * server takes a mark that is left out from the sent answer, so a save always names one that was taken back.
  */
-export const toSave = (answer) => ({
-  picked: answer.picked,
-  notes: answer.notes,
-  reopened: answer.reopened,
-  ...(answer.savedAt.edit === Infinity ? { edit: edited(answer) ? answer.edit : null } : {}),
-  ...(answer.savedAt.unclear === Infinity || (answer.sent?.unclear && !answer.unclear) ? { unclear: answer.unclear } : {}),
-});
+export function toSave(answer) {
+  const changed = Object.keys(answer.base);
+  const base = {};
+  for (const field of changed) {
+    const value = fieldValue(answer, field);
+    if (!mayReplace(answer.base[field], value)) answer.base[field].push(value);
+    base[field] = structuredClone(answer.base[field]);
+  }
+  // When no draft exists on the server, saving any field makes the server inherit omitted fields from `sent`.
+  if (!answer.hasServerDraft && answer.sent) {
+    const fallback = serverValues(null, answer.sent);
+    for (const field of FIELDS) {
+      const value = fieldValue(answer, field);
+      if (!changed.includes(field) && !same(value, fallback[field])) {
+        changed.push(field);
+        base[field] = [fallback[field], value];
+      }
+    }
+  }
+  return {
+    picked: answer.picked,
+    notes: answer.notes,
+    reopened: answer.reopened,
+    ...('edit' in base ? { edit: edited(answer) ? answer.edit : null } : {}),
+    ...('unclear' in base ? { unclear: answer.unclear } : {}),
+    changed,
+    base,
+  };
+}
 
 /** Takes the server's word at time `now` that it has `sent`. What the user changed since stays unsaved. */
 export function confirmSaved(answer, sent, now) {
-  const current = toSave(answer);
-  for (const field of FIELDS) {
-    if (field in sent && same(sent[field], current[field])) answer.savedAt[field] = now;
+  const fields = Array.isArray(sent.changed) ? sent.changed : FIELDS.filter((f) => f in sent);
+  const nextKnown = { ...answer.known };
+  for (const field of fields) {
+    nextKnown[field] = field === 'edit' ? (sent.edit?.text ?? null) : sent[field];
   }
+  const emptyDraft = nextKnown.picked.length === 0 && nextKnown.notes.trim() === '' && nextKnown.edit === null && !nextKnown.unclear;
+  let remainingSent = answer.sent;
+  if (fields.includes('edit') && sent.edit === null && remainingSent?.edit && remainingSent.at === sent.reopened) {
+    remainingSent = remainingSent.picked.length === 0 && remainingSent.notes.trim() === ''
+      ? null
+      : { ...remainingSent, edit: undefined };
+  }
+  // Saving an all-blank draft deletes desk.drafts[key] on the server, so server state falls back to desk.sent[key].
+  const server = emptyDraft && remainingSent ? serverValues(null, remainingSent) : nextKnown;
+  for (const field of fields) {
+    const sentVal = nextKnown[field];
+    answer.known[field] = server[field];
+    answer.savedAt[field] = now;
+    if (same(sentVal, fieldValue(answer, field))) delete answer.base[field];
+    else if (field in answer.base) {
+      answer.base[field] = same(sentVal, server[field]) ? [sentVal] : [sentVal, server[field]];
+    }
+  }
+  answer.hasServerDraft = !emptyDraft;
 }
 
 function mergeAttachments(saved = [], local = []) {
@@ -110,16 +168,49 @@ function mergeAttachments(saved = [], local = []) {
  */
 export function merge(old, { item, draft, sent, undone }, asked) {
   const agentText = undone ?? sent?.edit?.text ?? null;
-  const isUnsaved = (field) => (old.savedAt[field] ?? 0) > asked;
+  const server = serverValues(draft, sent);
+  const known = { ...old.known };
+  const base = { ...old.base };
+  const reworded = old.item !== null && !sameWords(old.item, item);
+  let unsure = false;
+
+  if (reworded && 'edit' in base && item?.message !== undefined && mayReplace(base.edit, item.message) && !mayReplace(base.edit, null)) {
+    base.edit = [...base.edit, null];
+  }
+  if (reworded && !draft && !sent && old.sent) {
+    if ('notes' in base && mayReplace(base.notes, old.sent.notes) && !mayReplace(base.notes, '')) {
+      base.notes = [...base.notes, ''];
+    }
+    if ('edit' in base && mayReplace(base.edit, old.sent.edit?.text ?? null) && !mayReplace(base.edit, null)) {
+      base.edit = [...base.edit, null];
+    }
+  }
+  if (reworded) {
+    delete base.picked;
+    delete base.unclear;
+  }
+
+  for (const field of FIELDS) {
+    if ((old.savedAt[field] ?? 0) > asked) {
+      unsure ||= !same(server[field], known[field]);
+      continue;
+    }
+    known[field] = server[field];
+  }
+
+  const isUnsaved = (field) => field in base || (old.savedAt[field] ?? 0) > asked;
+  const hasServerDraft = Boolean(draft);
+  const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
+
   if (!draft && sent && !FIELDS.some(isUnsaved)) {
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
       editing: false, sent, agentText, attachments: sent.attachments ?? [],
+      known, base, hasServerDraft, serverEditNewer, unsure,
     };
   }
   // A sent answer without a draft is not what this open item holds, so it changes no pick and no note.
   const own = (field) => isUnsaved(field) || (!draft && sent);
-  const reworded = !sameWords(old.item, item);
   return {
     item,
     mode: 'open',
@@ -136,6 +227,11 @@ export function merge(old, { item, draft, sent, undone }, asked) {
       (draft ?? (own('notes') ? sent : null))?.attachments,
       own('notes') || draft ? old.attachments : [],
     ),
+    known,
+    base,
+    hasServerDraft,
+    serverEditNewer,
+    unsure,
   };
 }
 
@@ -177,13 +273,15 @@ export const conflicts = (card) => changedInput(card).filter((field) => !mayRepl
 
 const FIELD_TEXT = {
   selected: (labels) => labels.join(', ') || 'no pick',
+  picked: (labels, item) => labels.join(', ') || (item?.kind === 'decision' ? 'no veto' : 'no pick'),
   unclear: (on) => (on ? 'Explain this' : 'no “Explain this”'),
   vetoed: (on) => (on ? 'Veto' : 'no veto'),
+  edit: (text) => (text === null ? 'original message' : text.trim() || 'no message'),
 };
 
 /** What the other page saved in the fields that conflict, as a line for the user. */
 export const newerAnswer = (card) =>
-  conflicts(card).map((field) => FIELD_TEXT[field]?.(card.known[field]) ?? (card.known[field].trim() || 'no text')).join(' · ');
+  conflicts(card).map((field) => FIELD_TEXT[field]?.(card.known[field], card) ?? (card.known[field].trim() || 'no text')).join(' · ');
 
 /** What a save sends. The server can take it without the page hearing so, and that is no answer of another page. */
 export function inputToSave(card) {
@@ -240,6 +338,27 @@ export function takeNewer(card) {
   for (const field of conflicts(card)) {
     card.input[field] = card.known[field];
     delete card.base[field];
+  }
+}
+
+/** Drops conflicting local input on a brief answer for what the server holds, re-locking if only a sent answer remains. */
+export function takeTheirs(answer) {
+  for (const field of conflicts(answer)) {
+    if (field === 'edit') {
+      answer.edit = answer.known.edit === null ? null : { text: answer.known.edit, newer: answer.serverEditNewer };
+    } else {
+      answer[field] = answer.known[field];
+    }
+    delete answer.base[field];
+  }
+  if (!answer.hasServerDraft && answer.sent && changedInput(answer).length === 0) {
+    answer.mode = answer.sent.at;
+    answer.picked = answer.sent.picked;
+    answer.notes = answer.sent.notes;
+    answer.edit = answer.sent.edit ?? null;
+    answer.unclear = answer.sent.unclear ?? false;
+    answer.editing = false;
+    answer.attachments = answer.sent.attachments ?? [];
   }
 }
 

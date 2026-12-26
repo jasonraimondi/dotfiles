@@ -880,7 +880,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
   for (const picked of [true, false]) {
     test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
       const pages = await startPages(t);
-      const url = await pages.brief('newer', workstream('a', decision));
+      const brief = (extra = {}) => pages.brief('newer', workstream('a', { ...decision, ...extra }));
+      const url = await brief();
       const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
       const notes = '[id="a/gate/notes"]';
       const saved = () => mine.texts('.item .saved');
@@ -888,7 +889,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
         await other.click('[id="a/gate/Yes"]');
         await until(() => mine.eval(() => (document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
       }
-      const lost = mine.fault('api/draft', 'lost-request');
+      const lost = mine.fault('api/draft', 'lost-request', Infinity);
       await mine.click(notes);
       await mine.type('OLD');
       await lost.hit();
@@ -896,18 +897,34 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
 
       await other.click(notes);
       await other.type('NEW');
-      await until(() => other.texts('.item .saved'), ['Saved']);
-      // This note is saved after NEW, so a page that shows it has also dealt with the notice of NEW.
-      await other.click('#overall-notes');
-      await other.type('after');
-      await until(() => mine.value('#overall-notes'), 'after');
+      await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate']?.notes, 'NEW');
+      lost.end();
+
+      // Conflict is detected immediately without overwriting Device B.
+      await until(() => conflict(mine), ['Newer: NEW']);
+      assert.deepEqual(await mine.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+      assert.deepEqual([await mine.value(notes), await saved()], ['OLD', ['Not saved: another page has a newer answer.']]);
+      assert.equal(await other.value(notes), 'NEW');
+
+      // Keystroke, reconnect, and a new brief push STILL never overwrite Device B's NEW.
+      const rejected = mine.fault('api/draft', 'hold');
+      await mine.type('ER');
+      await rejected.hit();
+      rejected.end();
+      await mine.eval(() => window.dispatchEvent(new Event('online')));
+      await brief({ headline: 'Pushed after conflict.' });
+      await until(() => mine.texts('.headline'), ['Pushed after conflict.']);
+
       const third = await browser.page(t, url);
       assert.deepEqual([await third.value(notes), await other.value(notes)], ['NEW', 'NEW']);
-      assert.deepEqual([await mine.value(notes), await saved()], ['OLD', ['Not saved: Failed to fetch']]);
+      assert.equal(await mine.value(notes), 'OLDER');
+      assert.deepEqual(await conflict(mine), ['Newer: NEW']);
 
-      await mine.type('ER');
+      // Explicit Keep mine saves OLDER against the latest server revision and syncs to Device B.
+      await mine.click('.conflict button', 'Keep mine');
       await until(() => other.value(notes), 'OLDER');
       await until(saved, ['Saved']);
+      assert.deepEqual(await conflict(mine), []);
     });
   }
 
@@ -1378,5 +1395,165 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
     });
     assert.equal(await page.value('[id="later/gate/notes"]'), '');
+  });
+
+  test('brief saves retry automatically after transient faults and lost replies without false conflicts', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('retry-brief', workstream('a', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    const notes = '[id="a/gate/notes"]';
+
+    // 1. Transient 502 on item draft retries automatically without user typing again.
+    const badGateway = mine.fault('api/draft', 502);
+    await mine.click(notes);
+    await mine.type('auto');
+    await badGateway.hit();
+    await until(() => mine.texts('.item .saved'), ['Not saved: refused']);
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    await until(() => other.value(notes), 'auto');
+    assert.deepEqual(await conflict(mine), []);
+
+    // 2. Lost reply followed by more typing causes zero false conflict and preserves caret.
+    const lostReply = mine.fault('api/draft', 'lost-reply');
+    await mine.type('1');
+    await lostReply.hit();
+    await until(() => other.value(notes), 'auto1');
+    const offline = mine.fault('api/draft', 'lost-request');
+    await mine.type('2');
+    await offline.hit();
+    await mine.type('3');
+    await until(() => other.value(notes), 'auto123');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    assert.deepEqual(await conflict(mine), []);
+    assert.equal(await mine.eval(caret), 7);
+
+    // 3. Transient 503 on overall submission note retries automatically and syncs.
+    const noteFault = mine.fault('api/note', 503);
+    await mine.click('#overall-notes');
+    await mine.type('whole');
+    await noteFault.hit();
+    await until(() => mine.texts('#overall .saved'), ['Not saved: refused']);
+    await until(() => mine.texts('#overall .saved'), ['Saved']);
+    await until(() => other.value('#overall-notes'), 'whole');
+  });
+
+  test('brief conflicts support Take theirs and Keep mine across items, edits, vetoes and overall notes, and block Submit until resolved', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief(
+      'resolve-brief',
+      workstream('a', {
+        ...decision,
+        actions: [{ id: 'send', text: 'Send it.', message: 'Original' }],
+        settled: [{ id: 's1', decision: 'Drop retries', reason: 'Unused.' }],
+      }),
+      workstream('b', decision),
+    );
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+
+    const serverView = async () => (await fetch(`${url}api/view`)).json();
+
+    // 1. Conflict on action edited message -> resolve with Take theirs.
+    await mine.click('button', 'Edit');
+    const editOffline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.type(' mine');
+    await editOffline.hit();
+    await other.click('button', 'Edit');
+    await other.type(' theirs');
+    await other.click('button', 'Finish editing');
+    await until(async () => (await serverView()).drafts['a/send']?.edit?.text, 'Original theirs');
+    editOffline.end();
+    await until(() => mine.texts('.item:has([id="a/send/summary"]) .conflict .newer'), ['Newer: Original theirs']);
+
+    // Collapse the conflicted item and switch to workstream b; Submit must refuse, switch back, open it and focus the conflict!
+    await mine.click('[id="a/send/summary"]');
+    await mine.eval(() => { location.hash = 'b'; });
+    await until(() => mine.texts('.workstream h2'), ['b']);
+    await mine.click('[id="b/gate/Yes"]');
+    await until(() => mine.texts('#send .primary'), ['Submit 1 answer']);
+    await mine.click('#send .primary');
+    await until(() => mine.texts('#send .count'), ['Not submitted: choose an answer for Send it.']);
+    await until(() => mine.texts('.workstream h2'), ['a']);
+    assert.equal(await mine.eval(focused), 'conflict');
+
+    // Take theirs adopts Device B's message and clears conflict.
+    await mine.click('.conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    assert.equal(await mine.value('[id="a/send/message"]'), 'Original theirs');
+
+    // 2. Conflict on settled veto reason -> resolve with Keep mine and sync to Device B.
+    await other.click('[id="a/settled/s1/veto"]');
+    await other.type('other reason');
+    await until(() => mine.value('[id="a/settled/s1/notes"]'), 'other reason');
+    const vetoOffline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('[id="a/settled/s1/notes"]');
+    await mine.type(' + mine');
+    await vetoOffline.hit();
+    await other.click('[id="a/settled/s1/notes"]');
+    await other.type(' + theirs');
+    await until(async () => (await serverView()).drafts['a/settled/s1']?.notes, 'other reason + theirs');
+    vetoOffline.end();
+    await until(() => mine.texts('.settled .conflict .newer'), ['Newer: other reason + theirs']);
+    await mine.click('.settled .conflict button', 'Keep mine');
+    await until(() => other.value('[id="a/settled/s1/notes"]'), 'other reason + mine');
+    assert.deepEqual(await conflict(mine), []);
+
+    // 3. Conflict on overall submission note -> resolve with Take theirs, then Submit succeeds cleanly!
+    const overallOffline = mine.fault('api/note', 'lost-request', Infinity);
+    await mine.click('#overall-notes');
+    await mine.type('mine overall');
+    await overallOffline.hit();
+    await other.click('#overall-notes');
+    await other.type('theirs overall');
+    await until(async () => (await serverView()).notes, 'theirs overall');
+    overallOffline.end();
+    await until(() => mine.texts('#overall .conflict .newer'), ['Newer: theirs overall']);
+    await mine.click('#send .primary');
+    await until(() => mine.texts('#send .count'), ['Not submitted: choose an answer for the submission note']);
+    await mine.click('#overall .conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    assert.equal(await mine.value('#overall-notes'), 'theirs overall');
+
+    await mine.click('#send .primary');
+    await until(() => other.value('#overall-notes'), '');
+  });
+
+  test('non-conflicting items on a brief keep saving normally without losing focus, caret, draft or attachments', async (t) => {
+    const pages = await startPages(t);
+    const shotBytes = [...png(20, 15, 99)];
+    const [gate] = decision.questions;
+    const url = await pages.brief('non-conflict', workstream('a', {
+      questions: [gate, { ...gate, id: 'other', header: 'Other', question: 'Other?' }],
+    }));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+
+    // Trigger conflict on gate.
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('mine');
+    await offline.hit();
+    await other.click('[id="a/gate/notes"]');
+    await other.type('theirs');
+    await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate']?.notes, 'theirs');
+    offline.end();
+    await until(() => conflict(mine), ['Newer: theirs']);
+
+    // While gate is conflicted, edit + attach on the second item without losing focus, caret or attachment.
+    await mine.click('[id="a/other/notes"]');
+    await mine.type('hello world');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(5, 5));
+    await mine.eval((bytes) => {
+      const ta = document.getElementById('a/other/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'ok.png', { type: 'image/png' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, shotBytes);
+    await until(() => other.value('[id="a/other/notes"]'), 'hello [Image #1] world');
+    await until(() => mine.texts('.item:has([id="a/other/notes"]) .saved'), ['Saved']);
+    await until(() => other.texts('.item:has([id="a/other/notes"]) .chip a'), ['[Image #1]']);
+    assert.equal(await mine.eval(focused), 'a/other/notes');
+    assert.equal(await mine.eval(caret), 16);
+    // Gate stays conflicted with its unsaved text intact.
+    assert.equal(await mine.value('[id="a/gate/notes"]'), 'mine');
+    assert.deepEqual(await conflict(mine), ['Newer: theirs']);
   });
 });

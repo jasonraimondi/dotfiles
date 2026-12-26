@@ -263,7 +263,8 @@ export async function serve(pages: Page[]): Promise<void> {
       if (res.headersSent) return res.end();
       if (err instanceof HttpError) {
         if (err.status === 413) res.setHeader('connection', 'close');
-        sendText(res, err.status, err.message);
+        if (err.data) sendJson(res, { error: err.message, ...err.data }, undefined, err.status);
+        else sendText(res, err.status, err.message);
         if (err.status === 413) res.once('finish', () => req.destroy());
         return;
       }
