@@ -48,7 +48,7 @@ const USAGE = `usage:
   ea-page log <dir>
       Print every submission as markdown: each item the user answered in the
       words of the brief he read, with his pick, notes, rejected options and
-      edited message. It claims none of them.
+      edited message, and each decision he vetoed. It claims none of them.
   ea-page list [--open]
       Print one line per desk of this tenant, the repository the command runs
       in: title, latest brief, how much waits on the user, and URL. With

@@ -1,5 +1,5 @@
 import { pictureLines } from '../pictures.mts';
-import { type Brief, figuresOf, itemsOf } from './brief.mts';
+import { type Brief, decisionsOf, figuresOf, itemsOf } from './brief.mts';
 import type { Submission } from './server.mts';
 
 export type Answered = { n: number; submission: Submission; briefNumber: number; brief: Brief };
@@ -13,7 +13,7 @@ function written(label: string, text = ''): string[] {
   return lines[0] ? [`- ${label}: ${lines[0]}`] : [];
 }
 
-/** What `log` prints for one submission: each item he answered, in the words of the brief he read. */
+/** What `log` prints for one submission: each item he answered and decision he vetoed, in the words of the brief he read. */
 export function submissionLog({ n, submission, briefNumber, brief }: Answered): string {
   const out = [`## Submission ${n}, ${submission.submittedAt}, on brief ${briefNumber}`, ''];
   if (submission.notes.trim()) out.push(...written('Note', submission.notes), '');
@@ -32,13 +32,14 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
         case 'question': {
           const answer = sent.answers.find((a) => a.id === item.id);
           if (!answer) break;
-          const { selected } = answer;
+          const { selected, unclear } = answer;
           const rejected = item.options
             .filter((o) => !selected.includes(o.label))
             .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
           out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
-          out.push(...pictures, `- Choice: ${selected.join(', ') || UNDECIDED}`, ...written('Notes', answer.notes));
-          if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
+          const choice = unclear ? 'unclear, so ask again' : selected.join(', ') || UNDECIDED;
+          out.push(...pictures, `- Choice: ${choice}`, ...written('Notes', answer.notes));
+          if (!unclear && selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
           out.push('');
           break;
         }
@@ -53,6 +54,12 @@ export function submissionLog({ n, submission, briefNumber, brief }: Answered): 
           const _exhaustive: never = kind;
         }
       }
+    }
+    for (const { item } of decisionsOf(ws)) {
+      const veto = sent.vetoes?.find((v) => v.id === item.id);
+      if (!veto) continue;
+      out.push(`### ${ws.name}: ${item.decision}`, '', ...(item.reason ? [item.reason, ''] : []), '- Vetoed: yes');
+      out.push(...written('Reason', veto.reason), '');
     }
   }
   return out.join('\n');

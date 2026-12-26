@@ -40,7 +40,9 @@ export function nextLines({ unread, unhandled, open, drafts, tasks }: DeskFacts,
     ),
     ...todo.filter((t) => !blocked(t)).map((t) => `do start task ${t.id}: ${t.text}`),
   ];
-  if (open && !waiters.length) lines.push('do start a wait: items are open and no wait is running');
+  // He may still send a draft when nothing is open, such as a veto of a decision.
+  const expected = open ? 'items are open' : drafts ? 'a draft is not sent' : '';
+  if (expected && !waiters.length) lines.push(`do start a wait: ${expected} and no wait is running`);
   if (open) lines.push(`wait ${open} open for the user`);
   lines.push(
     ...todo.filter(blocked).map((t) => `wait task ${t.id}: ${t.text}${reason(t)}`),
