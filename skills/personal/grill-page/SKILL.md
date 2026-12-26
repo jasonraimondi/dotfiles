@@ -47,7 +47,8 @@ If a new question or settled decision arrives while a round is still open, for e
       "question": "A user who only reads is signed out after 30 minutes, because only a write keeps the session open. Must a read also keep it open?",
       "context": [
         { "path": "/abs/path/session.ts", "lines": "12-24", "highlight": "18" },
-        { "label": "proposed", "code": "app.use((req, _res, next) => { touch(req.session); next(); });" }
+        { "label": "proposed", "code": "app.use((req, _res, next) => { touch(req.session); next(); });" },
+        { "label": "The sign-out notice, at 390px", "image": "/abs/path/notice.png" }
       ],
       "options": [
         { "label": "Touch on reads", "description": "Active readers stay signed in. Each request adds one write.", "recommended": true },
@@ -60,9 +61,10 @@ If a new question or settled decision arrives while a round is still open, for e
 ```
 
 - **`id`:** must be unique within the round. The page numbers questions Q1, Q2, … across the whole session.
-- **`context`** (optional) holds either kind of entry:
+- **`context`** (optional) holds any of these entries:
   - A file range, which the page reads from disk: an absolute `path`, `lines` like `40-48`, and an optional `highlight` like `42` or `42,44-45`.
   - Inline `code` with a `label`, for code that doesn't exist yet.
+  - A picture: the absolute path of a png, jpg, jpeg, gif or webp file of at most 10 MB as `image`, with a `label` that says what it shows. Show every screenshot or other picture this way: the user may read on a phone, where a path in the text opens nothing. The push copies the file, so push again after you take a new one.
 - **`options`:** 2–4, with exactly one marked `recommended`. Leave out "Other": every question has a notes field.
 - **`settled`** (optional) lists decisions made without the user, shown above the questions with a Veto toggle each: `{ "id": "S4", "decision": "...", "reason": "..." }`. Its ids share the round with the question ids. A push of settled entries alone can only join an open round.
 - **`escalated: true`** marks a question the user must decide, such as a gate: the page labels it "Your call".
