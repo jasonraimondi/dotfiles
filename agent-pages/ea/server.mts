@@ -637,9 +637,10 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
     edit: saved?.edit?.text ?? null,
     unclear: Boolean(saved?.unclear),
   };
-  if (isRecord(body.base)) {
+  const base = body.base;
+  if (isRecord(base)) {
     const conflict = Object.entries(currentValues).some(([field, value]) => {
-      const known = body.base[field];
+      const known = base[field];
       return sets(body, field) && Array.isArray(known) && !mayReplace(known, value);
     });
     if (conflict) {
@@ -826,10 +827,12 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   });
 };
 
-const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } =>
-  answer.attachments?.length
-    ? { ...answer, attachments: answer.attachments.map((a) => attachmentView(a, at)) }
-    : answer;
+const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
+  const { attachments, ...rest } = answer;
+  return attachments?.length
+    ? { ...rest, attachments: attachments.map((a) => attachmentView(a, at)) }
+    : rest;
+};
 
 const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);

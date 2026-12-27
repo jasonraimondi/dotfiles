@@ -17,7 +17,8 @@ test('a pick, a note and "Explain this" each answer a question, and space alone 
 });
 
 test('a blank question took its recommendation only in a round submitted under the old rule', () => {
-  const accepted = (round: object, escalated = false) => acceptedBlank(round, question(escalated));
+  const accepted = (round: { status: string; blanksStayOpen?: boolean }, escalated = false) =>
+    acceptedBlank(round, question(escalated));
   assert.equal(accepted({ status: 'submitted' }), 'Start now');
   assert.equal(accepted({ status: 'submitted' }, true), null);
   assert.equal(accepted({ status: 'submitted', blanksStayOpen: true }), null);

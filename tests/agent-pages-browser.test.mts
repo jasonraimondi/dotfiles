@@ -1235,7 +1235,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       };
     });
 
-    const hung = desktop.fault('api/tenants/order', 'hang');
+    assert.throws(() => desktop.fault('api/tenants/order', 'hang' as never), TypeError);
+    const hung = desktop.fault('api/tenants/order', 'hold');
     await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
     await hung.hit();
     await desktop.eval(() => window.dispatchEvent(new Event('pagehide')));

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Tabs } from '../agent-pages/server.mts';
-import { guard, guardScratch } from './page-harness.mts';
+import { assertOutcome, guard, guardScratch } from './page-harness.mts';
 import { makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
@@ -602,4 +602,13 @@ test('guard kills the child process group including stubborn helpers and removes
   assert.equal(alive(parent), false, 'parent process must be dead');
   assert.equal(alive(helper), false, 'helper in process group must be dead');
   assert.equal(existsSync(folder), false, 'guarded folder must be removed');
+});
+
+test('assertOutcome accepts valid fault outcomes and rejects typos or out-of-range statuses', () => {
+  for (const ok of ['lost-request', 'lost-reply', 'hold', 200, 500, 503]) {
+    assert.doesNotThrow(() => assertOutcome(ok), String(ok));
+  }
+  for (const bad of ['hang', '', 0, 99, 600, 500.5, Number.NaN, null, undefined]) {
+    assert.throws(() => assertOutcome(bad), TypeError, String(bad));
+  }
 });

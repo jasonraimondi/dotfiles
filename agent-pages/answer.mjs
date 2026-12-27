@@ -37,6 +37,26 @@ const serverValues = (draft, sent) => {
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `sent` is the answer the agent holds, or null.
  * `agentText` is the edited message the agent holds, or null. It stays when the user undoes a sent edit.
+ * @returns {{
+ *   item: any;
+ *   kind?: string;
+ *   mode: string;
+ *   picked: string[];
+ *   notes: string;
+ *   edit: { text: string; newer: boolean } | null;
+ *   unclear: boolean;
+ *   editing: boolean;
+ *   reopened: string | undefined;
+ *   sent: any;
+ *   agentText: string | null;
+ *   savedAt: Record<string, number>;
+ *   attachments: Array<{ marker: string; kind: string; name: string; path: string; href: string }>;
+ *   known: { picked: string[]; notes: string; edit: string | null; unclear: boolean };
+ *   base: Record<string, unknown[]>;
+ *   hasServerDraft: boolean;
+ *   serverEditNewer: boolean;
+ *   unsure: boolean;
+ * }}
  */
 export const emptyAnswer = () =>
   ({
@@ -100,6 +120,7 @@ export function enter(answer, values) {
  */
 export function toSave(answer) {
   const changed = Object.keys(answer.base);
+  /** @type {Record<string, unknown[]>} */
   const base = {};
   for (const field of changed) {
     const value = fieldValue(answer, field);
@@ -179,8 +200,11 @@ function mergeAttachments(saved = [], local = []) {
  * Returns what changes in `old` when a view shows this item, draft, sent answer and undone message. `asked` is the time
  * the page asked for the view: it cannot hold what the server confirmed later.
  * Whatever is not saved wins and keeps the item open. Whatever is saved follows the server.
+ * @param {ReturnType<typeof emptyAnswer>} old
+ * @param {{ item: any; draft?: any; sent?: any; undone?: string }} view
+ * @param {number} asked
  */
-export function merge(old, { item, draft, sent, undone }, asked) {
+export function merge(old, { item, draft = null, sent = null, undone = undefined }, asked) {
   const agentText = undone ?? sent?.edit?.text ?? null;
   const server = serverValues(draft, sent);
   const known = { ...old.known };

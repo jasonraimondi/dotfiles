@@ -276,6 +276,14 @@ export async function startPages(t: TestContext): Promise<Pages> {
  * answer (`lost-reply`), it waits until `end()` (`hold`), or the page gets this HTTP status.
  */
 export type Outcome = 'lost-request' | 'lost-reply' | 'hold' | number;
+const NAMED_OUTCOMES = new Set(['lost-request', 'lost-reply', 'hold']);
+
+/** Rejects typos like `'hang'` up front instead of letting CDP fail silently on the first request. */
+export function assertOutcome(outcome: unknown): asserts outcome is Outcome {
+  if (typeof outcome === 'string' && NAMED_OUTCOMES.has(outcome)) return;
+  if (typeof outcome === 'number' && Number.isInteger(outcome) && outcome >= 100 && outcome <= 599) return;
+  throw new TypeError(`invalid fault outcome: ${JSON.stringify(outcome)}`);
+}
 export type Fault = {
   /** Waits until the first request has met the outcome. */
   hit(): Promise<void>;
@@ -354,7 +362,9 @@ export async function startBrowser(): Promise<Browser> {
     async page(t, url, { width = 1280 } = {}) {
       const { browserContextId } = await send('Target.createBrowserContext');
       const errors: string[] = [];
+      let closing = false;
       cleanUp(t, async () => {
+        closing = true;
         await send('Target.disposeBrowserContext', { browserContextId });
         assert.deepEqual(errors, [], 'the page threw');
       });
@@ -363,7 +373,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, url, width,
+        errors, () => closing, url, width,
       );
     },
     stop,
@@ -371,7 +381,7 @@ export async function startBrowser(): Promise<Browser> {
 }
 
 async function openPage(
-  send: Send, listen: (listener: Listener) => void, errors: string[], url: string, width: number,
+  send: Send, listen: (listener: Listener) => void, errors: string[], isClosing: () => boolean, url: string, width: number,
 ): Promise<Page> {
   type Rule = { path: string; outcome: Outcome; left: number; hit(): void; held: (() => void)[] };
   const rules: Rule[] = [];
@@ -381,8 +391,15 @@ async function openPage(
   let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
-    // A page that closes takes its paused requests with it.
-    const act = (method: string, params = {}) => void send(`Fetch.${method}`, { requestId, ...params }).catch(() => {});
+    // A page that closes or navigates takes its paused requests with it; surface any other CDP error.
+    const act = (method: string, params = {}) => void send(`Fetch.${method}`, { requestId, ...params }).catch((err: unknown) => {
+      if (isClosing()) return;
+      const message = err instanceof Error ? err.message : String(err);
+      if (/Invalid InterceptionId|Invalid state for continueInterceptedRequest|Session with given id not found|Target closed|Session closed/i.test(message)) {
+        return;
+      }
+      errors.push(`Fetch.${method}: ${message}`);
+    });
     const fail = () => act('failRequest', { errorReason: 'ConnectionReset' });
     if (responseStatusCode !== undefined) {
       fail();
@@ -538,6 +555,7 @@ async function openPage(
       }
     },
     fault(path, outcome, times = 1) {
+      assertOutcome(outcome);
       const { promise, resolve } = Promise.withResolvers<void>();
       const rule: Rule = { path, outcome, left: times, hit: resolve, held: [] };
       rules.push(rule);

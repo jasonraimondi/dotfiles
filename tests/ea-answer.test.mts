@@ -54,7 +54,7 @@ test('an item the agent took over closes its field when all is saved, and stays 
   enter(typing, { edit: edit('Mine and more') });
   arrive(typing, taken, 3);
   assert.deepEqual(state(typing), { locked: false, field: true, text: 'Mine and more', edited: true, picked: [] });
-  assert.equal(typing.edit.newer, true);
+  assert.equal(typing.edit?.newer, true);
 });
 
 test('a text typed back to the agent\'s own gives way to a newer one, and an emptied field stays empty', () => {

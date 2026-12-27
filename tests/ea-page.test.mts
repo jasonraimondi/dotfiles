@@ -2073,7 +2073,11 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
   const attachUrl = (params: Record<string, string>) =>
     `${new URL(initial.links.attach.href, url)}?${new URLSearchParams(params)}`;
   const upload = (params: Record<string, string>, body: Uint8Array | string, type: string, extraHeaders: Record<string, string> = {}) =>
-    fetch(attachUrl(params), { method: 'POST', headers: { 'content-type': type, ...extraHeaders }, body });
+    fetch(attachUrl(params), {
+      method: 'POST',
+      headers: { 'content-type': type, ...extraHeaders },
+      body: typeof body === 'string' ? body : new Uint8Array(body),
+    });
 
   // Upload image to question (no pick, only marker in notes -> counts as answer!).
   const imgBytes = png(20, 10, 42);
@@ -2274,7 +2278,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
   const attachHref = new URL(links.attach.href, url).href;
   const upload = async (params: Record<string, string>) =>
     (await fetch(`${attachHref}?${new URLSearchParams(params)}`, {
-      method: 'POST', headers: { 'content-type': 'image/png' }, body: imgBytes,
+      method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(imgBytes),
     })).json();
   const qAtt = await upload({ brief: '1', key: 'api/gate', name: 'q.png' });
   const oAtt = await upload({ brief: '1', overall: '1', name: 'o.png' });
