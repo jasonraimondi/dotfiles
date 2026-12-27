@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { Tabs } from '../agent-pages/server.mts';
 import { makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
@@ -426,4 +428,101 @@ test('POST api/tenants/order rejects wrong origin, missing token, wrong method, 
     });
     assert.equal(res.status, 400, body);
   }
+});
+
+test('Tabs isolates broken SSE responses without aborting broadcasts to healthy tabs', () => {
+  const tabs = new Tabs(0);
+  const makePair = (failAfter = Infinity) => {
+    const req = new EventEmitter();
+    const res = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableEnded: false,
+      writes: [] as string[],
+      writeHead() {},
+      write(chunk: string) {
+        if (this.writes.length >= failAfter) throw new Error('EPIPE');
+        this.writes.push(chunk);
+        return true;
+      },
+      destroy() { this.destroyed = true; return this; },
+      end() { this.writableEnded = true; return this; },
+    });
+    return { req: req as unknown as IncomingMessage, res: res as unknown as ServerResponse & { writes: string[]; destroyed: boolean } };
+  };
+
+  const broken = makePair(1);
+  const errored = makePair();
+  const healthy = makePair();
+  tabs.open(broken.req, broken.res, 'ch');
+  tabs.open(errored.req, errored.res, 'ch');
+  tabs.open(healthy.req, healthy.res, 'ch');
+
+  // res 'error' drops and destroys the tab.
+  errored.res.emit('error', new Error('reset'));
+  assert.equal(errored.res.destroyed, true);
+
+  // broken fails on next write, but healthy still receives every broadcast.
+  tabs.send('ch', { kind: 'brief' });
+  assert.equal(broken.res.destroyed, true);
+  assert.equal(healthy.res.writes.length, 2);
+  assert.match(healthy.res.writes[1], /"kind":"brief"/);
+
+  tabs.linksChanged();
+  tabs.keepAlive();
+  assert.equal(healthy.res.writes.length, 4);
+  assert.equal(errored.res.writes.length, 1);
+
+  // res 'close' removes healthy tab cleanly.
+  healthy.res.emit('close');
+  tabs.send('ch', { kind: 'after-close' });
+  assert.equal(healthy.res.writes.length, 4);
+});
+
+test('version() detects edits to server-imported .mjs files and replaces the running server', async (t) => {
+  const { scratch, pushRound, pushBrief } = scratchAgents(t, await freePort());
+  const copy = join(scratch, 'mjs-edited');
+  cpSync(currentPages, copy, { recursive: true });
+  appendFileSync(join(copy, 'answer.mjs'), '\n// edited\n');
+
+  const grills = pageOf(await pushRound('first', { pages: copy }));
+  const root = new URL('../..', grills).href;
+  const before = await (await fetch(`${root}api/ping`)).json();
+
+  await pushBrief('desk');
+  const after = await (await fetch(`${root}api/ping`)).json();
+  assert.notEqual(after.version, before.version);
+  assert.notEqual(after.pid, before.pid);
+});
+
+test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades serialize cleanly', async (t) => {
+  const port = await freePort();
+  const { scratch, pushRound, pushBrief } = scratchAgents(t, port);
+  const grills = pageOf(await pushRound('first', { pages: olderPages(scratch) }));
+  const root = new URL('../..', grills).href;
+  const v1 = await (await fetch(`${root}api/ping`)).json();
+
+  // Mismatched pid is refused with 409 and leaves v1 running.
+  const wrongPid = await fetch(`${root}api/stop`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pid: v1.pid + 1 }),
+  });
+  assert.equal(wrongPid.status, 409);
+  const stillV1 = await (await fetch(`${root}api/ping`)).json();
+  assert.equal(stillV1.pid, v1.pid);
+
+  // A stale lockfile with a dead PID is recovered automatically during concurrent upgrades.
+  writeFileSync(join(scratch, 'home', 'server.lock'), '999999\n');
+
+  const results = await Promise.all([
+    pushBrief('desk-1'),
+    pushBrief('desk-2'),
+    pushRound('session-2'),
+  ]);
+  assert.equal(results.length, 3);
+
+  const v2 = await (await fetch(`${root}api/ping`)).json();
+  assert.notEqual(v2.pid, v1.pid);
+  assert.notEqual(v2.version, v1.version);
+  assert.equal(existsSync(join(scratch, 'home', 'server.lock')), false);
 });

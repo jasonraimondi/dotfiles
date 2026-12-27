@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, openSync, readFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
@@ -77,12 +77,69 @@ async function running(): Promise<ServerInfo | null> {
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
+  mkdirSync(home(), { recursive: true });
+  const lockPath = join(home(), 'server.lock');
+  const deadline = Date.now() + START_TIMEOUT_MS * 2;
+  for (;;) {
+    try {
+      const fd = openSync(lockPath, 'wx', 0o600);
+      try {
+        writeSync(fd, `${process.pid}\n`);
+      } finally {
+        closeSync(fd);
+      }
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      let stale = false;
+      try {
+        const text = readFileSync(lockPath, 'utf8').trim();
+        const pid = Number.parseInt(text, 10);
+        if (Number.isInteger(pid) && pid > 0) {
+          stale = !isPidAlive(pid);
+        } else {
+          const age = Date.now() - statSync(lockPath).mtimeMs;
+          stale = age > 2_000;
+        }
+      } catch {
+        // Lock disappeared between EEXIST and read; retry immediately.
+        continue;
+      }
+      if (stale) {
+        try { unlinkSync(lockPath); } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`timed out waiting for server startup lock ${lockPath}`);
+      }
+      await sleep(50);
+    }
+  }
+  try {
+    return await fn();
+  } finally {
+    try { unlinkSync(lockPath); } catch {}
+  }
+}
+
 async function stopServer(info: ServerInfo): Promise<void> {
-  await call(info, 'api/stop', {}).catch(() => {});
+  await call(info, 'api/stop', { pid: info.pid }).catch(() => {});
   const deadline = Date.now() + START_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
-      await call(info, 'api/ping');
+      const ping = await call(info, 'api/ping');
+      if (ping.pid !== info.pid) return;
     } catch {
       return;
     }
@@ -95,22 +152,31 @@ export async function ensureServer(): Promise<ServerInfo> {
   const current = version();
   const live = await running();
   if (live?.version === current) return live;
-  if (live) await stopServer(live);
 
-  mkdirSync(home(), { recursive: true });
-  const log = openSync(join(home(), 'serve.log'), 'a');
-  spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
-    detached: true,
-    stdio: ['ignore', log, log],
-  }).unref();
+  return await withStartLock(async () => {
+    const again = await running();
+    if (again?.version === current) return again;
+    if (again) await stopServer(again);
 
-  const deadline = Date.now() + START_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    const info = await running();
-    if (info?.version === current) return info;
-    await sleep(100);
-  }
-  throw new Error(`the server didn't start; see ${join(home(), 'serve.log')}`);
+    mkdirSync(home(), { recursive: true });
+    const log = openSync(join(home(), 'serve.log'), 'a');
+    try {
+      spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
+        detached: true,
+        stdio: ['ignore', log, log],
+      }).unref();
+    } finally {
+      closeSync(log);
+    }
+
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const info = await running();
+      if (info?.version === current) return info;
+      await sleep(100);
+    }
+    throw new Error(`the server didn't start; see ${join(home(), 'serve.log')}`);
+  });
 }
 
 function openInBrowser(url: string): boolean {

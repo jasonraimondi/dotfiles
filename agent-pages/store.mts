@@ -23,7 +23,10 @@ export function home(): string {
 export function version(): string {
   const hash = createHash('sha256');
   const files = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' });
-  for (const file of files.filter((f) => f.endsWith('.mts')).sort()) {
+  const isSource = (f: string) =>
+    (f.endsWith('.mts') || f.endsWith('.mjs')) &&
+    !f.startsWith('vendor/') && !f.startsWith('vendor\\');
+  for (const file of files.filter(isSource).sort()) {
     hash.update(file).update(readFileSync(join(import.meta.dirname, file)));
   }
   return hash.digest('hex').slice(0, 12);

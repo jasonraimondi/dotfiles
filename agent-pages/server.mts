@@ -8,7 +8,7 @@ import {
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { repositoryLinks } from './github.mts';
-import { HttpError, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
+import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
@@ -32,9 +32,28 @@ export class Tabs {
       'cache-control': 'no-store',
       connection: 'keep-alive',
     });
-    res.write(': connected\n\n');
+    const drop = () => { this.#channels.delete(res); };
     this.#channels.set(res, channel);
-    req.on('close', () => this.#channels.delete(res));
+    req.on('close', drop);
+    res.on('close', drop);
+    res.on('error', () => {
+      drop();
+      res.destroy();
+    });
+    this.#write(res, ': connected\n\n');
+  }
+
+  #write(res: ServerResponse, chunk: string): void {
+    if (res.destroyed || res.writableEnded) {
+      this.#channels.delete(res);
+      return;
+    }
+    try {
+      res.write(chunk);
+    } catch {
+      this.#channels.delete(res);
+      res.destroy();
+    }
   }
 
   #on(channel: string): ServerResponse[] {
@@ -48,20 +67,28 @@ export class Tabs {
   }
 
   send(channel: string, message: unknown): void {
-    for (const res of this.#on(channel)) res.write(`data: ${JSON.stringify(message)}\n\n`);
+    const chunk = `data: ${JSON.stringify(message)}\n\n`;
+    for (const res of this.#on(channel)) this.#write(res, chunk);
   }
 
   /** Tells every tab that what a page links to, or how much waits on the user, changed. */
   linksChanged(): void {
-    for (const res of this.#channels.keys()) res.write('event: links\ndata: {}\n\n');
+    for (const res of [...this.#channels.keys()]) this.#write(res, 'event: links\ndata: {}\n\n');
   }
 
   keepAlive(): void {
-    for (const res of this.#channels.keys()) res.write(': keepalive\n\n');
+    for (const res of [...this.#channels.keys()]) this.#write(res, ': keepalive\n\n');
   }
 
   close(): void {
-    for (const res of this.#channels.keys()) res.end();
+    for (const res of [...this.#channels.keys()]) {
+      this.#channels.delete(res);
+      try {
+        if (!res.destroyed && !res.writableEnded) res.end();
+      } catch {
+        res.destroy();
+      }
+    }
   }
 }
 
@@ -238,10 +265,25 @@ export async function serve(pages: Page[]): Promise<void> {
     if (rest === 'settings') return sendAsset(res, 'html', join(import.meta.dirname, 'settings.html'));
     if (rest === 'api/stop' && req.method === 'POST') {
       if (!local) return refuse();
-      sendJson(res, { ok: true });
+      const raw = (await readBody(req, 4096)).toString('utf8').trim();
+      if (raw !== '') {
+        let body: unknown;
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          throw new InputError('body is not JSON');
+        }
+        if (!isRecord(body)) throw new InputError('body is not a JSON object');
+        if (body.pid !== undefined && body.pid !== process.pid) {
+          return sendJson(res, { error: 'pid mismatch', pid: process.pid }, undefined, 409);
+        }
+      }
+      sendJson(res, { ok: true }, { connection: 'close' });
       tabs.close();
-      server.close();
-      setImmediate(() => process.exit(0));
+      const force = setTimeout(() => process.exit(0), 1_500);
+      force.unref();
+      server.close(() => process.exit(0));
+      res.once('finish', () => server.closeIdleConnections());
       return;
     }
 
@@ -273,7 +315,7 @@ export async function serve(pages: Page[]): Promise<void> {
     });
   });
   const port = await listen(server, serverPort());
-  setInterval(() => tabs.keepAlive(), 25_000);
+  setInterval(() => tabs.keepAlive(), 25_000).unref();
   writeJson(serverInfoPath(), {
     port,
     token,
