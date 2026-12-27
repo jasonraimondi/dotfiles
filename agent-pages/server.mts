@@ -198,7 +198,11 @@ export async function serve(pages: Page[]): Promise<void> {
     const rest = scoped ? scoped[2] : below;
     const base = tenant ? prefix + keyPath(tenant) : prefix;
     // A proxy on this machine connects from loopback for every device it serves.
-    const proxied = req.headers['x-forwarded-for'] !== undefined;
+    const proxied =
+      req.headers['x-forwarded-for'] !== undefined ||
+      req.headers.forwarded !== undefined ||
+      req.headers['x-forwarded-proto'] !== undefined ||
+      req.headers['x-forwarded-host'] !== undefined;
     const local = req.socket.remoteAddress === '127.0.0.1' && !proxied;
     const refuse = () => sendText(res, 403, 'only this machine may do that');
 
@@ -321,6 +325,6 @@ export async function serve(pages: Page[]): Promise<void> {
     token,
     pid: process.pid,
     version: ownVersion,
-  } satisfies ServerInfo);
-  console.log(`agent-pages serving http://127.0.0.1:${port}/${token}/`);
+  } satisfies ServerInfo, 0o600);
+  console.log(`agent-pages serving http://127.0.0.1:${port}/ (pid ${process.pid})`);
 }

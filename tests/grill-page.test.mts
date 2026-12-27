@@ -1205,3 +1205,38 @@ test('excerpt rejects invalid or oversized highlight ranges and refuses FIFOs, d
   assert.match(cDir.error, /not a regular file/);
   assert.match(cHuge.error, /over .* bytes/);
 });
+
+test('unclear strips selected to [] in wait output and api/close rejects proxied requests', async () => {
+  const dir = join(scratch, 'unclear-strips');
+  const pushed = await run(
+    'round',
+    dir,
+    roundFile('unclear-strips.json', [question('gate', { escalated: true })]),
+    '--topic',
+    'unclear-strips',
+  );
+  assert.equal(pushed.code, 0, pushed.stderr);
+  const session = await sessionFor('unclear-strips');
+
+  // Proxied requests cannot close a round regardless of which forwarding header is sent.
+  for (const [header, value] of [
+    ['x-forwarded-for', '203.0.113.10'],
+    ['forwarded', 'for=203.0.113.10;proto=https'],
+    ['x-forwarded-proto', 'https'],
+    ['x-forwarded-host', 'example.com'],
+  ] as const) {
+    const res = await call('api/close', { session, round: 1 }, { [header]: value });
+    assert.equal(res.status, 403, header);
+  }
+
+  // Picking Yes and marking Explain this must strip selected to [] on wait.
+  assert.equal((await call('api/draft', {
+    session, round: 1, id: 'gate', selected: ['Yes'], notes: 'need details', unclear: true,
+  })).status, 200);
+  assert.equal((await call('api/submit', { session, round: 1 })).status, 200);
+
+  const answers = JSON.parse((await run('wait', dir)).stdout);
+  assert.deepEqual(answers.answers[0].selected, []);
+  assert.equal(answers.answers[0].unclear, true);
+  assert.equal(answers.answers[0].notes, 'need details');
+});

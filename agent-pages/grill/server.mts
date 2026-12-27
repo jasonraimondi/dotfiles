@@ -144,7 +144,7 @@ export function answersOf(round: Round) {
     answers: round.questions.map((q) => ({
       id: q.id,
       escalated: q.escalated,
-      selected: q.draft.selected,
+      selected: q.draft.unclear ? [] : q.draft.selected,
       notes: q.draft.notes,
       skipped: skipped(q),
       unclear: q.draft.unclear,
@@ -751,7 +751,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const grillPage: Page = {
   name: 'Grills',
   mount: '',
-  localOnly: ['api/push', 'api/done'],
+  localOnly: ['api/push', 'api/done', 'api/close'],
   waiting,
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   related,

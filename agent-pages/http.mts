@@ -80,10 +80,16 @@ export function sendJson(res: ServerResponse, value: unknown, headers?: Record<s
   res.end(JSON.stringify(value));
 }
 
-export function sendText(res: ServerResponse, status: number, text: string | Buffer): void {
+export function sendText(
+  res: ServerResponse,
+  status: number,
+  text: string | Buffer,
+  headers?: Record<string, string>,
+): void {
   res.writeHead(status, {
     'content-type': 'text/plain; charset=utf-8',
     'x-content-type-options': 'nosniff',
+    ...headers,
   });
   res.end(text);
 }
@@ -106,7 +112,14 @@ export function sendHandoff(res: ServerResponse, path: string | null | undefined
 }
 
 export function sendAsset(res: ServerResponse, type: 'html' | 'javascript', file: string): void {
-  res.writeHead(200, { 'content-type': `text/${type}; charset=utf-8`, 'cache-control': 'no-store' });
+  res.writeHead(200, {
+    'content-type': `text/${type}; charset=utf-8`,
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
+    'referrer-policy': 'same-origin',
+    'content-security-policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+  });
   res.end(readFileSync(file));
 }
 
@@ -127,6 +140,7 @@ export function sendFileIn(res: ServerResponse, folder: string, path: string): v
   res.writeHead(200, {
     'content-type': type ?? 'application/octet-stream',
     'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
     ...(type ? {} : { 'content-disposition': 'attachment' }),
   });
   res.end(bytes);

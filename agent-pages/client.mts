@@ -88,7 +88,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
-  mkdirSync(home(), { recursive: true });
+  mkdirSync(home(), { recursive: true, mode: 0o700 });
   const lockPath = join(home(), 'server.lock');
   const deadline = Date.now() + START_TIMEOUT_MS * 2;
   for (;;) {
@@ -158,8 +158,8 @@ export async function ensureServer(): Promise<ServerInfo> {
     if (again?.version === current) return again;
     if (again) await stopServer(again);
 
-    mkdirSync(home(), { recursive: true });
-    const log = openSync(join(home(), 'serve.log'), 'a');
+    mkdirSync(home(), { recursive: true, mode: 0o700 });
+    const log = openSync(join(home(), 'serve.log'), 'a', 0o600);
     try {
       spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
         detached: true,

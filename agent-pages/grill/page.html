@@ -160,6 +160,7 @@
   .chip { display: flex; align-items: center; gap: 0.4rem; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
   .chip img { height: 2.5rem; border-radius: 3px; }
   .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
+  .unsent { margin-block-start: 0.2rem; font-size: var(--small); color: var(--muted); }
   .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
   .settled .conflict { grid-column: 2; }
   .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
@@ -772,7 +773,7 @@ function Question({ round, q, number }) {
         </label>
         <button type="button" class="clear" hidden=${!open || selected.length === 0} onClick=${clear}>Clear selection</button>
         <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
-          title="Mark this question as unclear, so the agent explains it and asks again next round"
+          title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
           onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
         <button type="button" class="attach" disabled=${!open} onClick=${() => picker.current.click()}>Attach</button>
         <input type="file" multiple hidden ref=${picker} onChange=${choose} />
@@ -785,6 +786,7 @@ function Question({ round, q, number }) {
           <span class="chip" key=${a.marker}>${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}${a.marker}</span>
         `)}
       </div>
+      ${open && unclear && selected.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>

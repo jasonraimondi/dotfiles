@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -525,4 +525,34 @@ test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades se
   assert.notEqual(v2.pid, v1.pid);
   assert.notEqual(v2.version, v1.version);
   assert.equal(existsSync(join(scratch, 'home', 'server.lock')), false);
+});
+
+test('home, server.json, and serve.log get strict permissions, serve.log omits raw token, and proxy headers are refused', async (t) => {
+  const { scratch, pushRound } = scratchAgents(t);
+  const grills = pageOf(await pushRound('perms'));
+  const root = new URL('../..', grills).href;
+  const homeDir = join(scratch, 'home');
+  const infoPath = join(homeDir, 'server.json');
+  const logPath = join(homeDir, 'serve.log');
+  const info = JSON.parse(readFileSync(infoPath, 'utf8'));
+
+  assert.equal(statSync(homeDir).mode & 0o777, 0o700);
+  assert.equal(statSync(infoPath).mode & 0o777, 0o600);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600);
+
+  const log = readFileSync(logPath, 'utf8');
+  assert.ok(!log.includes(info.token), 'serve.log must not contain the raw bearer token');
+
+  for (const [header, value] of [
+    ['x-forwarded-for', '198.51.100.1'],
+    ['forwarded', 'for=198.51.100.1'],
+    ['x-forwarded-proto', 'https'],
+    ['x-forwarded-host', 'proxy.example'],
+  ] as const) {
+    const res = await fetch(`${root}api/stop`, {
+      method: 'POST',
+      headers: { [header]: value },
+    });
+    assert.equal(res.status, 403, header);
+  }
 });

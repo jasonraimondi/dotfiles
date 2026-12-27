@@ -901,7 +901,7 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
   } catch {
     throw new HttpError(404, 'no such file');
   }
-  sendText(res, 200, bytes);
+  sendText(res, 200, bytes, { 'cache-control': 'no-store' });
 };
 
 const handoffOf = (dir: string, workstream: string | null) =>

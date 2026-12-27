@@ -40,10 +40,11 @@ export function readJson(path: string): unknown {
   }
 }
 
-export function writeJson(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
+export function writeJson(path: string, value: unknown, mode?: number): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, ...(dir === home() && { mode: 0o700 }) });
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', mode === undefined ? undefined : { mode });
   renameSync(tmp, path);
 }
 

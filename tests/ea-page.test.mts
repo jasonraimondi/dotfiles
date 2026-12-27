@@ -2481,3 +2481,39 @@ test('sendSource refuses directories, unreadable files, FIFOs, and oversized fil
     assert.equal(res.status, 404, source.label);
   }
 });
+
+test('assets carry baseline security headers and local files carry cache-control: no-store', async () => {
+  const dir = join(scratch, 'sec-headers');
+  const srcFile = join(scratch, 'sec-source.txt');
+  writeFileSync(srcFile, 'secret source');
+  const url = await push(dir, workstream({ sources: [{ label: 'sec', path: srcFile }] }));
+  const root = new URL('../../../../', url).href;
+
+  for (const assetUrl of [url, `${root}pages.js`, `${root}settings`]) {
+    const res = await fetch(assetUrl);
+    assert.equal(res.status, 200, assetUrl);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', assetUrl);
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin', assetUrl);
+    assert.equal(res.headers.get('referrer-policy'), 'same-origin', assetUrl);
+    assert.equal(
+      res.headers.get('content-security-policy'),
+      "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+      assetUrl,
+    );
+  }
+
+  const { workstreams: [ws], links } = await view(url);
+  const srcRes = await fetch(new URL(ws.sources[0].href, url));
+  assert.equal(srcRes.status, 200);
+  assert.equal(srcRes.headers.get('cache-control'), 'no-store');
+
+  const attachHref = new URL(links.attach.href, url).href;
+  const uploaded = await (await fetch(`${attachHref}?${new URLSearchParams({ brief: '1', key: 'api/gate', name: 'note.txt' })}`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: 'private note',
+  })).json();
+  const fileRes = await fetch(new URL(uploaded.href, url));
+  assert.equal(fileRes.status, 200);
+  assert.equal(fileRes.headers.get('cache-control'), 'no-store');
+});
