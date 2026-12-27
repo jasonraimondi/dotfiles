@@ -402,8 +402,12 @@ test('the Briefs page of a tenant counts and leads to that tenant\'s newest brie
   assert.equal(tenants.find((t) => t.name === 'shop')!.waiting, 4);
   assert.equal(all.waiting, tenants.reduce((sum, t) => sum + t.waiting, 0));
 
-  // A brief the EA pushes from another repository stays on the desk's first tenant.
-  assert.equal(await pushIn(blog, join(scratch, 'shop-desk'), workstream()), shopDesk);
+  // Pushing to an existing desk from another repository is refused so desks cannot be hijacked across repos.
+  await assert.rejects(
+    pushIn(blog, join(scratch, 'shop-desk'), workstream()),
+    /belongs to tenant "shop".*not "blog"/,
+  );
+  assert.equal((await view(shopDesk)).n, 1);
 });
 
 test('the tenant of the URL links to its GitHub repository, whatever form its origin has', async () => {
@@ -1485,15 +1489,17 @@ test('list --open shows only the desks of the tenant that wait on the user', asy
   const cafe = join(scratch, 'list-cafe');
   makeRepo(shop);
   makeRepo(cafe);
-  const waits = await pushIn(shop, join(scratch, 'list-waits'), workstream());
-  const quietUrl = await pushIn(shop, join(scratch, 'list-quiet'), quiet({}));
+  const waitsDir = join(scratch, 'list-waits');
+  const quietDir = join(scratch, 'list-quiet');
+  const waits = await pushIn(shop, waitsDir, workstream());
+  const quietUrl = await pushIn(shop, quietDir, quiet({}));
   await pushIn(cafe, join(scratch, 'list-other'), workstream());
   const list = async (...args: string[]) => (await exec(cli, { env, cwd: shop }, ['list', ...args])).stdout;
 
-  assert.equal(await list('--open'), `Brief\tbrief 1, 4 waiting on the user\t${waits}\n`);
+  assert.equal(await list('--open'), `Brief\tbrief 1, 4 waiting on the user\t${waits}\t${realpathSync(waitsDir)}\n`);
   assert.equal(
     await list(),
-    `Brief\tbrief 1, 4 waiting on the user\t${waits}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\n`,
+    `Brief\tbrief 1, 4 waiting on the user\t${waits}\t${realpathSync(waitsDir)}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\t${realpathSync(quietDir)}\n`,
   );
   assert.equal((await run('list', '--all')).code, 64);
 });
@@ -1503,13 +1509,14 @@ test('list names a desk with a damaged brief and goes on', async () => {
   makeRepo(shop);
   const broken = join(scratch, 'list-broken');
   await pushIn(shop, broken, workstream());
-  const url = await pushIn(shop, join(scratch, 'list-whole'), workstream());
+  const wholeDir = join(scratch, 'list-whole');
+  const url = await pushIn(shop, wholeDir, workstream());
   writeFileSync(join(broken, 'briefs', '1.json'), '{"title":');
   const { code, stdout, stderr } = await exec(cli, { env, cwd: shop }, ['list', '--open']);
   // The other tests share the server, and it reads every desk.
   rmSync(broken, { recursive: true });
   assert.equal(code, 0, stderr);
-  assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\n`);
+  assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\t${realpathSync(wholeDir)}\n`);
   assert.match(stderr, /^warning: cannot read the latest brief in .*list-broken: /);
 });
 
@@ -2552,4 +2559,78 @@ test('assets carry baseline security headers and local files carry cache-control
   const fileRes = await fetch(new URL(uploaded.href, url));
   assert.equal(fileRes.status, 200);
   assert.equal(fileRes.headers.get('cache-control'), 'no-store');
+});
+
+test('next without <dir> resolves the current tenant newest desk and errors when none exists', async () => {
+  const emptyRepo = makeRepo(join(scratch, 'next-empty-repo'));
+  const none = await exec(cli, { env, cwd: emptyRepo }, ['next']);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /no desk registered for next-empty-repo/);
+
+  const repo = makeRepo(join(scratch, 'next-auto-repo'));
+  const side = addWorktree(repo, join(scratch, 'next-auto-side'));
+  const older = join(scratch, 'next-auto-older');
+  const newer = join(scratch, 'next-auto-newer');
+  await pushIn(repo, older, workstream());
+  await pushIn(repo, newer, workstream({ questions: [], concerns: [] }));
+
+  const fromMain = await exec(cli, { env, cwd: repo }, ['next']);
+  assert.equal(fromMain.code, 0, fromMain.stderr);
+  assert.match(fromMain.stdout, /wait 1 open for the user/);
+
+  // A worktree resolves the same tenant's newest desk.
+  const fromSide = await exec(cli, { env, cwd: side }, ['next']);
+  assert.equal(fromSide.code, 0, fromSide.stderr);
+  assert.equal(fromSide.stdout, fromMain.stdout);
+
+  // Pushing again to older makes older the newest registered desk for this tenant.
+  await pushIn(repo, older, workstream());
+  const afterRepush = await exec(cli, { env, cwd: repo }, ['next']);
+  assert.equal(afterRepush.code, 0, afterRepush.stderr);
+  assert.match(afterRepush.stdout, /wait 4 open for the user/);
+});
+
+test('brief enforces cross-tenant guard, refuses $AI_NOTEBOOK_PATH cwd, and honors --repo', async () => {
+  const alpha = makeRepo(join(scratch, 'guard-alpha'));
+  const beta = makeRepo(join(scratch, 'guard-beta'));
+  const notebook = join(scratch, 'guard-notebook');
+  const notebookSub = join(notebook, 'topics', 'ea');
+  mkdirSync(notebookSub, { recursive: true });
+  const file = join(scratch, 'guard-brief.json');
+  writeFileSync(file, JSON.stringify({
+    title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream()],
+  }));
+
+  // Pushing from inside $AI_NOTEBOOK_PATH without --repo is refused before creating the desk.
+  const nbDesk = join(scratch, 'guard-nb-desk');
+  const nbRefused = await exec(cli, { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub }, ['brief', nbDesk, file]);
+  assert.equal(nbRefused.code, 1);
+  assert.match(nbRefused.stderr, /\$AI_NOTEBOOK_PATH/);
+  assert.equal(existsSync(nbDesk), false);
+
+  // Passing --repo from inside $AI_NOTEBOOK_PATH succeeds under alpha's tenant.
+  const nbWithRepo = await exec(
+    cli,
+    { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub },
+    ['brief', nbDesk, file, '--repo', alpha],
+  );
+  assert.equal(nbWithRepo.code, 0, nbWithRepo.stderr);
+  const url = nbWithRepo.stdout.split('\n')[0];
+  assert.match(url, /\/t\/guard-alpha-[0-9a-f]{6}\/ea\/\w+\/$/);
+
+  // Pushing to alpha's desk from beta without --repo is refused (409) and leaves brief 1 intact.
+  const crossRefused = await exec(cli, { env, cwd: beta }, ['brief', nbDesk, file]);
+  assert.equal(crossRefused.code, 1);
+  assert.match(crossRefused.stderr, /belongs to tenant "guard-alpha".*not "guard-beta"/);
+  assert.equal((await view(url)).n, 1);
+
+  // Passing --repo alpha from beta succeeds and advances to brief 2.
+  const crossWithRepo = await exec(cli, { env, cwd: beta }, ['brief', nbDesk, file, '--repo', alpha]);
+  assert.equal(crossWithRepo.code, 0, crossWithRepo.stderr);
+  assert.equal((await view(url)).n, 2);
+
+  // Bad --repo path is refused clearly.
+  const badRepo = await exec(cli, { env, cwd: alpha }, ['brief', nbDesk, file, '--repo', join(scratch, 'no-such-repo')]);
+  assert.equal(badRepo.code, 1);
+  assert.match(badRepo.stderr, /--repo: no directory/);
 });

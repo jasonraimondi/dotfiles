@@ -25,7 +25,7 @@ import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantPath } from '../tenant.mts';
+import { shows, tenantName, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
@@ -506,6 +506,10 @@ function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
 
+/** The newest desk of a tenant that has a brief, or null if none exists. */
+export const newestDesk = (tenant: string): string | null =>
+  shownDesks(tenant).at(-1)?.dir ?? null;
+
 /** What `list` prints for each desk of a tenant, the one with the newest brief last. */
 export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
@@ -563,6 +567,15 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
     throw new HttpError(400, '"dir" must be an absolute path');
   }
+  const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
+  const existingPath = existsSync(body.dir) ? realpathSync(body.dir) : null;
+  const existingDesk = existingPath ? desks()[deskId(existingPath)] : undefined;
+  if (existingDesk?.tenant && pushed && existingDesk.tenant !== pushed) {
+    throw new HttpError(
+      409,
+      `desk ${existingPath} belongs to tenant "${tenantName(existingDesk.tenant)}" (${existingDesk.tenant}), not "${tenantName(pushed)}" (${pushed}); pass --repo ${existingDesk.tenant} or push to a desk for ${tenantName(pushed)}`,
+    );
+  }
   const brief = parseBrief(body.brief);
   const agentPane = parseAgentPane(body.agentPane);
   mkdirSync(body.dir, { recursive: true });
@@ -573,7 +586,6 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
   writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
   const { [id]: existing, ...others } = desks();
-  const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
   const tenant = existing?.tenant ?? pushed;
   writeJson(desksPath(), {
     ...others,
