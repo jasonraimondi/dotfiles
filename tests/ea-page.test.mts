@@ -155,7 +155,7 @@ test('a submission holds only the answered items and reaches exactly one wait', 
 test('a new brief keeps notes, clears picks on reworded items and reopens reworded sent items', async () => {
   const dir = join(scratch, 'replace');
   const url = await push(dir, workstream());
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['Yes'], notes: '' });
   await post(url, 'submit', { brief: 1 });
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: 'half' });
@@ -343,7 +343,7 @@ test('a brief and a grill link to each other through the session, until the gril
 
   await post(root, 'draft', { session: id, round: 1, id: 'a', selected: ['Yes'], notes: '' });
   assert.equal((await view(url)).related['t-grill'][0].status, 'Round 1 open, 1 unanswered');
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   assert.equal((await json(`${root}api/session?id=${id}`)).related[0].status, '3 waiting on you');
 
   await post(root, 'submit', { session: id, round: 1 });
@@ -690,7 +690,7 @@ test('a bad --handled is refused before the brief is pushed, and a valid unclaim
   const url = await push(dir, workstream());
   await answer(url, 1, 'api/gate', ['Yes']);
   await wait(dir);
-  await answer(url, 1, 'api/risk', ['Do it']);
+  await answer(url, 1, 'api/risk', ['Agree']);
   const missing = await pushHandled(dir, '1,9');
   assert.equal(missing.code, 1);
   assert.equal(missing.stderr, `ea-page: no submission 9 in ${dir}\n`);
@@ -1459,7 +1459,7 @@ test('log prints each submission with the words of the brief it answered', async
   assert.equal((await run('log', dir)).stdout, '\n');
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'too early\n\n## Later\nin May' });
   await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: 'which one?' });
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', {
     brief: 1, key: 'api/send', picked: ['Done'], notes: '', edit: { text: 'Hi Sam,\n\nit is ready', newer: false },
   });
@@ -1508,7 +1508,7 @@ Question plain?
 
 Proposal: Fix it.
 
-- Response: Do it
+- Response: Agree
 
 ## Submission 2, TIME, on brief 2
 
@@ -1693,11 +1693,11 @@ test('a bad picture is refused with the workstream and field, and log names a go
     questions: [question('gate', { context: images })],
   }));
   await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: '' });
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
   await post(url, 'submit', { brief: 1 });
   const { stdout } = await run('log', dir);
-  for (const line of ['Done: yes', 'Response: Do it', 'Choice: Yes']) {
+  for (const line of ['Done: yes', 'Response: Agree', 'Choice: Yes']) {
     assert.ok(stdout.includes(`\n\n- Picture: Before\n- Picture: After\n- ${line}\n`), line);
   }
 });
@@ -1867,7 +1867,7 @@ test('an answer is a past answer once the brief shows it as sent no more, in the
 test('a workstream shows only its own past answers, and they come back with it', async () => {
   const dir = join(scratch, 'past-own');
   const url = await push(dir, workstream(), workstream({ id: 'web' }));
-  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] }, { key: 'web/risk', picked: ['Do it'] });
+  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] }, { key: 'web/risk', picked: ['Agree'] });
   await push(dir, workstream({ id: 'web', concerns: [] }));
   assert.deepEqual((await past(url, 'web')).answers.map((a) => a.title), ['A risk']);
   await push(dir, workstream({ questions: [] }), workstream({ id: 'web' }));
@@ -2176,7 +2176,7 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
   assert.equal(await post(url, 'draft', {
     brief: 1, key: 'api/send', picked: ['Done'], notes: `attached ${a2.marker}`, edit: { text: 'Hi Sam, fixed', newer: false },
   }), 200);
-  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'dropped marker' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'dropped marker' }), 200);
   assert.equal(await post(url, 'note', { notes: `see ${a4.marker}` }), 200);
 
   // Brief push (rewording gate!) must preserve notes + attachments on gate, send, and overall note, and never leak internal counters.
@@ -2206,7 +2206,7 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
     id: 'send', done: true, notes: 'attached [File #2: notes.txt]', message: 'Hi Sam, fixed',
     attachments: [{ marker: a2.marker, kind: 'file', name: 'notes.txt', path: a2.path }],
   }]);
-  assert.deepEqual(ws.concerns, [{ id: 'risk', response: 'Do it', notes: 'dropped marker' }]);
+  assert.deepEqual(ws.concerns, [{ id: 'risk', response: 'Agree', notes: 'dropped marker' }]);
   assert.equal('attachments' in ws.concerns[0], false);
 
   // ea-page log renders attachments cleanly.
@@ -2401,7 +2401,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
 
   // 3. Concern: stale response and notes return 409.
   assert.equal((await postJson('draft', {
-    brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'urgent',
+    brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'urgent',
     changed: ['picked', 'notes'], base: { picked: [[]], notes: [''] },
   })).status, 200);
   const staleConcern = await postJson('draft', {
@@ -2409,7 +2409,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
     changed: ['picked'], base: { picked: [[], ['Leave it']] },
   });
   assert.equal(staleConcern.status, 409);
-  assert.deepEqual(staleConcern.body.current.picked, ['Do it']);
+  assert.deepEqual(staleConcern.body.current.picked, ['Agree']);
 
   // 4. Settled veto: stale vetoed and reason return 409.
   assert.equal((await postJson('draft', {
@@ -2773,4 +2773,51 @@ test('brief supports --base conflict guard, optional asOf, empty optionalText, a
   const claimed = JSON.parse((await wait(dir)).stdout);
   assert.equal(claimed.n, 1);
   assert.equal(claimed.brief, 2);
+});
+
+test('concerns use Agree while historical Do it submissions and desk state remain backwards compatible', async () => {
+  const dir = join(scratch, 'concern-agree-compat');
+  // A question whose own option happens to be literally "Do it" must NOT be rewritten to "Agree".
+  const literalDoItQuestion = question('q-doit', {
+    options: [{ label: 'Do it', recommended: true }, { label: 'Skip' }],
+  });
+  const url = await push(dir, workstream({ questions: [literalDoItQuestion] }));
+
+  // New concern drafts reject legacy "Do it" and accept "Agree".
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' }), 400);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'plan looks good' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/q-doit', picked: ['Do it'], notes: '' }), 200);
+  assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+
+  // Rewrite the stored submission and desk.json to simulate a pre-rename desk with "Do it" on the concern.
+  const subPath = join(dir, 'submissions', '1.json');
+  const sub = JSON.parse(readFileSync(subPath, 'utf8'));
+  sub.submission.workstreams[0].concerns[0].response = 'Do it';
+  writeFileSync(subPath, JSON.stringify(sub, null, 2));
+
+  const deskPathOnDisk = join(dir, 'desk.json');
+  const desk = JSON.parse(readFileSync(deskPathOnDisk, 'utf8'));
+  desk.sent['api/risk'].picked = ['Do it'];
+  writeFileSync(deskPathOnDisk, JSON.stringify(desk, null, 2));
+
+  // view() normalizes the concern's legacy "Do it" -> "Agree", while preserving the question's literal "Do it".
+  const shown = await view(url);
+  assert.deepEqual(shown.sent['api/risk'].picked, ['Agree']);
+  assert.deepEqual(shown.sent['api/q-doit'].picked, ['Do it']);
+
+  // Editing notes on the legacy sent concern succeeds without 400 or 409 conflict.
+  assert.equal(await post(url, 'draft', {
+    brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'updated note',
+    changed: ['notes'], base: { notes: ['plan looks good', 'updated note'] },
+  }), 200);
+
+  // Historical submission renders cleanly in ea-page log and in pastAnswers once the concern is dropped.
+  const logged = (await run('log', dir)).stdout;
+  assert.match(logged, /- Response: Do it/);
+
+  await push(dir, workstream({ concerns: [], questions: [literalDoItQuestion] }));
+  const pastList = await past(url, 'api');
+  const pastConcern = pastList.answers.find((a) => a.title === 'A risk');
+  assert.ok(pastConcern);
+  assert.deepEqual(pastConcern.answer, ['Do it']);
 });

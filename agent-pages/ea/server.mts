@@ -431,6 +431,10 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
 /** An agent could take a pick on a question that the user does not understand for an approval, so it gets none. */
 const decided = ({ picked, unclear }: Answer) => unclear ? [] : picked;
 
+/** Desks saved before the concern option was renamed may still hold "Do it" on concern items. */
+const normalizeConcernPicked = (kind: Item['kind'] | Decision['kind'] | undefined, picked: string[]): string[] =>
+  kind === 'concern' ? picked.map((p) => (p === 'Do it' ? 'Agree' : p)) : picked;
+
 function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission {
   const workstreams = brief.workstreams.map((ws): SentWorkstream => {
     const sent: SentWorkstream = { id: ws.id, answers: [], concerns: [], actions: [] };
@@ -450,7 +454,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
           });
           break;
         case 'concern':
-          sent.concerns.push({ id, response: picked[0] ?? null, notes, ...withFiles });
+          sent.concerns.push({ id, response: normalizeConcernPicked('concern', picked)[0] ?? null, notes, ...withFiles });
           break;
         case 'action':
           sent.actions.push({ id, done: picked.includes(DONE), notes, ...(edit && { message: edit.text }), ...withFiles });
@@ -667,7 +671,7 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
   const desk = readDesk(dir);
   const saved: Answer | undefined = desk.drafts[key] ?? desk.sent[key];
   const currentValues = {
-    picked: saved?.picked ?? [],
+    picked: normalizeConcernPicked(item.kind, saved?.picked ?? []),
     notes: saved?.notes ?? '',
     edit: saved?.edit?.text ?? null,
     unclear: Boolean(saved?.unclear),
@@ -691,8 +695,8 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
           unclear: currentValues.unclear,
           ...(currentAttachments.length && { attachments: currentAttachments }),
         },
-        draft: desk.drafts[key] ? answerView(desk.drafts[key], at) : null,
-        sent: desk.sent[key] ? answerView(desk.sent[key], at) : null,
+        draft: desk.drafts[key] ? answerView(desk.drafts[key], at, item.kind) : null,
+        sent: desk.sent[key] ? answerView(desk.sent[key], at, item.kind) : null,
       });
     }
   }
@@ -792,8 +796,8 @@ const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
   }
 };
 
-const draftSnapshot = (draft: Answer) => ({
-  picked: draft.picked,
+const draftSnapshot = (draft: Answer, kind?: Item['kind'] | Decision['kind']) => ({
+  picked: normalizeConcernPicked(kind, draft.picked),
   notes: draft.notes,
   edit: draft.edit?.text ?? null,
   unclear: Boolean(draft.unclear),
@@ -802,7 +806,8 @@ const draftSnapshot = (draft: Answer) => ({
 function sameDraftSnapshot(actual: ReturnType<typeof draftSnapshot> | null, expected: unknown): boolean {
   if (actual === null) return expected === null;
   if (!isRecord(expected) || !isStringList(expected.picked)) return false;
-  if (actual.picked.length !== expected.picked.length || actual.picked.some((v, i) => v !== expected.picked[i])) {
+  const picked = expected.picked;
+  if (actual.picked.length !== picked.length || actual.picked.some((v, i) => v !== picked[i])) {
     return false;
   }
   return actual.notes === expected.notes && actual.edit === expected.edit && actual.unclear === expected.unclear;
@@ -822,7 +827,7 @@ const requireSeenSubmit = (brief: Brief, desk: Desk, seen: unknown) => {
     ];
     for (const [key, item] of entries) {
       const draft = desk.drafts[key];
-      const actual = draft && sends(item, draft) ? draftSnapshot(draft) : null;
+      const actual = draft && sends(item, draft) ? draftSnapshot(draft, item.kind) : null;
       const expected = seen.drafts[key] ?? null;
       if (!sameDraftSnapshot(actual, expected)) {
         throw new HttpError(409, `an answer in ${ws.name} changed on another page. Check it, then submit again.`);
@@ -856,7 +861,7 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     }
     const attachments = item.kind === 'decision' ? [] : attachmentsFor(desk, key, draft.notes, draft.attachments);
     const { attachments: _dropped, ...rest } = draft;
-    sent[key] = { ...rest, picked: decided(draft), ...(attachments.length && { attachments }), at };
+    sent[key] = { ...rest, picked: normalizeConcernPicked(item.kind, decided(draft)), ...(attachments.length && { attachments }), at };
     delete undone[key];
   }
   const uploads = desk.uploads ? { ...desk.uploads } : undefined;
@@ -871,11 +876,16 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   });
 };
 
-const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
+const answerView = <T extends Answer>(
+  answer: T,
+  at: string,
+  kind?: Item['kind'] | Decision['kind'],
+): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
   const { attachments, ...rest } = answer;
+  const normalized = { ...rest, picked: normalizeConcernPicked(kind, rest.picked) };
   return attachments?.length
-    ? { ...rest, attachments: attachments.map((a) => attachmentView(a, at)) }
-    : rest;
+    ? { ...normalized, attachments: attachments.map((a) => attachmentView(a, at)) }
+    : normalized;
 };
 
 const view = (id: string, dir: string, { base, related }: Site) => {
@@ -902,8 +912,9 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
-  const drafts = Object.fromEntries(Object.entries(desk.drafts).map(([k, v]) => [k, answerView(v, at)]));
-  const sent = Object.fromEntries(Object.entries(desk.sent).map(([k, v]) => [k, answerView(v, at)]));
+  const items = answerable(current.brief);
+  const drafts = Object.fromEntries(Object.entries(desk.drafts).map(([k, v]) => [k, answerView(v, at, items.get(k)?.kind)]));
+  const sent = Object.fromEntries(Object.entries(desk.sent).map(([k, v]) => [k, answerView(v, at, items.get(k)?.kind)]));
   const overallAttachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
   return {
     n: current.n,

@@ -9,7 +9,7 @@ import { parseQuestion, type Question } from '../question.mts';
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
 export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
 export const LEVELS = ['high', 'medium', 'low'] as const;
-export const RESPONSES = ['Do it', 'Leave it', 'Talk it through'];
+export const RESPONSES = ['Agree', 'Leave it', 'Talk it through'];
 export const DONE = 'Done';
 export const VETO = 'Veto';
 

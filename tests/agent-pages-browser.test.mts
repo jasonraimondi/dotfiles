@@ -522,6 +522,14 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       ...decision, actions: [{ id: 'send', text: 'Send it.' }], concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
     }));
     const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(
+      await other.texts('.item:has([id="a/risk/notes"]) .option span:first-of-type'),
+      ['Agree', 'Leave it', 'Talk it through'],
+    );
+    assert.deepEqual(
+      await other.texts('.item:has([id="a/risk/notes"]) .option .desc'),
+      ['Agree with the proposal as a plan.', 'Take no action.', 'Discuss it before anything happens.'],
+    );
     const pressed = (page: Page) => page.eval(() =>
       [...document.querySelectorAll('[aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
     assert.deepEqual(await pressed(mine), ['false']);
