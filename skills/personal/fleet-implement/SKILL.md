@@ -102,7 +102,7 @@ When an implementer replies, start its auditor and send it this brief:
 
 - The spec slice and the commit range.
 - The intent question: did the diff deliver what the spec promised, what did it invent, what did it skip.
-- Read-only. Findings ranked Blocker, Major, Minor with `file:line`. Reply once, ≤600 words.
+- Read-only. Every finding, ranked Blocker, Major, Minor with `file:line`, and no method notes. Reply once.
 
 Confirmed Blocker and Major findings go back to the implementer for one fix round. After that the coordinator decides and records the decision in the report.
 

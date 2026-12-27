@@ -32,7 +32,7 @@ Distill by ticket: a ticket's plans, fleet reports, reviews, triage and handoffs
 
 ## Shape
 
-One `•` bullet per workstream, two or three in all. Every line, headline or sub-bullet, is 3 to 8 words; a link label doesn't count. Cut a line to fit rather than split it. Order: shipped, then in hand, then next up or a blocker. Each bullet starts on the verb, subject dropped.
+One `•` bullet per workstream, two or three in all. Teammates skim, so keep each line as short as the ones in Samples, and cut a line rather than split it. Order: shipped, then in hand, then next up or a blocker. Each bullet starts on the verb, subject dropped.
 
 The `•` line is a headline: what changed and why anyone cares, in plain words ("Replaced babel react-compiler with native rust port, frontend builds faster"). Library names, counts, and status go underneath as indented `-` sub-bullets, one fact each. A workstream with only one thing to say stays a single `•` line. When a post feels long, cut sub-bullets before cutting workstreams.
 

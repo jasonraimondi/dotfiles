@@ -1,6 +1,6 @@
 ---
 name: deep-review-code
-description: "Reviews a diff. `quick` (default) fans out five parallel reviewers — correctness, tests, intent, standards & smells, modularity — and ends in a verdict with findings ranked by severity; use it for \"review this branch / these changes\" and after implementing work, before committing. `full` is eight reviewers plus a verifier, run only when named, for a final PR review. Single lenses: `security`, `architecture`, `merge-risk`, `intent`. Invoke as /review-code [<mode>] [<scope>]."
+description: "Reviews a diff. `quick` (default) fans out five parallel reviewers — correctness, tests, intent, standards & smells, modularity — and ends in a verdict with findings ranked by severity; use it for \"review this branch / these changes\" and after implementing work. `full` is eight reviewers plus a verifier, run only when named, for a final PR review. Single lenses: `security`, `architecture`, `merge-risk`, `intent`. Invoke as /deep-review-code [<mode>] [<scope>]."
 argument-hint: "[quick|full|security|architecture|merge-risk|intent] [<scope>]"
 disable-model-invocation: true
 ---
@@ -63,7 +63,7 @@ For the modes that dispatch reviewers:
 - **Each agent reads its own brief.** Hand it the lens file's path and `report.md`'s, relative to this skill's base directory, rather than pasting the contents — the brief stays out of the dispatcher's context.
 - **The same resolved scope, verbatim, for everyone** — reviewers and verifier alike, so every finding refers to the same code at the same ref.
 - **The dispatcher waits while reviewers run.** Its spot check is `git diff --stat` or one file with offset and limit; the reviewers read the diff.
-- **Every reviewer brief caps its return**: findings in the anatomy, *Could not verify* prose only where it changes the verdict, ≤600 words.
+- **Every reviewer brief fixes its return shape**: every finding in the anatomy, *Could not verify* prose only where it changes the verdict, and no preamble or method notes.
 - **An agent that fails or returns nothing gets named on the report's `Reviewers:` line.** A missing reviewer reads as a clean axis, which is the one way this can lie.
 - **Without the Agent tool** — you are already inside a subagent — work the briefs one after another in this context and put `Fan-out unavailable — reviewers run sequentially.` on the `Reviewers:` line.
 
