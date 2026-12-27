@@ -452,6 +452,7 @@ const PAGE = Math.random().toString(36).slice(2);
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const savedLine = (target) => (conflicts(target).length ? 'Not saved: another page has a newer answer.' : target.saved);
+const saveOnBlur = (target, draft = target.draft) => () => { if (conflicts(target).length === 0) draft.save(); };
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const settledKey = (ws, s) => `${ws.id}/settled/${s.id}`;
@@ -506,7 +507,7 @@ function Message({ answer }) {
       ${newer && !item.message ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
       ${editing ? html`
         <textarea key="field" id=${field} rows=${text.split('\n').length} value=${edit?.text ?? text}
-          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${answer.draft.save}></textarea>
+          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${saveOnBlur(answer)}></textarea>
         <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
       ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
     </div>
@@ -558,19 +559,29 @@ const PARTS = {
 
 function makeAnswer(key, kind) {
   const answer = { ...emptyAnswer(), key, kind };
+  let sentAtStart;
+  let draftAtStart = false;
   answer.draft = autosave({
     retry: true,
     link: () => view.links.draft,
-    body: () => ({ brief: view.n, key, ...toSave(answer), page: PAGE }),
+    body: () => {
+      sentAtStart = answer.sent?.at;
+      draftAtStart = answer.hasServerDraft;
+      return { brief: view.n, key, ...toSave(answer), page: PAGE };
+    },
     confirmed(sent) {
       confirmSaved(answer, sent, ++clock);
       if (answer.unsure) load({ resend: false });
     },
     failed(err) {
       if (err.status !== 409) return;
-      const before = answer.sent?.at;
+      const beforeSent = sentAtStart;
+      const beforeDraft = draftAtStart;
       load({ resend: false }).then(() => {
-        if (!locked(answer) && answer.draft.pending() && conflicts(answer).length === 0 && answer.sent?.at !== before) {
+        if (
+          !locked(answer) && answer.draft.pending() && conflicts(answer).length === 0 &&
+          (answer.sent?.at !== beforeSent || answer.hasServerDraft !== beforeDraft)
+        ) {
           answer.draft.save();
         }
       });
@@ -610,9 +621,7 @@ function ItemConflict({ answer, name, field }) {
   if (conflicts(answer).length === 0) return null;
   function choose(settle) {
     settle(answer);
-    if (locked(answer) || (settle === takeTheirs && answer.picked.length === 0 && !answer.notes)) {
-      answer.typesReason = false;
-    }
+    if (locked(answer) || settle === takeTheirs) answer.typesReason = false;
     answer.saved = '';
     refused = null;
     if (changedInput(answer).length) answer.draft.changed(0);
@@ -781,7 +790,7 @@ function Item({ answer }) {
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
       <textarea id=${notesId} class=${dropping ? 'dropping' : undefined} value=${answer.notes} readOnly=${isLocked}
-        onInput=${type} onBlur=${answer.draft.save} onPaste=${paste}
+        onInput=${type} onBlur=${saveOnBlur(answer)} onPaste=${paste}
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
       ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
@@ -832,7 +841,7 @@ function Settled({ answer }) {
         ${!vetoed && !kept && notes.trim() ? html`<div class="sent">Not vetoed, so Submit does not send your reason.</div>` : null}
       </div>
       <textarea id=${field} rows="1" placeholder="Why veto it? (optional)" aria-label="Why veto it?" aria-describedby=${words}
-        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${answer.draft.save}></textarea>
+        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${saveOnBlur(answer)}></textarea>
       <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
       <${ItemConflict} answer=${answer} name=${item.decision} field=${field} />
     </li>
@@ -1193,7 +1202,7 @@ function Brief() {
         ` : null}
       </div>
       <textarea id="overall-notes" class=${droppingOverall ? 'dropping' : undefined} value=${overall.input.notes}
-        onInput=${type} onBlur=${overallDraft.save} onPaste=${pasteOverall}
+        onInput=${type} onBlur=${saveOnBlur(overall, overallDraft)} onPaste=${pasteOverall}
         onDragOver=${dragOverOverall} onDragLeave=${() => setDroppingOverall(false)} onDrop=${dropOverall}></textarea>
       <${AttachmentChips} attachments=${overall.attachments} notes=${overall.input.notes} onRemove=${removeOverallAttachment} />
       <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall)}</div>

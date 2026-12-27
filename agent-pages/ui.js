@@ -62,10 +62,12 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   let dirty = false;
   let saving = false;
   let lost = false;
+  let retrying = false;
   let attempts = 0;
   let queue = Promise.resolve();
   function save() {
     clearTimeout(timer);
+    retrying = false;
     queue = queue.then(async () => {
       if (!dirty) return;
       dirty = false;
@@ -88,6 +90,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         lost = retry && lostConnection(err);
         if (lost) {
           clearTimeout(timer);
+          retrying = true;
           timer = setTimeout(save, RETRY_BACKOFF[Math.min(attempts++, RETRY_BACKOFF.length - 1)]);
         }
         show('Not saved: ' + err.message);
@@ -103,6 +106,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     unsaved: () => dirty || saving,
     changed(delay) {
       dirty = true;
+      retrying = false;
       attempts = 0;
       clearTimeout(timer);
       timer = setTimeout(save, delay);
@@ -110,12 +114,16 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     pause() {
       lost = false;
       attempts = 0;
-      clearTimeout(timer);
+      if (retrying) {
+        retrying = false;
+        clearTimeout(timer);
+      }
     },
     cancel() {
       dirty = false;
       saving = false;
       lost = false;
+      retrying = false;
       attempts = 0;
       clearTimeout(timer);
     },
