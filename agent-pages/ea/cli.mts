@@ -28,7 +28,7 @@ import {
   listDesks,
   markHandled,
   newestDesk,
-  requireClaimed,
+  requireSubmission,
 } from './server.mts';
 import { acquireWaiter, liveWaiters } from '../waiter.mts';
 
@@ -38,15 +38,17 @@ const USAGE = `usage:
       when <dir> is omitted), most urgent first, from its files alone: "do"
       lines for you, "wait" for what is open for the user or blocked, "note"
       for the rest.
-  ea-page brief <dir> <file> [--handled N[,N...]] [--repo <path>]
+  ea-page brief <dir> <file> [--handled N[,N...]] [--base N] [--repo <path>]
       Show the brief in <file> as the current brief of the desk <dir>,
       starting the server if needed. A new brief replaces the last one, and the
       notes and message edits the user has typed stay on every item whose id
       still exists.
-      It prints each address of the page, the one to give the user first.
+      It prints each address of the page, the one to give the user first,
+      followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
       It warns when a workstream waits on the user but has no item for him.
-      --handled marks submissions you claimed with wait and have acted on.
+      --handled marks submissions as handled (auto-claiming them if needed).
+      --base refuses the push if the desk is not currently at brief N.
       --repo resolves the desk's tenant from <path> instead of the working directory.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
@@ -130,24 +132,33 @@ function next(args: string[]): number {
   return 0;
 }
 
+function baseNumber(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) throw new UsageError('--base takes a brief number');
+  return Number(value);
+}
+
 async function brief(args: string[]): Promise<number> {
   const repo = flag(args, '--repo');
+  const base = baseNumber(flag(args, '--base'));
   const handled = submissionNumbers(flag(args, '--handled'));
   const [dirArg, file] = positional(args, 2);
   const tenant = resolveBriefTenant(repo);
   const dir = resolve(dirArg);
-  for (const n of handled) requireClaimed(dir, n);
+  for (const n of handled) requireSubmission(dir, n);
   const content = readJsonFile(file);
   const info = await ensureServer();
-  await call(info, 'ea/api/push', {
+  const pushed = await call(info, 'ea/api/push', {
     dir,
     tenant,
     agentPane: detectPane(process.env),
+    ...(base !== undefined && { base }),
     brief: content,
   });
   for (const n of handled) markHandled(dir, n);
   for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
+  console.log(`Brief ${pushed.brief}`);
   await announce(info, deskPath(dir));
   return 0;
 }

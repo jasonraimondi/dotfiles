@@ -206,6 +206,9 @@ export function roundLog(round: Round): string {
       : q.draft.selected.join(', ') || 'none';
     out.push(...pictureLines(q.context), `- Choice: ${choice}`);
     if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
+    for (const a of usedAttachments(q.draft.attachments, q.draft.notes)) {
+      out.push(`- Attachment: ${a.marker} (\`${a.path}\`)`);
+    }
     const rejected = q.options
       .filter((o) => !q.draft.selected.includes(o.label))
       .filter((o) => !(skipped(q) && o.recommended))
@@ -302,8 +305,7 @@ function parseRound(
   if (questions.length === 0 && settled.length === 0) {
     throw new HttpError(400, 'a round needs "questions" or "settled" entries');
   }
-  const dupe = firstDuplicate(questions.map((q) => q.id)) ??
-    firstDuplicate(settled.map((s) => s.id));
+  const dupe = firstDuplicate([...questions.map((q) => q.id), ...settled.map((s) => s.id)]);
   if (dupe) throw new HttpError(400, `id "${dupe}" appears twice`);
   return {
     title: typeof input.title === 'string' ? input.title : undefined,

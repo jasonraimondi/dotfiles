@@ -330,9 +330,19 @@ function parseWorkstream(value: unknown, position: string): Workstream {
   return ws;
 }
 
+function localIsoNow(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const offset = -now.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const abs = Math.abs(offset);
+  const tz = offset === 0 ? 'Z' : `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${tz}`;
+}
+
 export function parseBrief(input: unknown): Brief {
   const b = record(input, 'a brief');
-  const asOf = text(b, 'asOf', '');
+  const rawAsOf = optionalText(b, 'asOf', '');
+  const asOf = rawAsOf || localIsoNow();
   if (Number.isNaN(Date.parse(asOf))) throw new InputError('asOf must be an ISO date and time');
   const workstreams = list(b, 'workstreams', '', parseWorkstream);
   if (workstreams.length === 0) throw new InputError('workstreams needs at least one workstream');

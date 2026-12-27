@@ -1302,3 +1302,39 @@ test('grill-page wait claims atomically, never replays delivered rounds, and gua
   assert.equal(JSON.parse(got.stdout).round, 2);
   assert.deepEqual(JSON.parse(got.stdout).answers[0].selected, ['No']);
 });
+
+test('grill-page log renders referenced attachments and parseRound checks questions+settled ID uniqueness together', async () => {
+  // Duplicate ID across questions and settled in round 1 is rejected.
+  const dupeRes = await run(
+    'round',
+    join(scratch, 'dupe-qs'),
+    writeRound('dupe-qs.json', {
+      questions: [question('shared')],
+      settled: [{ id: 'shared', decision: 'Keep it' }],
+    }),
+  );
+  assert.equal(dupeRes.code, 1);
+  assert.match(dupeRes.stderr, /id "shared" appears twice/);
+
+  // roundLog renders only referenced attachments (matching ea/log.mts).
+  const { dir, session } = await startSession('log-attach', 'a');
+  const a1 = await (await fetch(`${base}api/attach?session=${session}&round=1&id=a&name=shot.png`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', origin },
+    body: new Uint8Array([137, 80, 78, 71]),
+  })).json();
+  const a2 = await (await fetch(`${base}api/attach?session=${session}&round=1&id=a&name=dropped.txt`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain', origin },
+    body: 'unused',
+  })).json();
+  assert.equal((await call('api/draft', {
+    session, round: 1, id: 'a', selected: ['Yes'], notes: `see ${a1.marker}`,
+  })).status, 200);
+  assert.equal((await call('api/submit', { session, round: 1 })).status, 200);
+
+  const logged = await run('log', dir);
+  assert.equal(logged.code, 0, logged.stderr);
+  assert.ok(logged.stdout.includes(`- Attachment: ${a1.marker} (\`${a1.path}\`)`), logged.stdout);
+  assert.ok(!logged.stdout.includes(a2.marker), 'unreferenced attachment must be excluded from log');
+});

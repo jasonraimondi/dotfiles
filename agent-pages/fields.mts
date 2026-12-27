@@ -15,7 +15,10 @@ export function text(from: Record<string, unknown>, key: string, at: string): st
 }
 
 export function optionalText(from: Record<string, unknown>, key: string, at: string): string {
-  return from[key] === undefined ? '' : text(from, key, at);
+  const value = from[key];
+  if (value === undefined) return '';
+  if (typeof value !== 'string') throw new InputError(`${at}${key} must be a string`);
+  return value.trim() === '' ? '' : value;
 }
 
 export function optionalFlag(from: Record<string, unknown>, key: string, at: string): boolean {
