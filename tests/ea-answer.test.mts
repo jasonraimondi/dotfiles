@@ -1,10 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
+import { guardScratch } from './page-harness.mts';
 import {
   actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
@@ -133,6 +134,7 @@ test('a save names the sent answer the user opened again, and no other', () => {
 });
 
 const scratch = mkdtempSync(join(tmpdir(), 'ea-answer-test-'));
+const guarded = guardScratch(scratch);
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts');
 writeFileSync(join(scratch, 'open'), '#!/bin/sh\n');
 chmodSync(join(scratch, 'open'), 0o755);
@@ -145,9 +147,12 @@ const env = {
   PATH: `${scratch}:${process.env.PATH}`,
 };
 const ea = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
-after(() => {
-  ea('stop');
-  rmSync(scratch, { recursive: true, force: true });
+after(async () => {
+  try {
+    ea('stop');
+  } finally {
+    await guarded.stop();
+  }
 });
 
 const brief = (item: ReturnType<typeof action>) => ({

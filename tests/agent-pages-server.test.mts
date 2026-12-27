@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,10 +9,12 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Tabs } from '../agent-pages/server.mts';
+import { guard, guardScratch } from './page-harness.mts';
 import { makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -21,9 +23,12 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
     cwd,
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    runIn(scratch, 'grill', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      runIn(scratch, 'grill', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const question = (id: string) => ({ id, question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] });
   const round = join(scratch, 'round.json');
@@ -62,6 +67,7 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
 
 test('every page imports from the shared script only what it exports', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -69,9 +75,12 @@ test('every page imports from the shared script only what it exports', async (t)
     encoding: 'utf8',
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    run('ea', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      run('ea', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const file = join(scratch, 'input.json');
   writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
@@ -94,6 +103,7 @@ test('every page imports from the shared script only what it exports', async (t)
 
 test('a page loads the shared scripts and the library below every tenant, and no other file', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -101,9 +111,12 @@ test('a page loads the shared scripts and the library below every tenant, and no
     encoding: 'utf8',
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    run('ea', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      run('ea', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const file = join(scratch, 'input.json');
   writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
@@ -149,14 +162,18 @@ const currentPages = join(import.meta.dirname, '..', 'agent-pages');
 /** Agents that push to a server of their own, and the URLs that they opened in a browser. */
 function scratchAgents(t: TestContext, port = 0) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   const opened = join(scratch, 'opened');
   writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
   const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (args: string[], { cwd = scratch, pages = currentPages } = {}) =>
     (await promisify(execFile)(process.execPath, [join(pages, args[0], 'cli.mts'), ...args.slice(1)], { cwd, env })).stdout;
   t.after(async () => {
-    await run(['grill', 'stop']);
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      await run(['grill', 'stop']);
+    } finally {
+      await guarded.stop();
+    }
   });
   const round = join(scratch, 'round.json');
   writeFileSync(round, JSON.stringify({ questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] }));
@@ -280,6 +297,7 @@ test('a saved push succeeds when the server stops before it says whether a page 
 
 test('saved tenant order reorders api/tenants, keeps All first, persists across restart, keeps returning tenants in slot, and broadcasts SSE', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-order-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const env = {
     ...process.env,
@@ -292,9 +310,12 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
-  t.after(() => {
-    try { runIn(scratch, 'grill', 'stop'); } catch {}
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      runIn(scratch, 'grill', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const round = join(scratch, 'round.json');
   writeFileSync(round, JSON.stringify({
@@ -555,4 +576,30 @@ test('home, server.json, and serve.log get strict permissions, serve.log omits r
     });
     assert.equal(res.status, 403, header);
   }
+});
+
+test('guard kills the child process group including stubborn helpers and removes its folder', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'guard-group-test-'));
+  const pidsFile = join(folder, 'pids.json');
+  const script = `
+    const { spawn } = require('node:child_process');
+    const { writeFileSync } = require('node:fs');
+    const helper = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
+    writeFileSync(process.argv[1], JSON.stringify({ parent: process.pid, helper: helper.pid }));
+    setInterval(() => {}, 1000);
+  `;
+  const guarded = guard(folder, [process.execPath, '-e', script, pidsFile]);
+  for (let i = 0; i < 100 && !existsSync(pidsFile); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const { parent, helper } = JSON.parse(readFileSync(pidsFile, 'utf8')) as { parent: number; helper: number };
+  await guarded.stop();
+
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+  };
+  assert.equal(alive(parent), false, 'parent process must be dead');
+  assert.equal(alive(helper), false, 'helper in process group must be dead');
+  assert.equal(existsSync(folder), false, 'guarded folder must be removed');
 });

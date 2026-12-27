@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { pastAnswers } from '../agent-pages/ea/log.mts';
 import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
+import { guardScratch } from './page-harness.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
@@ -28,6 +29,7 @@ const pages = join(import.meta.dirname, '..', 'agent-pages');
 const cli = join(pages, 'ea', 'cli.mts');
 const grillCli = join(pages, 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'ea-page-test-'));
+const guarded = guardScratch(scratch);
 const fakeBin = join(scratch, 'bin');
 mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'open'), '#!/bin/sh\n');
@@ -99,8 +101,11 @@ const view = async (url: string) => (await fetch(`${url}api/view`)).json();
 const wait = (dir: string) => run('wait', dir, '--timeout', '0');
 
 after(async () => {
-  await run('stop');
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    await run('stop');
+  } finally {
+    await guarded.stop();
+  }
 });
 
 test('a submission holds only the answered items and reaches exactly one wait', async () => {

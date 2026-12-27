@@ -1,10 +1,11 @@
-import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { guard } from './page-harness.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
 
@@ -18,7 +19,7 @@ const env = {
   AGENT_PAGES_PORT: '0',
 };
 
-let server: ChildProcess;
+let server: ReturnType<typeof guard>;
 let base: string;
 let origin: string;
 let events: AbortController;
@@ -79,7 +80,7 @@ async function call(path: string, body?: unknown, headers: Record<string, string
 }
 
 before(async () => {
-  server = spawn(process.execPath, [cli, 'serve'], { env, stdio: 'ignore' });
+  server = guard(scratch, [process.execPath, cli, 'serve'], env);
   const infoPath = join(env.AGENT_PAGES_HOME, 'server.json');
   for (let i = 0; i < 100 && !existsSync(infoPath); i++) {
     await new Promise((r) => setTimeout(r, 50));
@@ -93,10 +94,9 @@ before(async () => {
   res.body?.getReader().read();
 });
 
-after(() => {
-  events.abort();
-  server.kill();
-  rmSync(scratch, { recursive: true, force: true });
+after(async () => {
+  events?.abort();
+  await server?.stop();
 });
 
 test('a round with one option is rejected', async () => {
