@@ -1763,6 +1763,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await mine.press('Backspace');
     await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], undefined);
     await until(() => mine.texts('.item .saved'), ['Saved']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
 
     const hideView = mine.fault('api/view', 'lost-request', Infinity);
     await other.click('[id="a/gate/summary"]');

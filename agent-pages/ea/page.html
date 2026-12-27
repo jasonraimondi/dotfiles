@@ -559,18 +559,24 @@ const PARTS = {
 
 function makeAnswer(key, kind) {
   const answer = { ...emptyAnswer(), key, kind };
+  let sentAtStart;
+  let draftAtStart = false;
   answer.draft = autosave({
     retry: true,
     link: () => view.links.draft,
-    body: () => ({ brief: view.n, key, ...toSave(answer), page: PAGE }),
+    body: () => {
+      sentAtStart = answer.sent?.at;
+      draftAtStart = answer.hasServerDraft;
+      return { brief: view.n, key, ...toSave(answer), page: PAGE };
+    },
     confirmed(sent) {
       confirmSaved(answer, sent, ++clock);
       if (answer.unsure) load({ resend: false });
     },
     failed(err) {
       if (err.status !== 409) return;
-      const beforeSent = answer.sent?.at;
-      const beforeDraft = answer.hasServerDraft;
+      const beforeSent = sentAtStart;
+      const beforeDraft = draftAtStart;
       load({ resend: false }).then(() => {
         if (
           !locked(answer) && answer.draft.pending() && conflicts(answer).length === 0 &&
