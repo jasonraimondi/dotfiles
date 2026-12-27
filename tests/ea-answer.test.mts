@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {
   actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseInput, shownWorkstream, statusBesideCount, takeNewer, toSave, unsaved, waiting,
+  nextWaiting, ready, releaseInput, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -223,10 +223,16 @@ class Tab {
     while (this.loading) await this.stepLoad();
     for (let i = 0; i < 3; i++) await this.stepLoad();
   }
-  async flush() {
+  async flush(allowConflict = true) {
     while (this.saving || this.dirty) {
       await this.stepSave();
-      if (this.saving?.ok === false) await this.load();
+      if (this.saving?.ok === false) {
+        await this.load();
+        if (conflicts(this.answer).length) {
+          assert.ok(allowConflict, `unexpected single-tab conflict: ${conflicts(this.answer)}`);
+          keepMine(this.answer);
+        }
+      }
     }
   }
   shows() {
@@ -348,7 +354,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       const { answer } = tab;
       const free = !locked(answer);
       const submit = async () => {
-        await tab.flush();
+        await tab.flush(tabs.length > 1);
         const before = tab.shows();
         if (!answered(answer) || locked(answer)) return;
         const edits = edited(answer) ? { 'api/send': before.text } : {};
@@ -403,6 +409,29 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
           }
           : {
             change: () => { enter(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit }); tab.dirty = true; },
+            reopenClear: async () => {
+              enter(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit });
+              tab.dirty = true;
+              await tab.flush(tabs.length > 1);
+              if (locked(answer)) return;
+              if (answer.picked.length) {
+                tab.type({ picked: [] });
+                await tab.flush(tabs.length > 1);
+                if (locked(answer)) return;
+              }
+              if (answer.notes) {
+                tab.type({ notes: '' });
+                await tab.flush(tabs.length > 1);
+                if (locked(answer)) return;
+              }
+              if (edited(answer)) {
+                undone = true;
+                tab.type({ edit: null });
+                await tab.flush(tabs.length > 1);
+                if (locked(answer)) return;
+              }
+              tab.type(pick(2) ? { picked: ['Done'] } : { notes: `after clear ${++words}` });
+            },
           }),
       };
       const name = Object.keys(ops)[pick(Object.keys(ops).length)];
@@ -412,6 +441,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
 
       for (const { answer, typed } of tabs) {
         const why = `seed ${seed}: ${log.join(' ')}`;
+        if (tabs.length === 1) assert.deepEqual(conflicts(answer), [], why);
         if (typed.edit !== undefined) assert.equal(messageText(answer), typed.edit, why);
         if (typed.notes !== undefined) assert.equal(answer.notes, typed.notes, why);
         if (typed.edit !== undefined || typed.notes !== undefined) assert.equal(locked(answer), false, why);
@@ -427,7 +457,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
     if (tabs.length === 1) {
       const [tab] = tabs;
       await tab.load();
-      await tab.flush();
+      await tab.flush(false);
       const before = tab.shows();
       await tab.load();
       const why = `seed ${seed}: ${log.join(' ')}`;
@@ -435,7 +465,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       // A cleared pick or note that was sent shows as sent again.
       if (before.picked.length || before.notes.trim() || before.edited) assert.deepEqual(tab.shows(), before, why);
     }
-    for (const tab of tabs) await tab.flush();
+    for (const tab of tabs) await tab.flush(tabs.length > 1);
     const fresh = await open();
     for (const tab of tabs) {
       await tab.load();
@@ -644,4 +674,164 @@ test('attachments merge across pushes, rewords, saves and reopened sent answers'
   const rewordedLocked = shown({ item: action('One'), sent });
   arrive(rewordedLocked, { item: action('Two') }, 2);
   assert.deepEqual([locked(rewordedLocked), rewordedLocked.attachments], [false, []]);
+});
+
+test('brief answers detect conflicts against server changes, keep original base across typing, and resolve with keepMine/takeTheirs', () => {
+  const answer = Object.assign(shown({ item: action('One') }), { kind: 'action' });
+  enter(answer, { notes: 'mine', edit: edit('Mine msg') });
+  const first = toSave(answer);
+  assert.deepEqual(first.changed, ['notes', 'edit']);
+  assert.deepEqual(first.base, { notes: ['', 'mine'], edit: [null, 'Mine msg'] });
+
+  // Another device saved newer notes & edit; typing further keeps the original base so it still conflicts.
+  arrive(answer, { item: action('One'), draft: { picked: ['Done'], notes: 'theirs', edit: edit('Theirs msg') } }, 2);
+  assert.deepEqual(conflicts(answer), ['notes', 'edit']);
+  assert.deepEqual(answer.picked, ['Done']);
+  assert.equal(newerAnswer(answer), 'theirs · Theirs msg');
+
+  enter(answer, { notes: 'mine more' });
+  assert.deepEqual(conflicts(answer), ['notes', 'edit']);
+  assert.deepEqual(toSave(answer).base.notes, ['', 'mine', 'mine more']);
+
+  // Keep mine rebases onto server's current known values.
+  keepMine(answer);
+  assert.deepEqual(conflicts(answer), []);
+  assert.deepEqual(toSave(answer).base, { notes: ['theirs', 'mine more'], edit: ['Theirs msg', 'Mine msg'] });
+
+  // Take theirs adopts server's values for conflicting fields while keeping non-conflicting unsaved fields.
+  const other = Object.assign(shown({ item: action('One') }), { kind: 'question' });
+  enter(other, { picked: ['Yes'], notes: 'mine' });
+  arrive(other, { item: action('One'), draft: { picked: [], notes: 'theirs', unclear: true } }, 2);
+  assert.deepEqual(conflicts(other), ['notes']);
+  assert.equal(other.unclear, true);
+  takeTheirs(other);
+  assert.deepEqual(conflicts(other), []);
+  assert.equal(other.notes, 'theirs');
+  assert.deepEqual(other.picked, ['Yes']);
+  assert.deepEqual(changedInput(other), ['picked']);
+});
+
+test('a brief conflict against a submitted answer re-locks cleanly on takeTheirs', () => {
+  const answer = Object.assign(shown({ item: action('One') }), { kind: 'question' });
+  enter(answer, { notes: 'mine' });
+  const sent = { picked: ['Yes'], notes: 'submitted', at: '10:05' };
+  arrive(answer, { item: action('One'), sent }, 2);
+  assert.equal(locked(answer), false);
+  assert.deepEqual(conflicts(answer), ['notes']);
+  assert.equal(newerAnswer(answer), 'submitted');
+  takeTheirs(answer);
+  assert.equal(locked(answer), true);
+  assert.equal(answer.notes, 'submitted');
+  assert.deepEqual(answer.picked, ['Yes']);
+  assert.deepEqual(changedInput(answer), []);
+});
+
+test('clearing a reopened sent answer field by field updates known for all fields and avoids false single-tab conflicts', () => {
+  const sent = { picked: ['Yes'], notes: 'orig', at: '10:00' };
+  const answer = Object.assign(shown({ item: action('One'), sent }), { kind: 'question' });
+  enter(answer, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  save(answer, 2);
+  enter(answer, { picked: [] });
+  save(answer, 3);
+  enter(answer, { notes: '' });
+  save(answer, 4);
+
+  assert.equal(answer.hasServerDraft, false);
+  assert.deepEqual(answer.known.picked, ['Yes']);
+  assert.equal(answer.known.notes, 'orig');
+
+  enter(answer, { picked: ['No'] });
+  const next = toSave(answer);
+  assert.deepEqual(conflicts(answer), []);
+  assert.deepEqual(next.base.picked, [['Yes'], ['No']]);
+  assert.deepEqual(next.base.notes, ['orig', '']);
+
+  // In-flight edit on another field while an empty-draft save confirms must not false-conflict either.
+  const inflight = Object.assign(shown({ item: action('One'), sent }), { kind: 'question' });
+  enter(inflight, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  save(inflight, 2);
+  enter(inflight, { picked: [] });
+  save(inflight, 3);
+  enter(inflight, { notes: '' });
+  const clearingNotes = toSave(inflight);
+  enter(inflight, { picked: ['No'] });
+  confirmSaved(inflight, clearingNotes, 4);
+  assert.deepEqual(conflicts(inflight), []);
+  assert.deepEqual(inflight.known.picked, ['Yes']);
+  assert.deepEqual(toSave(inflight).base.picked, [[], ['Yes'], ['No']]);
+
+  // Undoing a sent edit before clearing remaining fields updates answer.sent so known.edit stays null.
+  const withEdit = Object.assign(shown({ item: action('One'), sent: { picked: ['Done'], notes: '', edit: edit('Mine'), at: '10:00' } }), { kind: 'action' });
+  enter(withEdit, { picked: ['Done'], notes: '', edit: edit('Mine') });
+  save(withEdit, 2);
+  enter(withEdit, { edit: null });
+  save(withEdit, 3);
+  enter(withEdit, { picked: [] });
+  save(withEdit, 4);
+  assert.equal(withEdit.known.edit, null);
+  assert.deepEqual(withEdit.known.picked, ['Done']);
+});
+
+test('a newer submission from another device is adopted instead of overwritten by stale reopened fields on reconnect', () => {
+  const sent1 = { picked: ['Yes'], notes: 'orig', at: '10:00' };
+  const sent2 = { picked: ['No'], notes: 'orig', at: '10:05' };
+  const answer = Object.assign(shown({ item: action('One'), sent: sent1 }), { kind: 'question' });
+  enter(answer, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  save(answer, 2);
+  enter(answer, { picked: [] });
+  save(answer, 3);
+  // Offline edit to notes only; picked was saved as [] earlier.
+  enter(answer, { notes: 'offline note' });
+  toSave(answer);
+
+  // Another device picked 'No' and submitted (new sent.at, draft deleted).
+  arrive(answer, { item: action('One'), sent: sent2 }, 4);
+  assert.deepEqual(answer.picked, ['No']);
+  assert.equal(answer.notes, 'offline note');
+  assert.deepEqual(conflicts(answer), []);
+  const retry = toSave(answer);
+  assert.deepEqual(retry.changed, ['notes']);
+  assert.equal('picked' in retry.base, false);
+
+  // If the local cleared pick was unsaved (offline), the newer submission triggers a real conflict on picked.
+  const unsavedClear = Object.assign(shown({ item: action('One'), sent: sent1 }), { kind: 'question' });
+  enter(unsavedClear, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  save(unsavedClear, 2);
+  enter(unsavedClear, { picked: [], notes: 'offline note' });
+  toSave(unsavedClear);
+  arrive(unsavedClear, { item: action('One'), sent: sent2 }, 3);
+  assert.deepEqual(conflicts(unsavedClear), ['picked']);
+  assert.equal(newerAnswer(unsavedClear), 'No');
+});
+
+test('takeTheirs after offline Change prunes unchanged fields and re-locks a submitted answer', () => {
+  const sent1 = { picked: ['Yes'], notes: 'orig', at: '10:00' };
+  const sent2 = { picked: ['Yes'], notes: 'theirs', at: '10:05' };
+  const answer = Object.assign(shown({ item: action('One'), sent: sent1 }), { kind: 'question' });
+  // Offline Change puts all fields in base, then user edits notes.
+  enter(answer, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  enter(answer, { notes: 'mine' });
+  toSave(answer);
+  arrive(answer, { item: action('One'), sent: sent2 }, 2);
+  assert.deepEqual(conflicts(answer), ['notes']);
+
+  takeTheirs(answer);
+  assert.deepEqual(changedInput(answer), []);
+  assert.equal(locked(answer), true);
+  assert.equal(answer.mode, '10:05');
+  assert.equal(answer.reopened, undefined);
+  assert.equal(answer.notes, 'theirs');
+  assert.deepEqual(answer.picked, ['Yes']);
+
+  // A genuinely different local pick survives takeTheirs while equal fields are pruned.
+  const withPick = Object.assign(shown({ item: action('One'), sent: sent1 }), { kind: 'question' });
+  enter(withPick, { picked: ['Yes'], notes: 'orig', edit: null, unclear: false });
+  enter(withPick, { picked: ['No'], notes: 'mine' });
+  toSave(withPick);
+  arrive(withPick, { item: action('One'), sent: sent2 }, 2);
+  takeTheirs(withPick);
+  assert.equal(locked(withPick), false);
+  assert.deepEqual(changedInput(withPick), ['picked']);
+  assert.deepEqual(withPick.picked, ['No']);
+  assert.equal(withPick.notes, 'theirs');
 });

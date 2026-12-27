@@ -342,8 +342,8 @@ import {
 import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
-  askLater, autosave, CopyButton, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers, peerTags, request, rich,
-  sendNotification, UnreadLine, uploadAttachment,
+  askLater, autosave, ConflictBanner, CopyButton, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers,
+  peerTags, request, rich, sendNotification, UnreadLine, uploadAttachment,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -490,8 +490,6 @@ function savedLine(card) {
   return conflicts(card).length ? 'Not saved: another page has a newer answer.' : card.saved;
 }
 
-const SHORT_ANSWER = 120;
-
 /** Lets the user choose between his unsaved input and the newer answer of another page. `name` says what it is for. */
 function Conflict({ card, name }) {
   if (conflicts(card).length === 0) return null;
@@ -505,16 +503,9 @@ function Conflict({ card, name }) {
     draw();
     [document.getElementById(card.field), $('input', box)].find((field) => field?.checkVisibility())?.focus();
   }
-  const newer = newerAnswer(card);
-  const line = `Newer: ${newer}`;
   return html`
-    <div class="conflict" role="group" tabindex="-1" data-name=${name} aria-label=${`${name}, not saved. Another page has a newer answer`}>
-      ${newer.length > SHORT_ANSWER || newer.includes('\n') ? html`
-        <details key="long" class="newer"><summary>${`${line.replace(/\s+/g, ' ').slice(0, SHORT_ANSWER)}…`}</summary>${newer}</details>
-      ` : html`<div key="short" class="newer">${line}</div>`}
-      <button type="button" onClick=${(e) => choose(e, keepMine)}>Keep mine</button>
-      <button type="button" onClick=${(e) => choose(e, takeNewer)}>Use the newer one</button>
-    </div>
+    <${ConflictBanner} name=${name} newer=${newerAnswer(card)} takeLabel="Use the newer one"
+      onKeepMine=${(e) => choose(e, keepMine)} onTakeTheirs=${(e) => choose(e, takeNewer)} />
   `;
 }
 

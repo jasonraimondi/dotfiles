@@ -9,7 +9,7 @@ import {
 } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
-import { sameWords } from '../answer.mjs';
+import { mayReplace, sameWords } from '../answer.mjs';
 import {
   type Attachment,
   type AttachmentView,
@@ -578,26 +578,68 @@ function parseUnclear(value: unknown, item: Item | Decision): true | undefined {
   return value || undefined;
 }
 
-const saveDraft = (dir: string, body: Record<string, unknown>) => {
-  const { key, picked, notes } = body;
+/** Whether a save sets a field. A page that shares its fields names the `changed` ones, and an older page sets all. */
+const sets = (body: Record<string, unknown>, field: string) =>
+  !Array.isArray(body.changed) || body.changed.includes(field);
+
+const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
+  const { key } = body;
   const item = typeof key === 'string' ? answerable(briefFor(dir, body)).get(key) : undefined;
   if (typeof key !== 'string' || !item) throw new HttpError(404, `no item ${String(key)}`);
   if (
-    !Array.isArray(picked) || !picked.every((p) => item.choices.includes(p)) ||
-    (!item.many && picked.length > 1)
+    (sets(body, 'picked') || body.picked !== undefined) &&
+    (!Array.isArray(body.picked) || !body.picked.every((p) => item.choices.includes(p)) ||
+      (!item.many && body.picked.length > 1))
   ) {
     throw new HttpError(400, '"picked" must list choices of the item');
   }
-  if (typeof notes !== 'string') throw new HttpError(400, '"notes" must be a string');
+  if ((sets(body, 'notes') || body.notes !== undefined) && typeof body.notes !== 'string') {
+    throw new HttpError(400, '"notes" must be a string');
+  }
   const desk = readDesk(dir);
   const saved: Answer | undefined = desk.drafts[key] ?? desk.sent[key];
+  const currentValues = {
+    picked: saved?.picked ?? [],
+    notes: saved?.notes ?? '',
+    edit: saved?.edit?.text ?? null,
+    unclear: Boolean(saved?.unclear),
+  };
+  if (isRecord(body.base)) {
+    const conflict = Object.entries(currentValues).some(([field, value]) => {
+      const known = body.base[field];
+      return sets(body, field) && Array.isArray(known) && !mayReplace(known, value);
+    });
+    if (conflict) {
+      const currentAttachments = item.kind === 'decision'
+        ? []
+        : attachmentsFor(desk, key, currentValues.notes, saved?.attachments).map((a) => attachmentView(a, at));
+      throw new HttpError(409, 'another page has saved a newer answer', {
+        conflict: true,
+        current: {
+          picked: currentValues.picked,
+          notes: currentValues.notes,
+          edit: saved?.edit ?? null,
+          unclear: currentValues.unclear,
+          ...(currentAttachments.length && { attachments: currentAttachments }),
+        },
+        draft: desk.drafts[key] ? answerView(desk.drafts[key], at) : null,
+        sent: desk.sent[key] ? answerView(desk.sent[key], at) : null,
+      });
+    }
+  }
+  const picked = sets(body, 'picked') ? (body.picked as string[]) : currentValues.picked;
+  const notes = sets(body, 'notes') ? (body.notes as string) : currentValues.notes;
   // A page that has not touched the edit or the mark, or is older than them, sends none.
-  const edit = body.edit === undefined ? saved?.edit : parseEdit(body.edit, item);
-  const unclear = body.unclear === undefined ? saved?.unclear : parseUnclear(body.unclear, item);
+  const edit = sets(body, 'edit')
+    ? (body.edit === undefined ? saved?.edit : parseEdit(body.edit, item))
+    : saved?.edit;
+  const unclear = sets(body, 'unclear')
+    ? (body.unclear === undefined ? saved?.unclear : parseUnclear(body.unclear, item))
+    : saved?.unclear;
   const attachments = item.kind === 'decision' ? [] : attachmentsFor(desk, key, notes, saved?.attachments);
   const sent = desk.sent[key];
   // The agent still holds a cleared pick or note, but the page must not offer an undone text to copy again.
-  if (body.edit === null && sent?.edit && sent.at === body.reopened) {
+  if (sets(body, 'edit') && body.edit === null && sent?.edit && sent.at === body.reopened) {
     desk.undone[key] = sent.edit.text;
     delete sent.edit;
     if (sent.picked.length === 0 && sent.notes.trim() === '') delete desk.sent[key];
@@ -648,9 +690,20 @@ const attach = async (dir: string, req: Request['req'], q: URLSearchParams, at: 
   return attachmentView(attachment, at);
 };
 
-const saveNote = (dir: string, body: Record<string, unknown>) => {
+const saveNote = (dir: string, body: Record<string, unknown>, at: string) => {
   if (typeof body.notes !== 'string') throw new HttpError(400, '"notes" must be a string');
-  writeDesk(dir, { ...readDesk(dir), notes: body.notes });
+  const desk = readDesk(dir);
+  if (isRecord(body.base) && sets(body, 'notes') && Array.isArray(body.base.notes) && !mayReplace(body.base.notes, desk.notes)) {
+    const attachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
+    throw new HttpError(409, 'another page has saved a newer answer', {
+      conflict: true,
+      current: {
+        notes: desk.notes,
+        ...(attachments.length && { attachments }),
+      },
+    });
+  }
+  writeDesk(dir, { ...desk, notes: body.notes });
 };
 
 /** Tells the open pages of the desk what Submit now sends. `page` lets the one that saved it skip that. */
@@ -670,10 +723,41 @@ const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
   }
 };
 
+const draftSnapshot = (draft: Answer) => ({
+  picked: draft.picked,
+  notes: draft.notes,
+  edit: draft.edit?.text ?? null,
+  unclear: Boolean(draft.unclear),
+});
+
+/** Refuses a submit whose `seen` snapshot disagrees with what the server would send. Older pages send no `seen`. */
+const requireSeenSubmit = (brief: Brief, desk: Desk, seen: unknown) => {
+  if (!isRecord(seen)) return;
+  if (typeof seen.notes === 'string' && seen.notes !== desk.notes) {
+    throw new HttpError(409, 'the submission note changed on another page. Check it, then submit again.');
+  }
+  if (!isRecord(seen.drafts)) return;
+  for (const ws of brief.workstreams) {
+    const entries: [string, Item | Decision][] = [
+      ...itemsOf(ws).map((i): [string, Item] => [`${ws.id}/${i.item.id}`, i]),
+      ...decisionsOf(ws).map((d): [string, Decision] => [settledKey(ws, d.item), d]),
+    ];
+    for (const [key, item] of entries) {
+      const draft = desk.drafts[key];
+      const actual = draft && sends(item, draft) ? draftSnapshot(draft) : null;
+      const expected = seen.drafts[key] ?? null;
+      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+        throw new HttpError(409, `an answer in ${ws.name} changed on another page. Check it, then submit again.`);
+      }
+    }
+  }
+};
+
 const submit = (dir: string, body: Record<string, unknown>) => {
   const brief = briefFor(dir, body);
   const desk = readDesk(dir);
   requireShown(brief, desk, body.edits);
+  requireSeenSubmit(brief, desk, body.seen);
   const at = new Date().toISOString();
   const submission = submissionOf(brief, desk, at);
   if (submission.workstreams.length === 0 && submission.notes.trim() === '') {
@@ -824,14 +908,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/draft': {
       const body = await readJsonBody(req);
       const before = waitingOn(dir);
-      saveDraft(dir, body);
+      saveDraft(dir, body, `${base}${MOUNT}${id}/api/`);
       announceDraft(tabs, id, body);
       if (waitingOn(dir) !== before) tabs.linksChanged();
       return sendJson(res, { ok: true });
     }
     case 'POST api/note': {
       const body = await readJsonBody(req);
-      saveNote(dir, body);
+      saveNote(dir, body, `${base}${MOUNT}${id}/api/`);
       announceDraft(tabs, id, body);
       return sendJson(res, { ok: true });
     }

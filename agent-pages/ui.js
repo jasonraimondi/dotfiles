@@ -25,7 +25,14 @@ export async function request(href, init) {
   const res = await fetch(href, init).catch((err) => {
     throw Object.assign(err, { status: 0 });
   });
-  if (!res.ok) throw Object.assign(new Error(await res.text()), { status: res.status });
+  if (!res.ok) {
+    const text = await res.text();
+    let data;
+    if (res.headers.get('content-type')?.includes('application/json')) {
+      try { data = JSON.parse(text); } catch {}
+    }
+    throw Object.assign(new Error(data?.error ?? text), { status: res.status, ...(data && { data }) });
+  }
   return res.json();
 }
 
@@ -41,11 +48,12 @@ export const beacon = (link, body) =>
   navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
 const RETRY_MS = 3_000;
+const RETRY_BACKOFF = [1_000, 2_000, 4_000, 5_000];
 
 /**
  * Saves a Draft after a pause, one request at a time, so a submit can wait for the last one.
- * With `retry` it tries again by itself when the connection was lost. That is safe only where the server refuses a
- * save that would replace a newer one.
+ * With `retry` it tries again by itself with backoff when the connection was lost. That is safe only where the server
+ * refuses a save that would replace a newer one.
  * `link` and `body` are read when a save starts, `show` gets each line that says how the save went,
  * `confirmed` the body the server has taken, and `failed` the error of a save.
  */
@@ -54,6 +62,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   let dirty = false;
   let saving = false;
   let lost = false;
+  let attempts = 0;
   let queue = Promise.resolve();
   function save() {
     clearTimeout(timer);
@@ -69,6 +78,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         confirmed(sent);
         saving = false;
         lost = false;
+        attempts = 0;
         show('Saved');
       } catch (err) {
         // A draft that was cancelled on the way stays so.
@@ -78,7 +88,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         lost = retry && lostConnection(err);
         if (lost) {
           clearTimeout(timer);
-          timer = setTimeout(save, RETRY_MS);
+          timer = setTimeout(save, RETRY_BACKOFF[Math.min(attempts++, RETRY_BACKOFF.length - 1)]);
         }
         show('Not saved: ' + err.message);
         failed(err);
@@ -93,12 +103,20 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     unsaved: () => dirty || saving,
     changed(delay) {
       dirty = true;
+      attempts = 0;
       clearTimeout(timer);
       timer = setTimeout(save, delay);
+    },
+    pause() {
+      lost = false;
+      attempts = 0;
+      clearTimeout(timer);
     },
     cancel() {
       dirty = false;
       saving = false;
+      lost = false;
+      attempts = 0;
       clearTimeout(timer);
     },
     beacon() {
@@ -303,6 +321,22 @@ export function AttachmentChips({ attachments, notes, onRemove }) {
           ` : null}
         </span>
       `)}
+    </div>
+  `;
+}
+
+const SHORT_ANSWER = 120;
+
+/** Lets the user choose between unsaved local input and a newer answer saved on another page. */
+export function ConflictBanner({ name, newer, onKeepMine, onTakeTheirs, takeLabel = 'Take theirs' }) {
+  const line = `Newer: ${newer}`;
+  return html`
+    <div class="conflict" role="group" tabindex="-1" data-name=${name} aria-label=${`${name}, not saved. Another page has a newer answer`}>
+      ${newer.length > SHORT_ANSWER || newer.includes('\n') ? html`
+        <details key="long" class="newer"><summary>${`${line.replace(/\s+/g, ' ').slice(0, SHORT_ANSWER)}…`}</summary>${newer}</details>
+      ` : html`<div key="short" class="newer">${line}</div>`}
+      <button type="button" onClick=${onKeepMine}>Keep mine</button>
+      <button type="button" onClick=${onTakeTheirs}>${takeLabel}</button>
     </div>
   `;
 }

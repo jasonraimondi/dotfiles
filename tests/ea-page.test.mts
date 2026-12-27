@@ -2251,3 +2251,160 @@ test('brief attach and file routes enforce security guards, limits, and concurre
   assert.deepEqual([m1.marker, m2.marker].sort(), ['[Image #4]', '[Image #5]']);
   assert.deepEqual([readFileSync(m1.path, 'utf8'), readFileSync(m2.path, 'utf8')].sort(), ['first', 'second']);
 });
+
+test('stale draft and overall-note saves return 409 with current server state across all editable fields', async () => {
+  const dir = join(scratch, 'conflicts');
+  const url = await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', message: 'Original' }],
+    settled: [{ id: 'retry', decision: 'Drop retries', reason: 'Unused.' }],
+  }));
+  const postJson = async (path: string, body: unknown) => {
+    const res = await fetch(`${url}api/${path}`, { method: 'POST', body: JSON.stringify(body) });
+    return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
+  };
+
+  // Upload attachments so conflict responses include current server attachments too.
+  const imgBytes = png(10, 10, 5);
+  const { links } = await view(url);
+  const attachHref = new URL(links.attach.href, url).href;
+  const upload = async (params: Record<string, string>) =>
+    (await fetch(`${attachHref}?${new URLSearchParams(params)}`, {
+      method: 'POST', headers: { 'content-type': 'image/png' }, body: imgBytes,
+    })).json();
+  const qAtt = await upload({ brief: '1', key: 'api/gate', name: 'q.png' });
+  const oAtt = await upload({ brief: '1', overall: '1', name: 'o.png' });
+
+  // 1. Question: Device B saves pick, unclear, notes + attachment; Device A's stale saves fail with 409 and current state.
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/gate', picked: ['Yes'], notes: `theirs ${qAtt.marker}`, unclear: true,
+    changed: ['picked', 'notes', 'unclear'], base: { picked: [[]], notes: [''], unclear: [false] },
+  })).status, 200);
+
+  const staleQ = await postJson('draft', {
+    brief: 1, key: 'api/gate', picked: ['No'], notes: 'mine', unclear: false,
+    changed: ['notes'], base: { notes: ['', 'mine'] },
+  });
+  assert.equal(staleQ.status, 409);
+  assert.equal(staleQ.body.conflict, true);
+  assert.equal(staleQ.body.current.notes, `theirs ${qAtt.marker}`);
+  assert.deepEqual(staleQ.body.current.picked, ['Yes']);
+  assert.equal(staleQ.body.current.unclear, true);
+  assert.equal(staleQ.body.current.attachments[0].marker, qAtt.marker);
+
+  // Stale unclear save also fails with 409 and does not overwrite.
+  const staleUnclear = await postJson('draft', {
+    brief: 1, key: 'api/gate', picked: [], notes: '', unclear: false,
+    changed: ['unclear'], base: { unclear: [false] },
+  });
+  assert.equal(staleUnclear.status, 409);
+
+  // Keep mine: saving with the fresh server base succeeds and updates only changed fields.
+  const keepQ = await postJson('draft', {
+    brief: 1, key: 'api/gate', picked: [], notes: 'mine', unclear: false,
+    changed: ['notes'], base: { notes: [`theirs ${qAtt.marker}`, 'mine'] },
+  });
+  assert.equal(keepQ.status, 200);
+  assert.deepEqual((await view(url)).drafts['api/gate'], { picked: ['Yes'], notes: 'mine', unclear: true });
+
+  // 2. Action: non-conflicting fields merge; stale Done / notes / edit message return 409.
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/send', picked: ['Done'], notes: '',
+    changed: ['picked'], base: { picked: [[], ['Done']] },
+  })).status, 200);
+  // Device B edits message without touching picked -> merges cleanly!
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/send', picked: [], notes: '', edit: { text: 'Edited B', newer: false },
+    changed: ['edit'], base: { edit: [null, 'Edited B'] },
+  })).status, 200);
+  assert.deepEqual((await view(url)).drafts['api/send'], {
+    picked: ['Done'], notes: '', edit: { text: 'Edited B', newer: false },
+  });
+  // Device A tries stale edit based on null -> 409 with current edit!
+  const staleEdit = await postJson('draft', {
+    brief: 1, key: 'api/send', picked: ['Done'], notes: '', edit: { text: 'Edited A', newer: false },
+    changed: ['edit'], base: { edit: [null, 'Edited A'] },
+  });
+  assert.equal(staleEdit.status, 409);
+  assert.deepEqual(staleEdit.body.current.edit, { text: 'Edited B', newer: false });
+  // Stale Done clear based on [] -> 409!
+  const staleDone = await postJson('draft', {
+    brief: 1, key: 'api/send', picked: [], notes: '',
+    changed: ['picked'], base: { picked: [[]] },
+  });
+  assert.equal(staleDone.status, 409);
+  assert.deepEqual(staleDone.body.current.picked, ['Done']);
+
+  // 3. Concern: stale response and notes return 409.
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'urgent',
+    changed: ['picked', 'notes'], base: { picked: [[]], notes: [''] },
+  })).status, 200);
+  const staleConcern = await postJson('draft', {
+    brief: 1, key: 'api/risk', picked: ['Leave it'], notes: '',
+    changed: ['picked'], base: { picked: [[], ['Leave it']] },
+  });
+  assert.equal(staleConcern.status, 409);
+  assert.deepEqual(staleConcern.body.current.picked, ['Do it']);
+
+  // 4. Settled veto: stale vetoed and reason return 409.
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/settled/retry', picked: ['Veto'], notes: 'needed',
+    changed: ['picked', 'notes'], base: { picked: [[]], notes: [''] },
+  })).status, 200);
+  const staleVeto = await postJson('draft', {
+    brief: 1, key: 'api/settled/retry', picked: ['Veto'], notes: 'other reason',
+    changed: ['notes'], base: { notes: ['', 'other reason'] },
+  });
+  assert.equal(staleVeto.status, 409);
+  assert.equal(staleVeto.body.current.notes, 'needed');
+
+  // 5. Overall submission note: stale save returns 409 with current notes & attachments; keep mine overwrites with fresh base.
+  assert.equal((await postJson('note', {
+    notes: `overall B ${oAtt.marker}`, changed: ['notes'], base: { notes: [''] },
+  })).status, 200);
+  const staleOverall = await postJson('note', {
+    notes: 'overall A', changed: ['notes'], base: { notes: ['', 'overall A'] },
+  });
+  assert.equal(staleOverall.status, 409);
+  assert.equal(staleOverall.body.conflict, true);
+  assert.equal(staleOverall.body.current.notes, `overall B ${oAtt.marker}`);
+  assert.equal(staleOverall.body.current.attachments[0].marker, oAtt.marker);
+  assert.equal((await postJson('note', {
+    notes: 'overall A', changed: ['notes'], base: { notes: [`overall B ${oAtt.marker}`, 'overall A'] },
+  })).status, 200);
+  assert.equal((await view(url)).notes, 'overall A');
+
+  // 6. Single-device rapid / lost-reply saves (previous sent value included in base) never false-conflict.
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/plain', picked: [], notes: 'a',
+    changed: ['notes'], base: { notes: ['', 'a'] },
+  })).status, 200);
+  assert.equal((await postJson('draft', {
+    brief: 1, key: 'api/plain', picked: [], notes: 'ab',
+    changed: ['notes'], base: { notes: ['', 'a', 'ab'] },
+  })).status, 200);
+  assert.equal((await view(url)).drafts['api/plain'].notes, 'ab');
+
+  // 7. Backward compatibility: old clients omitting base/changed still save cleanly.
+  assert.equal((await postJson('draft', { brief: 1, key: 'api/plain', picked: ['Yes'], notes: 'legacy' })).status, 200);
+  assert.equal((await postJson('note', { notes: 'legacy overall' })).status, 200);
+  assert.equal((await view(url)).drafts['api/plain'].notes, 'legacy');
+  assert.equal((await view(url)).notes, 'legacy overall');
+
+  // 8. Submit refuses stale `seen` snapshot cleanly with 409 naming the conflict, and preserves server drafts.
+  const staleSubmit = await postJson('submit', {
+    brief: 1,
+    seen: { notes: 'different overall', drafts: {} },
+  });
+  assert.equal(staleSubmit.status, 409);
+  assert.match(String(staleSubmit.body), /submission note/);
+  const staleItemSubmit = await postJson('submit', {
+    brief: 1,
+    seen: {
+      notes: 'legacy overall',
+      drafts: { 'api/plain': { picked: ['No'], notes: 'legacy', edit: null, unclear: false } },
+    },
+  });
+  assert.equal(staleItemSubmit.status, 409);
+  assert.match(String(staleItemSubmit.body), /API/);
+});
