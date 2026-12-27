@@ -3,6 +3,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname } from 'node:path';
 
 const MAX_JSON_BYTES = 1024 * 1024;
+export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+
+/** Reads a regular file up to `maxBytes`, refusing directories, FIFOs, and oversized files. */
+export function readRegularFile(path: string, maxBytes = MAX_TEXT_FILE_BYTES): Buffer {
+  // Reading a named pipe would stop the server.
+  const info = statSync(path, { throwIfNoEntry: false });
+  if (!info?.isFile()) throw new Error('not a regular file');
+  if (info.size > maxBytes) throw new Error(`file is over ${maxBytes} bytes`);
+  return readFileSync(path);
+}
 
 /** The images a page shows. An SVG can hold a script, so it is not one of them. */
 export const IMAGE_TYPES: Record<string, string> = {
@@ -82,9 +92,8 @@ export function sendText(res: ServerResponse, status: number, text: string | Buf
 export function sendHandoff(res: ServerResponse, path: string | null | undefined): void {
   let bytes: Buffer;
   try {
-    // Reading a named pipe would stop the server.
-    if (!path || !statSync(path, { throwIfNoEntry: false })?.isFile()) throw new Error('not a file');
-    bytes = readFileSync(path);
+    if (!path) throw new Error('not a file');
+    bytes = readRegularFile(path);
   } catch {
     throw new HttpError(404, 'no handoff');
   }

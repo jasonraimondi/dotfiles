@@ -2408,3 +2408,76 @@ test('stale draft and overall-note saves return 409 with current server state ac
   assert.equal(staleItemSubmit.status, 409);
   assert.match(String(staleItemSubmit.body), /API/);
 });
+
+test('a corrupt brief or unread submission degrades cleanly instead of taking down other tenants', async (t) => {
+  const goodDir = join(scratch, 'corrupt-good');
+  const badDir = join(scratch, 'corrupt-bad');
+  const goodRepo = makeRepo(join(scratch, 'corrupt-good-repo'));
+  const badRepo = makeRepo(join(scratch, 'corrupt-bad-repo'));
+  const goodUrl = await pushIn(goodRepo, goodDir, workstream({
+    sessions: [{ name: 'worker', terminal: 'term-corrupt-test' }],
+  }));
+  await pushIn(badRepo, badDir, workstream());
+
+  // Make two late unread submissions on goodDir, then corrupt one of them.
+  await answer(goodUrl, 1, 'api/plain', ['Yes']);
+  await answer(goodUrl, 1, 'api/gate', ['No']);
+  const subFolder = join(goodDir, 'submissions');
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(join(subFolder, '1.json'), old, old);
+  utimesSync(join(subFolder, '2.json'), old, old);
+  writeFileSync(join(subFolder, '1.json'), '{truncated');
+
+  // Corrupt badDir's only brief.
+  const badBriefPath = join(badDir, 'briefs', '1.json');
+  const originalBad = readFileSync(badBriefPath, 'utf8');
+  t.after(() => writeFileSync(badBriefPath, originalBad));
+  writeFileSync(badBriefPath, '{not valid json');
+
+  const root = new URL('../../../../', goodUrl).href;
+  const tenantsRes = await fetch(`${root}api/tenants`);
+  assert.equal(tenantsRes.status, 200);
+  const pagesRes = await fetch(`${root}api/pages`);
+  assert.equal(pagesRes.status, 200);
+
+  const viewRes = await fetch(`${goodUrl}api/view`);
+  assert.equal(viewRes.status, 200);
+  const shown = await viewRes.json();
+  assert.equal(shown.title, 'Brief');
+  assert.ok(shown.unread, 'healthy unread submission is still reported');
+  assert.deepEqual(shown.unread.workstreams, ['api']);
+});
+
+test('sendSource refuses directories, unreadable files, FIFOs, and oversized files with 404', async (t) => {
+  const dir = join(scratch, 'source-hardening');
+  const asDir = join(scratch, 'src-becomes-dir');
+  const asUnreadable = join(scratch, 'src-unreadable');
+  const asFifo = join(scratch, 'src-fifo');
+  const asHuge = join(scratch, 'src-huge');
+  for (const p of [asDir, asUnreadable, asFifo, asHuge]) writeFileSync(p, 'initial');
+  t.after(() => {
+    try { chmodSync(asUnreadable, 0o644); } catch {}
+  });
+
+  const url = await push(dir, workstream({
+    sources: [
+      { label: 'dir', path: asDir },
+      { label: 'unreadable', path: asUnreadable },
+      { label: 'fifo', path: asFifo },
+      { label: 'huge', path: asHuge },
+    ],
+  }));
+
+  rmSync(asDir);
+  mkdirSync(asDir);
+  chmodSync(asUnreadable, 0o000);
+  rmSync(asFifo);
+  execFileSync('mkfifo', [asFifo]);
+  writeFileSync(asHuge, Buffer.alloc(2 * 1024 * 1024 + 1, 'a'));
+
+  const { workstreams: [ws] } = await view(url);
+  for (const source of ws.sources) {
+    const res = await fetch(new URL(source.href, url));
+    assert.equal(res.status, 404, source.label);
+  }
+});

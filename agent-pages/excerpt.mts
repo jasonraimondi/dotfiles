@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
-import { InputError, isRecord } from './http.mts';
+import { InputError, isRecord, readRegularFile } from './http.mts';
 import { isPicture, parsePicture, type Picture } from './pictures.mts';
 
 /** Shown as evidence: a range of a file, read when the page is, code the agent sent, or a picture. */
@@ -28,7 +27,8 @@ function lineSet(spec: string): Set<number> {
   const lines = new Set<number>();
   for (const part of spec.split(',')) {
     const [from, to] = span(part);
-    for (let n = from; n <= to; n++) lines.add(n);
+    if (from < 1 || to < from) continue;
+    for (let n = from; n <= to && lines.size < MAX_SHOWN_LINES; n++) lines.add(n);
   }
   return lines;
 }
@@ -49,11 +49,21 @@ export function parseContext(c: unknown, at: string): Context {
         );
       }
     }
-    if (
-      highlight !== undefined &&
-      (typeof highlight !== 'string' || !highlight.split(',').every((s) => SPAN.test(s)))
-    ) {
-      throw new InputError(`${at}.highlight must look like "42" or "42,44-45"`);
+    if (highlight !== undefined) {
+      if (typeof highlight !== 'string' || !highlight.split(',').every((s) => SPAN.test(s))) {
+        throw new InputError(`${at}.highlight must look like "42" or "42,44-45"`);
+      }
+      let total = 0;
+      for (const part of highlight.split(',')) {
+        const [from, to] = span(part);
+        if (from < 1 || to < from) {
+          throw new InputError(`${at}.highlight must have ascending positive line numbers`);
+        }
+        total += to - from + 1;
+        if (total > MAX_SHOWN_LINES) {
+          throw new InputError(`${at}.highlight may mark at most ${MAX_SHOWN_LINES} lines`);
+        }
+      }
     }
     return { path: c.path, lines, highlight };
   }
@@ -78,7 +88,7 @@ export function show(c: Context, pictureHref: (name: string) => string): Shown {
   const caption = (c.lines ? `${c.path}:${c.lines}` : c.path).replace(homedir(), '~');
   let lines: string[];
   try {
-    lines = readFileSync(c.path, 'utf8').split('\n');
+    lines = readRegularFile(c.path).toString('utf8').split('\n');
   } catch (err) {
     return { caption, error: (err as Error).message };
   }

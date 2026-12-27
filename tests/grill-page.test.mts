@@ -1131,3 +1131,77 @@ test('a bad picture is refused with its question and field, and starts no round'
   assert.match(stderr, /questions\[0\] \("a"\)\.context\[0\]\.image: no file .*nowhere\.png/);
   assert.equal(existsSync(dir), false);
 });
+
+test('a corrupt round JSON in one session does not break listing or viewing healthy sessions', async (t) => {
+  const goodDir = join(scratch, 'corrupt-grill-good');
+  const badDir = join(scratch, 'corrupt-grill-bad');
+  assert.equal((await run('round', goodDir, roundFile('cg-good.json', [question('a')]), '--topic', 'healthy-grill')).code, 0);
+  assert.equal((await run('round', badDir, roundFile('cg-bad.json', [question('a')]), '--topic', 'broken-grill')).code, 0);
+
+  const badRoundPath = join(badDir, 'rounds', '1.json');
+  const original = readFileSync(badRoundPath, 'utf8');
+  t.after(() => writeFileSync(badRoundPath, original));
+  writeFileSync(badRoundPath, '{"n":1,"questions":');
+
+  const sessionsRes = await call('api/sessions');
+  assert.equal(sessionsRes.status, 200);
+  const sessions = await sessionsRes.json();
+  assert.ok(sessions.some((s: { topic: string }) => s.topic === 'healthy-grill'));
+  assert.equal((await call('api/tenants')).status, 200);
+  assert.equal((await call('api/pages')).status, 200);
+
+  const goodId = await sessionFor('healthy-grill');
+  assert.equal((await call(`api/session?id=${goodId}`)).status, 200);
+});
+
+test('excerpt rejects invalid or oversized highlight ranges and refuses FIFOs, directories, and >2MB files without blocking', async () => {
+  const file = join(scratch, 'excerpt-ok.txt');
+  writeFileSync(file, 'line 1\nline 2\n');
+
+  for (const highlight of ['0', '5-3', '1-401', '1-200,201-401']) {
+    const dir = join(scratch, `bad-hl-${highlight}`);
+    const f = roundFile(`bad-hl-${highlight}.json`, [question('a', { context: [{ path: file, highlight }] })]);
+    const res = await run('round', dir, f, '--topic', `bad-hl-${highlight}`);
+    assert.equal(res.code, 1, `expected reject for highlight=${highlight}`);
+  }
+
+  // Exact boundary (400 lines) is accepted.
+  const okDir = join(scratch, 'hl-400');
+  const okRes = await run(
+    'round',
+    okDir,
+    roundFile('hl-400.json', [question('a', { context: [{ path: file, highlight: '1-400' }] })]),
+    '--topic',
+    'hl-400',
+  );
+  assert.equal(okRes.code, 0, okRes.stderr);
+
+  // FIFO, directory, and >2MB file return error cards instead of hanging or OOMing.
+  const fifo = join(scratch, 'excerpt-fifo');
+  execFileSync('mkfifo', [fifo]);
+  const folder = join(scratch, 'excerpt-folder');
+  mkdirSync(folder);
+  const huge = join(scratch, 'excerpt-huge.txt');
+  writeFileSync(huge, Buffer.alloc(2 * 1024 * 1024 + 1, 'x'));
+
+  const specialDir = join(scratch, 'excerpt-special');
+  const pushed = await run(
+    'round',
+    specialDir,
+    roundFile('excerpt-special.json', [question('a', {
+      context: [{ path: fifo }, { path: folder }, { path: huge }],
+    })]),
+    '--topic',
+    'excerpt-special',
+  );
+  assert.equal(pushed.code, 0, pushed.stderr);
+
+  const id = await sessionFor('excerpt-special');
+  const res = await call(`api/session?id=${id}`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  const [cFifo, cDir, cHuge] = body.rounds[0].questions[0].context;
+  assert.match(cFifo.error, /not a regular file/);
+  assert.match(cDir.error, /not a regular file/);
+  assert.match(cHuge.error, /over .* bytes/);
+});
