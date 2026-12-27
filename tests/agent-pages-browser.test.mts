@@ -1640,6 +1640,11 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     }));
     const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
     const serverView = async () => (await fetch(`${url}api/view`)).json();
+    const goOffline = () => {
+      const draft = mine.fault('api/draft', 'lost-request', Infinity);
+      const view = mine.fault('api/view', 'lost-request', Infinity);
+      return { hit: () => draft.hit(), end: () => { draft.end(); view.end(); } };
+    };
 
     // 1. Offline Change on a submitted question -> Take theirs re-locks cleanly without saving a new draft.
     await mine.click('[id="a/gate/Yes"]');
@@ -1649,7 +1654,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
-    const qOffline = mine.fault('api/draft', 'lost-request', Infinity);
+    const qOffline = goOffline();
     await mine.click('.item button', 'Change');
     await mine.click('[id="a/gate/notes"]');
     await mine.type(' mine');
@@ -1678,7 +1683,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const s1Sent = 'Vetoed Drop retries — Unused. ✓ Sent. Your reason: orig Change';
     for (const p of [mine, other]) await until(async () => (await vetoes(p))[0], s1Sent);
 
-    const s1Offline = mine.fault('api/draft', 'lost-request', Infinity);
+    const s1Offline = goOffline();
     await mine.click('[id="a/settled/s1/change"]');
     await mine.click('[id="a/settled/s1/notes"]');
     await mine.type(' mine');
@@ -1700,12 +1705,12 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.equal((await serverView()).drafts['a/settled/s1'], undefined);
     assert.equal(await mine.eval(focused), 'a/settled/s1/change');
 
-    // 3. Settled veto unvetoed with no reason by Take theirs -> hides textarea and moves focus to its Veto checkbox.
+    // 3. Settled veto unvetoed with no reason by Take theirs -> hides textarea, moves focus to Veto, and does not save on blur.
     await mine.click('[id="a/settled/s2/veto"]');
     await mine.type('orig');
     await until(() => other.value('[id="a/settled/s2/notes"]'), 'orig');
 
-    const s2Offline = mine.fault('api/draft', 'lost-request', Infinity);
+    const s2Offline = goOffline();
     await mine.click('[id="a/settled/s2/notes"]');
     await mine.type(' mine');
     await s2Offline.hit();
@@ -1719,9 +1724,62 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     s2Offline.end();
     await mine.eval(() => window.dispatchEvent(new Event('online')));
     await until(() => mine.texts('.settled .conflict .newer'), ['Newer: no text']);
+    await mine.until(() => (document.getElementById('a/settled/s2/veto') as HTMLInputElement).checked, false);
+    await mine.eval(() => {
+      const orig = window.fetch;
+      (window as any).__draftPosts = 0;
+      window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+        const href = typeof input === 'string' ? input : input instanceof Request ? input.url : String(input);
+        if (href.endsWith('/api/draft')) (window as any).__draftPosts += 1;
+        return orig(input, init);
+      };
+    });
     await mine.click('.settled .conflict button', 'Take theirs');
     await until(() => conflict(mine), []);
+    assert.equal(await mine.eval(() => (window as any).__draftPosts), 0);
     assert.equal(await mine.eval(() => document.getElementById('a/settled/s2/notes')!.hidden), true);
     assert.equal(await mine.eval(focused), 'a/settled/s2/veto');
+  });
+
+  test('a 409 from a newly created draft on another field auto-retries a non-conflicting note save', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('retry-on-draft-change', workstream('a', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const notes = '[id="a/gate/notes"]';
+
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click(notes);
+    await mine.type('orig');
+    await mine.click('#send .primary');
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+
+    await mine.click('[id="a/gate/summary"]');
+    await mine.click('button', 'Change');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    await mine.click('button', 'Clear selection');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    await mine.click(notes);
+    await mine.eval((s) => (document.querySelector(s) as HTMLTextAreaElement).select(), notes);
+    await mine.press('Backspace');
+    await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], undefined);
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+
+    const hideView = mine.fault('api/view', 'lost-request', Infinity);
+    await other.click('[id="a/gate/summary"]');
+    await other.click('button', 'Change');
+    await other.click('[id="a/gate/No"]');
+    await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], { picked: ['No'], notes: 'orig' });
+
+    const firstSave = mine.fault('api/draft', 'hold', 1);
+    await mine.click(notes);
+    await mine.type('mine');
+    await firstSave.hit();
+    hideView.end();
+    firstSave.end();
+
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    assert.deepEqual(await conflict(mine), []);
+    assert.deepEqual((await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], { picked: ['No'], notes: 'mine' });
+    assert.equal(await mine.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
   });
 });
