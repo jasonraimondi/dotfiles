@@ -368,7 +368,16 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   });
   assert.equal(postRes.status, 200, await postRes.text());
 
-  const sseChunk = decoder.decode((await reader.read()).value);
+  let sseChunk = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value);
+    if (!chunk.startsWith(':')) {
+      sseChunk = chunk;
+      break;
+    }
+  }
   assert.match(sseChunk, /event: links/);
   abort.abort();
 

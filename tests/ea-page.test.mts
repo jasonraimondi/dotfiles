@@ -360,14 +360,23 @@ test('the list of pages counts what waits, and leads to the newest brief', async
   assert.equal(await landed(), older);
 });
 
-test('an open brief hears about a grill', async () => {
+test('an open brief hears about a grill', async (t) => {
   const url = await push(join(scratch, 'events'), workstream({ sessions: [session('t-events')] }));
   const abort = new AbortController();
+  t.after(() => abort.abort());
   const stream = (await fetch(`${url}events`, { signal: abort.signal })).body!.getReader();
+  const decoder = new TextDecoder();
   await stream.read();
-  const heard = stream.read();
+  const nextEvent = (async () => {
+    while (true) {
+      const { value, done } = await stream.read();
+      if (done) return '';
+      const chunk = decoder.decode(value);
+      if (!chunk.startsWith(':')) return chunk;
+    }
+  })();
   await grill(join(scratch, 'events-grill'), 't-events');
-  assert.match(new TextDecoder().decode((await heard).value), /^event: links/);
+  assert.match(await nextEvent, /^event: links/);
   abort.abort();
 });
 
