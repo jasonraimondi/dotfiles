@@ -2455,6 +2455,24 @@ test('a corrupt brief or unread submission degrades cleanly instead of taking do
   assert.equal(shown.title, 'Brief');
   assert.ok(shown.unread, 'healthy unread submission is still reported');
   assert.deepEqual(shown.unread.workstreams, ['api']);
+
+  // eaPage.related() survives the damaged brief and still links the healthy brief to its grill.
+  const grillDir = join(scratch, 'corrupt-related-grill');
+  const grillUrl = new URL((await grill(grillDir, 'term-corrupt-test')).match(/http\S+/)![0]);
+  const grillId = grillUrl.hash.slice(1);
+  const sessionRes = await fetch(`${root}api/session?id=${grillId}`);
+  assert.equal(sessionRes.status, 200);
+  const related = (await sessionRes.json()).related as Array<{ page: string; href: string }>;
+  assert.ok(related.some((r) => r.page === 'Briefs' && new URL(r.href, root).href === `${goodUrl}#api`));
+
+  // Start page (openItems) degrades cleanly and still renders the healthy brief.
+  const pageRes = await fetch(goodUrl, { headers: { accept: 'text/html' } });
+  const cookie = pageRes.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+  const startRes = await fetch(new URL('/', goodUrl), { headers: { accept: 'text/html', cookie } });
+  assert.equal(startRes.status, 200);
+  const startHtml = await startRes.text();
+  assert.match(startHtml, /Brief/);
 });
 
 test('sendSource refuses directories, unreadable files, FIFOs, and oversized files with 404', async (t) => {

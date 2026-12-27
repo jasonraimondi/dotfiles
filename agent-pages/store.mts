@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export type ServerInfo = { port: number; token: string; pid: number; version: string };
 
@@ -40,9 +41,20 @@ export function readJson(path: string): unknown {
   }
 }
 
+export function ensureHomeDir(): string {
+  const dir = home();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch {}
+  return dir;
+}
+
 export function writeJson(path: string, value: unknown, mode?: number): void {
   const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, ...(dir === home() && { mode: 0o700 }) });
+  if (resolve(dir) === resolve(home())) {
+    ensureHomeDir();
+  } else {
+    mkdirSync(dir, { recursive: true });
+  }
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', mode === undefined ? undefined : { mode });
   renameSync(tmp, path);

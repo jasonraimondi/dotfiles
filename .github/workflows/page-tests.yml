@@ -37,7 +37,7 @@ jobs:
       - name: Type check
         run: |
           tools="$(mktemp -d)"
-          npm --prefix "$tools" install --no-save typescript @types/node@24
+          npm --prefix "$tools" install --no-save typescript@7 @types/node@24
           "$tools/node_modules/.bin/tsc" --noEmit --typeRoots "$tools/node_modules/@types"
 
       - name: Page tests

@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname } from 'node:path';
 
@@ -7,11 +7,27 @@ export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 
 /** Reads a regular file up to `maxBytes`, refusing directories, FIFOs, and oversized files. */
 export function readRegularFile(path: string, maxBytes = MAX_TEXT_FILE_BYTES): Buffer {
-  // Reading a named pipe would stop the server.
-  const info = statSync(path, { throwIfNoEntry: false });
-  if (!info?.isFile()) throw new Error('not a regular file');
-  if (info.size > maxBytes) throw new Error(`file is over ${maxBytes} bytes`);
-  return readFileSync(path);
+  // O_NONBLOCK prevents opening a named pipe from blocking the event loop.
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error('not a regular file');
+    if (info.size > maxBytes) throw new Error(`file is over ${maxBytes} bytes`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(info.size, 4096), 65_536));
+    for (;;) {
+      const want = Math.min(buf.length, maxBytes + 1 - total);
+      const n = readSync(fd, buf, 0, want, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) throw new Error(`file is over ${maxBytes} bytes`);
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /** The images a page shows. An SVG can hold a script, so it is not one of them. */

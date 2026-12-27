@@ -1152,6 +1152,14 @@ test('a corrupt round JSON in one session does not break listing or viewing heal
 
   const goodId = await sessionFor('healthy-grill');
   assert.equal((await call(`api/session?id=${goodId}`)).status, 200);
+
+  // A session whose round JSON is damaged is not trapped active: it can move to done, finish, and be dismissed.
+  const badId = await sessionFor('broken-grill');
+  assert.equal((await call('api/move', { session: badId, group: 'done' })).status, 200);
+  assert.equal((await call('api/done', { session: badId })).status, 200);
+  assert.equal((await call('api/dismiss', { session: badId })).status, 200);
+  const afterDismiss = await (await call('api/sessions')).json();
+  assert.equal(afterDismiss.some((s: { topic: string }) => s.topic === 'broken-grill'), false);
 });
 
 test('excerpt rejects invalid or oversized highlight ranges and refuses FIFOs, directories, and >2MB files without blocking', async () => {
@@ -1185,11 +1193,12 @@ test('excerpt rejects invalid or oversized highlight ranges and refuses FIFOs, d
   writeFileSync(huge, Buffer.alloc(2 * 1024 * 1024 + 1, 'x'));
 
   const specialDir = join(scratch, 'excerpt-special');
+  const missing = join(scratch, 'excerpt-missing.txt');
   const pushed = await run(
     'round',
     specialDir,
     roundFile('excerpt-special.json', [question('a', {
-      context: [{ path: fifo }, { path: folder }, { path: huge }],
+      context: [{ path: fifo }, { path: folder }, { path: huge }, { path: missing }],
     })]),
     '--topic',
     'excerpt-special',
@@ -1200,10 +1209,11 @@ test('excerpt rejects invalid or oversized highlight ranges and refuses FIFOs, d
   const res = await call(`api/session?id=${id}`);
   assert.equal(res.status, 200);
   const body = await res.json();
-  const [cFifo, cDir, cHuge] = body.rounds[0].questions[0].context;
+  const [cFifo, cDir, cHuge, cMissing] = body.rounds[0].questions[0].context;
   assert.match(cFifo.error, /not a regular file/);
   assert.match(cDir.error, /not a regular file/);
   assert.match(cHuge.error, /over .* bytes/);
+  assert.match(cMissing.error, /ENOENT/);
 });
 
 test('unclear strips selected to [] in wait output and api/close rejects proxied requests', async () => {

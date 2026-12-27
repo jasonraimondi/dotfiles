@@ -620,7 +620,7 @@ const attach = async (req: Request['req'], q: URLSearchParams, base: string) => 
 const finish = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
-  const latest = latestRound(session.dir);
+  const latest = safeLatestRound(session.dir);
   if (latest?.status === 'open') {
     throw new HttpError(409, `round ${latest.n} is still open`);
   }
@@ -646,7 +646,7 @@ const move = async (tabs: Tabs, req: Request['req']) => {
   const session = sessionById(body.session);
   const group = GROUPS.find((g) => g === body.group);
   if (!group) throw new HttpError(400, `"group" must be one of ${GROUPS.join(', ')}`);
-  if (group === 'done' && latestRound(session.dir)?.status === 'open') {
+  if (group === 'done' && safeLatestRound(session.dir)?.status === 'open') {
     throw new HttpError(409, 'a session with an open round stays active');
   }
   writeSessions(readSessions().map((s) => s.id === session.id ? { ...s, group } : s));

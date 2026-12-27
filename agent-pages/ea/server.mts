@@ -500,9 +500,9 @@ function waitingIn(ws: Workstream, desk: Desk): number {
   }).length;
 }
 
-function waitingOn(dir: string): number {
+function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
   const desk = readDesk(dir);
-  return (safeCurrentBrief(dir)?.brief.workstreams ?? [])
+  return (brief?.workstreams ?? [])
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
 
@@ -511,7 +511,7 @@ export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
     try {
       const { n, brief } = currentBrief(dir)!;
-      return { dir, title: brief.title, n, waiting: waitingOn(dir) };
+      return { dir, title: brief.title, n, waiting: waitingOn(dir, brief) };
     } catch (err) {
       return { dir, damage: (err as Error).message };
     }
@@ -553,7 +553,7 @@ function openItems(root: string): OpenItem[] {
       title: current.brief.title,
       href: deskHref(root, id, tenant),
       tenant,
-      waiting: waitingOn(dir),
+      waiting: waitingOn(dir, current.brief),
     }];
   });
 }

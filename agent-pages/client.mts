@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, fchmodSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
+import { ensureHomeDir, home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
 const START_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
@@ -88,8 +88,7 @@ function isPidAlive(pid: number): boolean {
 }
 
 async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
-  mkdirSync(home(), { recursive: true, mode: 0o700 });
-  const lockPath = join(home(), 'server.lock');
+  const lockPath = join(ensureHomeDir(), 'server.lock');
   const deadline = Date.now() + START_TIMEOUT_MS * 2;
   for (;;) {
     try {
@@ -129,7 +128,9 @@ async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } finally {
-    try { unlinkSync(lockPath); } catch {}
+    try {
+      if (readFileSync(lockPath, 'utf8').trim() === String(process.pid)) unlinkSync(lockPath);
+    } catch {}
   }
 }
 
@@ -158,9 +159,9 @@ export async function ensureServer(): Promise<ServerInfo> {
     if (again?.version === current) return again;
     if (again) await stopServer(again);
 
-    mkdirSync(home(), { recursive: true, mode: 0o700 });
-    const log = openSync(join(home(), 'serve.log'), 'a', 0o600);
+    const log = openSync(join(ensureHomeDir(), 'serve.log'), 'a', 0o600);
     try {
+      try { fchmodSync(log, 0o600); } catch {}
       spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
         detached: true,
         stdio: ['ignore', log, log],

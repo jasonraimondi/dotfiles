@@ -84,7 +84,13 @@ export class Tabs {
     for (const res of [...this.#channels.keys()]) {
       this.#channels.delete(res);
       try {
-        if (!res.destroyed && !res.writableEnded) res.end();
+        if (!res.destroyed && !res.writableEnded) {
+          res.once('finish', () => res.socket?.end());
+          res.end();
+          if (res.writableFinished) res.socket?.end();
+        } else {
+          res.socket?.end();
+        }
       } catch {
         res.destroy();
       }
@@ -282,12 +288,14 @@ export async function serve(pages: Page[]): Promise<void> {
           return sendJson(res, { error: 'pid mismatch', pid: process.pid }, undefined, 409);
         }
       }
+      const closeIdle = () => server.closeIdleConnections();
+      res.once('finish', closeIdle);
       sendJson(res, { ok: true }, { connection: 'close' });
+      if (res.writableFinished) closeIdle();
       tabs.close();
       const force = setTimeout(() => process.exit(0), 1_500);
       force.unref();
       server.close(() => process.exit(0));
-      res.once('finish', () => server.closeIdleConnections());
       return;
     }
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -533,7 +533,9 @@ test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades se
   assert.equal(stillV1.pid, v1.pid);
 
   // A stale lockfile with a dead PID is recovered automatically during concurrent upgrades.
-  writeFileSync(join(scratch, 'home', 'server.lock'), '999999\n');
+  const dead = spawn(process.execPath, ['-e', '']);
+  await once(dead, 'exit');
+  writeFileSync(join(scratch, 'home', 'server.lock'), `${dead.pid}\n`);
 
   const results = await Promise.all([
     pushBrief('desk-1'),
@@ -578,14 +580,55 @@ test('home, server.json, and serve.log get strict permissions, serve.log omits r
   }
 });
 
+test('pre-existing loose home and serve.log permissions are tightened even with trailing-slash AGENT_PAGES_HOME', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-perms-'));
+  const guarded = guardScratch(scratch);
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const homeDir = join(scratch, 'home');
+  const logPath = join(homeDir, 'serve.log');
+  mkdirSync(homeDir, { mode: 0o755 });
+  chmodSync(homeDir, 0o755);
+  writeFileSync(logPath, 'old log\n', { mode: 0o644 });
+  chmodSync(logPath, 0o644);
+  const env = {
+    ...process.env,
+    AGENT_PAGES_HOME: `${homeDir}/`,
+    AGENT_PAGES_HOST: '127.0.0.1',
+    AGENT_PAGES_URL: '',
+    AGENT_PAGES_PORT: '0',
+    PATH: `${scratch}:${process.env.PATH}`,
+  };
+  const run = (...args: string[]) => execFileSync(process.execPath, [
+    join(currentPages, 'grill', 'cli.mts'), ...args,
+  ], { encoding: 'utf8', cwd: scratch, env });
+  t.after(async () => {
+    try {
+      run('stop');
+    } finally {
+      await guarded.stop();
+    }
+  });
+  const round = join(scratch, 'round.json');
+  writeFileSync(round, JSON.stringify({
+    questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }],
+  }));
+  run('round', join(scratch, 'session'), round, '--topic', 'tighten');
+
+  assert.equal(statSync(homeDir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(homeDir, 'server.json')).mode & 0o777, 0o600);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600);
+});
+
 test('guard kills the child process group including stubborn helpers and removes its folder', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'guard-group-test-'));
   const pidsFile = join(folder, 'pids.json');
   const script = `
     const { spawn } = require('node:child_process');
-    const { writeFileSync } = require('node:fs');
+    const { renameSync, writeFileSync } = require('node:fs');
     const helper = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
-    writeFileSync(process.argv[1], JSON.stringify({ parent: process.pid, helper: helper.pid }));
+    const tmp = process.argv[1] + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ parent: process.pid, helper: helper.pid }));
+    renameSync(tmp, process.argv[1]);
     setInterval(() => {}, 1000);
   `;
   const guarded = guard(folder, [process.execPath, '-e', script, pidsFile]);

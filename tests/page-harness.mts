@@ -56,12 +56,16 @@ function cleanUp(t: TestContext, clean: () => Promise<void>): void {
 
 const GUARD_SCRIPT = `
 const { spawn } = require('node:child_process');
-const { rmSync } = require('node:fs');
+const { closeSync, rmSync } = require('node:fs');
 const [folder, withPipes, cmd, ...args] = process.argv.slice(1);
 const stdio = withPipes === '1'
   ? ['ignore', 'ignore', 'inherit', 3, 4]
   : ['ignore', 'ignore', 'inherit'];
 const child = spawn(cmd, args, { detached: true, stdio });
+if (withPipes === '1') {
+  try { closeSync(3); } catch {}
+  try { closeSync(4); } catch {}
+}
 const killGroup = (sig) => {
   if (!child.pid) return;
   try { process.kill(-child.pid, sig); } catch {}
@@ -75,6 +79,14 @@ const finish = () => {
   done = true;
   clearTimeout(force);
   killGroup('SIGKILL');
+  if (child.pid) {
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      try { process.kill(-child.pid, 0); }
+      catch (err) { if (err.code === 'ESRCH') break; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
   for (let i = 0; i < 10; i++) {
     try { rmSync(folder, { recursive: true, force: true }); break; } catch {}
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
