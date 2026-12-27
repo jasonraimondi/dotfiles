@@ -1,10 +1,11 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { claimRound } from '../agent-pages/grill/server.mts';
 import { guard } from './page-harness.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
@@ -1249,4 +1250,55 @@ test('unclear strips selected to [] in wait output and api/close rejects proxied
   assert.deepEqual(answers.answers[0].selected, []);
   assert.equal(answers.answers[0].unclear, true);
   assert.equal(answers.answers[0].notes, 'need details');
+});
+
+test('grill-page wait claims atomically, never replays delivered rounds, and guards duplicate waiters', async (t) => {
+  const { dir, session } = await startSession('atomic-wait', 'a');
+  await call('api/draft', { session, round: 1, id: 'a', selected: ['Yes'], notes: 'first' });
+  await call('api/submit', { session, round: 1 });
+
+  // Atomic .delivered claiming: only one claimRound call wins round 1.
+  const firstClaim = claimRound(dir);
+  const secondClaim = claimRound(dir);
+  assert.equal(firstClaim?.n, 1);
+  assert.equal(secondClaim, null);
+  assert.ok(existsSync(join(dir, 'rounds', '1.delivered')));
+
+  // Repeat wait on an already-delivered round does NOT replay round 1; it waits for a new round.
+  const repeat = await run('wait', dir, '--timeout=0.1');
+  assert.equal(repeat.code, 2);
+  assert.equal(repeat.stdout, '');
+  assert.match(repeat.stderr, /round 1 was already delivered; waiting for a new round/);
+
+  // A live waiter blocks a duplicate waiter unless --replace is passed, and receives round 2 once submitted.
+  const firstWait = spawn(process.execPath, [cli, 'wait', dir], {
+    env: { ...env, HC_TERMINAL_ID: 't-grill-1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => firstWait.kill('SIGKILL'));
+  const firstOut: string[] = [];
+  firstWait.stdout.on('data', (chunk) => firstOut.push(String(chunk)));
+  const firstExited = new Promise<number | null>((resolve) => firstWait.once('exit', resolve));
+
+  // Wait until waiter record is active.
+  for (let i = 0; i < 100; i++) {
+    const dup = await run('wait', dir, '--timeout=0');
+    if (dup.code === 1 && /a wait already runs on this session: pid \d+ \(t-grill-1\)/.test(dup.stderr)) break;
+    assert.ok(i < 99, `duplicate wait was not refused: code=${dup.code} stderr=${dup.stderr}`);
+    await new Promise((r) => setTimeout(r, 30));
+  }
+
+  // --replace terminates firstWait and takes over to receive round 2.
+  const replaced = run('wait', dir, '--replace', '--timeout=5');
+  assert.notEqual(await firstExited, 0);
+  assert.equal(firstOut.join(''), '');
+
+  await run('round', dir, roundFile('atomic-wait-2.json', [question('b')]));
+  await call('api/draft', { session, round: 2, id: 'b', selected: ['No'], notes: 'second' });
+  await call('api/submit', { session, round: 2 });
+
+  const got = await replaced;
+  assert.equal(got.code, 0, got.stderr);
+  assert.equal(JSON.parse(got.stdout).round, 2);
+  assert.deepEqual(JSON.parse(got.stdout).answers[0].selected, ['No']);
 });

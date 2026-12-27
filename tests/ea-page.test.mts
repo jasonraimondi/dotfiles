@@ -134,7 +134,8 @@ test('a submission holds only the answered items and reaches exactly one wait', 
   });
 
   const racers = await Promise.all([wait(dir), wait(dir), wait(dir)]);
-  assert.deepEqual(racers.map((r) => r.code).sort(), [0, 2, 2]);
+  assert.equal(racers.filter((r) => r.code === 0).length, 1);
+  assert.ok(racers.every((r) => r.code === 0 || r.code === 1 || r.code === 2));
   const second = JSON.parse(racers.find((r) => r.code === 0)!.stdout);
   assert.equal(second.notes, '');
   assert.deepEqual(second.workstreams, [{
@@ -585,19 +586,25 @@ test('next counts an item as open until a pick on it is sent', async () => {
   assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 1 draft not sent\n`);
 });
 
-test('next knows a live wait, through a symlink too, and is not fooled by a dead one', async (t) => {
+test('next knows a live wait with its pane, sweeps dead ones, and wait refuses duplicates unless --replace is passed', async (t) => {
   const dir = join(scratch, 'next-waiter');
   await push(dir, workstream());
   const link = join(scratch, 'next-waiter-link');
   symlinkSync(dir, link);
   const waiters = join(env.AGENT_PAGES_HOME, 'waiters');
-  const records = () => readdirSync(waiters, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json'));
-  const startWait = async (at: string) => {
-    const before = existsSync(waiters) ? records().length : 0;
-    const child = spawn(process.execPath, [cli, 'wait', at], { env, stdio: 'ignore' });
+  const bareEnv = { ...env, HC_TERMINAL_ID: '', REX_BLOCK: '', TERM_PROGRAM: '', __CFBundleIdentifier: '' };
+  const records = () =>
+    existsSync(waiters)
+      ? readdirSync(waiters, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json'))
+      : [];
+  const startWait = async (at: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, [cli, 'wait', at, ...extraArgs], {
+      env: { ...bareEnv, ...extraEnv },
+      stdio: 'ignore',
+    });
     t.after(() => child.kill('SIGKILL'));
     const deadline = Date.now() + 5_000;
-    while (!existsSync(waiters) || records().length === before) {
+    while (!records().some((f) => f.endsWith(`${child.pid}.json`))) {
       assert.ok(Date.now() < deadline, 'the wait left no record');
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -606,41 +613,57 @@ test('next knows a live wait, through a symlink too, and is not fooled by a dead
         child.once('exit', resolve);
         child.kill(signal);
       });
-    return { pid: child.pid!, kill };
+    return { pid: child.pid!, child, kill };
   };
   const open = 'wait 4 open for the user\n';
-  const running = (...pids: number[]) =>
-    pids.sort((a, b) => a - b).map((pid) => `note a wait already runs on this desk: pid ${pid}\n`).join('');
+  const running = (pid: number, pane?: string) =>
+    `note a wait already runs on this desk: pid ${pid}${pane ? ` (${pane})` : ''}\n`;
 
   const first = await startWait(link);
   assert.equal(await next(dir), running(first.pid) + open);
-  const second = await startWait(dir);
-  assert.equal((await wait(dir)).code, 2);
-  assert.equal(await next(link), running(first.pid, second.pid) + open);
-  await second.kill('SIGTERM');
+
+  // A second wait without --replace is refused with the live waiter PID.
+  const duplicate = await run('wait', dir, '--timeout', '0');
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}.*--replace`));
+
+  // --replace terminates the old waiter cleanly and records the new waiter's agent pane.
+  const firstExited = new Promise<void>((resolve) => first.child.once('exit', () => resolve()));
+  const replaced = await startWait(dir, ['--replace'], { HC_TERMINAL_ID: 't230' });
+  await firstExited;
   assert.equal(records().length, 1);
-  assert.equal(await next(dir), running(first.pid) + open);
+  assert.equal(await next(link), running(replaced.pid, 't230') + open);
+
+  // A duplicate refusal also names the owning pane.
+  const dupWithPane = await run('wait', dir, '--timeout=0');
+  assert.equal(dupWithPane.code, 1);
+  assert.match(dupWithPane.stderr, new RegExp(`pid ${replaced.pid} \\(t230\\)`));
 
   const noPs = join(scratch, 'no-ps');
   mkdirSync(noPs);
   writeFileSync(join(noPs, 'ps'), '#!/bin/sh\nexit 126\n');
   chmodSync(join(noPs, 'ps'), 0o755);
   const nextWithoutPs = async () => (await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'next', dir)).stdout;
-  assert.equal(await nextWithoutPs(), running(first.pid) + open);
+  assert.equal(await nextWithoutPs(), running(replaced.pid, 't230') + open);
 
-  await first.kill('SIGKILL');
-  const [left] = records();
+  // SIGKILL leaves the record behind; next() sweeps it automatically.
+  const [recordRel] = records();
+  await replaced.kill('SIGKILL');
+  assert.equal(records().length, 1);
   assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
   assert.equal(await nextWithoutPs(), START_WAIT + open);
 
-  // This process is alive, and started after the wait that left the record under its pid.
-  writeFileSync(join(waiters, left, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
+  // This process is alive, and started after the wait that left the record under its pid -> swept too.
+  writeFileSync(join(waiters, recordRel, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
   assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
 
   const idle = join(scratch, 'next-waiter-idle');
   await push(idle, workstream({ actions: [], questions: [], concerns: [] }));
   const third = await startWait(idle);
   assert.equal(await next(idle), running(third.pid));
+  await third.kill('SIGTERM');
 });
 
 test('on a desk from before the marks, next asks only about the newest claimed submission', async () => {
@@ -2633,4 +2656,24 @@ test('brief enforces cross-tenant guard, refuses $AI_NOTEBOOK_PATH cwd, and hono
   const badRepo = await exec(cli, { env, cwd: alpha }, ['brief', nbDesk, file, '--repo', join(scratch, 'no-such-repo')]);
   assert.equal(badRepo.code, 1);
   assert.match(badRepo.stderr, /--repo: no directory/);
+});
+
+test('CLI flags accept --flag=value, reject consuming another flag, and validate --timeout', async () => {
+  const dir = join(scratch, 'flag-checks');
+  await push(dir, workstream());
+
+  // --flag=value works for wait --timeout=0.
+  assert.equal((await run('wait', dir, '--timeout=0')).code, 2);
+
+  // Missing value before another --flag is rejected instead of consuming --replace as the timeout.
+  const consumed = await run('wait', dir, '--timeout', '--replace');
+  assert.equal(consumed.code, 64);
+  assert.match(consumed.stderr, /--timeout needs a value/);
+
+  // Invalid --timeout values are rejected with exit 64.
+  for (const bad of ['', '   ', '-1', 'NaN', 'Infinity', '-Infinity', 'soon']) {
+    const res = await run('wait', dir, `--timeout=${bad}`);
+    assert.equal(res.code, 64, `expected 64 for --timeout=${JSON.stringify(bad)}`);
+    assert.match(res.stderr, /--timeout takes a non-negative number of seconds/);
+  }
 });

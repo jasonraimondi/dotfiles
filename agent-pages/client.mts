@@ -9,12 +9,28 @@ const POLL_MS = 250;
 export class UsageError extends Error {}
 
 export function flag(args: string[], name: string): string | undefined {
-  const i = args.indexOf(name);
-  if (i === -1) return undefined;
-  const value = args[i + 1];
-  if (value === undefined) throw new UsageError(`${name} needs a value`);
-  args.splice(i, 2);
+  const prefix = `${name}=`;
+  const eq = args.findIndex((a) => a.startsWith(prefix));
+  const exact = args.indexOf(name);
+  if (eq !== -1 && (exact === -1 || eq < exact)) {
+    const value = args[eq].slice(prefix.length);
+    args.splice(eq, 1);
+    return value;
+  }
+  if (exact === -1) return undefined;
+  const value = args[exact + 1];
+  if (value === undefined || value.startsWith('--')) {
+    throw new UsageError(`${name} needs a value`);
+  }
+  args.splice(exact, 2);
   return value;
+}
+
+export function hasFlag(args: string[], name: string): boolean {
+  const i = args.indexOf(name);
+  if (i === -1) return false;
+  args.splice(i, 1);
+  return true;
 }
 
 export function positional(args: string[], count: number): string[] {
@@ -35,17 +51,23 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Calls `check` until it gives an exit code, or returns 2 once `--timeout` seconds pass. */
 export async function poll(
   timeout: string | undefined,
-  pending: string,
+  pending: string | (() => string),
   check: () => number | undefined,
 ): Promise<number> {
-  const seconds = timeout === undefined ? Infinity : Number(timeout);
-  if (Number.isNaN(seconds)) throw new UsageError('--timeout takes seconds');
+  let seconds = Infinity;
+  if (timeout !== undefined) {
+    if (timeout.trim() === '') throw new UsageError('--timeout takes a non-negative number of seconds');
+    seconds = Number(timeout);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      throw new UsageError('--timeout takes a non-negative number of seconds');
+    }
+  }
   const deadline = Date.now() + seconds * 1000;
   for (;;) {
     const code = check();
     if (code !== undefined) return code;
     if (Date.now() >= deadline) {
-      console.error(pending);
+      console.error(typeof pending === 'function' ? pending() : pending);
       return 2;
     }
     await sleep(POLL_MS);

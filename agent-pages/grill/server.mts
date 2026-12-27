@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
@@ -111,24 +111,55 @@ export function allRounds(dir: string): Round[] {
   return rounds;
 }
 
+const deliveredPath = (dir: string, n: number) =>
+  join(dir, 'rounds', `${n}.delivered`);
+
+const isDelivered = (dir: string, round: Round) =>
+  round.delivered !== false || existsSync(deliveredPath(dir, round.n));
+
 /**
- * The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest.
+ * The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest
+ * when it is still open or closed (never silently replaying an already-delivered round).
  * An abort tells the agent to stop, so it no longer counts once the user has submitted a later round.
  */
 export function roundToAwait(dir: string): Round | null {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
   const unread = rounds.find((r) =>
-    r.delivered === false &&
+    !isDelivered(dir, r) &&
     (r.status === 'submitted' || (r.status === 'aborted' && r.n > lastSubmitted))
   );
-  return unread ?? latestRound(dir);
+  if (unread) return unread;
+  const latest = rounds.at(-1) ?? null;
+  return latest && (latest.status === 'open' || latest.status === 'closed') ? latest : null;
 }
 
 export function markDelivered(dir: string, round: Round): void {
   if (round.delivered === false) {
     writeJson(roundPath(dir, round.n), { ...round, delivered: true });
   }
+}
+
+/**
+ * Atomically claims the oldest ended round no `wait` has printed (`submitted`, or `aborted` after
+ * the last submitted round). Creating `<n>.delivered` with `wx` guarantees only one waiter wins.
+ */
+export function claimRound(dir: string): Round | null {
+  const rounds = allRounds(dir);
+  const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
+  for (const round of rounds) {
+    if (round.status !== 'submitted' && !(round.status === 'aborted' && round.n > lastSubmitted)) continue;
+    if (isDelivered(dir, round)) continue;
+    try {
+      writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+    markDelivered(dir, round);
+    return round;
+  }
+  return null;
 }
 
 const skipped = (q: Question) => isBlank(q.draft);
@@ -309,7 +340,7 @@ function unreadIn({ dir, done, group }: Summary): Unread | null {
   if (done || group === 'done') return null;
   try {
     const files = allRounds(dir)
-      .filter((r) => r.status === 'submitted' && r.delivered === false)
+      .filter((r) => r.status === 'submitted' && !isDelivered(dir, r))
       .map(({ n }) => ({ n, path: roundPath(dir, n) }));
     return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
   } catch {

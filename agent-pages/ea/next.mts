@@ -1,3 +1,4 @@
+import { formatWaiter, type LiveWaiter } from '../waiter.mts';
 import type { Task } from './brief.mts';
 
 type Submission = { n: number; path: string };
@@ -30,10 +31,10 @@ function reason({ after, waitsOn }: DeskTask): string {
  * What a session that picks the desk up has to know, most urgent first. The pids in `waiters` come
  * before the work, because another session may already be doing it.
  */
-export function nextLines({ unread, unhandled, open, vetoable, drafts, tasks }: DeskFacts, waiters: number[]): string[] {
+export function nextLines({ unread, unhandled, open, vetoable, drafts, tasks }: DeskFacts, waiters: LiveWaiter[]): string[] {
   const todo = tasks.filter((t) => t.state === 'todo');
   const lines = [
-    ...waiters.map((pid) => `note a wait already runs on this desk: pid ${pid}`),
+    ...waiters.map((waiter) => `note a wait already runs on this desk: ${formatWaiter(waiter)}`),
     ...unread.map(({ n, path }) =>
       `do read submission ${n}, which no wait has claimed (ea-page wait claims it): ${path}`
     ),

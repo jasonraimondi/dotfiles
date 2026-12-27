@@ -6,6 +6,7 @@ import {
   call,
   ensureServer,
   flag,
+  hasFlag,
   openPage,
   poll,
   positional,
@@ -18,16 +19,15 @@ import {
   adoptSessions,
   allRounds,
   answersOf,
+  claimRound,
   latestRound,
-  markDelivered,
-  readRound,
   readSessions,
   roundLog,
-  roundToAwait,
   sessionHref,
   sessionId,
 } from './server.mts';
 import { detectPane } from '../hosts.mts';
+import { acquireWaiter } from '../waiter.mts';
 
 const USAGE = `usage:
   grill-page round <dir> <file> [--topic text]
@@ -36,12 +36,13 @@ const USAGE = `usage:
       are added to the bottom of it. It prints each address of the page, the
       one to give the user first. AGENT_PAGES_URL adds the base address of a
       reverse proxy.
-  grill-page wait <dir> [--timeout seconds]
+  grill-page wait <dir> [--timeout seconds] [--replace]
       Print the round's answers as JSON once it is submitted (exit 0). A
       submitted round that no wait has printed yet comes before a newer one.
       "skipped": true marks a question left blank, which is still undecided.
       Exit 2 if the timeout passes first, 3 if the user aborted the round,
-      4 if close ended it.
+      4 if close ended it. Refuses to start if another wait already runs on
+      <dir>, unless --replace is given.
   grill-page close <dir> [--note text]
       Close the latest round as answered in chat. A running wait prints the
       note and exits 4.
@@ -103,25 +104,32 @@ async function round(args: string[]): Promise<number> {
 }
 
 async function wait(args: string[]): Promise<number> {
+  const replace = hasFlag(args, '--replace');
   const timeout = flag(args, '--timeout');
   const [dirArg] = positional(args, 1);
   const dir = resolve(dirArg);
-  const n = roundToAwait(dir)?.n;
-  if (n === undefined) throw new Error(`no round in ${dir}`);
-  return await poll(timeout, `round ${n} is still open`, () => {
-    const round = readRound(dir, n);
-    if (round.status === 'submitted') {
-      console.log(JSON.stringify(answersOf(round), null, 2));
-      markDelivered(dir, round);
-      return 0;
-    }
-    if (round.status === 'aborted') {
-      console.log(JSON.stringify({ round: n, aborted: true }));
-      markDelivered(dir, round);
+  if (!latestRound(dir)) throw new Error(`no round in ${dir}`);
+  await acquireWaiter(dir, { replace, target: 'session' });
+  const pending = () => {
+    const latest = latestRound(dir);
+    if (!latest) return `no round in ${dir}`;
+    return latest.status === 'open'
+      ? `round ${latest.n} is still open`
+      : `round ${latest.n} was already delivered; waiting for a new round`;
+  };
+  return await poll(timeout, pending, () => {
+    const claimed = claimRound(dir);
+    if (claimed) {
+      if (claimed.status === 'submitted') {
+        console.log(JSON.stringify(answersOf(claimed), null, 2));
+        return 0;
+      }
+      console.log(JSON.stringify({ round: claimed.n, aborted: true }));
       return 3;
     }
-    if (round.status === 'closed') {
-      console.log(JSON.stringify({ round: n, closed: true, note: round.closeNote ?? '' }));
+    const latest = latestRound(dir);
+    if (latest?.status === 'closed') {
+      console.log(JSON.stringify({ round: latest.n, closed: true, note: latest.closeNote ?? '' }));
       return 4;
     }
     return undefined;

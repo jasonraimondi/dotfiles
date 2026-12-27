@@ -5,6 +5,7 @@ import {
   call,
   ensureServer,
   flag,
+  hasFlag,
   openPage,
   poll,
   positional,
@@ -29,7 +30,7 @@ import {
   newestDesk,
   requireClaimed,
 } from './server.mts';
-import { liveWaiters, recordWaiter } from './waiter.mts';
+import { acquireWaiter, liveWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
   ea-page next [<dir>]
@@ -47,9 +48,10 @@ const USAGE = `usage:
       It warns when a workstream waits on the user but has no item for him.
       --handled marks submissions you claimed with wait and have acted on.
       --repo resolves the desk's tenant from <path> instead of the working directory.
-  ea-page wait <dir> [--timeout seconds]
+  ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
-      there is one (exit 0). Exit 2 if the timeout passes first.
+      there is one (exit 0). Exit 2 if the timeout passes first. Refuses to
+      start if another wait already runs on <dir>, unless --replace is given.
   ea-page log <dir>
       Print every submission as markdown: each item the user answered in the
       words of the brief he read, with his pick, notes, rejected options and
@@ -151,10 +153,11 @@ async function brief(args: string[]): Promise<number> {
 }
 
 async function wait(args: string[]): Promise<number> {
+  const replace = hasFlag(args, '--replace');
   const timeout = flag(args, '--timeout');
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
-  recordWaiter(dir);
+  await acquireWaiter(dir, { replace, target: 'desk' });
   return await poll(timeout, 'nothing submitted yet', () => {
     const submission = claimSubmission(dir);
     if (!submission) return undefined;
