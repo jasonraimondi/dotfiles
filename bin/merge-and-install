@@ -103,6 +103,7 @@ for _ in 1 2 3 4 5 6; do
   settling=0
   [[ "$state" == OPEN ]] || break
   now="$(github_time)"
+  [[ "$now" =~ ^[0-9]+$ ]] || die "GitHub gave no time; nothing was merged"
   settling=$((updated + 60 - now))
   if ((settling > 0)); then
     # A workflow can appear some seconds after a push or after the pull request opens.
@@ -130,7 +131,7 @@ if [[ "$state" == OPEN ]]; then
   require_passing_checks
   echo "Every check on #$number passed at ${head:0:7}"
   if [[ "$draft" == true ]]; then
-    gh pr ready "$number"
+    gh pr ready "$number" || die "#$number could not be marked ready; nothing was merged"
     done_steps="#$number is marked ready"
   fi
   # A push after the checks were read makes GitHub refuse this commit.

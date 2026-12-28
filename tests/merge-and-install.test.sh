@@ -41,6 +41,7 @@ case "$1 $2" in
     [ ! -e "$GH/judged-late" ] || set_pr '.mergeable = "MERGEABLE"'
     ;;
   "api --include")
+    [ ! -e "$GH/no-date" ] || { printf 'HTTP/2.0 200 OK\r\n\r\n{}\n'; exit 0; }
     printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -r 'strftime("%a, %d %b %Y %H:%M:%S GMT")' "$GH/clock")"
     ;;
   "pr checks")
@@ -48,7 +49,10 @@ case "$1 $2" in
     jq -r "$filter" "$GH/checks"
     [ ! -e "$GH/moves" ] || set_pr '.headRefOid = "2222222moved"'
     ;;
-  "pr ready") set_pr '.isDraft = false' ;;
+  "pr ready")
+    [ ! -e "$GH/ready-fails" ] || exit 1
+    set_pr '.isDraft = false'
+    ;;
   "pr merge")
     [ "$(jq -r .isDraft "$GH/pr")" = false ] || { echo "it is a draft" >&2; exit 1; }
     head="$(jq -r .headRefOid "$GH/pr")"
@@ -326,3 +330,13 @@ says "gave up after 10 minutes of waiting for: lint" "a run that never ends"
 says "Done: #7 is merged and installed." "a run that never ends"
 [ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 600 ] || fail "it did not wait 10 minutes"
 echo "PASS: stops after 10 minutes of waiting and says so"
+
+new_case; touch "$GH/no-date"; merge_and_install 7
+expect_refusal "an answer from GitHub without a time" "GitHub gave no time"
+[ ! -s "$GH/sleeps" ] || fail "it slept without knowing the time"
+
+new_case; pr '.isDraft = true'; touch "$GH/ready-fails"; merge_and_install 7
+[ "$status" -ne 0 ] || fail "a draft that cannot be marked ready exited 0"
+[ "$(merges)" = 0 ] || fail "it merged a draft that cannot be marked ready"
+says "could not be marked ready; nothing was merged" "a draft that cannot be marked ready"
+echo "PASS: says so when a draft cannot be marked ready"
