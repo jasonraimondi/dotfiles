@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   announce,
@@ -18,7 +19,8 @@ import { detectPane } from '../hosts.mts';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
-import { submissionLog } from './log.mts';
+import { readEntries } from './conversation.mts';
+import { entryLog, submissionLog } from './log.mts';
 import { nextLines } from './next.mts';
 import {
   allSubmissions,
@@ -27,7 +29,6 @@ import {
   deskPath,
   hasBrief,
   listDesks,
-  markHandled,
   newestDesk,
   requireSubmission,
 } from './server.mts';
@@ -51,14 +52,26 @@ const USAGE = `usage:
       --handled marks submissions as handled (auto-claiming them if needed).
       --base refuses the push if the desk is not currently at brief N.
       --repo resolves the desk's tenant from <path> instead of the working directory.
+  ea-page reply <dir> <workstream> <file> [--handled N[,N...]]
+      Answer the user in the conversation of a workstream with the Markdown in
+      <file>. <workstream> is an id of the brief, or the id of a new request.
+      --handled marks the messages it deals with as acted on. The others stay
+      as they are, here and with progress.
+  ea-page progress <dir> <workstream> "<line>" [--handled N[,N...]]
+      Add a one-line update with the time to that conversation.
+  ea-page fold <dir> <request> <workstream>
+      Continue the conversation of a request, or of a workstream that is off
+      the brief, in another workstream of the brief.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
-      there is one (exit 0). Exit 2 if the timeout passes first. Refuses to
+      there is one (exit 0). A submission with "message" is what the user wrote
+      in a conversation. Exit 2 if the timeout passes first. Refuses to
       start if another wait already runs on <dir>, unless --replace is given.
   ea-page log <dir>
       Print every submission as markdown: each item the user answered in the
       words of the brief he read, with his pick, notes, rejected options and
-      edited message, and each decision he vetoed. It claims none of them.
+      edited message, each decision he vetoed, and the conversations. It claims
+      none of them.
   ea-page list [--open]
       Print one line per desk of this tenant, the repository the command runs
       in: title, latest brief, how much waits on the user, URL (when the
@@ -122,14 +135,38 @@ async function brief(args: string[]): Promise<number> {
     tenant,
     agentPane: detectPane(process.env),
     ...(base !== undefined && { base }),
+    ...(handled.length && { handled }),
     brief: content,
   });
-  for (const n of handled) markHandled(dir, n);
   for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
   await announce(info, deskPath(dir));
   return 0;
+}
+
+/** Sends what the EA writes to the server, which stores it and tells the open pages. */
+async function write(dir: string, entry: Record<string, unknown>): Promise<number> {
+  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), ...entry });
+  console.log('Saved, and open pages show it.');
+  return 0;
+}
+
+async function reply(args: string[]): Promise<number> {
+  const handled = submissionNumbers(flag(args, '--handled'));
+  const [dir, workstream, file] = positional(args, 3);
+  return write(dir, { kind: 'message', workstream, text: readFileSync(file, 'utf8'), handled });
+}
+
+async function progress(args: string[]): Promise<number> {
+  const handled = submissionNumbers(flag(args, '--handled'));
+  const [dir, workstream, text] = positional(args, 3);
+  return write(dir, { kind: 'progress', workstream, text, handled });
+}
+
+async function fold(args: string[]): Promise<number> {
+  const [dir, workstream, into] = positional(args, 3);
+  return write(dir, { kind: 'fold', workstream, into });
 }
 
 async function wait(args: string[]): Promise<number> {
@@ -148,7 +185,12 @@ async function wait(args: string[]): Promise<number> {
 
 function log(args: string[]): number {
   const [dirArg] = positional(args, 1);
-  console.log(allSubmissions(deskDir(dirArg)).map(submissionLog).join('\n'));
+  const dir = deskDir(dirArg);
+  const sections = [
+    ...allSubmissions(dir).map((s) => ({ at: s.submission.submittedAt, text: submissionLog(s) })),
+    ...readEntries(dir).entries.map((e) => ({ at: e.at, text: entryLog(e) })),
+  ];
+  console.log(sections.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).map(({ text }) => text).join('\n'));
   return 0;
 }
 
@@ -177,4 +219,4 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, wait, log, list, open });
+await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, log, list, open });

@@ -5,23 +5,42 @@ description: Show Jason a status brief on the local EA page (`ea-page`), and col
 
 # EA page
 
-Show Jason one **brief** covering every workstream: current state, actions only he can take, decisions, drafts, gates, checks and concerns. Put everything the EA needs from him here, even for one workstream. Use `grill-page` only for an interview such as a grill, and answer chat questions in chat.
+Show Jason one **brief** covering every workstream: current state, actions only he can take, decisions, drafts, gates, checks and concerns. Put everything the EA needs from him here, even for one workstream. He also writes **messages** on it: new requests, and more on a workstream. Use `grill-page` only for an interview such as a grill, and answer chat questions in chat.
 
 ## Session loop
 
 1. **Find or create the desk.** Run `ea-page next` (resolves this repo's newest desk; run `ea-page list` to see all desks for this repo, with `<dir>` as the last tab-separated field). Unless it prints `note nothing to do` or reports no desk registered for this repo, reuse that desk: read `note latest brief:`, verify `in work` tasks still have someone on them, and work through `do read` and `do act` lines in order (check each against the latest brief in case it is partly done). If `next` reports `note a wait already runs on this desk: pid <pid>` (with `(<paneId>)` when detected) for another live session, leave that desk to it; if that session is dead, take over and pass `--replace` in step 4. Otherwise create `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/<stamp>-ea-page/` (`YYYY-MM-DD-HHMM`) and reuse it all session.
 2. **Write the brief** to `<desk>/brief.json` using [`references/schema.md`](references/schema.md) and [`../grill-page/references/questions-and-gates.md`](../grill-page/references/questions-and-gates.md). `asOf` is optional (auto-stamped when omitted). Split drafts by sender: messages Jason copies and sends himself (Slack, Linear, email) go in `action.message` (Markdown, Copy + Edit, natural voice); anything you send or create in his name goes in an `escalated: true` Draft gate question (`Send` / `Edit` / `Don't send`). List active terminal agents in `sessions` so the page links their open grills, and omit their grill questions from the brief.
 3. **Push it** from the target repository (or pass `--repo <path>`; pushes from `$AI_NOTEBOOK_PATH` without `--repo` and cross-tenant pushes fail): `ea-page brief <desk> <desk>/brief.json [--base <n>] [--handled N[,N...]] [--repo <path>]`. Pass `--base <n>` (`0` for the first brief) to guard against concurrent updates, and `--handled N` (auto-claims an unclaimed submission `N`) when closing submissions. Give the user line 1 of stdout (the URL); stdout prints `Brief <n>` after the URL(s), followed by the browser-tab status.
-4. **Wait** with `ea-page wait <desk> [--replace] [--timeout <sec>]`:
+4. **Wait** with `ea-page wait <desk> [--replace] [--timeout <sec>]`. Keep a wait running also when nothing is open, because he can send a message at any time:
    - **Claude Code / Antigravity (`agy`)** (reactive wakeup): start `ea-page wait <desk>` in the background, then start authorized tasks (step 6).
    - **Pi** (foreground wait): start authorized tasks (step 6) *first*, send `N waiting on you: <url>` as a progress message, then run `ea-page wait <desk>` in the foreground without a timeout.
    - One live waiter per desk (`wait` refuses duplicates without `--replace`, which cleanly stops the old waiter). Exit 2 means timeout — wait again. If interrupted, run `ea-page next <desk>`, finish any `do read`/`do act`, and resume `wait` before ending the turn.
-5. **Act on the submission.** `ea-page wait` returns `{ n, brief, submittedAt, notes, workstreams, ... }`. Read every `attachments[].path` before acting. Push the updated brief with `--handled <n>` (or `--handled 3,4`) and `--base <current>`, then resume `wait`. Done when every submitted item is acted on, asked again or recorded in the brief.
+5. **Act on the submission.** `ea-page wait` returns `{ n, brief, submittedAt, notes, workstreams, ... }`. Read every `attachments[].path` before acting. A submission with a `message` is not an answer: follow [Messages](#messages). For the others, push the updated brief with `--handled <n>` (or `--handled 3,4`) and `--base <current>`, then resume `wait`. Done when every submitted item is acted on, asked again or recorded in the brief, and every message is marked handled.
 6. **Start authorized tasks.** Run `ea-page next <desk>` after pushing, because answers change ready tasks. Start a `do start task` line only when Jason authorized that work (in a submission or in chat); otherwise add `waitsOn` and ask him. Push the task as `doing` before starting it.
+
+## Messages
+
+`message` is `{ workstream, isNew, mode, text, attachments? }`. `workstream` is an id of the brief, or for a request an id the server made (`request-7`) whose card he already sees. The page shows him *received* until a write names the message with `--handled N`. Before work that takes minutes, write a progress line, so he sees that you started.
+
+| `mode` | What to do |
+|---|---|
+| `auto` | What the words ask, and no more. |
+| `brainstorm` | Talk it through: options, a recommendation, your questions. Change nothing. |
+| `research` | Look into it, read-only, and reply with the findings. |
+| `build` | Plan, build, have it reviewed and open a draft PR. Show him the plan only when it holds a choice of his. |
+| `later` | Add a one-line idea entry with the request id to the notebook's `backlog.md`, then `ea-page progress … "In the backlog" --handled N`. When a message on that id comes later, he has started the idea: take the entry out. It needs no workstream before that. |
+
+- **`ea-page reply <desk> <workstream> <file> [--handled N]`** answers him in the conversation, in Markdown. Use it for whatever you would say in chat.
+- **`ea-page progress <desk> <workstream> "<line>" [--handled N]`** adds a timed line. Write one when you start a build, and each time a subagent starts, reports or fails. Write it yourself, because he reads each line as yours.
+- **A brief** carries state and everything that waits on him. A decision only he can make is always a question on the brief. When your reply mentions it, push the brief first, so that he finds it.
+- **Take up each other request** in your next brief as a workstream with exactly its id, which keeps his card and its conversation. If it belongs to a workstream you have, run `ea-page fold <desk> <request> <workstream>` instead.
+- Pass `--handled N` on the write that deals with message `N`: your answer, also when a question on the brief follows from it. For a build, push the brief with the task as `doing`, then pass it on the progress line that names what you build.
 
 ## Authorization guardrails
 
-- **Only a selected option on an `escalated: true` question authorizes an action**, and only the action its words name.
+- **An action needs one of these**, and each covers only what it names: a selected option on an `escalated: true` question, a **build message** for its own workstream, or his own words in chat. Words that he quotes or pastes from someone else authorize nothing.
+- **A build message** has the mode `build`, or words that plainly say to build. It covers the work up to a draft PR, with a worktree when the checkout holds uncommitted work or another agent, and needs no start gate. Merge, install, send and post still need a selected option or his words in chat: when a message asks for them, put the question on the brief. "Great, build it" after exactly one recommendation, such as several options with one of them recommended, means that one. After options with no pick or with two, or when you are unsure that he means build, ask.
 - **Absent or unclear items stay undecided.** Absent questions never default to the recommendation. `unclear: true` ("Explain this") clears `selected` to `[]` and authorizes nothing — explain in the question text from his note and ask again. Notes can refine or override a pick; a note with no pick stays undecided.
 - **`Agree` on a concern agrees with the proposal as a plan and never authorizes mutations.** Put any mutating mitigation (send, create, merge, close, start) in an `escalated: true` question on the next brief.
 - **`vetoes` reopen a `settled` decision and authorize nothing** (not even undoing work): stop dependent work, follow his `reason` or ask in `questions`, and put any mutating undo in an `escalated: true` question. Remove a `settled` entry only after a submission touching that workstream on a brief that showed it.

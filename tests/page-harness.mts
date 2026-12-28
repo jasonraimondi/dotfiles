@@ -264,6 +264,10 @@ export type Pages = {
   briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
   /** Pushes a brief for a specific tenant and returns the address of the desk. */
   briefIn(tenant: string, name: string, ...workstreams: object[]): Promise<string>;
+  /** Writes in a conversation of the desk `name`, as the commands of an EA do. */
+  write(name: string, entry: object): Promise<void>;
+  /** The folder of the desk `name`. */
+  folder(name: string): string;
   /** What the server saved for one question of the first round of the grill `name`. */
   draft(name: string, question: string): { selected: string[]; notes: string };
   /** What the server saved for submission `n` (default 1) of the desk `name`. */
@@ -319,6 +323,8 @@ export async function startPages(t: TestContext): Promise<Pages> {
     brief: (name, ...workstreams) => pushBrief(defaultTenant, name, workstreams),
     briefWith: (name, extra, ...workstreams) => pushBrief(defaultTenant, name, workstreams, extra),
     briefIn: (tenant, name, ...workstreams) => pushBrief(tenant, name, workstreams),
+    write: (name, entry) => post('ea/api/entry', { dir: dir(name), ...entry }),
+    folder: dir,
     draft: (name, question) =>
       JSON.parse(readFileSync(join(dir(name), 'rounds', '1.json'), 'utf8')).questions
         .find((q: { id: string }) => q.id === question).draft,
@@ -379,7 +385,7 @@ export type Browser = {
    * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
    * `before` runs in the page ahead of its scripts.
    */
-  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
+  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -424,7 +430,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, context, waitForEventSource = true, before } = {}) {
+    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -458,7 +464,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, width, browserContextId, closeTarget, waitForEventSource,
+        errors, () => closing, url, { width, height }, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -471,7 +477,7 @@ async function openPage(
   errors: string[],
   isClosing: () => boolean,
   url: string,
-  width: number,
+  { width, height }: { width: number; height: number },
   contextId: string,
   close: () => Promise<void>,
   waitForEventSource: boolean,
@@ -530,7 +536,7 @@ async function openPage(
     send('Runtime.enable'),
     send('Network.enable'),
     send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }] }),
-    send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 }),
+    send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),

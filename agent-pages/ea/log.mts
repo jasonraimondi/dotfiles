@@ -4,6 +4,7 @@ import type { Question } from '../question.mts';
 import {
   type Action, type Brief, type Concern, type Decision, decisionsOf, figuresOf, itemsOf, settledKey, type Workstream,
 } from './brief.mts';
+import type { Entry } from './conversation.mts';
 import type { SentWorkstream, Submission } from './server.mts';
 
 export type Answered = { n: number; submission: Submission; briefNumber: number; brief: Brief };
@@ -113,8 +114,13 @@ const attachmentLines = (attachments?: readonly Attachment[]) =>
 
 /** What `log` prints for one submission: each item he answered and decision he vetoed, in the words of the brief he read. */
 export function submissionLog(answered: Answered): string {
-  const { n, submission, briefNumber } = answered;
+  const { n, submission, briefNumber, brief } = answered;
   const out = [`## Submission ${n}, ${submission.submittedAt}, on brief ${briefNumber}`, ''];
+  const { message } = submission;
+  if (message) {
+    const name = brief.workstreams.find((ws) => ws.id === message.workstream)?.name ?? message.workstream;
+    out.push(`### Message on ${name}`, '', `- Mode: ${message.mode}`, ...written('Text', message.text), ...attachmentLines(message.attachments), '');
+  }
   if (submission.notes.trim()) out.push(...written('Note', submission.notes), ...attachmentLines(submission.attachments), '');
   for (const { ws, kind, item, answer } of repliesOf(answered)) {
     const pictures = kind === 'decision' ? [] : pictureLines(figuresOf(item));
@@ -163,4 +169,11 @@ export function submissionLog(answered: Answered): string {
     }
   }
   return out.join('\n');
+}
+
+/** What `log` prints for one thing the EA wrote in a conversation. */
+export function entryLog(entry: Entry): string {
+  if (entry.kind === 'fold') return `## ${entry.workstream} goes on in ${entry.into}, ${entry.at}\n`;
+  const label = entry.kind === 'progress' ? 'Progress' : 'Reply';
+  return [`## ${label} on ${entry.workstream}, ${entry.at}`, '', ...written('Text', entry.text), ''].join('\n');
 }

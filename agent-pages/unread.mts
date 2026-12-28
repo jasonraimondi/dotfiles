@@ -15,7 +15,7 @@ export type Unread = {
   message: string;
 };
 
-const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+export const shellQuote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 /** `files` were last written when the user pressed Submit. */
 export function unreadAnswers(
