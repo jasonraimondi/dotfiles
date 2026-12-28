@@ -813,10 +813,18 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
     for (const { id } of many) await mine.click(`[id="a/${id}/Yes"]`);
     await mine.click('#send .primary');
-    await until(async () => (await other.texts('.item[data-state=sent]')).length, 30);
+    const all30 = async (what: string, count: () => Promise<number>) => {
+      try {
+        await until(count, 30);
+      } catch {
+        const bars = await Promise.all([mine, other].map(async (page) => (await page.texts('#send')).join(' ')));
+        assert.fail(`${what}: ${await count()} of 30. #send of the page that submits: "${bars[0]}", of the other: "${bars[1]}"`);
+      }
+    };
+    await all30('the other page shows the answers as sent', async () => (await other.texts('.item[data-state=sent]')).length);
     await brief(decision.questions);
     await mine.click('.past > summary');
-    await until(async () => (await pastEntries(mine)).length, 30);
+    await all30('the past answers load', async () => (await pastEntries(mine)).length);
     const top = () => mine.eval(() => {
       const li = [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!;
       return Math.round(li.getBoundingClientRect().top);
@@ -885,6 +893,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const page = await browser.page(t, await pages.brief('unsent', workstream('a', decision)), { width: 390 });
     const tops = () => page.eval(() => ['.option', '.tools', '.item textarea'].map((s) => document.querySelector(s)!.getBoundingClientRect().top));
     const hint = () => page.texts('.unsent');
+    // When Herdr is slow this line comes after the brief, and can take more room.
+    await until(async () => (await page.texts('.ea-state .status'))[0] !== '', true);
     await page.click('[id="a/gate/Yes"]');
     const before = await tops();
     assert.deepEqual(await hint(), []);
@@ -2888,7 +2898,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.click('.steer button', 'Message');
     await page.type('go on');
     await page.click('.composer button', 'Send');
-    await until(state, ['Herdr did not answer, so this page cannot tell whether your EA is open. No EA was started. What you sent is saved; try again later.']);
+    await until(state, ['Herdr did not answer, so this page cannot tell whether your EA is open. Anything you send is saved, but no EA starts until this page can tell. Try again later.']);
     assert.ok(Date.now() - before < 8_000, 'the page did not wait for its next look');
   });
 

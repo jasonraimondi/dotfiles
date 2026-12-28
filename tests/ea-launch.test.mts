@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -75,7 +75,7 @@ function setUp(t: TestContext) {
   let idle = true;
   let unread = false;
   const changes: string[] = [];
-  const make = (options: { quietMs?: number; freshMs?: number; find?: (name: string) => string | undefined } = {}) => new Launcher({
+  const make = (options: { quietMs?: number; freshMs?: number; exec?: Exec; find?: (name: string) => string | undefined } = {}) => new Launcher({
     desk: (asked) => (asked === id ? desk : undefined),
     ids: () => [id],
     isIdle: () => idle,
@@ -158,7 +158,7 @@ test('nothing starts while Herdr is missing, slow, failing or unclear, or cannot
     herdr.instead = () => answer;
     const state = await make().start(id);
     assert.equal(state.state, 'unknown');
-    assert.match(state.text, /No EA was started. What you sent is saved; try again later/);
+    assert.match(state.text, /Anything you send is saved, but no EA starts until this page can tell. Try again later/);
   }
   desk.agentPane = pane('t5');
   herdr.instead = ([command]) => (command === 'get' ? { code: null, stdout: '', stderr: '' } : undefined);
@@ -484,6 +484,59 @@ test('an EA that took the desk over without a brief is open, also when a helper 
   assert.equal((await make().start(id)).state, 'starting', 'but not for longer than a day');
 });
 
+test('a day after its last act on the desk, a terminal counts only while its agent works or asks', async (t) => {
+  const { make, id, dir, desk, terminals, pane, waitIn } = setUp(t);
+  const old = new Date(Date.now() - 1.1 * DAY);
+  const panes = join(process.env.AGENT_PAGES_HOME!, 'panes', id);
+  const recordOld = (...of: Parameters<typeof pane>) => {
+    recordPane(dir, pane(...of));
+    utimesSync(join(panes, `${of[1] ?? 'herdr'}%3A${of[0]}.json`), old, old);
+  };
+  const state = async () => (await make().look(id)).state;
+
+  recordOld('b1', 'rex');
+  assert.equal(await state(), 'none', 'the only record, outside Herdr');
+  assert.deepEqual(readdirSync(panes), [], 'which is deleted');
+
+  for (const [status, program, expected] of [['idle', 'claude', 'none'], [null, 'vim', 'none'], ['working', 'claude', 'working'], ['blocked', 'claude', 'stuck']] as const) {
+    terminals.set('t5', { address: 't5', status: status && { state: status }, program, labels: {} });
+    recordOld('t5');
+    assert.equal(await state(), expected, `${status} ${program}`);
+    assert.equal(await state(), expected, `${status} ${program}, and a look is no act`);
+    assert.equal(readdirSync(panes).length, expected === 'none' ? 0 : 1, `${status} ${program}`);
+  }
+  recordOld('t5');
+  terminals.get('t5')!.status = { state: 'idle' };
+  recordPane(dir, pane('t5'));
+  assert.equal(await state(), 'stuck', 'it acted again');
+  recordOld('t5');
+  const stop = waitIn('t5');
+  assert.equal(await state(), 'waiting', 'a live wait counts at any age');
+  stop();
+
+  terminals.clear();
+  desk.agentPane = pane('b1', 'rex');
+  assert.equal(await state(), 'unknown', 'a push of today from an older version');
+  utimesSync(join(dir, 'briefs', '1.json'), old, old);
+  assert.equal(await state(), 'none', 'and one of the day before');
+});
+
+test('Herdr is asked about a few terminals at once, and about each', async (t) => {
+  const { make, id, dir, herdr, pane } = setUp(t);
+  for (let i = 0; i < 11; i += 1) recordPane(dir, pane(`t${i}`));
+  let [now, most] = [0, 0];
+  const launcher = make({ exec: async (_bin, args) => {
+    if (args[0] !== 'get') return { code: 0, stdout: '{"terminals":[]}', stderr: '' };
+    herdr.calls.push(args);
+    most = Math.max(most, now += 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    now -= 1;
+    return { code: 3, stdout: '', stderr: '' };
+  } });
+  assert.equal((await launcher.look(id)).state, 'none');
+  assert.deepEqual([most, herdr.calls.length], [4, 11]);
+});
+
 test('a damaged record of a start is made again from the terminal of the page', async (t) => {
   for (const damaged of ['{"at": "20', 'null', '{"terminal":"t100"}']) {
     const { make, id, dir, terminals, pane } = setUp(t);
@@ -668,6 +721,19 @@ test('wait, reply and progress each make their terminal one of the desk', async 
     rmSync(join(pages.folder('home'), '..', `hc.${terminal}.json`));
     await until(() => stateOf(url), 'none');
   }
+});
+
+test('a wait counts as an act on the desk when it ends, however long ago it began', async (t) => {
+  const pages = await startPages(t);
+  await pages.briefIn(pages.repository('shop'), 'desk', ws);
+  const dir = pages.folder('desk');
+  const at = join(pages.folder('home'), 'panes', dirId(dir), 'herdr%3At43.json');
+  const ended = eaPage(pages, 't43', 'wait', dir, '--timeout', '3');
+  await until(() => existsSync(at), true);
+  const old = new Date(Date.now() - 2 * DAY);
+  utimesSync(at, old, old);
+  await ended;
+  assert.ok(statSync(at).mtimeMs > Date.now() - DAY);
 });
 
 /** A desk whose EA was started by the page in `t9`, and was asked to end just now. */

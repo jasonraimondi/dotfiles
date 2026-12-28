@@ -25,8 +25,10 @@ const KILL_MS = 15_000;
 const NOT_FOUND = 3;
 /** How long the tabs of a desk share one look, so that many open tabs do not run many `hc`. */
 const FRESH_MS = 2_000;
-/** How long a terminal outside Herdr, whose end nobody can see, may still hold an EA. */
-const OUTSIDE_MS = 24 * 60 * 60_000;
+/** How long after its last act on a desk a terminal still counts as its EA. After that it does only while its agent works or asks. */
+const SEEN_MS = 24 * 60 * 60_000;
+/** How many terminals Herdr is asked about at once. */
+const ASK_AT_ONCE = 4;
 /** The states of a record of work that is over. */
 const OVER = new Set(['idle', 'done', 'error']);
 const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'nu', 'dash', 'ksh', 'login']);
@@ -82,7 +84,7 @@ function readLaunch(dir: string): Launch | null {
 
 const panesOf = (dir: string) => join(home(), 'panes', dirId(dir));
 
-/** Remembers that an agent in `pane` worked on a desk. An EA can take over a desk without a push of a brief. */
+/** Remembers that an agent in `pane` worked on a desk, and when. Only an act on the desk calls this, never a look. An EA can take over a desk without a push of a brief. */
 export function recordPane(dir: string, pane: AgentPane | null | undefined): void {
   if (pane) writeJson(join(panesOf(dir), `${encodeURIComponent(`${pane.host}:${pane.id}`)}.json`), pane);
 }
@@ -96,10 +98,17 @@ function seenPanes({ dir, agentPane }: LaunchDesk): SeenPane[] {
     const path = join(folder, f);
     const pane = readJson(path) as AgentPane | null;
     const at = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-    return pane && at !== undefined ? [{ pane, at, forget: () => rmSync(path, { force: true }) }] : [];
+    if (!pane || at === undefined) return [];
+    const forget = () => {
+      // It can have worked on the desk again while Herdr was asked.
+      if (statSync(path, { throwIfNoEntry: false })?.mtimeMs === at) rmSync(path, { force: true });
+    };
+    return [{ pane, at, forget }];
   }).sort((a, b) => b.at - a.at);
   // A desk from an older version has only the terminal of the last push.
-  if (agentPane && !seen.some(({ pane }) => pane.id === agentPane.id)) seen.push({ pane: agentPane, at: 0, forget: () => {} });
+  if (agentPane && !seen.some(({ pane }) => pane.id === agentPane.id)) {
+    seen.push({ pane: agentPane, at: lastChange(dir, ['briefs']), forget: () => {} });
+  }
   return seen;
 }
 
@@ -149,8 +158,8 @@ export function unfit(tenant: string): string | null {
 }
 
 /** When something last changed on a desk, whoever did it, in milliseconds. */
-function lastChange(dir: string): number {
-  const times = ['', 'briefs', 'submissions', 'attachments'].flatMap((folder) => {
+function lastChange(dir: string, folders = ['', 'briefs', 'submissions', 'attachments']): number {
+  const times = folders.flatMap((folder) => {
     const path = join(dir, folder);
     if (!existsSync(path)) return [];
     return readdirSync(path, { withFileTypes: true })
@@ -355,18 +364,26 @@ export class Launcher {
    * All of them count, because a helper that wrote last from its own terminal can end before the EA does.
    */
   async #openPane(panes: SeenPane[]): Promise<EaState | null> {
-    const inHerdr = panes.filter(({ pane }) => pane.host === 'herdr');
-    const found = await Promise.all(inHerdr.map(async ({ pane, forget }) => {
-      const terminal = await this.#terminal(pane.id);
-      if (terminal === null) forget();
-      return terminal;
-    }));
+    const isRecent = ({ at }: SeenPane) => Date.now() - at < SEEN_MS;
+    const [inHerdr, elsewhere] = [true, false].map((is) => panes.filter(({ pane }) => (pane.host === 'herdr') === is));
+    const found: (Terminal | null | undefined)[] = [];
+    for (let i = 0; i < inHerdr.length; i += ASK_AT_ONCE) {
+      found.push(...await Promise.all(inHerdr.slice(i, i + ASK_AT_ONCE).map(async (seen) => {
+        const terminal = await this.#terminal(seen.pane.id);
+        const counts = terminal === undefined || (terminal !== null &&
+          (isRecent(seen) || terminal.status === 'working' || terminal.status === 'blocked'));
+        if (counts) return terminal;
+        seen.forget();
+        return null;
+      })));
+    }
+    for (const seen of elsewhere) if (!isRecent(seen)) seen.forget();
     const open = found.filter((t) => t != null && (t.status !== null || (t.program !== null && !SHELLS.has(t.program)))) as Terminal[];
     if (open.length) return describe(open.find((t) => t.status === 'working') ?? open[0]);
     if (found.some((t) => t === undefined || (t && t.status === null && t.program === null))) {
       return unknown('Herdr did not answer, so this page cannot tell whether your EA is open.');
     }
-    const outside = panes.find(({ pane, at }, i) => pane.host !== 'herdr' && (i === 0 || Date.now() - at < OUTSIDE_MS));
+    const outside = elsewhere.find(isRecent);
     return outside
       ? unknown(`Your EA last ran outside Herdr (${outside.pane.label}), so this page cannot tell whether it is still open.`)
       : null;
@@ -508,7 +525,7 @@ function say(state: State, text: string): EaState {
 }
 
 const unknown = (why: string): EaState => ({
-  ...say('unknown', `${why} No EA was started. What you sent is saved; try again later.`), canStart: true,
+  ...say('unknown', `${why} Anything you send is saved, but no EA starts until this page can tell. Try again later.`), canStart: true,
 });
 const where = ({ address }: Terminal) => `in Herdr on your Mac (${address})`;
 

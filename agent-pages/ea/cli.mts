@@ -183,12 +183,17 @@ async function wait(args: string[]): Promise<number> {
   const dir = deskDir(dirArg);
   await acquireWaiter(dir, { replace, target: 'desk' });
   recordPane(dir, detectPane(process.env));
-  return await poll(timeout, 'nothing submitted yet', () => {
-    const submission = claimSubmission(dir) ?? claimClose(dir);
-    if (!submission) return undefined;
-    console.log(JSON.stringify(submission, null, 2));
-    return 0;
-  });
+  try {
+    return await poll(timeout, 'nothing submitted yet', () => {
+      const submission = claimSubmission(dir) ?? claimClose(dir);
+      if (!submission) return undefined;
+      console.log(JSON.stringify(submission, null, 2));
+      return 0;
+    });
+  } finally {
+    // It can have waited for days, and its agent goes on from here.
+    recordPane(dir, detectPane(process.env));
+  }
 }
 
 async function close(args: string[]): Promise<number> {
