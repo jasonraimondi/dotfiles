@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-27: `ea`, `grilling` and `handoff` move to `skills/personal/`
+
+The `ea`, `grilling` and `handoff` skills moved from `skills/vendor-mattpocock/` to `skills/personal/` because their local workflows diverged from upstream. Their names stay the same, but their symlink targets changed.
+
+From the checkout, run `bash setup-home.sh -s` to relink the skills, then restart your coding agent.
+
 ## 2026-12-25: six skills removed
 
 The `image-magick`, `tailwind`, `documentation`, `best-practices-rust`, `best-practices-better-auth` and `to-questionnaire` skills were removed. The `imagemagick` package stays installed.

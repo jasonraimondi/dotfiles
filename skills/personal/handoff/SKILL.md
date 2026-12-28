@@ -15,7 +15,7 @@ Do not duplicate content already captured in other artifacts (specs, plans, ADRs
 End the document with, in order:
 
 1. A **How Jason checks this** section, when a grill agreed on how he checks the result.
-2. A numbered **Decisions for Jason** list: every decision the work still needs from him, each with why. Head it with one line telling the next agent to ask them as its first round on the grill page, before any other work.
+2. A numbered **Decisions for Jason** list: every decision the work still needs from him, each with why. Head it with one line telling the next agent where to ask them before other work: on `ea-page` when acting as EA (after checking the desk's `submissions/` so already-answered decisions are never re-asked), or as the first round on `grill-page` otherwise.
 3. A `Start with:` line: the first command or step for the next session.
 
 Redact any sensitive information, such as API keys, passwords, or personally identifiable information.

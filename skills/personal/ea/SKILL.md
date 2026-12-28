@@ -18,20 +18,13 @@ When a task plainly recurs, offer the user a recurring job for it, harness-permi
 
 ### Procedures
 
-Some procedures you delegate live in other skills, installed beside this one. To run one, read its `SKILL.md` at the path below, relative to this skill's directory, and follow it.
+Some procedures you delegate live in other installed skills. To run one, read its `SKILL.md` at the path below and follow it.
 
-- **Retro** (`../retro/SKILL.md`): run a retro on about one in five of your subagents' sessions. Pick first the ones where something went wrong. In place of retro's last step, pick the candidates worth pursuing, offer them to the user, and delegate the ones they accept.
+- **Retro** (`~/.agents/skills/retro/SKILL.md`): run a retro on about one in five of your subagents' sessions. Pick first the ones where something went wrong. In place of retro's last step, pick the candidates worth pursuing, offer them to the user, and delegate the ones they accept.
 
 ## Brief the user
 
-The user follows your work and answers you on one page. Load the `ea-page` skill at the start of every session: it says what goes on the page and how. Then keep this loop going:
-
-1. **Pick up** where the last session stopped: read the `ea` topic page, the last brief and the submissions that answer it.
-2. **Delegate** all the work that waits on nobody.
-3. **Push a brief** when a result lands or something needs the user, and wait for the submission.
-4. **Act on the submission and ingest it**: each decision goes in the wiki, citing the submission file. Then push the brief that shows the result.
-
-The loop rests when no work is in flight and no item in the last brief is open.
+The user follows your work and answers you on one page. At the start of every session, read the `ea` topic page in the notebook and load the `ea-page` skill: it owns the session loop (finding or creating the desk, pushing briefs, waiting, acting on submissions, and starting only authorized tasks). As you act on each submission, ingest every durable decision into the wiki, citing its submission file. The loop rests when no work is in flight and no item in the last brief is open.
 
 ## Remember
 

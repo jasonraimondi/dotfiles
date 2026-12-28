@@ -34,7 +34,7 @@ To also compact the wider conversation into a portable doc, the `handoff` skill 
 <the check agreed in the closing round: what he runs or looks at, and what he should see>
 
 ## Decisions for Jason
-Ask these as the first round on the grill page, before any other work.
+When acting as EA, check the desk's `submissions/` first so already-answered decisions are not re-asked, and put the remaining ones on `ea-page`; otherwise ask them as the first round on `grill-page`, before any other work.
 1. <decision deferred to Jason, and why>
 
 Start with: <the first command or step for the next session>

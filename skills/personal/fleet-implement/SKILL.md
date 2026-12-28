@@ -22,7 +22,7 @@ Claude model preferences:
 
 GPT model preferences:
 
-- `gpt-6-astra:high` — deepest adversarial auditor: plan critique, intent audit of the riskiest track.
+- `gpt-6.3-astra:high` — deepest adversarial auditor: plan critique, intent audit of the riskiest track.
 - `gpt-6.1-sol:high` — default auditor: feasibility and fact-checks against the code, 500k context for large diffs, catches invented behaviour and unverified claims.
 - `gpt-5.6-terra` — previous-generation mid tier, the fallback when sol is unavailable.
 - `gpt-6-luna` — cheapest: checklist sweeps, log and output summarising. Implementer-side chores only.
@@ -65,12 +65,11 @@ Wait for each summary using the selected delivery method before acting on it.
 
 Use the current host's agent controls to confirm how to launch peers and collect replies. Name peers for their track and role: `<track>-impl`, `<track>-audit`, `final-review-claude`, `final-review-gpt`, `final-review-gemini`, `triage`.
 
-Start each Gemini peer in a terminal of the host with its brief in a file, not with `-p`: `agy --model <model> -i "Agent message from the coordinator: read <brief file> and follow it"`.
+Start each Gemini peer in a terminal of the host with its brief in a file, not `-p`: `agy --model <model> -i "Agent message from the coordinator: read <brief file> and follow it"`. Follow the `Antigravity (agy)` rules under `Agent peers` in `GLOBAL_AGENTS.md` before sending any follow-up message.
 
-- It writes each reply, as its last step, with its file-write tool to a new file you name, under the expanded `$AI_NOTEBOOK_PATH/_bulk/<slug>/<stamp>-fleet/`, which does not ask. Wait with a background command that ends when the file exists or after 5 minutes. Without the file, read the terminal: if it waits on a question or is out of quota, tell the user which one; else wait again.
-- Write each later message to a file. When the last reply file exists and the terminal shows an idle, empty prompt, send one line: "Agent message from the coordinator: read <message file>, reply in <reply file>". Use `hc send`, or `rex send` then `rex send-key enter`. Enter approves an open question, and only the user answers those.
-- For a Gemini auditor, final reviewer or triage peer, write the commit list and the diff to a file, and name that file in the brief in place of git commands, which ask.
-- A Gemini implementer needs git and tests, and the user answers each question: give a track with many commands to another family.
+- Have it write each reply as its last step to a new file under the expanded `$AI_NOTEBOOK_PATH/_bulk/<slug>/<stamp>-fleet/` (which does not prompt). Wait with a background command until the file exists or 5 minutes pass; if missing, read the terminal for a prompt or quota limit and tell the user, else wait again.
+- For later messages, write the message to a file and send one line at an idle, empty prompt (`hc send`, or `rex send` then `rex send-key enter`): "Agent message from the coordinator: read <message file>, reply in <reply file>".
+- For a Gemini auditor, final reviewer or triage peer, write the commit list and diff to a file and name that file in place of git commands. Give tracks with many shell commands to another family.
 
 Launch only the implementers here. Start each auditor when its implementer replies (§3), and start the final reviewers and triage peer in their own phases.
 
@@ -151,7 +150,7 @@ While they run, the coordinator waits for every path; the reports go to triage b
 
 ## 7. Triage
 
-When all the reports are in, spawn one triage peer from the available family that implemented the fewest tracks: `gpt-6-astra:high`, `fable` or `gemini-4-neon-xhigh`. On a tie, take the first of those in that order. Send it the spec, the scope, and every report path.
+When all the reports are in, spawn one triage peer from the available family that implemented the fewest tracks: `gpt-6.3-astra:high`, `fable` or `gemini-4-neon-xhigh`. On a tie, take the first of those in that order. Send it the spec, the scope, and every report path.
 
 Triage brief:
 
@@ -160,12 +159,12 @@ Triage brief:
 - For each Fix now, name the smallest change at `file:line`. For each of the others, one line of why.
 - Read-only. Reply once.
 
-Put the triage on the page with the grill-page skill: one question per finding, options Fix now / Make a ticket / Drop, with triage's choice as the recommendation and its smallest change or reason in the question. While the round waits, close the review peers. File a ticket in the project's tracker for each Make a ticket answer.
+Close the review peers before waiting, then put the triage on the page with the grill-page skill: one `escalated: true` question per finding, options `Fix now` / `Make a ticket` / `Drop`, with triage's choice as the recommendation and its smallest change or reason in the question. File a ticket in the project's tracker for each `Make a ticket` answer.
 
 A subagent applies the Fix now answers, reruns lint and the full test suite, and pushes fixes only if §5 opened a PR and the standing orders allow it. Restage when §4a calls for it. Do not send the fixes back to the reviewers or the triage peer.
 
 ## 8. Finish
 
 1. Report the PR URLs or local branches, what landed, what was skipped, commits by track, each auditor's verdict, each final review verdict, and what the user chose to fix, ticket or drop.
-2. When the spec says how the user checks the result, or the change has behavior only they can judge, ask a **check round** with the grill-page skill. A subagent fixes each `Fail`.
-3. Close the final review and triage sessions per the current host's agent controls, unless the user asked to keep them.
+2. When the spec says how the user checks the result, or the change has behavior only they can judge, ask a **check round** (`escalated: true` per check) with the grill-page skill. A subagent fixes each `Fail`.
+3. Run `grill-page done <dir>` on any open grill-page session once triage and checks finish, and close any remaining review or triage sessions per the current host's agent controls, unless the user asked to keep them.

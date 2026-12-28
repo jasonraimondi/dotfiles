@@ -21,7 +21,7 @@ Format a round like so:
 ➡️ <your recommended answer>
 ```
 
-Load the grill-page skill before the first round. Its "Write each question" rules cover every round for the user. When `grill-page` is on PATH, ask those rounds on the page; otherwise ask them in chat, in the format above. Panel agents still get their rounds, and answer them, in text.
+Load the grill-page skill and [`../grill-page/references/questions-and-gates.md`](../grill-page/references/questions-and-gates.md) before the first round. Its "Write each question" rules cover every round for the user. When `grill-page` is on PATH, ask those rounds on the page; otherwise ask them in chat, in the format above. Panel agents still get their rounds, and answer them, in text.
 
 Each round the user answers reshapes the tree: settled decisions push the frontier outward and unblock questions that depended on them. Recompute the frontier and ask the next round. A question whose answer depends on another question still open in this round belongs to a _later_ round, not this one.
 

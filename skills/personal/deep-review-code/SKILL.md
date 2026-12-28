@@ -1,6 +1,6 @@
 ---
 name: deep-review-code
-description: "Reviews a diff. `quick` (default) fans out five parallel reviewers — correctness, tests, intent, standards & smells, modularity — and ends in a verdict with findings ranked by severity; use it for \"review this branch / these changes\" and after implementing work. `full` is eight reviewers plus a verifier, run only when named, for a final PR review. Single lenses: `security`, `architecture`, `merge-risk`, `intent`. Invoke as /deep-review-code [<mode>] [<scope>]."
+description: "Review a diff with parallel lenses (`quick`, `full`, or a single lens: `security`, `architecture`, `merge-risk`, `intent`)."
 argument-hint: "[quick|full|security|architecture|merge-risk|intent] [<scope>]"
 disable-model-invocation: true
 ---
