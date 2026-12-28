@@ -124,6 +124,8 @@ test('a submission holds only the answered items and reaches exactly one wait', 
   const { submittedAt, ...first } = JSON.parse((await wait(dir)).stdout);
   assert.ok(!Number.isNaN(Date.parse(submittedAt)));
   assert.deepEqual(first, {
+    n: 1,
+    brief: 1,
     notes: 'first',
     workstreams: [{
       id: 'api',
@@ -134,8 +136,11 @@ test('a submission holds only the answered items and reaches exactly one wait', 
   });
 
   const racers = await Promise.all([wait(dir), wait(dir), wait(dir)]);
-  assert.deepEqual(racers.map((r) => r.code).sort(), [0, 2, 2]);
+  assert.equal(racers.filter((r) => r.code === 0).length, 1);
+  assert.ok(racers.every((r) => r.code === 0 || r.code === 1 || r.code === 2));
   const second = JSON.parse(racers.find((r) => r.code === 0)!.stdout);
+  assert.equal(second.n, 2);
+  assert.equal(second.brief, 1);
   assert.equal(second.notes, '');
   assert.deepEqual(second.workstreams, [{
     id: 'other',
@@ -150,7 +155,7 @@ test('a submission holds only the answered items and reaches exactly one wait', 
 test('a new brief keeps notes, clears picks on reworded items and reopens reworded sent items', async () => {
   const dir = join(scratch, 'replace');
   const url = await push(dir, workstream());
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['Yes'], notes: '' });
   await post(url, 'submit', { brief: 1 });
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: 'half' });
@@ -338,7 +343,7 @@ test('a brief and a grill link to each other through the session, until the gril
 
   await post(root, 'draft', { session: id, round: 1, id: 'a', selected: ['Yes'], notes: '' });
   assert.equal((await view(url)).related['t-grill'][0].status, 'Round 1 open, 1 unanswered');
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   assert.equal((await json(`${root}api/session?id=${id}`)).related[0].status, '3 waiting on you');
 
   await post(root, 'submit', { session: id, round: 1 });
@@ -402,8 +407,12 @@ test('the Briefs page of a tenant counts and leads to that tenant\'s newest brie
   assert.equal(tenants.find((t) => t.name === 'shop')!.waiting, 4);
   assert.equal(all.waiting, tenants.reduce((sum, t) => sum + t.waiting, 0));
 
-  // A brief the EA pushes from another repository stays on the desk's first tenant.
-  assert.equal(await pushIn(blog, join(scratch, 'shop-desk'), workstream()), shopDesk);
+  // Pushing to an existing desk from another repository is refused so desks cannot be hijacked across repos.
+  await assert.rejects(
+    pushIn(blog, join(scratch, 'shop-desk'), workstream()),
+    /belongs to tenant "shop".*not "blog"/,
+  );
+  assert.equal((await view(shopDesk)).n, 1);
 });
 
 test('the tenant of the URL links to its GitHub repository, whatever form its origin has', async () => {
@@ -523,6 +532,7 @@ test('the server takes the port it is given, and does not start elsewhere when t
 });
 
 const START_WAIT = 'do start a wait: items are open and no wait is running\n';
+const latestLine = (dir: string, n: number) => `note latest brief: ${join(dir, 'briefs', `${n}.json`)}\n`;
 
 async function next(dir: string): Promise<string> {
   const { code, stdout, stderr } = await run('next', dir);
@@ -543,25 +553,25 @@ test('next follows a submission from unread, to claimed, to handled', async () =
   const dir = join(scratch, 'next-submissions');
   const url = await push(dir, workstream({ questions: [], concerns: [] }));
   const file = (n: number) => join(dir, 'submissions', `${n}.json`);
-  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\n${latestLine(dir, 1)}`);
 
   await answer(url, 1, 'api/send', ['Done']);
-  const unread = `do read submission 1, which no wait has claimed (ea-page wait claims it): ${file(1)}\n`;
+  const unread = `do read submission 1, which no wait has claimed (ea-page wait claims it): ${file(1)}\n${latestLine(dir, 1)}`;
   assert.equal(await next(dir), unread);
   assert.equal(await next(dir), unread);
   assert.equal((await wait(dir)).code, 0);
-  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n`);
+  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n${latestLine(dir, 1)}`);
 
   await push(dir, workstream({ questions: [], concerns: [] }));
-  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n`);
+  assert.equal(await next(dir), `do act on submission 1, claimed but not marked handled: ${file(1)}\n${latestLine(dir, 2)}`);
   await answer(url, 2, 'api/send', ['Done'], 'again');
   await wait(dir);
   await answer(url, 2, 'api/send', ['Done'], 'and again');
   await wait(dir);
   assert.equal((await pushHandled(dir, '1,3')).code, 0);
-  assert.equal(await next(dir), `do act on submission 2, claimed but not marked handled: ${file(2)}\n`);
+  assert.equal(await next(dir), `do act on submission 2, claimed but not marked handled: ${file(2)}\n${latestLine(dir, 3)}`);
   assert.equal((await pushHandled(dir, '2')).code, 0);
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 4)}`);
 });
 
 test('next counts an item as open until a pick on it is sent', async () => {
@@ -569,31 +579,37 @@ test('next counts an item as open until a pick on it is sent', async () => {
   const url = await push(dir, workstream());
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
   await post(url, 'note', { notes: 'half a thought' });
-  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 2 drafts not sent\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 2 drafts not sent\n${latestLine(dir, 1)}`);
 
   await post(url, 'note', { notes: '' });
   await answer(url, 1, 'api/risk', [], 'why?');
   await wait(dir);
   await pushHandled(dir, '1');
-  assert.equal(await next(dir), `${START_WAIT}wait 3 open for the user\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 3 open for the user\n${latestLine(dir, 2)}`);
 
   await post(url, 'draft', { brief: 2, key: 'api/gate', picked: ['No'], notes: '' });
-  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 1 draft not sent\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 4 open for the user\nnote 1 draft not sent\n${latestLine(dir, 2)}`);
 });
 
-test('next knows a live wait, through a symlink too, and is not fooled by a dead one', async (t) => {
+test('next knows a live wait with its pane, sweeps dead ones, and wait refuses duplicates unless --replace is passed', async (t) => {
   const dir = join(scratch, 'next-waiter');
   await push(dir, workstream());
   const link = join(scratch, 'next-waiter-link');
   symlinkSync(dir, link);
   const waiters = join(env.AGENT_PAGES_HOME, 'waiters');
-  const records = () => readdirSync(waiters, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json'));
-  const startWait = async (at: string) => {
-    const before = existsSync(waiters) ? records().length : 0;
-    const child = spawn(process.execPath, [cli, 'wait', at], { env, stdio: 'ignore' });
+  const bareEnv = { ...env, HC_TERMINAL_ID: '', REX_BLOCK: '', TERM_PROGRAM: '', __CFBundleIdentifier: '' };
+  const records = () =>
+    existsSync(waiters)
+      ? readdirSync(waiters, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.json'))
+      : [];
+  const startWait = async (at: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, [cli, 'wait', at, ...extraArgs], {
+      env: { ...bareEnv, ...extraEnv },
+      stdio: 'ignore',
+    });
     t.after(() => child.kill('SIGKILL'));
     const deadline = Date.now() + 5_000;
-    while (!existsSync(waiters) || records().length === before) {
+    while (!records().some((f) => f.endsWith(`${child.pid}.json`))) {
       assert.ok(Date.now() < deadline, 'the wait left no record');
       await new Promise((r) => setTimeout(r, 20));
     }
@@ -602,41 +618,74 @@ test('next knows a live wait, through a symlink too, and is not fooled by a dead
         child.once('exit', resolve);
         child.kill(signal);
       });
-    return { pid: child.pid!, kill };
+    return { pid: child.pid!, child, kill };
   };
-  const open = 'wait 4 open for the user\n';
-  const running = (...pids: number[]) =>
-    pids.sort((a, b) => a - b).map((pid) => `note a wait already runs on this desk: pid ${pid}\n`).join('');
+  const open = `wait 4 open for the user\n${latestLine(dir, 1)}`;
+  const running = (pid: number, pane?: string) =>
+    `note a wait already runs on this desk: pid ${pid}${pane ? ` (${pane})` : ''}\n`;
 
   const first = await startWait(link);
   assert.equal(await next(dir), running(first.pid) + open);
-  const second = await startWait(dir);
-  assert.equal((await wait(dir)).code, 2);
-  assert.equal(await next(link), running(first.pid, second.pid) + open);
-  await second.kill('SIGTERM');
+
+  // A second wait without --replace is refused with the live waiter PID.
+  const duplicate = await run('wait', dir, '--timeout', '0');
+  assert.equal(duplicate.code, 1);
+  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}.*--replace`));
+
+  // --replace terminates the old waiter cleanly and records the new waiter's agent pane.
+  const firstExited = new Promise<void>((resolve) => first.child.once('exit', () => resolve()));
+  const replaced = await startWait(dir, ['--replace'], { HC_TERMINAL_ID: 't230' });
+  await firstExited;
   assert.equal(records().length, 1);
-  assert.equal(await next(dir), running(first.pid) + open);
+  assert.equal(await next(link), running(replaced.pid, 't230') + `wait 4 open for the user\n${latestLine(link, 1)}`);
+
+  // A duplicate refusal also names the owning pane.
+  const dupWithPane = await run('wait', dir, '--timeout=0');
+  assert.equal(dupWithPane.code, 1);
+  assert.match(dupWithPane.stderr, new RegExp(`pid ${replaced.pid} \\(t230\\)`));
+
+  // Invalid --timeout fails BEFORE --replace can kill the healthy live waiter.
+  const badTimeoutReplace = await run('wait', dir, '--replace', '--timeout=notanumber');
+  assert.equal(badTimeoutReplace.code, 64);
+  assert.equal(replaced.child.exitCode, null);
+  assert.equal(await next(dir), running(replaced.pid, 't230') + open);
 
   const noPs = join(scratch, 'no-ps');
   mkdirSync(noPs);
   writeFileSync(join(noPs, 'ps'), '#!/bin/sh\nexit 126\n');
   chmodSync(join(noPs, 'ps'), 0o755);
   const nextWithoutPs = async () => (await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'next', dir)).stdout;
-  assert.equal(await nextWithoutPs(), running(first.pid) + open);
+  assert.equal(await nextWithoutPs(), running(replaced.pid, 't230') + open);
 
-  await first.kill('SIGKILL');
-  const [left] = records();
+  // When ps cannot verify the waiter's start time, --replace refuses to signal the PID and leaves it alive.
+  const unverifiedReplace = await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'wait', dir, '--replace', '--timeout=0');
+  assert.equal(unverifiedReplace.code, 1);
+  assert.match(unverifiedReplace.stderr, new RegExp(`cannot verify start time of pid ${replaced.pid}`));
+  assert.equal(replaced.child.exitCode, null);
+
+  // SIGKILL leaves the record behind; next() sweeps it automatically.
+  const [recordRel] = records();
+  await replaced.kill('SIGKILL');
+  assert.equal(records().length, 1);
   assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
   assert.equal(await nextWithoutPs(), START_WAIT + open);
 
-  // This process is alive, and started after the wait that left the record under its pid.
-  writeFileSync(join(waiters, left, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
+  // This process is alive, and started after the wait that left the record under its pid -> swept too.
+  writeFileSync(join(waiters, recordRel, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
   assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
+
+  // Corrupt / unparseable startedAt is treated as dead and swept cleanly.
+  writeFileSync(join(waiters, recordRel, '..', `${process.pid}.json`), '{"startedAt":"not-a-date"}');
+  assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
 
   const idle = join(scratch, 'next-waiter-idle');
   await push(idle, workstream({ actions: [], questions: [], concerns: [] }));
   const third = await startWait(idle);
-  assert.equal(await next(idle), running(third.pid));
+  assert.equal(await next(idle), running(third.pid) + latestLine(idle, 1));
+  await third.kill('SIGTERM');
 });
 
 test('on a desk from before the marks, next asks only about the newest claimed submission', async () => {
@@ -647,37 +696,46 @@ test('on a desk from before the marks, next asks only about the newest claimed s
     await answer(url, 1, 'api/send', ['Done'], `${n}`);
     writeFileSync(join(dir, 'submissions', `${n}.delivered`), '');
   }
-  assert.equal(await next(dir), `do act on submission 3, claimed but not marked handled: ${file(3)}\n`);
+  assert.equal(await next(dir), `do act on submission 3, claimed but not marked handled: ${file(3)}\n${latestLine(dir, 1)}`);
   await answer(url, 1, 'api/send', ['Done'], '4');
   await wait(dir);
-  assert.equal(await next(dir), `do act on submission 4, claimed but not marked handled: ${file(4)}\n`);
+  assert.equal(await next(dir), `do act on submission 4, claimed but not marked handled: ${file(4)}\n${latestLine(dir, 1)}`);
 });
 
-test('a bad --handled is refused before the brief is pushed or anything is marked', async () => {
+test('a bad --handled is refused before the brief is pushed, and a valid unclaimed --handled auto-claims cleanly', async () => {
   const dir = join(scratch, 'next-bad');
   const url = await push(dir, workstream());
   await answer(url, 1, 'api/gate', ['Yes']);
   await wait(dir);
-  await answer(url, 1, 'api/risk', ['Do it']);
-  for (const [handled, message] of [
-    ['1,2', `ea-page: submission 2 was never claimed: run ea-page wait ${dir} first\n`],
-    ['1,9', `ea-page: no submission 9 in ${dir}\n`],
-  ]) {
-    const { code, stderr } = await pushHandled(dir, handled);
-    assert.equal(code, 1);
-    assert.equal(stderr, message);
-  }
+  await answer(url, 1, 'api/risk', ['Agree']);
+  const missing = await pushHandled(dir, '1,9');
+  assert.equal(missing.code, 1);
+  assert.equal(missing.stderr, `ea-page: no submission 9 in ${dir}\n`);
   for (const handled of ['one', '1,', '']) {
     const { code, stderr } = await pushHandled(dir, handled);
     assert.equal(code, 64);
     assert.match(stderr, /^ea-page: --handled takes submission numbers, such as 3 or 3,4\n/);
   }
   assert.equal((await view(url)).n, 1);
+  assert.match(await next(dir), /^do read submission 2,/m);
   assert.match(await next(dir), /^do act on submission 1,/m);
 
+  // Invalid brief JSON leaves submissions untouched (neither auto-claimed nor marked handled).
+  const savedBrief = readFileSync(join(scratch, 'brief.json'), 'utf8');
   writeFileSync(join(scratch, 'brief.json'), '{}');
-  assert.equal((await pushHandled(dir, '1')).code, 1);
+  assert.equal((await pushHandled(dir, '1,2')).code, 1);
+  assert.equal(existsSync(join(dir, 'submissions', '2.delivered')), false);
   assert.match(await next(dir), /^do act on submission 1,/m);
+
+  // Valid push with --handled 1,2 auto-claims unclaimed submission 2 and marks both handled.
+  writeFileSync(join(scratch, 'brief.json'), savedBrief);
+  const ok = await pushHandled(dir, '1,2');
+  assert.equal(ok.code, 0, ok.stderr);
+  assert.match(ok.stdout, /^Brief 2$/m);
+  assert.equal(existsSync(join(dir, 'submissions', '2.delivered')), true);
+  assert.equal(existsSync(join(dir, 'submissions', '2.handled')), true);
+  assert.equal((await wait(dir)).code, 2, 'auto-claimed submission is not re-delivered by wait');
+  assert.doesNotMatch(await next(dir), /submission 1|submission 2/);
 });
 
 test('next leaves the desk as it is and starts no server', async () => {
@@ -687,7 +745,7 @@ test('next leaves the desk as it is and starts no server', async () => {
   const before = readdirSync(dir, { recursive: true });
   const { code, stdout } = await runCli(cli, { AGENT_PAGES_HOME: home }, 'next', dir);
   assert.equal(code, 0);
-  assert.equal(stdout, `${START_WAIT}wait 4 open for the user\n`);
+  assert.equal(stdout, `${START_WAIT}wait 4 open for the user\n${latestLine(dir, 1)}`);
   assert.deepEqual(readdirSync(dir, { recursive: true }), before);
   assert.ok(!existsSync(home));
 });
@@ -746,6 +804,7 @@ test('next names the tasks to start, those in work and what blocks the rest', as
     'wait task page: Task page (after "Task api")',
     'wait task news: Task news (waits on the green light)',
     'note task api is in work: Task api',
+    `note latest brief: ${join(dir, 'briefs', '1.json')}`,
     '',
   ].join('\n'));
 
@@ -755,11 +814,12 @@ test('next names the tasks to start, those in work and what blocks the rest', as
     'do start task page: Task page',
     'wait task docs: Task docs (after "Task page"; waits on the review from Sam)',
     'wait task news: Task news (waits on the green light)',
+    `note latest brief: ${join(dir, 'briefs', '2.json')}`,
     '',
   ].join('\n'));
 
   await push(dir, quiet({ tasks: [task('a', { state: 'done' }), task('b', { state: 'dropped', needs: ['a'] })] }));
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 3)}`);
 });
 
 test('next puts a submission before the tasks, and a task is nothing to answer', async () => {
@@ -772,6 +832,7 @@ test('next puts a submission before the tasks, and a task is nothing to answer',
     'do start task a: Task a',
     'do start a wait: items are open and no wait is running',
     'wait 1 open for the user',
+    `note latest brief: ${join(dir, 'briefs', '1.json')}`,
     '',
   ].join('\n'));
   assert.equal(await post(url, 'draft', { brief: 1, key: 'api/a', picked: ['Done'], notes: '' }), 404);
@@ -800,9 +861,9 @@ test('a brief stored before there were tasks still shows, and takes the next bri
   delete brief.workstreams[0].tasks;
   writeFileSync(file, JSON.stringify(brief));
   assert.equal((await view(url)).workstreams[0].name, 'API');
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 1)}`);
   await push(dir, quiet({ tasks: [task('a')] }));
-  assert.equal(await next(dir), 'do start task a: Task a\n');
+  assert.equal(await next(dir), `do start task a: Task a\n${latestLine(dir, 2)}`);
 });
 
 test('the message of an action reaches the page, and a change to it reopens the action', async () => {
@@ -1113,7 +1174,7 @@ test('an edited message is kept, and reaches the agent as a field of its own', a
   const { at, ...sent } = (await view(reopened)).sent['api/send'];
   assert.deepEqual(sent, kept);
   assert.equal(await next(dir), 'do act on submission 1, claimed but not marked handled: ' +
-    `${join(dir, 'submissions', '1.json')}\n${START_WAIT}wait 1 open for the user\n`);
+    `${join(dir, 'submissions', '1.json')}\n${START_WAIT}wait 1 open for the user\n${latestLine(dir, 1)}`);
 
   await post(reopened, 'draft', edited('Hey Sam.', { picked: ['Done'], notes: 'posted it' }));
   await post(reopened, 'submit', { brief: 1 });
@@ -1144,9 +1205,9 @@ test('an edit is a draft on an open action', async () => {
   await answer(url, 1, 'api/send', ['Done']);
   await wait(dir);
   await pushHandled(dir, '1');
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 2)}`);
   await post(url, 'draft', edited('Hello', { brief: 2 }));
-  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 1 draft not sent\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 1 draft not sent\n${latestLine(dir, 2)}`);
 });
 
 test('a push keeps an edit, and marks it when the agent has a newer text', async () => {
@@ -1415,7 +1476,7 @@ test('log prints each submission with the words of the brief it answered', async
   assert.equal((await run('log', dir)).stdout, '\n');
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'too early\n\n## Later\nin May' });
   await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: 'which one?' });
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', {
     brief: 1, key: 'api/send', picked: ['Done'], notes: '', edit: { text: 'Hi Sam,\n\nit is ready', newer: false },
   });
@@ -1464,7 +1525,7 @@ Question plain?
 
 Proposal: Fix it.
 
-- Response: Do it
+- Response: Agree
 
 ## Submission 2, TIME, on brief 2
 
@@ -1485,15 +1546,17 @@ test('list --open shows only the desks of the tenant that wait on the user', asy
   const cafe = join(scratch, 'list-cafe');
   makeRepo(shop);
   makeRepo(cafe);
-  const waits = await pushIn(shop, join(scratch, 'list-waits'), workstream());
-  const quietUrl = await pushIn(shop, join(scratch, 'list-quiet'), quiet({}));
+  const waitsDir = join(scratch, 'list-waits');
+  const quietDir = join(scratch, 'list-quiet');
+  const waits = await pushIn(shop, waitsDir, workstream());
+  const quietUrl = await pushIn(shop, quietDir, quiet({}));
   await pushIn(cafe, join(scratch, 'list-other'), workstream());
   const list = async (...args: string[]) => (await exec(cli, { env, cwd: shop }, ['list', ...args])).stdout;
 
-  assert.equal(await list('--open'), `Brief\tbrief 1, 4 waiting on the user\t${waits}\n`);
+  assert.equal(await list('--open'), `Brief\tbrief 1, 4 waiting on the user\t${waits}\t${realpathSync(waitsDir)}\n`);
   assert.equal(
     await list(),
-    `Brief\tbrief 1, 4 waiting on the user\t${waits}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\n`,
+    `Brief\tbrief 1, 4 waiting on the user\t${waits}\t${realpathSync(waitsDir)}\nBrief\tbrief 1, nothing waits on the user\t${quietUrl}\t${realpathSync(quietDir)}\n`,
   );
   assert.equal((await run('list', '--all')).code, 64);
 });
@@ -1503,13 +1566,14 @@ test('list names a desk with a damaged brief and goes on', async () => {
   makeRepo(shop);
   const broken = join(scratch, 'list-broken');
   await pushIn(shop, broken, workstream());
-  const url = await pushIn(shop, join(scratch, 'list-whole'), workstream());
+  const wholeDir = join(scratch, 'list-whole');
+  const url = await pushIn(shop, wholeDir, workstream());
   writeFileSync(join(broken, 'briefs', '1.json'), '{"title":');
   const { code, stdout, stderr } = await exec(cli, { env, cwd: shop }, ['list', '--open']);
   // The other tests share the server, and it reads every desk.
   rmSync(broken, { recursive: true });
   assert.equal(code, 0, stderr);
-  assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\n`);
+  assert.equal(stdout, `Brief\tbrief 1, 4 waiting on the user\t${url}\t${realpathSync(wholeDir)}\n`);
   assert.match(stderr, /^warning: cannot read the latest brief in .*list-broken: /);
 });
 
@@ -1646,11 +1710,11 @@ test('a bad picture is refused with the workstream and field, and log names a go
     questions: [question('gate', { context: images })],
   }));
   await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: '' });
-  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' });
+  await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: '' });
   await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
   await post(url, 'submit', { brief: 1 });
   const { stdout } = await run('log', dir);
-  for (const line of ['Done: yes', 'Response: Do it', 'Choice: Yes']) {
+  for (const line of ['Done: yes', 'Response: Agree', 'Choice: Yes']) {
     assert.ok(stdout.includes(`\n\n- Picture: Before\n- Picture: After\n- ${line}\n`), line);
   }
 });
@@ -1680,7 +1744,7 @@ test('a question the user does not understand reaches the agent as unclear, and 
   }]);
   assert.match((await run('list')).stdout, new RegExp(`nothing waits on the user\t.*${new URL(url).pathname.split('/').at(-2)}`));
   await pushHandled(dir, '1');
-  assert.equal(await next(dir), `${START_WAIT}wait 2 open for the user\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 2 open for the user\n${latestLine(dir, 2)}`);
   const log = (await run('log', dir)).stdout;
   assert.match(log, /Question gate\?\n\n- Choice: unclear, so ask again\n- Notes: what is a gate\?\n\n/);
 
@@ -1706,7 +1770,7 @@ test('a veto of a decision made without the user reaches the agent, and no decis
   const shown = await view(url);
   assert.equal(shown.links.veto.method, 'POST');
   assert.deepEqual(shown.workstreams[0].settled, [RETRY, { id: 'name', decision: 'Call it shop', reason: '' }]);
-  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 3 decisions the user can still veto\n`);
+  assert.equal(await next(dir), `${START_WAIT}wait 1 open for the user\nnote 3 decisions the user can still veto\n${latestLine(dir, 1)}`);
 
   await post(url, 'draft', veto('it fires on 503s'));
   await post(url, 'draft', { ...veto(), key: 'other/settled/retry' });
@@ -1736,11 +1800,11 @@ test('a veto that was taken back is not sent, and its reason stays through a sub
   const dir = join(scratch, 'veto-back');
   const url = await push(dir, settledIn([RETRY]));
   const canVeto = 'note 1 decision the user can still veto\n';
-  assert.equal(await next(dir), canVeto);
+  assert.equal(await next(dir), `note nothing to do\n${canVeto}${latestLine(dir, 1)}`);
   await post(url, 'draft', veto('it fires'));
-  assert.equal(await next(dir), `do start a wait: a draft is not sent and no wait is running\n${canVeto}note 1 draft not sent\n`);
+  assert.equal(await next(dir), `do start a wait: a draft is not sent and no wait is running\n${canVeto}note 1 draft not sent\n${latestLine(dir, 1)}`);
   await post(url, 'draft', veto('it fires', []));
-  assert.equal(await next(dir), canVeto);
+  assert.equal(await next(dir), `note nothing to do\n${canVeto}${latestLine(dir, 1)}`);
   assert.equal((await view(url)).drafts['api/settled/retry'].notes, 'it fires');
   assert.equal(await post(url, 'submit', { brief: 1 }), 400);
   await post(url, 'note', { notes: 'ok' });
@@ -1752,7 +1816,7 @@ test('a veto that was taken back is not sent, and its reason stays through a sub
   await post(url, 'submit', { brief: 1 });
   await wait(dir);
   await pushHandled(dir, '1,2');
-  assert.equal(await next(dir), 'note nothing to do\n');
+  assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 2)}`);
 });
 
 test('a workstream that only lists decisions asks nothing, and a wrong decision is refused with its field', async () => {
@@ -1820,7 +1884,7 @@ test('an answer is a past answer once the brief shows it as sent no more, in the
 test('a workstream shows only its own past answers, and they come back with it', async () => {
   const dir = join(scratch, 'past-own');
   const url = await push(dir, workstream(), workstream({ id: 'web' }));
-  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] }, { key: 'web/risk', picked: ['Do it'] });
+  await submitAnswers(url, 1, { key: 'api/gate', picked: ['No'] }, { key: 'web/risk', picked: ['Agree'] });
   await push(dir, workstream({ id: 'web', concerns: [] }));
   assert.deepEqual((await past(url, 'web')).answers.map((a) => a.title), ['A risk']);
   await push(dir, workstream({ questions: [] }), workstream({ id: 'web' }));
@@ -2129,7 +2193,7 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
   assert.equal(await post(url, 'draft', {
     brief: 1, key: 'api/send', picked: ['Done'], notes: `attached ${a2.marker}`, edit: { text: 'Hi Sam, fixed', newer: false },
   }), 200);
-  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'dropped marker' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'dropped marker' }), 200);
   assert.equal(await post(url, 'note', { notes: `see ${a4.marker}` }), 200);
 
   // Brief push (rewording gate!) must preserve notes + attachments on gate, send, and overall note, and never leak internal counters.
@@ -2159,7 +2223,7 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
     id: 'send', done: true, notes: 'attached [File #2: notes.txt]', message: 'Hi Sam, fixed',
     attachments: [{ marker: a2.marker, kind: 'file', name: 'notes.txt', path: a2.path }],
   }]);
-  assert.deepEqual(ws.concerns, [{ id: 'risk', response: 'Do it', notes: 'dropped marker' }]);
+  assert.deepEqual(ws.concerns, [{ id: 'risk', response: 'Agree', notes: 'dropped marker' }]);
   assert.equal('attachments' in ws.concerns[0], false);
 
   // ea-page log renders attachments cleanly.
@@ -2354,7 +2418,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
 
   // 3. Concern: stale response and notes return 409.
   assert.equal((await postJson('draft', {
-    brief: 1, key: 'api/risk', picked: ['Do it'], notes: 'urgent',
+    brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'urgent',
     changed: ['picked', 'notes'], base: { picked: [[]], notes: [''] },
   })).status, 200);
   const staleConcern = await postJson('draft', {
@@ -2362,7 +2426,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
     changed: ['picked'], base: { picked: [[], ['Leave it']] },
   });
   assert.equal(staleConcern.status, 409);
-  assert.deepEqual(staleConcern.body.current.picked, ['Do it']);
+  assert.deepEqual(staleConcern.body.current.picked, ['Agree']);
 
   // 4. Settled veto: stale vetoed and reason return 409.
   assert.equal((await postJson('draft', {
@@ -2552,4 +2616,245 @@ test('assets carry baseline security headers and local files carry cache-control
   const fileRes = await fetch(new URL(uploaded.href, url));
   assert.equal(fileRes.status, 200);
   assert.equal(fileRes.headers.get('cache-control'), 'no-store');
+});
+
+test('next without <dir> resolves the current tenant newest desk and errors when none exists', async () => {
+  const emptyRepo = makeRepo(join(scratch, 'next-empty-repo'));
+  const none = await exec(cli, { env, cwd: emptyRepo }, ['next']);
+  assert.equal(none.code, 1);
+  assert.match(none.stderr, /no desk registered for next-empty-repo/);
+
+  const repo = makeRepo(join(scratch, 'next-auto-repo'));
+  const side = addWorktree(repo, join(scratch, 'next-auto-side'));
+  const older = join(scratch, 'next-auto-older');
+  const newer = join(scratch, 'next-auto-newer');
+  await pushIn(repo, older, workstream());
+  await pushIn(repo, newer, workstream({ questions: [], concerns: [] }));
+
+  const fromMain = await exec(cli, { env, cwd: repo }, ['next']);
+  assert.equal(fromMain.code, 0, fromMain.stderr);
+  assert.match(fromMain.stdout, /wait 1 open for the user/);
+
+  // A worktree resolves the same tenant's newest desk.
+  const fromSide = await exec(cli, { env, cwd: side }, ['next']);
+  assert.equal(fromSide.code, 0, fromSide.stderr);
+  assert.equal(fromSide.stdout, fromMain.stdout);
+
+  // Pushing again to older makes older the newest registered desk for this tenant.
+  await pushIn(repo, older, workstream());
+  const afterRepush = await exec(cli, { env, cwd: repo }, ['next']);
+  assert.equal(afterRepush.code, 0, afterRepush.stderr);
+  assert.match(afterRepush.stdout, /wait 4 open for the user/);
+});
+
+test('brief enforces cross-tenant guard, refuses $AI_NOTEBOOK_PATH cwd, and honors --repo', async () => {
+  const alpha = makeRepo(join(scratch, 'guard-alpha'));
+  const beta = makeRepo(join(scratch, 'guard-beta'));
+  const notebook = join(scratch, 'guard-notebook');
+  const notebookSub = join(notebook, 'topics', 'ea');
+  mkdirSync(notebookSub, { recursive: true });
+  const file = join(scratch, 'guard-brief.json');
+  writeFileSync(file, JSON.stringify({
+    title: 'Brief', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream()],
+  }));
+
+  // Pushing from inside $AI_NOTEBOOK_PATH without --repo is refused before creating the desk.
+  const nbDesk = join(scratch, 'guard-nb-desk');
+  const nbRefused = await exec(cli, { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub }, ['brief', nbDesk, file]);
+  assert.equal(nbRefused.code, 1);
+  assert.match(nbRefused.stderr, /\$AI_NOTEBOOK_PATH/);
+  assert.equal(existsSync(nbDesk), false);
+
+  // A child folder inside $AI_NOTEBOOK_PATH whose name starts with ".." is still inside the notebook.
+  const dotdotChild = join(notebook, '..notes');
+  mkdirSync(dotdotChild, { recursive: true });
+  const dotdotRefused = await exec(cli, { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: dotdotChild }, ['brief', nbDesk, file]);
+  assert.equal(dotdotRefused.code, 1);
+  assert.match(dotdotRefused.stderr, /\$AI_NOTEBOOK_PATH/);
+  assert.equal(existsSync(nbDesk), false);
+
+  // Empty or whitespace --repo= is rejected as a usage error and cannot bypass $AI_NOTEBOOK_PATH.
+  for (const emptyRepo of ['--repo=', '--repo=   ']) {
+    const emptyRes = await exec(
+      cli,
+      { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub },
+      ['brief', nbDesk, file, emptyRepo],
+    );
+    assert.equal(emptyRes.code, 64, emptyRepo);
+    assert.match(emptyRes.stderr, /--repo needs a directory/);
+    assert.equal(existsSync(nbDesk), false);
+  }
+
+  // Passing --repo from inside $AI_NOTEBOOK_PATH succeeds under alpha's tenant.
+  const nbWithRepo = await exec(
+    cli,
+    { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub },
+    ['brief', nbDesk, file, '--repo', alpha],
+  );
+  assert.equal(nbWithRepo.code, 0, nbWithRepo.stderr);
+  const url = nbWithRepo.stdout.split('\n')[0];
+  assert.match(url, /\/t\/guard-alpha-[0-9a-f]{6}\/ea\/\w+\/$/);
+
+  // Pushing to alpha's desk from beta without --repo is refused (409) and leaves brief 1 intact.
+  const crossRefused = await exec(cli, { env, cwd: beta }, ['brief', nbDesk, file]);
+  assert.equal(crossRefused.code, 1);
+  assert.match(crossRefused.stderr, /belongs to tenant "guard-alpha".*not "guard-beta"/);
+  assert.equal((await view(url)).n, 1);
+
+  // Passing --repo alpha from beta succeeds and advances to brief 2.
+  const crossWithRepo = await exec(cli, { env, cwd: beta }, ['brief', nbDesk, file, '--repo', alpha]);
+  assert.equal(crossWithRepo.code, 0, crossWithRepo.stderr);
+  assert.equal((await view(url)).n, 2);
+
+  // Bad --repo path is refused clearly.
+  const badRepo = await exec(cli, { env, cwd: alpha }, ['brief', nbDesk, file, '--repo', join(scratch, 'no-such-repo')]);
+  assert.equal(badRepo.code, 1);
+  assert.match(badRepo.stderr, /--repo: no directory/);
+});
+
+test('CLI flags accept --flag=value, reject consuming another flag, and validate --timeout', async () => {
+  const dir = join(scratch, 'flag-checks');
+  await push(dir, workstream());
+
+  // --flag=value works for wait --timeout=0.
+  assert.equal((await run('wait', dir, '--timeout=0')).code, 2);
+
+  // Missing value before another --flag is rejected instead of consuming --replace as the timeout.
+  const consumed = await run('wait', dir, '--timeout', '--replace');
+  assert.equal(consumed.code, 64);
+  assert.match(consumed.stderr, /--timeout needs a value/);
+
+  // Invalid --timeout values are rejected with exit 64.
+  for (const bad of ['', '   ', '-1', 'NaN', 'Infinity', '-Infinity', 'soon']) {
+    const res = await run('wait', dir, `--timeout=${bad}`);
+    assert.equal(res.code, 64, `expected 64 for --timeout=${JSON.stringify(bad)}`);
+    assert.match(res.stderr, /--timeout takes a non-negative number of seconds/);
+  }
+});
+
+test('brief supports --base conflict guard, optional asOf, empty optionalText, and key-order-independent seen submit', async () => {
+  const dir = join(scratch, 'ergonomics');
+  const file = join(scratch, 'ergonomics.json');
+  writeFileSync(file, JSON.stringify({
+    title: 'Brief',
+    summary: 'No asOf and empty optional fields.',
+    workstreams: [{
+      id: 'api',
+      name: 'API',
+      status: 'waiting-on-you',
+      headline: 'Ready.',
+      nextStep: { goal: 'Ship', doneWhen: 'Green', freeze: '' },
+      tasks: [{ id: 't1', text: 'Do work', state: 'todo', waitsOn: '' }],
+      actions: [{ id: 'send', text: 'Send it.', detail: '', command: '' }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', detail: '', proposal: 'Watch it.' }],
+      questions: [question('gate', { header: '', options: [{ label: 'Yes', description: '', recommended: true }, { label: 'No', description: '' }] })],
+      settled: [{ id: 's1', decision: 'Keep it', reason: '' }],
+      sessions: [{ terminal: 't1', name: 'worker', agent: '', worktree: '', state: '', closeWhen: '' }],
+    }],
+  }));
+
+  // --base 1 on a desk with no brief yet fails with 409 and does not create the desk.
+  const wrongInitial = await run('brief', dir, file, '--base', '1');
+  assert.equal(wrongInitial.code, 1);
+  assert.match(wrongInitial.stderr, /no brief yet, expected brief 1/);
+  assert.equal(existsSync(dir), false);
+
+  // --base=0 succeeds on a new desk, auto-stamps valid local ISO asOf, and prints Brief 1 after bare URL line 1.
+  const first = await run('brief', dir, file, '--base=0');
+  assert.equal(first.code, 0, first.stderr);
+  const firstLines = first.stdout.trim().split('\n');
+  assert.match(firstLines[0], /^http:\/\/127\.0\.0\.1:\d+\/\w+\/t\/[\w.-]+\/ea\/\w+\/$/);
+  assert.equal(firstLines[1], 'Brief 1');
+  const url = firstLines[0];
+  const shown = await view(url);
+  assert.ok(!Number.isNaN(Date.parse(shown.asOf)), `auto-stamped asOf must be valid ISO: ${shown.asOf}`);
+
+  // Non-string optionalText is still rejected.
+  const badOptional = join(scratch, 'bad-optional.json');
+  writeFileSync(badOptional, JSON.stringify({
+    title: 'Brief',
+    summary: 'Bad.',
+    workstreams: [workstream({ actions: [{ id: 'send', text: 'Send it.', detail: 123 }] })],
+  }));
+  const rejected = await run('brief', dir, badOptional);
+  assert.equal(rejected.code, 1);
+  assert.match(rejected.stderr, /detail must be a string/);
+
+  // --base 0 now fails with 409 because desk is at brief 1; --base 1 advances to brief 2.
+  const staleBase = await run('brief', dir, file, '--base', '0');
+  assert.equal(staleBase.code, 1);
+  assert.match(staleBase.stderr, /desk is at brief 1, not 0/);
+  assert.equal((await view(url)).n, 1);
+
+  const badBase = await run('brief', dir, file, '--base', 'two');
+  assert.equal(badBase.code, 64);
+  assert.match(badBase.stderr, /--base takes a brief number/);
+
+  const second = await run('brief', dir, file, '--base', '1');
+  assert.equal(second.code, 0, second.stderr);
+  assert.match(second.stdout, /^Brief 2$/m);
+  assert.equal((await view(url)).n, 2);
+
+  // requireSeenSubmit compares fields explicitly regardless of JSON property order.
+  assert.equal(await post(url, 'draft', { brief: 2, key: 'api/gate', picked: ['Yes'], notes: 'ship' }), 200);
+  const reorderedSubmit = await post(url, 'submit', {
+    brief: 2,
+    seen: {
+      notes: '',
+      drafts: {
+        'api/gate': { unclear: false, edit: null, notes: 'ship', picked: ['Yes'] },
+      },
+    },
+  });
+  assert.equal(reorderedSubmit, 200);
+  const claimed = JSON.parse((await wait(dir)).stdout);
+  assert.equal(claimed.n, 1);
+  assert.equal(claimed.brief, 2);
+});
+
+test('concerns use Agree while historical Do it submissions and desk state remain backwards compatible', async () => {
+  const dir = join(scratch, 'concern-agree-compat');
+  // A question whose own option happens to be literally "Do it" must NOT be rewritten to "Agree".
+  const literalDoItQuestion = question('q-doit', {
+    options: [{ label: 'Do it', recommended: true }, { label: 'Skip' }],
+  });
+  const url = await push(dir, workstream({ questions: [literalDoItQuestion] }));
+
+  // New concern drafts reject legacy "Do it" and accept "Agree".
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Do it'], notes: '' }), 400);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'plan looks good' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/q-doit', picked: ['Do it'], notes: '' }), 200);
+  assert.equal(await post(url, 'submit', { brief: 1 }), 200);
+
+  // Rewrite the stored submission and desk.json to simulate a pre-rename desk with "Do it" on the concern.
+  const subPath = join(dir, 'submissions', '1.json');
+  const sub = JSON.parse(readFileSync(subPath, 'utf8'));
+  sub.submission.workstreams[0].concerns[0].response = 'Do it';
+  writeFileSync(subPath, JSON.stringify(sub, null, 2));
+
+  const deskPathOnDisk = join(dir, 'desk.json');
+  const desk = JSON.parse(readFileSync(deskPathOnDisk, 'utf8'));
+  desk.sent['api/risk'].picked = ['Do it'];
+  writeFileSync(deskPathOnDisk, JSON.stringify(desk, null, 2));
+
+  // view() normalizes the concern's legacy "Do it" -> "Agree", while preserving the question's literal "Do it".
+  const shown = await view(url);
+  assert.deepEqual(shown.sent['api/risk'].picked, ['Agree']);
+  assert.deepEqual(shown.sent['api/q-doit'].picked, ['Do it']);
+
+  // Editing notes on the legacy sent concern succeeds without 400 or 409 conflict.
+  assert.equal(await post(url, 'draft', {
+    brief: 1, key: 'api/risk', picked: ['Agree'], notes: 'updated note',
+    changed: ['notes'], base: { notes: ['plan looks good', 'updated note'] },
+  }), 200);
+
+  // Historical submission renders cleanly in ea-page log and in pastAnswers once the concern is dropped.
+  const logged = (await run('log', dir)).stdout;
+  assert.match(logged, /- Response: Do it/);
+
+  await push(dir, workstream({ concerns: [], questions: [literalDoItQuestion] }));
+  const pastList = await past(url, 'api');
+  const pastConcern = pastList.answers.find((a) => a.title === 'A risk');
+  assert.ok(pastConcern);
+  assert.deepEqual(pastConcern.answer, ['Do it']);
 });

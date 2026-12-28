@@ -25,7 +25,7 @@ import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantPath } from '../tenant.mts';
+import { shows, tenantName, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
@@ -75,6 +75,7 @@ export type SentWorkstream = {
   vetoes?: { id: string; decision: string; reason: string }[];
 };
 export type Submission = { submittedAt: string; notes: string; attachments?: Attachment[]; workstreams: SentWorkstream[] };
+export type ClaimedSubmission = { n: number; brief: number } & Submission;
 
 const MOUNT = 'ea/';
 /** Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
@@ -151,7 +152,7 @@ const writeDesk = (dir: string, desk: Desk) => writeJson(join(dir, 'desk.json'),
  * Takes the oldest submission no `wait` has printed. Creating the marker file lets only one `wait` win.
  * Older versions left the marker empty, and `deskFacts` tells their claims apart by that.
  */
-export function claimSubmission(dir: string): Submission | null {
+export function claimSubmission(dir: string): ClaimedSubmission | null {
   const folder = join(dir, 'submissions');
   for (const n of numbered(folder)) {
     try {
@@ -161,9 +162,10 @@ export function claimSubmission(dir: string): Submission | null {
       throw err;
     }
     const stored = JSON.parse(readFileSync(join(folder, `${n}.json`), 'utf8')) as {
+      brief: number;
       submission: Submission;
     };
-    return stored.submission;
+    return { n, brief: stored.brief, ...stored.submission };
   }
   return null;
 }
@@ -276,17 +278,23 @@ function pastOf(dir: string, workstream: string, at: string): { answers: PastAns
   return { answers, unreadable };
 }
 
-/** Throws unless a `wait` has claimed submission `n`. */
-export function requireClaimed(dir: string, n: number): void {
-  const folder = join(dir, 'submissions');
-  if (!existsSync(join(folder, `${n}.json`))) throw new Error(`no submission ${n} in ${dir}`);
-  if (!existsSync(join(folder, `${n}.delivered`))) {
-    throw new Error(`submission ${n} was never claimed: run ea-page wait ${dir} first`);
+/** Throws unless submission `n` exists on this desk. */
+export function requireSubmission(dir: string, n: number): void {
+  if (!existsSync(join(dir, 'submissions', `${n}.json`))) {
+    throw new Error(`no submission ${n} in ${dir}`);
   }
 }
 
-export const markHandled = (dir: string, n: number) =>
-  writeFileSync(join(dir, 'submissions', `${n}.handled`), '');
+/** Marks submission `n` handled, auto-claiming it if no `wait` has claimed it yet. */
+export function markHandled(dir: string, n: number): void {
+  const folder = join(dir, 'submissions');
+  try {
+    writeFileSync(join(folder, `${n}.delivered`), `${new Date().toISOString()}\n`, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  }
+  writeFileSync(join(folder, `${n}.handled`), '');
+}
 
 export function deskFacts(dir: string): DeskFacts {
   const folder = join(dir, 'submissions');
@@ -300,7 +308,7 @@ export function deskFacts(dir: string): DeskFacts {
   );
   const at = (n: number) => ({ n, path: join(folder, `${n}.json`) });
   const desk = readDesk(dir);
-  const { brief } = currentBrief(dir)!;
+  const { n, brief } = currentBrief(dir)!;
   const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
   const after = unfinishedNeeds(brief);
   return {
@@ -310,6 +318,7 @@ export function deskFacts(dir: string): DeskFacts {
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
     vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
     drafts: draftsIn(brief, desk),
+    latestBrief: join(dir, 'briefs', `${n}.json`),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
 }
@@ -422,6 +431,10 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
 /** An agent could take a pick on a question that the user does not understand for an approval, so it gets none. */
 const decided = ({ picked, unclear }: Answer) => unclear ? [] : picked;
 
+/** Desks saved before the concern option was renamed may still hold "Do it" on concern items. */
+const normalizeConcernPicked = (kind: Item['kind'] | Decision['kind'] | undefined, picked: string[]): string[] =>
+  kind === 'concern' ? picked.map((p) => (p === 'Do it' ? 'Agree' : p)) : picked;
+
 function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission {
   const workstreams = brief.workstreams.map((ws): SentWorkstream => {
     const sent: SentWorkstream = { id: ws.id, answers: [], concerns: [], actions: [] };
@@ -441,7 +454,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
           });
           break;
         case 'concern':
-          sent.concerns.push({ id, response: picked[0] ?? null, notes, ...withFiles });
+          sent.concerns.push({ id, response: normalizeConcernPicked('concern', picked)[0] ?? null, notes, ...withFiles });
           break;
         case 'action':
           sent.actions.push({ id, done: picked.includes(DONE), notes, ...(edit && { message: edit.text }), ...withFiles });
@@ -506,6 +519,10 @@ function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
 
+/** The newest desk of a tenant that has a brief, or null if none exists. */
+export const newestDesk = (tenant: string): string | null =>
+  shownDesks(tenant).at(-1)?.dir ?? null;
+
 /** What `list` prints for each desk of a tenant, the one with the newest brief last. */
 export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
@@ -563,17 +580,38 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
     throw new HttpError(400, '"dir" must be an absolute path');
   }
+  if (body.base !== undefined && (typeof body.base !== 'number' || !Number.isInteger(body.base) || body.base < 0)) {
+    throw new HttpError(400, '"base" must be a non-negative integer');
+  }
+  const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
+  const existingPath = existsSync(body.dir) ? realpathSync(body.dir) : null;
+  const existingDesk = existingPath ? desks()[deskId(existingPath)] : undefined;
+  if (existingDesk?.tenant && pushed && existingDesk.tenant !== pushed) {
+    throw new HttpError(
+      409,
+      `desk ${existingPath} belongs to tenant "${tenantName(existingDesk.tenant)}" (${existingDesk.tenant}), not "${tenantName(pushed)}" (${pushed}); pass --repo ${existingDesk.tenant} or push to a desk for ${tenantName(pushed)}`,
+    );
+  }
+  const before = existingPath ? currentBrief(existingPath) : null;
+  const currentN = before?.n ?? 0;
+  if (body.base !== undefined && currentN !== body.base) {
+    throw new HttpError(
+      409,
+      currentN === 0
+        ? `desk has no brief yet, expected brief ${body.base}`
+        : `desk is at brief ${currentN}, not ${body.base}; read the latest brief before pushing`,
+    );
+  }
   const brief = parseBrief(body.brief);
   const agentPane = parseAgentPane(body.agentPane);
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
   const id = deskId(dir);
   keepPictures(dir, picturesOf(brief));
-  const before = currentBrief(dir);
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
-  writeJson(join(dir, 'briefs', `${(before?.n ?? 0) + 1}.json`), brief);
+  const briefNumber = currentN + 1;
+  writeJson(join(dir, 'briefs', `${briefNumber}.json`), brief);
   const { [id]: existing, ...others } = desks();
-  const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
   const tenant = existing?.tenant ?? pushed;
   writeJson(desksPath(), {
     ...others,
@@ -581,6 +619,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   });
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
+  return { brief: briefNumber };
 };
 
 /** Refuses a request made on a brief that a newer one has replaced. */
@@ -632,7 +671,7 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
   const desk = readDesk(dir);
   const saved: Answer | undefined = desk.drafts[key] ?? desk.sent[key];
   const currentValues = {
-    picked: saved?.picked ?? [],
+    picked: normalizeConcernPicked(item.kind, saved?.picked ?? []),
     notes: saved?.notes ?? '',
     edit: saved?.edit?.text ?? null,
     unclear: Boolean(saved?.unclear),
@@ -656,8 +695,8 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
           unclear: currentValues.unclear,
           ...(currentAttachments.length && { attachments: currentAttachments }),
         },
-        draft: desk.drafts[key] ? answerView(desk.drafts[key], at) : null,
-        sent: desk.sent[key] ? answerView(desk.sent[key], at) : null,
+        draft: desk.drafts[key] ? answerView(desk.drafts[key], at, item.kind) : null,
+        sent: desk.sent[key] ? answerView(desk.sent[key], at, item.kind) : null,
       });
     }
   }
@@ -757,12 +796,22 @@ const requireShown = (brief: Brief, desk: Desk, edits: unknown) => {
   }
 };
 
-const draftSnapshot = (draft: Answer) => ({
-  picked: draft.picked,
+const draftSnapshot = (draft: Answer, kind?: Item['kind'] | Decision['kind']) => ({
+  picked: normalizeConcernPicked(kind, draft.picked),
   notes: draft.notes,
   edit: draft.edit?.text ?? null,
   unclear: Boolean(draft.unclear),
 });
+
+function sameDraftSnapshot(actual: ReturnType<typeof draftSnapshot> | null, expected: unknown): boolean {
+  if (actual === null) return expected === null;
+  if (!isRecord(expected) || !isStringList(expected.picked)) return false;
+  const picked = expected.picked;
+  if (actual.picked.length !== picked.length || actual.picked.some((v, i) => v !== picked[i])) {
+    return false;
+  }
+  return actual.notes === expected.notes && actual.edit === expected.edit && actual.unclear === expected.unclear;
+}
 
 /** Refuses a submit whose `seen` snapshot disagrees with what the server would send. Older pages send no `seen`. */
 const requireSeenSubmit = (brief: Brief, desk: Desk, seen: unknown) => {
@@ -778,9 +827,9 @@ const requireSeenSubmit = (brief: Brief, desk: Desk, seen: unknown) => {
     ];
     for (const [key, item] of entries) {
       const draft = desk.drafts[key];
-      const actual = draft && sends(item, draft) ? draftSnapshot(draft) : null;
+      const actual = draft && sends(item, draft) ? draftSnapshot(draft, item.kind) : null;
       const expected = seen.drafts[key] ?? null;
-      if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+      if (!sameDraftSnapshot(actual, expected)) {
         throw new HttpError(409, `an answer in ${ws.name} changed on another page. Check it, then submit again.`);
       }
     }
@@ -812,7 +861,7 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     }
     const attachments = item.kind === 'decision' ? [] : attachmentsFor(desk, key, draft.notes, draft.attachments);
     const { attachments: _dropped, ...rest } = draft;
-    sent[key] = { ...rest, picked: decided(draft), ...(attachments.length && { attachments }), at };
+    sent[key] = { ...rest, picked: normalizeConcernPicked(item.kind, decided(draft)), ...(attachments.length && { attachments }), at };
     delete undone[key];
   }
   const uploads = desk.uploads ? { ...desk.uploads } : undefined;
@@ -827,11 +876,16 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   });
 };
 
-const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
+const answerView = <T extends Answer>(
+  answer: T,
+  at: string,
+  kind?: Item['kind'] | Decision['kind'],
+): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
   const { attachments, ...rest } = answer;
+  const normalized = { ...rest, picked: normalizeConcernPicked(kind, rest.picked) };
   return attachments?.length
-    ? { ...rest, attachments: attachments.map((a) => attachmentView(a, at)) }
-    : rest;
+    ? { ...normalized, attachments: attachments.map((a) => attachmentView(a, at)) }
+    : normalized;
 };
 
 const view = (id: string, dir: string, { base, related }: Site) => {
@@ -858,8 +912,9 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
-  const drafts = Object.fromEntries(Object.entries(desk.drafts).map(([k, v]) => [k, answerView(v, at)]));
-  const sent = Object.fromEntries(Object.entries(desk.sent).map(([k, v]) => [k, answerView(v, at)]));
+  const items = answerable(current.brief);
+  const drafts = Object.fromEntries(Object.entries(desk.drafts).map(([k, v]) => [k, answerView(v, at, items.get(k)?.kind)]));
+  const sent = Object.fromEntries(Object.entries(desk.sent).map(([k, v]) => [k, answerView(v, at, items.get(k)?.kind)]));
   const overallAttachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
   return {
     n: current.n,
@@ -913,8 +968,8 @@ const handoffOf = (dir: string, workstream: string | null) =>
 async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
   if (req.method === 'POST' && path === 'api/push') {
-    await push(tabs, req);
-    return sendJson(res, { ok: true });
+    const { brief } = await push(tabs, req);
+    return sendJson(res, { ok: true, brief });
   }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);

@@ -9,7 +9,7 @@ import { parseQuestion, type Question } from '../question.mts';
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
 export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
 export const LEVELS = ['high', 'medium', 'low'] as const;
-export const RESPONSES = ['Do it', 'Leave it', 'Talk it through'];
+export const RESPONSES = ['Agree', 'Leave it', 'Talk it through'];
 export const DONE = 'Done';
 export const VETO = 'Veto';
 
@@ -330,9 +330,19 @@ function parseWorkstream(value: unknown, position: string): Workstream {
   return ws;
 }
 
+function localIsoNow(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const offset = -now.getTimezoneOffset();
+  const sign = offset >= 0 ? '+' : '-';
+  const abs = Math.abs(offset);
+  const tz = offset === 0 ? 'Z' : `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}${tz}`;
+}
+
 export function parseBrief(input: unknown): Brief {
   const b = record(input, 'a brief');
-  const asOf = text(b, 'asOf', '');
+  const rawAsOf = optionalText(b, 'asOf', '');
+  const asOf = rawAsOf || localIsoNow();
   if (Number.isNaN(Date.parse(asOf))) throw new InputError('asOf must be an ISO date and time');
   const workstreams = list(b, 'workstreams', '', parseWorkstream);
   if (workstreams.length === 0) throw new InputError('workstreams needs at least one workstream');

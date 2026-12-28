@@ -1,10 +1,11 @@
-import { execFile, execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { claimRound } from '../agent-pages/grill/server.mts';
 import { guard } from './page-harness.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
@@ -418,11 +419,23 @@ test('close ends a running wait with its own exit code', async () => {
   assert.equal(ended.code, 4);
   assert.deepEqual(JSON.parse(ended.stdout), { round: 1, closed: true, note: 'answered in chat: yes' });
 
-  const again = await run('wait', dir, '--timeout', '1');
-  assert.equal(again.code, 4);
+  // Closed round was atomically claimed once; a repeat wait does not replay exit 4 forever.
+  const again = await run('wait', dir, '--timeout=0.2');
+  assert.equal(again.code, 2);
+  assert.match(again.stderr, /round 1 was already delivered; waiting for a new round/);
+
+  // Closing with no active waiter delivers exit 4 once to the first wait, then exit 2 after.
+  await run('round', dir, roundFile('c2.json', [question('b')]));
+  assert.equal((await run('close', dir, '--note', 'also in chat')).code, 0);
+  const firstCloseWait = await run('wait', dir, '--timeout=1');
+  assert.equal(firstCloseWait.code, 4);
+  assert.deepEqual(JSON.parse(firstCloseWait.stdout), { round: 2, closed: true, note: 'also in chat' });
+  const secondCloseWait = await run('wait', dir, '--timeout=0.2');
+  assert.equal(secondCloseWait.code, 2);
 
   const view = await (await call(`api/session?id=${await sessionFor('closed')}`)).json();
   assert.equal(view.rounds[0].status, 'closed');
+  assert.equal(view.rounds[1].status, 'closed');
 
   const twice = await run('close', dir);
   assert.equal(twice.code, 1);
@@ -1249,4 +1262,104 @@ test('unclear strips selected to [] in wait output and api/close rejects proxied
   assert.deepEqual(answers.answers[0].selected, []);
   assert.equal(answers.answers[0].unclear, true);
   assert.equal(answers.answers[0].notes, 'need details');
+});
+
+test('grill-page wait claims atomically, never replays delivered rounds, and guards duplicate waiters', async (t) => {
+  const { dir, session } = await startSession('atomic-wait', 'a');
+  await call('api/draft', { session, round: 1, id: 'a', selected: ['Yes'], notes: 'first' });
+  await call('api/submit', { session, round: 1 });
+
+  // Atomic .delivered claiming: only one claimRound call wins round 1.
+  const firstClaim = claimRound(dir);
+  const secondClaim = claimRound(dir);
+  assert.equal(firstClaim?.n, 1);
+  assert.equal(secondClaim, null);
+  assert.ok(existsSync(join(dir, 'rounds', '1.delivered')));
+
+  // Repeat wait on an already-delivered round does NOT replay round 1; it waits for a new round.
+  const repeat = await run('wait', dir, '--timeout=0.1');
+  assert.equal(repeat.code, 2);
+  assert.equal(repeat.stdout, '');
+  assert.match(repeat.stderr, /round 1 was already delivered; waiting for a new round/);
+
+  // A live waiter blocks a duplicate waiter unless --replace is passed, and receives round 2 once submitted.
+  const firstWait = spawn(process.execPath, [cli, 'wait', dir], {
+    env: { ...env, HC_TERMINAL_ID: 't-grill-1' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(() => firstWait.kill('SIGKILL'));
+  const firstOut: string[] = [];
+  firstWait.stdout.on('data', (chunk) => firstOut.push(String(chunk)));
+  const firstExited = new Promise<number | null>((resolve) => firstWait.once('exit', resolve));
+
+  // Wait until the waiter record file exists on disk instead of racing duplicate CLI calls.
+  const waiters = join(env.AGENT_PAGES_HOME, 'waiters');
+  const hasWaiterFile = () =>
+    existsSync(waiters) &&
+    readdirSync(waiters, { recursive: true, encoding: 'utf8' }).some((f) => f.endsWith(`${firstWait.pid}.json`));
+  const deadline = Date.now() + 5_000;
+  while (!hasWaiterFile()) {
+    assert.ok(Date.now() < deadline, 'firstWait left no waiter record');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assert.equal(firstWait.exitCode, null);
+
+  const dup = await run('wait', dir, '--timeout=0');
+  assert.equal(dup.code, 1);
+  assert.match(dup.stderr, new RegExp(`a wait already runs on this session: pid ${firstWait.pid} \\(t-grill-1\\)`));
+
+  // Bad --timeout fails BEFORE --replace can kill the healthy live waiter.
+  const badReplace = await run('wait', dir, '--replace', '--timeout=bad');
+  assert.equal(badReplace.code, 64);
+  assert.equal(firstWait.exitCode, null);
+
+  // --replace terminates firstWait and takes over to receive round 2.
+  const replaced = run('wait', dir, '--replace', '--timeout=15');
+  assert.notEqual(await firstExited, 0);
+  assert.equal(firstOut.join(''), '');
+
+  await run('round', dir, roundFile('atomic-wait-2.json', [question('b')]));
+  await call('api/draft', { session, round: 2, id: 'b', selected: ['No'], notes: 'second' });
+  await call('api/submit', { session, round: 2 });
+
+  const got = await replaced;
+  assert.equal(got.code, 0, got.stderr);
+  assert.equal(JSON.parse(got.stdout).round, 2);
+  assert.deepEqual(JSON.parse(got.stdout).answers[0].selected, ['No']);
+});
+
+test('grill-page log renders referenced attachments and parseRound checks questions+settled ID uniqueness together', async () => {
+  // Duplicate ID across questions and settled in round 1 is rejected.
+  const dupeRes = await run(
+    'round',
+    join(scratch, 'dupe-qs'),
+    writeRound('dupe-qs.json', {
+      questions: [question('shared')],
+      settled: [{ id: 'shared', decision: 'Keep it' }],
+    }),
+  );
+  assert.equal(dupeRes.code, 1);
+  assert.match(dupeRes.stderr, /id "shared" appears twice/);
+
+  // roundLog renders only referenced attachments (matching ea/log.mts).
+  const { dir, session } = await startSession('log-attach', 'a');
+  const a1 = await (await fetch(`${base}api/attach?session=${session}&round=1&id=a&name=shot.png`, {
+    method: 'POST',
+    headers: { 'content-type': 'image/png', origin },
+    body: new Uint8Array([137, 80, 78, 71]),
+  })).json();
+  const a2 = await (await fetch(`${base}api/attach?session=${session}&round=1&id=a&name=dropped.txt`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain', origin },
+    body: 'unused',
+  })).json();
+  assert.equal((await call('api/draft', {
+    session, round: 1, id: 'a', selected: ['Yes'], notes: `see ${a1.marker}`,
+  })).status, 200);
+  assert.equal((await call('api/submit', { session, round: 1 })).status, 200);
+
+  const logged = await run('log', dir);
+  assert.equal(logged.code, 0, logged.stderr);
+  assert.ok(logged.stdout.includes(`- Attachment: ${a1.marker} (\`${a1.path}\`)`), logged.stdout);
+  assert.ok(!logged.stdout.includes(a2.marker), 'unreferenced attachment must be excluded from log');
 });

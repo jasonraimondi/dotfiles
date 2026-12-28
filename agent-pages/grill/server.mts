@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
@@ -111,24 +111,40 @@ export function allRounds(dir: string): Round[] {
   return rounds;
 }
 
-/**
- * The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest.
- * An abort tells the agent to stop, so it no longer counts once the user has submitted a later round.
- */
-export function roundToAwait(dir: string): Round | null {
-  const rounds = allRounds(dir);
-  const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
-  const unread = rounds.find((r) =>
-    r.delivered === false &&
-    (r.status === 'submitted' || (r.status === 'aborted' && r.n > lastSubmitted))
-  );
-  return unread ?? latestRound(dir);
-}
+const deliveredPath = (dir: string, n: number) =>
+  join(dir, 'rounds', `${n}.delivered`);
 
-export function markDelivered(dir: string, round: Round): void {
+const isDelivered = (dir: string, round: Round) =>
+  round.delivered !== false || existsSync(deliveredPath(dir, round.n));
+
+function markDelivered(dir: string, round: Round): void {
   if (round.delivered === false) {
     writeJson(roundPath(dir, round.n), { ...round, delivered: true });
   }
+}
+
+/**
+ * Atomically claims the oldest ended round no `wait` has printed (`submitted`, or `aborted` /
+ * `closed` after the last submitted round). Creating `<n>.delivered` with `wx` guarantees only one
+ * waiter wins each round.
+ */
+export function claimRound(dir: string): Round | null {
+  const rounds = allRounds(dir);
+  const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
+  for (const round of rounds) {
+    const claimable = round.status === 'submitted' ||
+      ((round.status === 'aborted' || round.status === 'closed') && round.n > lastSubmitted);
+    if (!claimable || isDelivered(dir, round)) continue;
+    try {
+      writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw err;
+    }
+    markDelivered(dir, round);
+    return round;
+  }
+  return null;
 }
 
 const skipped = (q: Question) => isBlank(q.draft);
@@ -175,6 +191,9 @@ export function roundLog(round: Round): string {
       : q.draft.selected.join(', ') || 'none';
     out.push(...pictureLines(q.context), `- Choice: ${choice}`);
     if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
+    for (const a of usedAttachments(q.draft.attachments, q.draft.notes)) {
+      out.push(`- Attachment: ${a.marker} (\`${a.path}\`)`);
+    }
     const rejected = q.options
       .filter((o) => !q.draft.selected.includes(o.label))
       .filter((o) => !(skipped(q) && o.recommended))
@@ -271,8 +290,7 @@ function parseRound(
   if (questions.length === 0 && settled.length === 0) {
     throw new HttpError(400, 'a round needs "questions" or "settled" entries');
   }
-  const dupe = firstDuplicate(questions.map((q) => q.id)) ??
-    firstDuplicate(settled.map((s) => s.id));
+  const dupe = firstDuplicate([...questions.map((q) => q.id), ...settled.map((s) => s.id)]);
   if (dupe) throw new HttpError(400, `id "${dupe}" appears twice`);
   return {
     title: typeof input.title === 'string' ? input.title : undefined,
@@ -309,7 +327,7 @@ function unreadIn({ dir, done, group }: Summary): Unread | null {
   if (done || group === 'done') return null;
   try {
     const files = allRounds(dir)
-      .filter((r) => r.status === 'submitted' && r.delivered === false)
+      .filter((r) => r.status === 'submitted' && !isDelivered(dir, r))
       .map(({ n }) => ({ n, path: roundPath(dir, n) }));
     return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
   } catch {
