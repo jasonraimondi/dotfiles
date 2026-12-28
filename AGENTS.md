@@ -32,6 +32,7 @@ node --test tests/grill-blank.test.mts  # What counts as answered in a grill rou
 node --test tests/agent-pages-settings.test.mts  # The theme and notification settings of a browser (agent-pages/settings.mjs)
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
+bash tests/merge-and-install.test.sh  # Merge and install a PR, with stubs for gh and setup-home.sh
 bash tests/agent-shell.test.sh   # Aliases and word splitting in an agent's zsh and a person's
 bash tests/git-cleanup.sh        # Branch cleanup script against a throwaway bare repo
 bash tests/secrets.sh            # Lazy secret wrappers in 01-secrets.zsh with a stub secret binary
