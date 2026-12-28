@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -224,11 +224,34 @@ export const terminal = (address: string, cwd: string, status: object | null, st
  * from the start, and does not end by itself.
  */
 export function fakeHerdr(folder: string) {
-  const [events, starts, focused] = ['hc.events', 'hc.starts', 'herdr-app.calls'].map((name) => join(folder, name));
-  for (const file of [events, starts, focused]) writeFileSync(file, '');
+  const [events, starts, focused, runs] = ['hc.events', 'hc.starts', 'herdr-app.calls', 'hc.runs'].map((name) => join(folder, name));
+  for (const file of [events, starts, focused, runs]) writeFileSync(file, '');
   writeFileSync(join(folder, 'hc'), `#!/bin/sh
 if [ "$1" = events ]; then echo "$$ $*" >> '${starts}'; exec tail -n +1 -f '${events}'; fi
-cat "${folder}/hc.$2.json"
+cd '${folder}'
+if [ -f hc.down ]; then exit 1; fi
+if [ "$1 $2" = "ls --json" ]; then
+  if [ -f hc.children ]; then cat hc.children; else echo '{"terminals":[]}'; fi
+  exit
+fi
+if [ "$1" = ls ]; then
+  if [ -f "hc.$3" ]; then echo '{"terminals":[{"address":"t9"}]}'; else echo '{"terminals":[]}'; fi
+  exit
+fi
+if [ "$1" = run ]; then
+  # The call counts once the terminal is there, so that a test can then change what it says.
+  if [ ! -f hc.refusal ]; then
+    for arg; do case "$arg" in ea.desk=*) touch "hc.$arg";; esac; done
+    echo '{"address":"t9","state":"live","status":null,"foreground":{"name":"zsh"}}' > hc.t9.json
+  fi
+  { printf '%s\\037' "$@"; echo; } >> hc.runs
+  if [ -f hc.refusal ]; then cat hc.refusal >&2; exit 1; fi
+  cat hc.t9.json
+  exit
+fi
+if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
+if [ ! -f "hc.$2.json" ]; then exit 3; fi
+cat "hc.$2.json"
 `, { mode: 0o755 });
   writeFileSync(join(folder, 'herdr-app'), `#!/bin/sh\necho "$*" >> '${focused}'\n`, { mode: 0o755 });
   const lines = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean);
@@ -244,14 +267,34 @@ cat "${folder}/hc.$2.json"
       event('status', address, { status, status_ms: statusMs }),
     /** What `hc get` answers for a terminal. */
     place: (address: string, cwd: string) =>
-      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify(terminal(address, cwd, null))),
+      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify({ state: 'live', ...terminal(address, cwd, null) })),
     /** The process id and the arguments of each `hc events` so far. */
     starts: () => lines(starts).map((line) => ({ pid: Number(line.split(' ')[0]), args: line.split(' ').slice(1).join(' ') })),
     focused: () => lines(focused),
+    /** The arguments of each `hc run` so far. The terminal it starts is `t9`. */
+    runs: () => lines(runs).map((line) => line.split('\x1f').slice(0, -1)),
+    /** What `hc get` says of the terminal that `hc run` started. */
+    started: (facts: object) =>
+      writeFileSync(join(folder, 'hc.t9.json'), JSON.stringify({ address: 't9', state: 'live', status: null, foreground: { name: 'zsh' }, ...facts })),
+    /** Makes `hc run` fail with these words, or work again. */
+    refuseRuns: (message: string | null) =>
+      message === null
+        ? rmSync(join(folder, 'hc.refusal'))
+        : writeFileSync(join(folder, 'hc.refusal'), JSON.stringify({ error: { kind: 'spawn_failed', message } })),
+    /** Makes these the live terminals of `hc ls`. */
+    listed: (...terminals: object[]) => writeFileSync(join(folder, 'hc.children'), JSON.stringify({ terminals })),
+    /** Makes every `hc` but `hc events` fail. */
+    down: () => writeFileSync(join(folder, 'hc.down'), ''),
   };
 }
 
 export type Pages = {
+  /** Makes a folder for a repository, which Claude Code trusts unless told otherwise. */
+  repository(name: string, options?: { trusted?: boolean }): string;
+  /** The folder that the server takes for the home folder of the user. */
+  userHome: string;
+  /** The notebook of the user. */
+  notebook: string;
   /** The Herdr that the server follows. */
   herdr: ReturnType<typeof fakeHerdr>;
   /** Pushes a round to the grill `name` and returns the address of the grill. */
@@ -282,9 +325,14 @@ export async function startPages(t: TestContext): Promise<Pages> {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-harness-')));
   const home = join(scratch, 'home');
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const [userHome, notebook] = ['user', 'notebook'].map((name) => join(scratch, name));
+  for (const folder of [userHome, notebook]) mkdirSync(folder);
+  symlinkSync('/usr/bin/true', join(scratch, 'claude'));
   const herdr = fakeHerdr(scratch);
   const server = guard(scratch, [process.execPath, join(import.meta.dirname, '..', 'agent-pages', 'serve.mts')], {
     ...process.env,
+    HOME: userHome,
+    AI_NOTEBOOK_PATH: notebook,
     AGENT_PAGES_HOME: home,
     AGENT_PAGES_HOST: '127.0.0.1',
     AGENT_PAGES_URL: '',
@@ -313,8 +361,18 @@ export async function startPages(t: TestContext): Promise<Pages> {
     await post('ea/api/push', { dir: dir(name), tenant, ...extra, brief });
     return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
   };
+  const trusted: Record<string, object> = {};
   return {
     herdr,
+    userHome,
+    notebook,
+    repository(name, { trusted: isTrusted = true } = {}) {
+      const folder = join(userHome, 'code', name);
+      mkdirSync(folder, { recursive: true });
+      trusted[folder] = { hasTrustDialogAccepted: isTrusted };
+      writeFileSync(join(userHome, '.claude.json'), JSON.stringify({ projects: trusted }));
+      return folder;
+    },
     async round(name, round, tenant = defaultTenant) {
       await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
@@ -650,7 +708,7 @@ async function openPage(
       onEventSource = () => reconnected.resolve();
       await send('Page.reload');
       await within(reconnected.promise, 'the event stream after reload');
-      await page.until(() => document.querySelector('main .round, main .workstream') !== null, true);
+      await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
     },
     async type(text) {
       for (const key of text) {
@@ -677,6 +735,6 @@ async function openPage(
   };
   // Before this the page would miss what another page or a push changes.
   if (waitForEventSource) await within(connected.promise, 'the event stream of the page');
-  await page.until(() => document.querySelector('main .round, main .workstream') !== null, true);
+  await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
   return page;
 }

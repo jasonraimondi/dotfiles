@@ -357,7 +357,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
               ${idea.answer ? html`<p class="notes">${rich(idea.answer)}</p>` : null}
               ${own?.refused || own?.failed ? html`<p class="delivery late" role="status">${`Not started: ${own.refused ?? own.failed}`}</p>` : null}
               <div class="composer-tools">
-                <span class=${isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${stateText(idea)}`}</span>
+                <span class=${idea.state !== 'sent' && isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${idea.state === 'sent' ? 'Saved' : stateText(idea)}`}</span>
                 <button type="button" aria-disabled=${Boolean(starting)} onClick=${() => post({
                   // Two devices that start the same idea make one message.
                   key: `start-${idea.workstream}`, workstream: idea.workstream, mode: 'auto', text: idea.text, attachments: idea.attachments ?? [],
@@ -403,6 +403,16 @@ export function conversations({ desk, getView, draw, load, sent }) {
         ...outbox.filter((m) => m.workstream !== null && !m.key.startsWith('start-')).map((m) => [m.workstream, composers.get(m.workstream)?.name]),
       ]);
       return [...wanted].filter(([id]) => !ids.has(id)).map(([id, name]) => ({ id, name: name || id }));
+    },
+    /** Takes what was typed and not yet sent along to the desk that the first message made. */
+    moveTo(id) {
+      for (const kind of ['typed', 'outbox']) {
+        for (const [key, value] of saved(kind)) {
+          save(store(kind, key), null);
+          save(`ea-${kind}:${id}:${key}`, value);
+        }
+      }
+      outbox = [];
     },
     /** The composers that hold a text which was not sent, by the id of their workstream. */
     typed: () => [...composers].filter(([, own]) => own.text.trim()).map(([id]) => id),

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -369,6 +369,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await other.click('[id="a/send/notes"]');
     await other.type('abcd');
     await until(label, ['Submit 2 answers']);
+    // The label is right from the first letter that the other device saved.
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcd');
     assert.deepEqual([await mine.value('#overall-notes'), await mine.eval(caret), await mine.eval(() => scrollY)], ['mine', 4, scroll]);
     held.end();
     await until(() => other.value('#overall-notes'), 'mine');
@@ -811,10 +813,18 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
     for (const { id } of many) await mine.click(`[id="a/${id}/Yes"]`);
     await mine.click('#send .primary');
-    await until(async () => (await other.texts('.item[data-state=sent]')).length, 30);
+    const all30 = async (what: string, count: () => Promise<number>) => {
+      try {
+        await until(count, 30);
+      } catch {
+        const bars = await Promise.all([mine, other].map(async (page) => (await page.texts('#send')).join(' ')));
+        assert.fail(`${what}: ${await count()} of 30. #send of the page that submits: "${bars[0]}", of the other: "${bars[1]}"`);
+      }
+    };
+    await all30('the other page shows the answers as sent', async () => (await other.texts('.item[data-state=sent]')).length);
     await brief(decision.questions);
     await mine.click('.past > summary');
-    await until(async () => (await pastEntries(mine)).length, 30);
+    await all30('the past answers load', async () => (await pastEntries(mine)).length);
     const top = () => mine.eval(() => {
       const li = [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!;
       return Math.round(li.getBoundingClientRect().top);
@@ -883,6 +893,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const page = await browser.page(t, await pages.brief('unsent', workstream('a', decision)), { width: 390 });
     const tops = () => page.eval(() => ['.option', '.tools', '.item textarea'].map((s) => document.querySelector(s)!.getBoundingClientRect().top));
     const hint = () => page.texts('.unsent');
+    // When Herdr is slow this line comes after the brief, and can take more room.
+    await until(async () => (await page.texts('.ea-state .status'))[0] !== '', true);
     await page.click('[id="a/gate/Yes"]');
     const before = await tops();
     assert.deepEqual(await hint(), []);
@@ -2559,7 +2571,9 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.click('.composer button', 'Send');
     await until(() => states(page), ['Sent']);
     const delivered = join(pages.folder('state'), 'submissions', '1.delivered');
-    writeFileSync(delivered, `${new Date(Date.now() - 12.5 * 60_000).toISOString()}\n`);
+    // The server reads the file at any moment, and an empty one counts as received just now.
+    writeFileSync(`${delivered}.new`, `${new Date(Date.now() - 12.5 * 60_000).toISOString()}\n`);
+    renameSync(`${delivered}.new`, delivered);
     await until(() => states(page), ['Received 12 min ago, no action yet']);
     assert.deepEqual(await page.texts('#drawer [data-status=unread]'), ['Message: Received 12 min ago, no action yet']);
     await pages.write('state', { kind: 'progress', workstream: 'api', text: 'Reading `a.ts`' });
@@ -2781,5 +2795,139 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('.lines .chip a'), ['[Image #1]']);
     assert.equal(pages.submission('work').submission.message.text, '[Image #1] see');
     assert.equal(existsSync(pages.submission('work').submission.message.attachments[0].path), true);
+  });
+
+  test('a message that finds no EA tells how the start goes, until the EA waits for messages', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'start', workstream('api'));
+    const page = await browser.page(t, url, { width: 390 });
+    const state = () => page.texts('.ea-state');
+    await until(state, ['No EA is open. A message or your answers start one. Start your EA']);
+    await page.click('.steer button', 'Message');
+    await page.type('go on');
+    await page.click('.composer button', 'Send');
+    await until(state, ['Starting your EA…']);
+    await page.click('.composer textarea');
+    await page.type('and more');
+    await until(() => JSON.parse(readFileSync(join(pages.folder('start'), 'ea.json'), 'utf8')).terminal, 't9');
+    pages.herdr.started({ foreground: { name: 'claude' }, status: { state: 'blocked' } });
+    await until(state, ['Your EA waits on a prompt. Answer it in Herdr on your Mac (t9).']);
+    const waiters = join(pages.folder('home'), 'waiters', dirId(pages.folder('start')));
+    mkdirSync(waiters, { recursive: true });
+    const pane = { host: 'herdr', id: 't9', label: 'Herdr t9', raise: [] };
+    writeFileSync(join(waiters, `${process.pid}.json`), JSON.stringify({ startedAt: new Date().toISOString(), agentPane: pane }));
+    pages.herdr.started({ foreground: { name: 'claude' }, status: { state: 'working' } });
+    await page.eval(() => document.dispatchEvent(new Event('visibilitychange')));
+    await until(state, ['Your EA is open and gets what you send.']);
+    assert.equal(await page.value('.composer textarea'), 'and more');
+    assert.equal(pages.herdr.runs().length, 1);
+  });
+
+  test('a start that fails says why, and its button tries again', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.refuseRuns('no room');
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'fail', workstream('api')));
+    const state = () => page.texts('.ea-state');
+    await page.click('.ea-state button', 'Start your EA');
+    await until(state, ['Your EA could not start: Herdr refused: no room. Try again']);
+    pages.herdr.refuseRuns(null);
+    const lost = page.fault('api/start', 'lost-request');
+    await page.click('.ea-state button', 'Try again');
+    await lost.hit();
+    await until(state, ['No connection, so nothing started. Try again']);
+    await page.click('.ea-state button', 'Try again');
+    await until(() => pages.herdr.runs().length, 2);
+    await until(state, ['Starting your EA… Start your EA']);
+  });
+
+  test('a repository without a brief takes a first request, and both devices go to the desk it makes', async (t) => {
+    const pages = await startPages(t);
+    const grill = await pages.round('first', questions('a'), pages.repository('shop'));
+    const url = `${grill.split('#')[0]}ea/`;
+    const [phone, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(await phone.texts('h1'), ['shop']);
+    await other.click('button', 'New request');
+    await other.type('half a thought');
+    await phone.click('button', 'New request');
+    await phone.type('Sort the shelves');
+    const lost = phone.fault('api/message', 'lost-reply');
+    await phone.click('.composer button', 'Send');
+    await lost.hit();
+    for (const page of [phone, other]) {
+      await page.until(() => /\/ea\/[0-9a-f]{12}\//.test(location.pathname), true);
+      await until(() => page.texts('.workstream h2'), ['Sort the shelves']);
+    }
+    await until(() => other.value('#new-request'), 'half a thought');
+    await until(() => phone.texts('.lines .mine .formatted'), ['Sort the shelves']);
+    await until(() => pages.herdr.runs().length, 1);
+  });
+
+  test('work that nobody reads is named, and the button for an EA beside it keeps the focus while one starts', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'unread', workstream('api', decision));
+    const page = await browser.page(t, url, { width: 390 });
+    const state = () => page.texts('.ea-state .status');
+    await until(state, ['No EA is open. A message or your answers start one.']);
+    // Only a page can start an EA, so this one has to be asked for.
+    const body = JSON.stringify({ key: 'key-0000001', mode: 'auto', text: 'Hello' });
+    assert.equal((await fetch(`${url}api/message`, { method: 'POST', body })).status, 200);
+    await until(() => page.texts('#send .unread'), ['No agent has read this yet Copy message for an agent Start your EA']);
+    // The line has changed by then, and does not wait for the next time that the page asks by itself.
+    assert.deepEqual(await state(), ['No EA is open, so nobody has read what you sent.']);
+    await page.click('#send .start-ea');
+    await until(() => pages.herdr.runs().length, 1);
+    await until(() => page.eval(() => {
+      const { activeElement: at } = document;
+      return [at!.closest('#send') !== null, at!.className, at!.getAttribute('aria-disabled')];
+    }), [true, 'start-ea', 'true']);
+    await page.press('Enter');
+    await until(state, ['Starting your EA…']);
+    pages.herdr.started({ foreground: { name: 'claude' }, status: { state: 'blocked' } });
+    await until(state, ['Your EA waits on a prompt. Answer it in Herdr on your Mac (t9).']);
+    assert.equal(await page.eval(() => document.activeElement!.id), 'new-request/open');
+    assert.equal(pages.herdr.runs().length, 1);
+  });
+
+  test('a message while Herdr is down says at once that no EA was started', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'down', workstream('api')));
+    const state = () => page.texts('.ea-state .status');
+    await until(state, ['No EA is open. A message or your answers start one.']);
+    pages.herdr.down();
+    const before = Date.now();
+    await page.click('.steer button', 'Message');
+    await page.type('go on');
+    await page.click('.composer button', 'Send');
+    await until(state, ['Herdr did not answer, so this page cannot tell whether your EA is open. Anything you send is saved, but no EA starts until this page can tell. Try again later.']);
+    assert.ok(Date.now() - before < 8_000, 'the page did not wait for its next look');
+  });
+
+  test('an idea saved for later is on the list at once, and starts no EA', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'later', workstream('api')));
+    await page.click('button', 'New request');
+    await page.type('Paint the door');
+    await page.eval(() => {
+      const mode = document.querySelector<HTMLSelectElement>('.composer select')!;
+      mode.value = 'later';
+      mode.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.click('.composer button', 'Send');
+    await until(() => page.texts('.saved-ideas .formatted'), ['Paint the door']);
+    assert.match((await page.texts('.saved-ideas .delivery'))[0], / · Saved$/);
+    assert.deepEqual(await page.texts('.ea-state .status'), ['No EA is open. A message or your answers start one.']);
+    assert.deepEqual(pages.herdr.runs(), []);
+  });
+
+  test('answers whose start fails show as sent, and as read by nobody', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.refuseRuns('no room');
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'answers', workstream('api', decision)), { width: 390 });
+    await page.click('[id="api/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.ea-state'), ['Your EA could not start: Herdr refused: no room. Try again']);
+    await until(() => page.texts('#send .unread'), ['No agent has read this yet Copy message for an agent Try again']);
+    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.match((await page.texts('#send .count'))[0], /^Sent 1 answer at /);
   });
 });

@@ -9,9 +9,9 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 
 ## Session loop
 
-1. **Find or create the desk.** Run `ea-page next` (resolves this repo's newest desk; run `ea-page list` to see all desks for this repo, with `<dir>` as the last tab-separated field). Unless it prints `note nothing to do` or reports no desk registered for this repo, reuse that desk: read `note latest brief:`, verify `in work` tasks still have someone on them, and work through `do read` and `do act` lines in order (check each against the latest brief in case it is partly done). If `next` reports `note a wait already runs on this desk: pid <pid>` (with `(<paneId>)` when detected) for another live session, leave that desk to it; if that session is dead, take over and pass `--replace` in step 4. Otherwise create `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/<stamp>-ea-page/` (`YYYY-MM-DD-HHMM`) and reuse it all session.
+1. **Find or create the desk.** When your first message names a desk, the page started you for it: run `ea-page next <desk>` and keep that desk. A brief on it with no workstreams is the server's placeholder: push your first brief with `--base 1`, and take up his requests in it. Otherwise run `ea-page next` (resolves this repo's newest desk; run `ea-page list` to see all desks for this repo, with `<dir>` as the last tab-separated field). Unless it prints `note nothing to do` or reports no desk registered for this repo, reuse that desk: read `note latest brief:`, verify `in work` tasks still have someone on them, and work through `do read` and `do act` lines in order (check each against the latest brief in case it is partly done; `ea-page wait` claims and prints each `do read`). If `next` reports `note a wait already runs on this desk: pid <pid>` (with `(<paneId>)` when detected) for another live session, leave that desk to it; if that session is dead, take over and pass `--replace` in step 4. Otherwise create `${AI_NOTEBOOK_PATH:?AI_NOTEBOOK_PATH is unset}/_bulk/ea/<stamp>-ea-page/` (`YYYY-MM-DD-HHMM`) and reuse it all session.
 2. **Write the brief** to `<desk>/brief.json` using [`references/schema.md`](references/schema.md) and [`../grill-page/references/questions-and-gates.md`](../grill-page/references/questions-and-gates.md). `asOf` is optional (auto-stamped when omitted). Split drafts by sender: messages Jason copies and sends himself (Slack, Linear, email) go in `action.message` (Markdown, Copy + Edit, natural voice); anything you send or create in his name goes in an `escalated: true` Draft gate question (`Send` / `Edit` / `Don't send`). List active terminal agents in `sessions` so the page links their open grills, and omit their grill questions from the brief.
-3. **Push it** from the target repository (or pass `--repo <path>`; pushes from `$AI_NOTEBOOK_PATH` without `--repo` and cross-tenant pushes fail): `ea-page brief <desk> <desk>/brief.json [--base <n>] [--handled N[,N...]] [--repo <path>]`. Pass `--base <n>` (`0` for the first brief) to guard against concurrent updates, and `--handled N` (auto-claims an unclaimed submission `N`) when closing submissions. Give the user line 1 of stdout (the URL); stdout prints `Brief <n>` after the URL(s), followed by the browser-tab status.
+3. **Push it** from the target repository (or pass `--repo <path>`; pushes from `$AI_NOTEBOOK_PATH` without `--repo` and cross-tenant pushes fail): `ea-page brief <desk> <desk>/brief.json [--base <n>] [--handled N[,N...]] [--repo <path>]`. Pass `--base <n>` (`0` on a desk without a brief) to guard against concurrent updates, and `--handled N` (auto-claims an unclaimed submission `N`) when closing submissions. Give the user line 1 of stdout (the URL); stdout prints `Brief <n>` after the URL(s), followed by the browser-tab status.
 4. **Wait** with `ea-page wait <desk> [--replace] [--timeout <sec>]`. Keep a wait running also when nothing is open, because he can send a message at any time:
    - **Claude Code / Antigravity (`agy`)** (reactive wakeup): start `ea-page wait <desk>` in the background, then start authorized tasks (step 6).
    - **Pi** (foreground wait): start authorized tasks (step 6) *first*, send `N waiting on you: <url>` as a progress message, then run `ea-page wait <desk>` in the foreground without a timeout.
@@ -21,7 +21,7 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 
 ## Messages
 
-`message` is `{ workstream, isNew, mode, text, attachments? }`. `workstream` is an id of the brief, or for a request an id the server made (`request-7`) whose card he already sees. The page shows him *received* until a write names the message with `--handled N`. Before work that takes minutes, write a progress line, so he sees that you started.
+`message` is `{ workstream, isNew, mode, text, attachments? }`. `workstream` is an id of the brief, or for a request an id the server made (`request-7`) whose card he already sees. The page shows him *received* until a write names the message with `--handled N`. For work that takes minutes and is no build, write a progress line at the start, so he sees that you began, and pass `--handled N` with the answer.
 
 | `mode` | What to do |
 |---|---|
@@ -36,6 +36,10 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 - **A brief** carries state and everything that waits on him. A decision only he can make is always a question on the brief. When your reply mentions it, push the brief first, so that he finds it.
 - **Take up each other request** in your next brief as a workstream with exactly its id, which keeps his card and its conversation. If it belongs to a workstream you have, run `ea-page fold <desk> <request> <workstream>` instead.
 - Pass `--handled N` on the write that deals with message `N`: your answer, also when a question on the brief follows from it. For a build, push the brief with the task as `doing`, then pass it on the progress line that names what you build.
+
+## Closing
+
+When `ea-page wait` returns `{ close, howToAnswer }`, follow `howToAnswer`.
 
 ## Authorization guardrails
 
