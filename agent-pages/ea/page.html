@@ -3,85 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dcdcdd">
 <title>Brief</title>
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<link rel="stylesheet" href="../../base.css">
 <style>
   :root {
-    color-scheme: light dark;
-    --text: light-dark(#242529, #dce0e5);
-    --muted: light-dark(#58585a, #a9afbc);
-    --editor: light-dark(#fafafa, #282c33);
-    --panel: light-dark(#ebebec, #2f343e);
-    --chrome: light-dark(#dcdcdd, #3b414d);
-    --line: light-dark(#c9c9ca, #464b57);
-    --line-soft: light-dark(#dfdfe0, #363c46);
-    --hover: light-dark(#dfdfe0, #363c46);
-    --selected: light-dark(#cacaca, #454a56);
-    --accent: light-dark(#3c57c6, #74ade8);
-    --ok: light-dark(#33692a, #a1c181);
-    --error: light-dark(#b8412f, #de8388);
-    --warn: light-dark(#7d6610, #dec184);
-    --hit: color-mix(in srgb, var(--warn) 16%, var(--editor));
-    --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
-    --mono: ".ZedMono", "Zed Mono", "Zed Plex Mono", Lilex, "IBM Plex Mono", ui-monospace, monospace;
-    --fs: 14px;
-    --small: 12px;
-    --fs-note: 13px;
-    --fs-pill: 11px;
-    --fs-lead: 15px;
-    --fs-title: 20px;
-    --radius: 4px;
-    --gutter: 1rem;
-    --bar: 2.25rem;
-    -webkit-text-size-adjust: 100%;
-    text-size-adjust: 100%;
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
     scroll-padding-block-start: calc(var(--bar) + 1px);
     scroll-padding-block-end: calc(var(--bar) + 3rem + env(safe-area-inset-bottom));
   }
   :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 6rem + env(safe-area-inset-bottom)); }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  body {
-    margin: 0;
-    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-    font: var(--fs)/1.5 var(--sans);
-    color: var(--text);
-    background: var(--editor);
-    accent-color: var(--text);
-    display: flex;
-    flex-direction: column;
-    min-height: 100vh;
-    min-height: 100dvh;
-  }
-  a { color: var(--accent); }
-  :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
   h1, h2, h3, h4, p, ul { margin: 0; }
   ul { padding: 0; list-style: none; }
   h2, h4 { font-size: var(--fs); font-weight: 600; }
   h3 { font-size: var(--fs-lead); font-weight: 600; }
-  code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
 
-  #tenants { position: relative; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  /* The button of the drawer stays, and the header above it scrolls away, unless the keyboard is in it. */
-  .sidebar { position: sticky; top: calc(-1 * var(--bar)); z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
-  .sidebar:has(#page-header :focus-visible) { top: 0; }
-  .sidebar[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  #page-header { height: var(--bar); background: var(--chrome); border-block-end: 1px solid var(--line); }
-  #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
-  #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
-  #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
-  #drawer-toggle:focus-visible { outline-offset: -1px; }
-  #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #drawer { display: none; }
-  /* The height leaves room for all that can stand above the list, so its end is in reach wherever the page is scrolled. */
-  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; max-height: calc(100vh - 2.75rem - 2 * var(--bar) - 2px); max-height: calc(100dvh - 2.75rem - 2 * var(--bar) - 2px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav li { border-block-end: 1px solid var(--line-soft); }
   nav a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
   nav a[aria-current="page"] { position: relative; background: var(--selected); }
   nav a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  nav a:focus-visible { outline-offset: -1px; }
-  .waiting { padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
+  nav a[aria-current="page"] .status { color: inherit; }
+  nav a:focus-visible { outline-offset: -2px; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
   nav .ready { margin-inline-start: auto; }
   nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
@@ -95,7 +38,6 @@
   .status[data-status="dropped"] { --mark: '–'; }
   .status[data-status="unread"] { --status: var(--warn); --mark: '▲'; }
 
-  main { flex: 1; min-width: 0; display: flex; flex-direction: column; container: content / inline-size; isolation: isolate; }
   main > * { flex: none; }
   .empty { padding: var(--gutter); color: var(--muted); }
   .top { padding: 1.25rem var(--gutter); }
@@ -122,7 +64,6 @@
   .links li { display: flex; overflow-wrap: anywhere; }
   .handoff { padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); overflow-wrap: anywhere; }
   .handoff p { margin-block-start: 0.3rem; }
-  .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 0.75rem; }
   .next { padding: 0.6rem 1rem; border: 1px solid var(--line); border-radius: 6px; }
   .next dl { display: grid; margin: 0; }
   .next dt { color: var(--muted); font-size: var(--small); line-height: calc(var(--fs) * 1.5); }
@@ -144,17 +85,18 @@
   .item { --pad: 0.75rem; margin-block: 0.6rem; padding: 0 var(--pad) 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 6px; scroll-margin-block-start: 1rem; container: card / inline-size; }
   .item[data-state="ready"] { border-inline-start-color: var(--ok); }
   .item[data-state="sent"] { border-inline-start-color: var(--line); }
-  .item[data-state="conflict"] { border-inline-start-color: var(--accent); }
+  .item[data-state="conflict"] { border-inline-start-color: var(--error); }
   .item > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.6rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 0 5px 0 0; cursor: pointer; }
-  summary::-webkit-details-marker { display: none; }
-  summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
-  [open] > summary::before { content: '▾'; }
+  main summary::-webkit-details-marker { display: none; }
+  main summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
+  main [open] > summary::before { content: '▾'; }
   .item:not([open]) { padding-block-end: 0; }
   .item:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 0 5px 5px 0; }
   .item h4 { flex: 1 1 60%; min-width: 0; }
   .item[data-state="sent"] h4 { font-weight: 500; color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; color: var(--accent); }
   [data-state="ready"] .state { color: var(--ok); }
+  [data-state="conflict"] .state { color: var(--error); }
   [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .item .state.fresh { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
   .item p { margin-block-end: 0.5rem; white-space: pre-wrap; }
@@ -166,27 +108,6 @@
   .proposal { padding-inline-start: 0.75rem; border-inline-start: 2px solid var(--line); }
   .label { display: block; font-size: var(--small); color: var(--muted); }
 
-  figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-  .figures { display: flex; flex-wrap: wrap; align-items: start; gap: 0.75rem; margin-block: 0.75rem; }
-  .figures figure { flex: 1 1 100%; min-width: 0; margin: 0; }
-  .figures .picture { flex-basis: 18rem; }
-  .picture a { display: block; }
-  .picture a:focus-visible { outline-offset: -2px; }
-  /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
-  .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
-  figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
-  pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
-  .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }
-  .ln[data-n]::before { content: attr(data-n); display: inline-block; width: 4ch; margin-inline-end: 1ch; text-align: end; color: var(--muted); opacity: 0.7; }
-  .ln.hit { background: var(--hit); box-shadow: inset 2px 0 var(--warn); }
-  .ln.hit::before { color: var(--text); opacity: 1; }
-  .error { color: var(--error); padding: 0.4rem 0.75rem; }
-  .panel { display: grid; gap: 0.25rem; margin-block: 0.5rem; font-size: var(--fs-note); overflow-wrap: anywhere; }
-  .panel .why { color: var(--muted); }
-  .conf, .peer { display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--line); border-radius: 3px; }
-  .conf { margin-inline: 0.4rem; color: var(--muted); }
-  .conf.low { color: var(--error); border-color: currentColor; }
-  .peer { margin-inline-start: 0.4rem; background: var(--panel); }
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; }
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -200,7 +121,7 @@
   .message .newer summary { cursor: pointer; }
   .message .newer .formatted { background: var(--editor); border-block-start: 1px solid var(--line-soft); }
   .message textarea { margin: 0; padding: 0.6rem 0.75rem; border: 0; border-radius: 0 0 var(--radius) var(--radius); }
-  .message textarea:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+  .message textarea:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
   .message .saved { padding: 0 0.75rem 0.3rem; }
   .message li { white-space: pre-wrap; }
   .message :is(ul, ol) { margin: 0; padding-inline-start: 1.5rem; }
@@ -209,36 +130,14 @@
   .message pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
   .message pre code { padding: 0; font: inherit; background: none; overflow-wrap: normal; }
 
-  fieldset { border: 0; padding: 0; margin: 0 0 0.5rem; display: grid; gap: 0.25rem; min-width: 0; }
   fieldset.across { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
-  legend { padding: 0; font-size: var(--small); color: var(--muted); margin-block-end: 0.3rem; }
-  .option { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: start; gap: 0 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius); cursor: pointer; }
-  .option:has(input:checked) { border-color: var(--muted); background: var(--panel); }
-  .option:has(input:disabled) { cursor: default; }
-  .option input { margin-block-start: 0.25rem; }
-  .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
-  .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; min-height: 1.75rem; }
   .tools .notes { flex: 1 1 100%; margin-inline-end: auto; }
   /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
   .tools .wide { display: none; }
   .notes { font-size: var(--small); color: var(--muted); }
-  textarea { display: block; width: 100%; min-height: 2.25rem; field-sizing: content; margin-block-start: 0.2rem; padding: 0.4rem 0.6rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); resize: vertical; }
-  textarea:focus-visible { outline: 0; border-color: var(--accent); }
-  textarea.dropping { outline: 2px dashed var(--accent); outline-offset: -2px; }
-  .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
-  .chip { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 100%; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
-  .chip a { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; text-decoration: none; }
-  .chip a:hover { text-decoration: underline; }
-  .chip img { display: block; height: 2.5rem; max-width: 6rem; object-fit: cover; border-radius: 3px; }
-  .chip-remove { flex: none; min-width: 0; min-height: 0; padding: 0 0.3rem; line-height: 1.3; color: var(--muted); background: none; border-color: transparent; }
-  .saved { box-sizing: content-box; font-size: var(--small); color: var(--muted); }
   /* The line has its height from the first key on: were it to grow when the user leaves the field, what he clicks would move. */
   .saved:is(.due, :not(:empty)) { min-height: 1lh; margin-block-start: 0.2rem; }
-  .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
-  .settled .conflict { grid-column: 2; }
-  .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
-  .conflict summary { cursor: pointer; }
 
   .reference { padding-block-start: 0.5rem; font-size: var(--fs-note); color: var(--muted); }
   .reference h3 { font-size: var(--fs-note); margin-block-end: 0.3rem; }
@@ -259,19 +158,11 @@
   .past h4 { font-size: inherit; }
   .past .note { display: block; }
 
-  .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; }
+  .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
-  .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; flex: 1 1 100%; font-size: var(--small); font-weight: 600; }
-  .unread:not(:has(button)) { position: absolute; }
+  .unread { flex: 1 1 100%; }
   .count { flex: 1; min-width: 0; font-size: var(--small); }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
-  button { --tint: transparent; flex: none; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
-  button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
-  button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
-  button[aria-pressed="true"]::before { content: '✓ ' / ''; }
-
-  .unsent { margin-block-start: 0.2rem; font-size: var(--small); color: var(--muted); }
 
   .settled { margin-block: 0.6rem; border: 1px solid var(--line); border-radius: 6px; }
   .settled li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.75rem; padding: 0.35rem 0.75rem; overflow-wrap: anywhere; }
@@ -309,18 +200,11 @@
     .command pre { flex: 1; }
   }
 
-  /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
+  /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
     :root { scroll-padding-block-start: 0; }
-    body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
-    #tenants { position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    .sidebar { grid-column: 2; position: sticky; top: 0; z-index: auto; display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: auto; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    .sidebar[data-open]::after { content: none; }
-    #page-header { flex: none; height: calc(2 * var(--bar) - 1px); }
-    #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { flex: 1 0 auto; display: flex; flex-direction: column; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
     #done { margin-block-start: auto; }
-    main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
     .workstream > header { position: sticky; top: 0; z-index: 1; }
     .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
   }
@@ -329,46 +213,27 @@
     .workstream { display: flow-root; }
     .workstream > header { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
   }
-  /* A phone on its side has no height to give to a fixed bar. */
-  @media (height < 28rem) and (pointer: coarse) {
-    :root { scroll-padding-block-start: 0; }
-    .sidebar { position: relative; top: 0; }
-  }
 
   @media (hover: hover) {
-    #drawer-toggle:hover { background: var(--hover); }
     nav a:hover { background: var(--hover); }
     nav a[aria-current="page"]:hover { background: var(--selected); }
     summary:hover { background: var(--hover); }
-    .option:has(input:enabled):hover { background: var(--hover); }
-    .option:has(input:checked:enabled):hover { background: var(--panel); }
-    button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
     .tally button.waiting:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
-    button.primary:enabled:hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
-    .chip-remove:hover { color: var(--text); background: var(--hover); }
   }
 
-  /* A finger needs larger text and targets than a mouse, at any width. */
   @media (pointer: coarse) {
-    :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --fs-lead: 17px; --fs-title: 23px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
-    a, button, summary, label, input { touch-action: manipulation; }
-    button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
     .tools { gap: 0.25rem 0.35rem; }
     .tools button { padding-inline: 0.65rem; }
-    .drop-hint { display: none; }
-    .chip-remove { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.5rem; }
     nav a { padding-block: 0.7rem; }
-    .item > summary, .option, .conflict summary { padding-block: 0.65rem; }
+    .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
-    .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
-    .veto { min-height: var(--tap); }
-    textarea { min-height: var(--tap); }
   }
 </style>
 </head>
-<body>
+<body class="app-shell">
+<a class="skip-link" href="#main">Skip to main content</a>
 <nav id="tenants" aria-label="Tenants"></nav>
 <div class="sidebar">
   <header id="page-header"></header>
@@ -380,7 +245,7 @@
   </button>
   <nav id="drawer" aria-label="Workstreams"></nav>
 </div>
-<main>
+<main id="main" tabindex="-1">
   <p id="empty" class="empty">Loading the brief…</p>
 </main>
 <script type="importmap">
@@ -394,13 +259,14 @@ import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
   followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
-  nextWaiting, ready, sameWords, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
+  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, statusBesideCount, takeNewer,
+  takeTheirs, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import {
-  askLater, AttachmentChips, autosave, ConflictBanner, CopyButton, elements, Figures, follow, GoButton, Handoff,
-  holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich, sendNotification, UnreadLine,
-  uploadAttachment,
+  askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements, Figures,
+  follow, GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
+  scrollBehavior, sendNotification, UnreadLine, uploadAttachment,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -438,21 +304,45 @@ let lastSent = null;
 let problem = null;
 let refused = null;
 let sending = false;
+let connectionStatus = 'connecting';
+let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
 // "workstream/settled/decision".
 const answers = new Map();
+// Preserves per-workstream `<details>` open state while only the active workstream is mounted.
+const openFolds = new Set();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', unsure: false };
+const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', uploadError: '', unsure: false };
 // The past answers that were loaded, by workstream. The server sends them only when the user opens their fold.
 const past = new Map();
 // Tells this page's own saves from those of another page.
 const PAGE = Math.random().toString(36).slice(2);
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
-const savedLine = (target) => (conflicts(target).length ? 'Not saved: another page has a newer answer.' : target.saved);
-const saveOnBlur = (target, draft = target.draft) => () => { if (conflicts(target).length === 0) draft.save(); };
+const savedLine = (target, field = 'notes') => {
+  if (target.held && (field in target.held || Object.keys(target.held).length > 0 && field === 'any')) {
+    return 'Changed on another page. Leave this field to see the change.';
+  }
+  if (conflicts(target).length) return 'Not saved: another page has a newer answer.';
+  if (field === 'edit') return target.editSaved ?? '';
+  if (target.uploadError) return target.uploadError;
+  return target.saved;
+};
+const leaveField = (target, draft = target.draft, release = releaseAnswer) => () => {
+  if (conflicts(target).length === 0) draft.save();
+  if (target.held && Object.keys(target.held).length > 0) {
+    release(target);
+    target.saved = '';
+    if ('editSaved' in target) target.editSaved = '';
+    draw();
+  }
+};
+const toggleFold = (key) => (e) => {
+  if (e.currentTarget.open) openFolds.add(key);
+  else openFolds.delete(key);
+};
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const keyOf = (ws, item) => `${ws.id}/${item.id}`;
 const settledKey = (ws, s) => `${ws.id}/settled/${s.id}`;
@@ -468,15 +358,15 @@ function Message({ answer }) {
   const { key, item, edit, editing } = answer;
   const isEdited = edited(answer);
   const text = messageText(answer);
-  const types = clipboardTypes(text);
   const newer = isEdited && edit.newer && !locked(answer);
   const field = `${key}/message`;
   const toggle = `${key}/edit`;
+  const newerFold = `${key}/newer`;
   const agentHas = agentHasOther(answer) ? `${key}/agent-has` : null;
   const empty = editing && edit?.text.trim() === '';
 
   function change(next, delay) {
-    changed(answer, { edit: next }, delay);
+    changed(answer, { edit: next }, delay, 'edit');
   }
   function toggleField() {
     answer.editing = !editing;
@@ -495,20 +385,20 @@ function Message({ answer }) {
         <label for=${editing ? field : null}>${isEdited ? 'Message, edited by you' : empty ? 'Empty, so the agent’s text stays' : 'Message'}</label>
         ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && item.message ? 'Use newer' : 'Undo edits'}</button>` : null}
         ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
-        <${CopyButton} key="copy" label="Copy" name="Copy the message" text=${types['text/plain']} types=${types} />
+        <${CopyButton} key="copy" label="Copy" name="Copy the message" getTypes=${() => clipboardTypes(messageText(answer))} />
       </header>
       ${agentHas ? html`<div class="newer" id=${agentHas}><span>The agent already has the edited text you sent</span></div>` : null}
       ${newer && item.message ? html`
-        <details class="newer">
+        <details class="newer" open=${openFolds.has(newerFold)} onToggle=${toggleFold(newerFold)}>
           <summary>The agent has a newer version of this message</summary>
           <div class="formatted">${elements(blocks(item.message))}</div>
         </details>
       ` : null}
       ${newer && !item.message ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
       ${editing ? html`
-        <textarea key="field" id=${field} rows=${text.split('\n').length} value=${edit?.text ?? text}
-          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${saveOnBlur(answer)}></textarea>
-        <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
+        <textarea key="field" id=${field} rows=${Math.max(3, text.split('\n').length)} value=${edit?.text ?? text}
+          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${leaveField(answer)}></textarea>
+        <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'edit')}</div>
       ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
     </div>
   `;
@@ -558,7 +448,7 @@ const PARTS = {
 };
 
 function makeAnswer(key, kind) {
-  const answer = { ...emptyAnswer(), key, kind };
+  const answer = { ...emptyAnswer(), key, kind, saved: '', editSaved: '', uploadError: '', savedTarget: 'notes' };
   let sentAtStart;
   let draftAtStart = false;
   answer.draft = autosave({
@@ -587,7 +477,8 @@ function makeAnswer(key, kind) {
       });
     },
     show(text) {
-      answer.saved = text;
+      if (answer.editing && answer.savedTarget === 'edit') answer.editSaved = text;
+      else answer.saved = text;
       draw();
     },
   });
@@ -595,11 +486,11 @@ function makeAnswer(key, kind) {
 }
 
 /** Brings the answer of one item up to the view just loaded, which was asked for at time `asked`. */
-function updateAnswer(key, kind, item, asked, newBrief) {
+function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
-  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked));
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy));
   answers.set(key, answer);
   const reworded = old && !sameWords(before, item);
   if (!old || reworded || mode !== answer.mode) {
@@ -607,6 +498,8 @@ function updateAnswer(key, kind, item, asked, newBrief) {
     answer.n = ++made;
     answer.opened = !locked(answer);
     answer.saved = '';
+    answer.editSaved = '';
+    answer.uploadError = '';
     answer.badge = reworded ? 'Updated' : !old && loaded ? 'New' : null;
     if (locked(answer)) answer.typesReason = false;
   }
@@ -655,7 +548,9 @@ function OverallConflict() {
   `;
 }
 
-function changed(answer, values, delay) {
+function changed(answer, values, delay, target = 'notes') {
+  answer.savedTarget = target;
+  if (target !== 'edit') answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
   if (answer.badge === 'New' || answer.picked.length > 0 || answer.unclear) answer.badge = null;
@@ -716,17 +611,24 @@ function Item({ answer }) {
       const nextNotes = textarea && !textarea.readOnly
         ? insertMarker(textarea, attachment.marker)
         : (answer.notes ? `${answer.notes} ${attachment.marker} ` : `${attachment.marker} `);
+      const keptError = answer.uploadError;
       changed(answer, { notes: nextNotes }, 0);
+      answer.uploadError = keptError;
     } catch (err) {
-      say('Upload failed: ' + err.message);
+      answer.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      draw();
     }
+  }
+  function uploadBatch(files) {
+    answer.uploadError = '';
+    files.forEach(upload);
   }
   function paste(e) {
     if (!canAttach) return;
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
     e.preventDefault();
-    files.forEach(upload);
+    uploadBatch(files);
   }
   function dragOver(e) {
     if (!canAttach) return;
@@ -738,10 +640,10 @@ function Item({ answer }) {
     const files = [...(e.dataTransfer?.files ?? [])];
     if (files.length === 0 || !canAttach) return;
     e.preventDefault();
-    files.forEach(upload);
+    uploadBatch(files);
   }
   function choose() {
-    [...picker.current.files].forEach(upload);
+    uploadBatch([...picker.current.files]);
     picker.current.value = '';
   }
   function removeAttachment(attachment) {
@@ -751,7 +653,7 @@ function Item({ answer }) {
   }
 
   return html`
-    <details class="item" open=${answer.opened} data-state=${state}>
+    <details class="item" open=${answer.opened} data-state=${state} onToggle=${(e) => { answer.opened = e.currentTarget.open; }}>
       <summary id=${`${key}/summary`}>
         ${parts.before}
         <h4>${parts.title}</h4>
@@ -789,12 +691,12 @@ function Item({ answer }) {
         ` : null}
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
       </div>
-      <textarea id=${notesId} class=${dropping ? 'dropping' : undefined} value=${answer.notes} readOnly=${isLocked}
-        onInput=${type} onBlur=${saveOnBlur(answer)} onPaste=${paste}
+      <textarea id=${notesId} rows="3" class=${dropping ? 'dropping' : undefined} value=${answer.notes} readOnly=${isLocked}
+        onInput=${type} onBlur=${leaveField(answer)} onPaste=${paste}
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
       ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
-      <div class=${answer.editing ? 'saved' : savedClass(answer.draft)} aria-live="polite">${answer.editing ? '' : savedLine(answer)}</div>
+      <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'notes')}</div>
       <${ItemConflict} answer=${answer} name=${conflictName} field=${answer.editing ? `${key}/message` : notesId} />
     </details>
   `;
@@ -841,8 +743,8 @@ function Settled({ answer }) {
         ${!vetoed && !kept && notes.trim() ? html`<div class="sent">Not vetoed, so Submit does not send your reason.</div>` : null}
       </div>
       <textarea id=${field} rows="1" placeholder="Why veto it? (optional)" aria-label="Why veto it?" aria-describedby=${words}
-        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${saveOnBlur(answer)}></textarea>
-      <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer)}</div>
+        hidden=${isLocked || !(vetoed || notes || answer.typesReason)} value=${notes} onInput=${type} onBlur=${leaveField(answer)}></textarea>
+      <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'notes')}</div>
       <${ItemConflict} answer=${answer} name=${item.decision} field=${field} />
     </li>
   `;
@@ -853,13 +755,17 @@ const sourceLink = (s) => html`<a href=${s.href} target="_blank" rel="noreferrer
 function Reference({ ws }) {
   const { done, inFlight, waitingOnOthers } = ws.progress;
   const unasked = waitingOnOthers.filter((w) => !w.asked).length;
-  // The key keeps a block's element, so a block the user opened stays open across updates.
-  const block = (title, rows, extra) => rows.length === 0 ? null : html`
-    <details key=${title} data-block=${title}>
-      <summary>${`${title} (${rows.length})`}${extra}</summary>
-      <ul>${rows.map((row) => html`<li>${row}</li>`)}</ul>
-    </details>
-  `;
+  // The key keeps a block's element, and openFolds keeps its state across workstream switches.
+  const block = (title, rows, extra) => {
+    if (rows.length === 0) return null;
+    const foldKey = `${ws.id}/ref/${title}`;
+    return html`
+      <details key=${title} data-block=${title} open=${openFolds.has(foldKey)} onToggle=${toggleFold(foldKey)}>
+        <summary>${`${title} (${rows.length})`}${extra}</summary>
+        <ul>${rows.map((row) => html`<li>${row}</li>`)}</ul>
+      </details>
+    `;
+  };
   const blocks = [
     block('Waiting on others', waitingOnOthers.map((w) => [
       html`<strong>${w.who}</strong>`, ' ',
@@ -879,11 +785,12 @@ function Reference({ ws }) {
   return blocks.length ? [html`<h3>Reference</h3>`, ...blocks] : null;
 }
 
-function Tasks({ tasks }) {
+function Tasks({ ws, tasks }) {
   const finished = tasks.filter((t) => t.state === 'done' || t.state === 'dropped');
   const left = tasks.filter((t) => !finished.includes(t));
   const dropped = finished.filter((t) => t.state === 'dropped').length;
   const done = finished.length - dropped;
+  const foldKey = `${ws.id}/tasks/finished`;
   const row = (t, reasons) => html`
     <li key=${t.id}>
       <span class="status" data-status=${TASK_STATES[t.state].status}>${TASK_STATES[t.state].label}</span>
@@ -902,7 +809,7 @@ function Tasks({ tasks }) {
       t.waitsOn ? ['waits on ', rich(t.waitsOn)] : null,
     ].filter(Boolean)))}</ol>` : null}
     ${finished.length ? html`
-      <details key="finished">
+      <details key="finished" open=${openFolds.has(foldKey)} onToggle=${toggleFold(foldKey)}>
         <summary>${[done ? `${done} done` : '', dropped ? `${dropped} dropped` : ''].filter(Boolean).join(', ')}</summary>
         <ul>${finished.map((t) => row(t, []))}</ul>
       </details>
@@ -925,8 +832,6 @@ function relatedLists(ws) {
   ]);
 }
 
-const pastFold = (ws) => document.getElementById(`${ws.id}/past-answers`)?.parentElement;
-
 /** Loads the past answers of a workstream. What was loaded before stays on the page until the answer comes. */
 async function loadPast({ id, past: { count, unreadable: missing = 0, href } }) {
   const { answers = [], unreadable = [] } = past.get(id) ?? {};
@@ -947,7 +852,7 @@ async function loadPast({ id, past: { count, unreadable: missing = 0, href } }) 
 function refreshPast() {
   for (const ws of view.workstreams) {
     const shown = past.get(ws.id);
-    if (ws.past && pastFold(ws).open && (shown?.count !== ws.past.count || shown?.missing !== (ws.past.unreadable ?? 0))) {
+    if (ws.past && openFolds.has(`${ws.id}/past`) && (shown?.count !== ws.past.count || shown?.missing !== (ws.past.unreadable ?? 0))) {
       loadPast(ws);
     }
   }
@@ -956,8 +861,12 @@ function refreshPast() {
 function PastAnswers({ ws }) {
   const { answers = [], unreadable = [], status } = past.get(ws.id) ?? {};
   const badge = ws.past.count || !ws.past.unreadable ? ws.past.count : `${ws.past.unreadable} unreadable`;
+  const foldKey = `${ws.id}/past`;
   return html`
-    <details class="past" onToggle=${(e) => { if (e.currentTarget.open) loadPast(ws); }}>
+    <details class="past" open=${openFolds.has(foldKey)} onToggle=${(e) => {
+      toggleFold(foldKey)(e);
+      if (e.currentTarget.open) loadPast(ws);
+    }}>
       <summary id=${`${ws.id}/past-answers`}>Past answers <span>${badge}</span></summary>
       ${status ? html`<p key="status">${status}</p>` : null}
       ${unreadable.length ? html`<p key="unreadable">${`Some answers can be missing here. The page cannot read these submissions: ${unreadable.join(', ')}.`}</p>` : null}
@@ -994,7 +903,7 @@ function Workstream({ ws }) {
   const links = ws.sources.filter((s) => s.url);
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
   return html`
-    <section class="workstream" aria-labelledby=${headingId} hidden=${ws.id !== current}>
+    <section class="workstream" aria-labelledby=${headingId}>
       <header>
         <h2 id=${headingId} tabindex="-1">${ws.name}</h2>
         ${status ? html`<span class="status" data-status=${status}>${STATUS[status]}</span>` : null}
@@ -1033,7 +942,7 @@ function Workstream({ ws }) {
           </dl>
         ` : null}
       </section>
-      <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} tasks=${ws.tasks} /></section>
+      <section class="group tasks" hidden=${ws.tasks.length === 0}><${Tasks} ws=${ws} tasks=${ws.tasks} /></section>
       <section class="reference"><${Reference} ws=${ws} /></section>
       ${ws.past ? html`<${PastAnswers} ws=${ws} />` : null}
     </section>
@@ -1103,6 +1012,7 @@ function Brief() {
   const canAttach = Boolean(view?.links.attach);
 
   function type(e) {
+    overall.uploadError = '';
     enterInput(overall, { notes: e.currentTarget.value });
     overallDraft.changed(600);
     refused = null;
@@ -1128,15 +1038,20 @@ function Brief() {
       refused = null;
       draw();
     } catch (err) {
-      say('Upload failed: ' + err.message);
+      overall.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      draw();
     }
+  }
+  function uploadOverallBatch(files) {
+    overall.uploadError = '';
+    files.forEach(uploadOverall);
   }
   function pasteOverall(e) {
     if (!canAttach) return;
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
     e.preventDefault();
-    files.forEach(uploadOverall);
+    uploadOverallBatch(files);
   }
   function dragOverOverall(e) {
     if (!canAttach) return;
@@ -1148,13 +1063,14 @@ function Brief() {
     const files = [...(e.dataTransfer?.files ?? [])];
     if (files.length === 0 || !canAttach) return;
     e.preventDefault();
-    files.forEach(uploadOverall);
+    uploadOverallBatch(files);
   }
   function chooseOverall() {
-    [...overallPicker.current.files].forEach(uploadOverall);
+    uploadOverallBatch([...overallPicker.current.files]);
     overallPicker.current.value = '';
   }
   function removeOverallAttachment(attachment) {
+    overall.uploadError = '';
     enterInput(overall, { notes: removeMarker(overall.input.notes, attachment.marker) });
     overallDraft.changed(0);
     refused = null;
@@ -1162,7 +1078,10 @@ function Brief() {
     document.getElementById('overall-notes')?.focus();
   }
 
+  const activeWs = view?.workstreams.find((ws) => ws.id === current) ?? null;
+
   return html`
+    <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
     <p id="empty" class="empty" hidden=${view !== null}>
       ${offlineLoad ? 'No connection. Trying again…' : problem ? 'This desk cannot be shown: ' + problem : 'Loading the brief…'}
     </p>
@@ -1189,11 +1108,11 @@ function Brief() {
       ` : null}
     </header>
     <div id="workstreams">
-      ${view?.workstreams.map((ws) => html`<${Workstream} key=${ws.id} ws=${ws} />`)}
+      ${activeWs ? html`<${Workstream} key=${activeWs.id} ws=${activeWs} />` : null}
     </div>
-    <div id="overall" class="overall" hidden=${view === null}>
+    <section id="overall" class="overall" aria-labelledby="overall-label" hidden=${view === null}>
       <div class="tools">
-        <label class="notes" for="overall-notes">
+        <label id="overall-label" class="notes" for="overall-notes">
           Note to your EA on this whole submission${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
         ${canAttach ? html`
@@ -1201,13 +1120,13 @@ function Brief() {
           <input type="file" multiple hidden ref=${overallPicker} onChange=${chooseOverall} />
         ` : null}
       </div>
-      <textarea id="overall-notes" class=${droppingOverall ? 'dropping' : undefined} value=${overall.input.notes}
-        onInput=${type} onBlur=${saveOnBlur(overall, overallDraft)} onPaste=${pasteOverall}
+      <textarea id="overall-notes" rows="3" class=${droppingOverall ? 'dropping' : undefined} value=${overall.input.notes}
+        onInput=${type} onBlur=${leaveField(overall, overallDraft, releaseInput)} onPaste=${pasteOverall}
         onDragOver=${dragOverOverall} onDragLeave=${() => setDroppingOverall(false)} onDrop=${dropOverall}></textarea>
       <${AttachmentChips} attachments=${overall.attachments} notes=${overall.input.notes} onRemove=${removeOverallAttachment} />
-      <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall)}</div>
+      <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall, 'notes')}</div>
       <${OverallConflict} />
-    </div>
+    </section>
     <div id="send" class="send" hidden=${view === null}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
@@ -1262,17 +1181,18 @@ function goToWaiting() {
   const [id] = key.split('/');
   if (id === current) return showItem(key);
   goingToItem = true;
-  location.hash = id;
+  location.hash = encodeURIComponent(id);
 }
 
 function showItem(key) {
   const summary = document.getElementById(`${key}/summary`);
   const item = summary.parentElement;
   item.open = true;
-  item.scrollIntoView();
-  // A long name makes the sticky header higher than any margin in the styles.
+  item.scrollIntoView({ behavior: 'instant' });
+  // A long name makes the sticky header higher than any margin in the styles; on mobile the header is sr-only so measure #drawer-toggle.
   const header = $('header', item.closest('.workstream')).getBoundingClientRect();
-  scrollBy(0, Math.min(0, item.getBoundingClientRect().top - header.bottom - 16));
+  const topEdge = header.height > 2 ? header.bottom : $('#drawer-toggle').getBoundingClientRect().bottom;
+  scrollBy(0, Math.min(0, item.getBoundingClientRect().top - topEdge - 16));
   summary.focus({ preventScroll: true, focusVisible: true });
 }
 
@@ -1306,7 +1226,8 @@ function notify(fresh, count) {
 
 function show(next, asked) {
   const focused = document.activeElement;
-  const caret = focused.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const activeId = document.hasFocus() ? focused?.id : null;
+  const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const before = view;
   const newBrief = before !== null && next.n !== before.n;
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
@@ -1318,7 +1239,8 @@ function show(next, asked) {
     let wsFresh = 0;
     for (const { key, kind, item } of entriesOf(ws)) {
       keys.add(key);
-      if (updateAnswer(key, kind, item, asked, newBrief)) wsFresh += 1;
+      const busy = activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
+      if (updateAnswer(key, kind, item, asked, newBrief, busy)) wsFresh += 1;
     }
     if (wsFresh > 0) {
       fresh.push(ws);
@@ -1331,7 +1253,7 @@ function show(next, asked) {
     answers.delete(key);
   }
   const beforeOverall = overall.input.notes;
-  overall.unsure = followInput(overall, { notes: view.notes }, asked);
+  overall.unsure = followInput(overall, { notes: view.notes }, asked, activeId === 'overall-notes' ? ['notes'] : []);
   if (overall.input.notes !== beforeOverall) overall.saved = '';
   if (conflicts(overall).length) overallDraft.pause();
   if (!overallDraft.unsaved() && conflicts(overall).length === 0) {
@@ -1430,7 +1352,7 @@ function goToChoice(choice) {
   if (!choice) return;
   const item = choice.closest('.item');
   if (item) item.open = true;
-  choice.scrollIntoView({ block: 'center' });
+  choice.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   choice.focus({ preventScroll: true, focusVisible: true });
 }
 
@@ -1449,6 +1371,8 @@ function seenSnapshot() {
 }
 
 const anyConflict = () => conflicts(overall).length > 0 || [...answers.values()].some((a) => conflicts(a).length > 0);
+const anyUnsaved = () => overallDraft.unsaved() || [...answers.values()].some((a) => a.draft.unsaved());
+const anyFailing = () => overallDraft.failing() || [...answers.values()].some((a) => a.draft.failing());
 
 async function submit(e) {
   if (sending) return;
@@ -1457,6 +1381,8 @@ async function submit(e) {
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
   sending = true;
   refused = null;
+  overall.uploadError = '';
+  for (const a of answers.values()) a.uploadError = '';
   draw();
   const drafts = [
     ...(conflicts(overall).length ? [] : [overallDraft]),
@@ -1502,22 +1428,34 @@ addEventListener('hashchange', () => {
   goingToItem = false;
   if (waits) return showItem(waits.key);
   const heading = document.getElementById(`${current}/heading`);
-  heading.closest('.workstream').scrollIntoView();
-  heading.focus({ preventScroll: true });
+  heading?.closest('.workstream')?.scrollIntoView({ behavior: scrollBehavior() });
+  heading?.focus({ preventScroll: true });
 });
-addEventListener('online', () => { load({ resend: true }); refreshPages(); });
+addEventListener('beforeunload', (e) => {
+  const disconnected = connectionStatus === 'offline' || connectionStatus === 'reconnecting';
+  if (anyConflict() || anyFailing() || (disconnected && anyUnsaved())) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 addEventListener('pagehide', () => {
   if (conflicts(overall).length === 0) overallDraft.beacon();
   for (const answer of answers.values()) if (conflicts(answer).length === 0) answer.draft.beacon();
 });
 
-const events = new EventSource('events');
-events.addEventListener('open', () => { load({ resend: true }); refreshPages(); });
-// Another page may just have saved a newer answer, which a failed save sent again now would replace.
-events.addEventListener('links', () => { load({ resend: false }); refreshPages(); });
-events.addEventListener('message', (e) => {
-  const { kind, page } = JSON.parse(e.data);
-  if (page !== PAGE) load({ resend: kind !== 'draft' });
+const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
+connectEvents({
+  channel: deskChannel,
+  isDirty: () => anyConflict() || anyUnsaved(),
+  onOpen: () => { load({ resend: true }); refreshPages(); },
+  // Another page may just have saved a newer answer, which a failed save sent again now would replace.
+  onLinks: () => { load({ resend: false }); refreshPages(); },
+  onMessage: ({ kind, page }) => {
+    if (page !== PAGE) load({ resend: kind !== 'draft' });
+  },
+  onWake: ({ online }) => { load({ resend: online }); refreshPages(); },
+  onStatus: (next) => { connectionStatus = next; draw(); },
+  onUpdate: (available) => { updateAvailable = available; draw(); },
 });
 </script>
 </body>

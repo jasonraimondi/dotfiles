@@ -313,7 +313,7 @@ export type Page = {
   /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
   click(selector: string, text?: string): Promise<void>;
   /** Drags from one visible element to another with real mouse or touch input. */
-  drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean }): Promise<{ release(): Promise<void> }>;
+  drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean; longPressMs?: number }): Promise<{ release(): Promise<void> }>;
   /** Presses a keyboard key with optional modifiers. */
   press(key: string, options?: { alt?: boolean }): Promise<void>;
   /** Reloads the current page and waits for it to reconnect and draw. */
@@ -494,7 +494,7 @@ async function openPage(
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
     },
-    async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false } = {}) {
+    async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false, longPressMs = 0 } = {}) {
       const locate = async (selector: string) => {
         let at: Awaited<ReturnType<typeof target>> = null;
         const deadline = Date.now() + TIMEOUT_MS;
@@ -506,6 +506,7 @@ async function openPage(
       const to = await locate(toSelector);
       if (touch) {
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y, id: 1 }] });
+        if (longPressMs > 0) await sleep(longPressMs);
         for (let i = 1; i <= steps; i += 1) {
           const t = i / steps;
           await send('Input.dispatchTouchEvent', {

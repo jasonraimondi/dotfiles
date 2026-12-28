@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
-import { type Browser, chrome, type Page, startBrowser, startPages, until } from './page-harness.mts';
+import { dirId } from '../agent-pages/store.mts';
+import { tenantPath } from '../agent-pages/tenant.mts';
+import { type Browser, chrome, guard, type Page, startBrowser, startPages, until } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -119,7 +122,10 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.until(() => document.querySelector('.fold') !== null, true);
     await pages.done('gone');
     await page.click('[data-group=done] summary');
-    await page.click(`li:has(a[href="${new URL(url).hash}"]) .dismiss`);
+    const dismissSelector = `li:has(a[href="${new URL(url).hash}"]) .dismiss`;
+    await page.click(dismissSelector);
+    await until(() => page.texts(dismissSelector), ['Remove?']);
+    await page.click(dismissSelector);
     await until(() => page.texts('main .empty'), ['This session is gone.']);
   });
 
@@ -302,8 +308,10 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
 
     await page.click('#done summary');
     await pages.brief('done', done(a), done(b), done({ ...c, headline: 'Shipped.' }));
-    await page.until(() => document.querySelector('[aria-labelledby="c/heading"] .headline')!.textContent, 'Shipped.');
-    assert.deepEqual(await links(), ['1 a Done', 'b Done 1 ready', '1 c Done']);
+    await until(links, ['1 a Done', 'b Done 1 ready', '1 c Done']);
+    assert.equal(await page.eval(() => document.querySelectorAll('.workstream').length), 1, 'only active workstream is mounted');
+    await page.click('#c\\/tab');
+    await until(() => page.texts('.workstream .headline'), ['Shipped.']);
   });
 
   test('a question on a brief shows the answers of other agents, and names them at the option they chose', async (t) => {
@@ -367,8 +375,11 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await mine.click('[id="a/send/notes"]');
     await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
     await other.type('ef');
-    await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
+    await until(() => mine.texts('.item:has([id="a/send/notes"]) .saved'), ['Changed on another page. Leave this field to see the change.']);
+    assert.equal(await mine.value('[id="a/send/notes"]'), 'abcd', 'focused textarea holds remote update until blur');
     assert.deepEqual([await mine.eval(focused), await mine.eval(caret)], ['a/send/notes', 2]);
+    await mine.eval(() => (document.activeElement as HTMLElement).blur());
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
   });
 
   test('a picture keeps its place before it loads, so loading one moves nothing under the caret of the user', async (t) => {
@@ -928,10 +939,12 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       assert.equal(await mine.value(notes), 'OLDER');
       assert.deepEqual(await conflict(mine), ['Newer: NEW']);
 
-      // Explicit Keep mine saves OLDER against the latest server revision and syncs to Device B.
+      // Explicit Keep mine saves OLDER against the latest server revision and syncs to Device B on blur.
       await mine.click('.conflict button', 'Keep mine');
-      await until(() => other.value(notes), 'OLDER');
       await until(saved, ['Saved']);
+      await until(() => other.texts('.item .saved'), ['Changed on another page. Leave this field to see the change.']);
+      await other.eval(() => (document.activeElement as HTMLElement).blur());
+      await until(() => other.value(notes), 'OLDER');
       assert.deepEqual(await conflict(mine), []);
     });
   }
@@ -1170,7 +1183,12 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
     const shopPath = new URL(shop).pathname;
 
+    // A quick touch swipe does not start dragging (leaves native touch scrolling unobstructed).
     await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true });
+    assert.deepEqual(await tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+
+    // Holding for a long press activates touch drag to reorder and syncs to desktop.
+    await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true, longPressMs: 320 });
     await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
     assert.equal(await phone.eval(() => location.pathname), shopPath, 'touch drag suppresses tap navigation');
     await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
@@ -1503,6 +1521,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     vetoOffline.end();
     await until(() => mine.texts('.settled .conflict .newer'), ['Newer: other reason + theirs']);
     await mine.click('.settled .conflict button', 'Keep mine');
+    await until(() => other.texts('.settled .saved'), ['Changed on another page. Leave this field to see the change.']);
+    await other.eval(() => (document.activeElement as HTMLElement).blur());
     await until(() => other.value('[id="a/settled/s1/notes"]'), 'other reason + mine');
     assert.deepEqual(await conflict(mine), []);
 
@@ -1523,6 +1543,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.equal(await mine.value('#overall-notes'), 'theirs overall');
 
     await mine.click('#send .primary');
+    await until(() => mine.value('#overall-notes'), '');
+    await other.eval(() => (document.activeElement as HTMLElement).blur());
     await until(() => other.value('#overall-notes'), '');
   });
 
@@ -1791,5 +1813,226 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     assert.deepEqual(await conflict(mine), []);
     assert.deepEqual((await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], { picked: ['No'], notes: 'mine' });
     assert.equal(await mine.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+  });
+
+  test('Grill desktop parity: h1, landmarks, settled h3 and veto aria-label, desktop Attach + chips remove, keyboard Move, closed-round paste, and unified conflict copy', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('retry-design', {
+      ...questions('a'),
+      settledHeading: 'Settled in review',
+      settled: [{ id: 'S1', decision: 'Use backoff', reason: 'Avoids spikes.' }],
+    });
+    const [page, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+
+    // Semantic structure: topic <h1>, #page-header/#drawer-toggle outside <nav>, skip link, real settled <h3>, veto aria-label.
+    assert.deepEqual(await page.texts('main h1'), ['retry-design']);
+    assert.deepEqual(await page.eval(() => [
+      document.querySelector('a.skip-link')?.getAttribute('href'),
+      document.querySelector('nav[aria-label="Sessions"] #page-header'),
+      document.querySelector('nav[aria-label="Sessions"] #drawer-toggle'),
+      document.querySelector('.settled-heading')?.tagName,
+      document.querySelector('.veto-reason')?.getAttribute('aria-label'),
+      Boolean(document.querySelector('.veto-reason')?.getAttribute('aria-describedby')),
+    ]), ['#main', null, null, 'H3', 'Why veto it?', true]);
+
+    // Attach button is visible on desktop, and AttachmentChips supports clickable link + remove x.
+    assert.equal(await page.eval(() => document.querySelector('.question .attach')!.checkVisibility()), true);
+    await page.click(NOTES);
+    await page.eval((selector) => {
+      const ta = document.querySelector(selector)!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hello'], 'note.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, NOTES);
+    await until(() => page.texts('.chip a span'), ['[File #1: note.txt]']);
+    assert.match(await page.eval(() => document.querySelector<HTMLAnchorElement>('.chip a')!.getAttribute('href') ?? ''), /api\/file/);
+    await page.click('.chip-remove');
+    await until(() => page.texts('.chip'), []);
+    await until(() => page.value(NOTES), '');
+    await until(() => other.value(NOTES), '');
+    await until(() => page.texts('.question .saved'), ['Saved']);
+
+    // Conflict copy matches Briefs ("Keep mine", "Take theirs").
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click(NOTES);
+    await page.type('mine');
+    await offline.hit();
+    await other.click(NOTES);
+    await other.type('theirs');
+    await until(() => pages.draft('retry-design', 'a').notes, 'theirs');
+    offline.end();
+    await until(() => page.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+    await page.click('.conflict button', 'Take theirs');
+    await until(() => conflict(page), []);
+
+    // Submit closes the round; pasting into a closed round does not throw; keyboard focus reveals .move on desktop.
+    await page.click('.actions .primary');
+    await page.until(() => document.querySelector('.fold') !== null, true);
+    await page.click('.fold');
+    await page.eval((selector) => {
+      const ta = document.querySelector(selector)!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['nope'], 'closed.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, NOTES);
+    assert.equal(await page.value(NOTES), 'theirs');
+
+    const sessionLink = `#drawer a[href="${new URL(url).hash}"]`;
+    await page.eval((sel) => document.querySelector<HTMLElement>(sel)!.focus(), sessionLink);
+    await page.until(() => document.querySelector('.move')?.checkVisibility() ?? false, true);
+    await page.click('.move');
+    await until(() => page.texts('[data-group="done"] summary'), ['Done 1']);
+  });
+
+  test('mobile shows active tenant name visibly, allows native touch-action auto on tenant rail, and preserves Brief details state with active-only DOM + conflict border + overall held protection', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    await pages.briefIn(
+      '/projects/shop',
+      'shop-desk',
+      workstream('a', {
+        ...decision,
+        progress: { inFlight: ['Building feature'], done: [], waitingOnOthers: [] },
+      }),
+      workstream('b', decision),
+    );
+    const [phone, desktop] = await Promise.all([
+      browser.page(t, shop, { width: 390 }),
+      browser.page(t, shop),
+    ]);
+
+    // Mobile shows the active tenant name visibly and keeps touch-action: auto on tenant circles.
+    await until(() => phone.texts('#tenant'), ['shop']);
+    assert.equal(await phone.eval(() => document.querySelector('#tenant')!.checkVisibility()), true);
+    assert.equal(
+      await phone.eval(() => getComputedStyle(document.querySelector('#tenants a[data-tenant]')!).touchAction),
+      'auto',
+    );
+    assert.equal(
+      await phone.eval(() => document.querySelector('#tenants a[data-tenant^="shop-"]')!.getAttribute('title')),
+      'shop',
+    );
+
+    // Only the active workstream is mounted, and per-workstream <details> state survives workstream switching.
+    assert.equal(await desktop.eval(() => document.querySelectorAll('.workstream').length), 1);
+    await desktop.click('[data-block="In flight"] summary');
+    await desktop.click('[id="a/gate/summary"]');
+    assert.equal(await desktop.eval(() => (document.querySelector('[data-block="In flight"]') as HTMLDetailsElement).open), true);
+    assert.equal(await desktop.eval(() => (document.querySelector('.item') as HTMLDetailsElement).open), false);
+
+    await desktop.click('#b\\/tab');
+    await until(() => desktop.texts('.workstream h2'), ['b']);
+    assert.equal(await desktop.eval(() => document.querySelectorAll('.workstream').length), 1);
+
+    await desktop.click('#a\\/tab');
+    await until(() => desktop.texts('.workstream h2'), ['a']);
+    assert.equal(await desktop.eval(() => (document.querySelector('[data-block="In flight"]') as HTMLDetailsElement).open), true);
+    assert.equal(await desktop.eval(() => (document.querySelector('.item') as HTMLDetailsElement).open), false);
+    await desktop.click('[id="a/gate/summary"]');
+
+    // Focused #overall-notes holds remote changes until blur.
+    await desktop.click('#overall-notes');
+    await phone.click('#overall-notes');
+    await phone.type('from phone');
+    await until(() => desktop.texts('#overall .saved'), ['Changed on another page. Leave this field to see the change.']);
+    assert.equal(await desktop.value('#overall-notes'), '');
+    await desktop.eval(() => (document.activeElement as HTMLElement).blur());
+    await until(() => desktop.value('#overall-notes'), 'from phone');
+
+    // Conflict item uses error border color (distinct from open accent border).
+    const openBorder = await desktop.eval(() => getComputedStyle(document.querySelector('.item')!).borderInlineStartColor);
+    const offline = desktop.fault('api/draft', 'lost-request', Infinity);
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('desk');
+    await offline.hit();
+    await phone.click('[id="a/gate/notes"]');
+    await phone.type('mob');
+    await until(() => phone.texts('.item .saved'), ['Saved']);
+    offline.end();
+    await until(() => desktop.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+    const conflictBorder = await desktop.eval(() => getComputedStyle(document.querySelector('.item')!).borderInlineStartColor);
+    assert.notEqual(conflictBorder, openBorder, 'conflict item border must stand out from open accent border');
+  });
+
+  test('SSE asset-version hello auto-reloads a clean tab, shows sticky reload banner on a dirty tab, and displays reconnecting banner during server restart', async (t) => {
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-reload-')));
+    const home = join(scratch, 'home');
+    const copy = join(scratch, 'agent-pages');
+    cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    symlinkSync('/usr/bin/true', join(scratch, 'open'));
+
+    const holder = createServer();
+    await new Promise<void>((resolve) => holder.listen(0, '127.0.0.1', resolve));
+    const port = (holder.address() as { port: number }).port;
+    await new Promise((resolve) => holder.close(resolve));
+
+    const startCopyServer = () => guard(join(scratch, 'run-noop'), [
+      process.execPath, join(copy, 'serve.mts'),
+    ], {
+      ...process.env,
+      AGENT_PAGES_HOME: home,
+      AGENT_PAGES_HOST: '127.0.0.1',
+      AGENT_PAGES_URL: '',
+      AGENT_PAGES_PORT: String(port),
+      PATH: `${scratch}:${process.env.PATH}`,
+    });
+
+    let srv = startCopyServer();
+    t.after(async () => {
+      await srv.stop();
+      rmSync(scratch, { recursive: true, force: true });
+    });
+
+    await until(() => existsSync(join(home, 'server.json')), true);
+    const { token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
+    const root = `http://127.0.0.1:${port}/${token}/`;
+    const deskDir = join(scratch, 'desk');
+    const res = await fetch(`${root}ea/api/push`, {
+      method: 'POST',
+      body: JSON.stringify({
+        dir: deskDir,
+        tenant: '/projects/shop',
+        brief: {
+          title: 'Reload Brief',
+          asOf: '2026-01-02T03:04:05Z',
+          summary: 'Testing asset reload.',
+          workstreams: [workstream('a', decision)],
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const url = `${root}${tenantPath('/projects/shop')}ea/${dirId(deskDir)}/`;
+
+    const [clean, dirty] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await clean.eval(() => { (window as any).__beforeReload = true; });
+    await dirty.eval(() => { (window as any).__beforeReload = true; });
+
+    // Hold a save on `dirty` so it has unsaved input when the new server comes up.
+    const offline = dirty.fault('api/draft', 'lost-request', Infinity);
+    await dirty.click('[id="a/gate/notes"]');
+    await dirty.type('unsaved note');
+    await offline.hit();
+
+    // Stop server -> both tabs display the reconnecting status banner.
+    await srv.stop();
+    await until(() => clean.texts('.conn-banner'), ['Reconnecting to server…']);
+    await until(() => dirty.texts('.conn-banner'), ['Reconnecting to server…']);
+
+    // Mutate a frontend asset (base.css) so assetVersion() changes, then restart server on the same port.
+    appendFileSync(join(copy, 'base.css'), '\n/* wave3-reload-test */\n');
+    srv = startCopyServer();
+
+    // Clean tab auto-reloads (marker resets), dirty tab keeps its unsaved input and shows the sticky update banner.
+    await clean.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+    await until(() => dirty.texts('.conn-banner'), []);
+    await until(() => dirty.texts('.update-banner span'), ['Update available']);
+    assert.equal(await dirty.eval(() => (window as any).__beforeReload), true);
+    assert.equal(await dirty.value('[id="a/gate/notes"]'), 'unsaved note');
+
+    // Let dirty save finish, then click the sticky Reload button to accept the update.
+    offline.end();
+    await until(() => dirty.texts('.item .saved'), ['Saved']);
+    await dirty.click('.update-banner button', 'Reload');
+    await dirty.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
   });
 });

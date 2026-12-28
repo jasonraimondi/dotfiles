@@ -3,71 +3,17 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dcdcdd">
 <title>Grills</title>
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<link rel="stylesheet" href="./base.css">
 <style>
   :root {
-    color-scheme: light dark;
-    --text: light-dark(#242529, #dce0e5);
-    --muted: light-dark(#58585a, #a9afbc);
-    --editor: light-dark(#fafafa, #282c33);
-    --panel: light-dark(#ebebec, #2f343e);
-    --chrome: light-dark(#dcdcdd, #3b414d);
-    --line: light-dark(#c9c9ca, #464b57);
-    --line-soft: light-dark(#dfdfe0, #363c46);
-    --hover: light-dark(#dfdfe0, #363c46);
-    --selected: light-dark(#cacaca, #454a56);
-    --accent: light-dark(#3c57c6, #74ade8);
-    --ok: light-dark(#33692a, #a1c181);
-    --error: light-dark(#b8412f, #de8388);
-    --warn: light-dark(#7d6610, #dec184);
-    --hit: color-mix(in srgb, var(--warn) 16%, var(--editor));
-    --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
-    --mono: ".ZedMono", "Zed Mono", "Zed Plex Mono", Lilex, "IBM Plex Mono", ui-monospace, monospace;
-    --fs: 14px;
-    --small: 12px;
-    --fs-note: 13px;
-    --fs-pill: 11px;
-    --radius: 4px;
-    --gutter: 1rem;
-    --bar: 2.25rem;
-    -webkit-text-size-adjust: 100%;
-    text-size-adjust: 100%;
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
     scroll-padding-block-start: calc(var(--bar) + 1px);
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-    font: var(--fs)/1.5 var(--sans);
-    color: var(--text);
-    background: var(--editor);
-    accent-color: var(--text);
-    display: flex;
-    flex-direction: column;
-    min-height: 100vh;
-    min-height: 100dvh;
-  }
-  a { color: var(--accent); }
-  :focus-visible { outline: 1px solid var(--accent); outline-offset: 0; }
 
-  #tenants { position: relative; top: 0; z-index: auto; flex: none; display: flex; height: calc(2.75rem + 1px); overflow: auto; scrollbar-width: none; background: var(--chrome); border-block-end: 1px solid var(--line); }
-  /* The button of the drawer stays, and the header above it scrolls away, unless the keyboard is in it. */
-  nav { position: sticky; top: calc(-1 * var(--bar)); z-index: 2; flex: none; border-block-end: 1px solid var(--line); background: var(--panel); }
-  nav:has(#page-header :focus-visible) { top: 0; }
-  nav[data-open]::after { content: ''; position: fixed; inset: 0; z-index: -1; background: #0006; }
-  #page-header { flex: none; height: var(--bar); background: var(--chrome); border-block-end: 1px solid var(--line); }
-  #drawer-toggle { display: flex; align-items: center; gap: 0.5rem; width: 100%; min-height: var(--bar); padding: 0.25rem 0.75rem; font-size: var(--fs); text-align: start; background: var(--panel); border: 0; border-radius: 0; }
-  #drawer-toggle::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
-  #drawer-toggle[aria-expanded="true"]::before { content: '▾'; }
-  #drawer-toggle:focus-visible { outline-offset: -1px; }
-  #drawer-toggle .current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #drawer-toggle .waiting { flex: none; }
-  #drawer { display: none; }
-  /* The height leaves room for all that can stand above the list, so its end is in reach wherever the page is scrolled. */
-  [data-open] > #drawer { display: block; position: absolute; inset-inline: 0; inset-block-start: 100%; max-height: calc(100vh - 2.75rem - 2 * var(--bar) - 2px); max-height: calc(100dvh - 2.75rem - 2 * var(--bar) - 2px); overflow: auto; overscroll-behavior: contain; background: var(--panel); border-block: 1px solid var(--line); box-shadow: 0 8px 16px #0004; }
   nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   nav .dragging { opacity: 0.5; }
@@ -77,18 +23,20 @@
   nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
   nav li:has([aria-current="page"])::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-  nav a:focus-visible { outline-offset: -1px; }
+  nav a:focus-visible { outline-offset: -2px; }
   nav .where { color: var(--muted); font-size: var(--small); }
   nav .not-read { font-size: var(--small); font-weight: 600; }
   nav .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
   nav [aria-current="page"] .where { color: inherit; }
-  .waiting { float: inline-end; margin-inline-start: 0.4rem; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
+  nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
+  #drawer-toggle .waiting { flex: none; }
 
-  main { flex: 1; min-width: 0; display: flex; flex-direction: column; container: content / inline-size; isolation: isolate; overflow-wrap: break-word; }
+  main { overflow-wrap: break-word; }
   .empty { color: var(--muted); padding-inline: var(--gutter); }
+  .session-title { margin: 0; padding: 0.75rem var(--gutter) 0.5rem; font-size: var(--fs-title); font-weight: 600; line-height: 1.3; max-width: 58rem; }
   .round { margin-block-end: 2.5rem; }
   /* The first round lands with everything above it still in view. */
-  .session-bar + .round, .done-banner { scroll-margin-block-start: 100vh; }
+  .session-bar + .round, .session-title + .round, .done-banner { scroll-margin-block-start: 100vh; }
   .round.folded { margin-block-end: 0; }
   .round:last-child { flex: 1; display: flex; flex-direction: column; margin-block-end: 0; }
   .round > :not(header, .actions) { width: calc(100% - 2 * var(--gutter)); max-width: 58rem; margin-inline: var(--gutter); }
@@ -104,8 +52,6 @@
   .status { color: var(--muted); font-size: var(--small); }
   .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
   .round:not(.closed) .status { color: var(--text); font-weight: 600; }
-  .unread { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: var(--small); font-weight: 600; }
-  .unread:not(:has(button)) { position: absolute; }
   .closed .unread { z-index: 1; }
   .closed .unread:has(button) { position: relative; }
   .question { --pad: 0.75rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 var(--pad) 0.5rem; margin-block: 1rem; scroll-margin-block-start: 1rem; container: card / inline-size; }
@@ -118,72 +64,35 @@
   .question h3 { flex: 1 1 60%; margin: 0; font-size: var(--fs); font-weight: 600; }
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; }
-  .question:is([data-state="new"], [data-state="unanswered"], [data-state="conflict"]) { border-inline-start: 3px solid var(--accent); }
+  .question:is([data-state="new"], [data-state="unanswered"]) { border-inline-start: 3px solid var(--accent); }
+  .question[data-state="conflict"] { border-inline-start: 3px solid var(--error); }
   .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
   [data-state="new"] .state { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
-  :is([data-state="unanswered"], [data-state="conflict"]) .state { color: var(--accent); }
+  [data-state="unanswered"] .state { color: var(--accent); }
+  [data-state="conflict"] .state { color: var(--error); }
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
   .closed .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
-  code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; }
-  figure { margin: 0.75rem 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-  .figures { display: flex; flex-wrap: wrap; align-items: start; gap: 0.75rem; margin-block: 0.75rem; }
-  .figures figure { flex: 1 1 100%; min-width: 0; margin: 0; }
-  .figures .picture { flex-basis: 18rem; }
-  .picture a { display: block; }
-  .picture a:focus-visible { outline-offset: -2px; }
-  /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
-  .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
-  figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
-  pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); }
-  .ln { display: block; width: max-content; min-width: 100%; padding-inline: 0.5rem; white-space: pre; min-height: 1.6em; }
-  .ln[data-n]::before { content: attr(data-n); display: inline-block; width: 4ch; margin-inline-end: 1ch; text-align: end; color: var(--muted); opacity: 0.7; }
-  .ln.hit { background: var(--hit); box-shadow: inset 2px 0 var(--warn); }
-  .ln.hit::before { color: var(--text); opacity: 1; }
-  .error { color: var(--error); padding: 0.4rem 0.75rem; }
-  fieldset { border: 0; padding: 0; margin: 0.75rem 0; display: grid; gap: 0.25rem; min-width: 0; }
-  legend { padding: 0; font-size: var(--small); color: var(--muted); margin-block-end: 0.3rem; }
-  .option { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 0.6rem; padding: 0.35rem 0.6rem; border: 1px solid var(--line-soft); border-radius: var(--radius); cursor: pointer; }
-  .option:has(input:checked) { border-color: var(--muted); background: var(--panel); }
-  .option:has(input:disabled) { cursor: default; }
-  .option input { margin-block-start: 0.25rem; }
-  .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
-  .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
+  fieldset { margin: 0.75rem 0; }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
-  textarea, .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
-  textarea { display: block; width: 100%; min-height: 4.5rem; margin-block-start: 0.3rem; padding: 0.4rem 0.6rem; resize: vertical; }
-  textarea:focus-visible, .veto-reason:focus-visible { outline: 0; border-color: var(--accent); }
-  textarea.dropping { outline: 2px dashed var(--accent); }
-  .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
-  .chip { display: flex; align-items: center; gap: 0.4rem; font-size: var(--small); background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--radius); padding: 0.2rem 0.4rem; }
-  .chip img { height: 2.5rem; border-radius: 3px; }
-  .saved { font-size: var(--small); color: var(--muted); min-height: 1.5em; margin-block-start: 0.2rem; }
-  .unsent { margin-block-start: 0.2rem; font-size: var(--small); color: var(--muted); }
-  .conflict { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.25rem 0.5rem; }
-  .settled .conflict { grid-column: 2; }
-  .conflict .newer { flex-basis: 100%; min-width: 0; padding: 0.35rem 0.6rem; font-size: var(--fs-note); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--hit); border-radius: 3px; }
-  .conflict summary { cursor: pointer; }
+  .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
+  textarea { margin-block-start: 0.3rem; }
+  .veto-reason:focus-visible { outline: 0; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .saved { min-height: 1.5em; margin-block-start: 0.2rem; }
   .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
   .submit-hint:empty, .closed .submit-hint { display: none; }
   .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .actions:empty { display: none; }
   .count { font-size: var(--small); flex: 1; }
   .count .full { display: none; }
-  button { --tint: transparent; font: 500 var(--small)/1.5 var(--sans); padding: 0.15rem 0.6rem; color: inherit; background: color-mix(in srgb, var(--tint) 16%, var(--editor)); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-  button:is(:disabled, [aria-disabled='true']) { opacity: 0.5; cursor: default; }
-  button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
-  button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
-  button[aria-pressed="true"]::before { content: '✓ ' / ''; }
-  button.danger { color: var(--error); }
-  button.dismiss { color: inherit; background: none; border-color: transparent; }
-  button.dismiss { align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
-  .move, .attach, .stays { display: none; }
-  .stays { padding: 0 0.75rem 0.5rem; color: var(--muted); font-size: var(--small); }
-  .settled { list-style: none; margin-block: 1rem 0; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
-  .settled:empty { display: none; }
-  .settled::before { content: attr(data-heading); display: block; padding: 0.35rem 1rem; font-size: var(--small); color: var(--muted); background: var(--panel); }
+  button.dismiss { color: inherit; background: none; border-color: transparent; align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
+  button.dismiss[data-confirm] { color: var(--error); border-color: var(--error); font-size: var(--small); padding: 0.1rem 0.45rem; background: var(--editor); }
+  .stays { display: none; padding: 0 0.75rem 0.5rem; color: var(--muted); font-size: var(--small); }
+  .settled-box { margin-block: 1rem 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; flex-shrink: 0; }
+  .settled-heading { margin: 0; padding: 0.35rem 1rem; font-size: var(--small); font-weight: 600; color: var(--muted); background: var(--panel); }
+  .settled { list-style: none; margin: 0; padding: 0; }
   .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding: 0.35rem 1rem; border-block-start: 1px solid var(--line-soft); }
   .settled .vetoed .decision { text-decoration: line-through; }
   .veto { font-size: var(--small); color: var(--muted); display: flex; gap: 0.3rem; align-items: center; align-self: start; min-height: 1.5rem; white-space: nowrap; }
@@ -191,19 +100,16 @@
   .vetoed span.veto { font-weight: 600; color: var(--text); }
   .veto-reason { grid-column: 2; min-width: 0; margin-block-start: 0.3rem; padding: 0.2rem 0.5rem; }
   .why { color: var(--muted); }
-  .panel { list-style: none; margin: 0.5rem 0; padding: 0; font-size: var(--fs-note); display: grid; gap: 0.25rem; }
-  .panel code { overflow-wrap: anywhere; }
-  .conf, .peer, .escalated { display: inline-block; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; padding: 0 0.35rem; border-radius: 3px; border: 1px solid var(--line); }
-  .conf { margin-inline: 0.4rem; color: var(--muted); }
-  .conf.low { color: var(--error); border-color: currentColor; }
-  .peer { margin-inline-start: 0.4rem; background: var(--panel); }
-  .escalated { margin-inline-start: 0.5rem; font-weight: 600; border-color: currentColor; border-radius: 999px; }
+  .escalated { display: inline-block; font-size: var(--fs-pill); line-height: 1.4; padding: 0 0.35rem; border: 1px solid currentColor; margin-inline-start: 0.5rem; font-weight: 600; border-radius: 999px; }
   .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
   .question-tools .notes { flex: 1 1 100%; }
   .round-note { margin-block: 0 1rem; }
   nav .entry { flex: 1; min-width: 0; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
-  .row-actions:not(:has(.go)) { display: none; }
+  @media (pointer: fine) {
+    nav li:not(:hover, :focus-within) .row-actions:not(:has(.go)) { padding: 0; min-height: 0; }
+    nav li:not(:hover, :focus-within) .move { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+  }
   .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
   .session-bar a { color: inherit; }
@@ -214,7 +120,7 @@
   .done-banner p { margin: 0.3rem 0 0; }
   .done-banner a { font-weight: 500; }
   .done-banner code { overflow-wrap: anywhere; }
-  .handoff-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block: 0.75rem 0.25rem; }
+  .handoff-actions { margin-block: 0.75rem 0.25rem; }
   #new-below { position: fixed; bottom: calc(4rem + env(safe-area-inset-bottom)); left: 50%; translate: -50% 0; padding: 0.3rem 0.8rem; color: var(--editor); background: var(--accent); border-color: var(--accent); box-shadow: 0 2px 8px #0004; }
   main:has(.actions [role="status"]:not(:empty)) + #new-below { bottom: calc(8rem + env(safe-area-inset-bottom)); }
 
@@ -251,40 +157,23 @@
     .actions:has([data-confirm]) [data-confirm] { flex: 0 1 auto; min-width: 0; }
   }
 
-  /* The window decides only the shell: with the width for it, the list sits beside the content. A touch screen needs the height too, so a phone on its side keeps the drawer. */
+  /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
     :root { scroll-padding-block-start: 0; }
-    body { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
-    #tenants { grid-column: 1; position: sticky; top: 0; z-index: 3; flex-direction: column; width: 3.125rem; height: 100vh; height: 100dvh; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    nav { grid-column: 2; position: sticky; top: 0; z-index: auto; height: 100vh; height: 100dvh; display: flex; flex-direction: column; border-block-end: 0; border-inline-end: 1px solid var(--line); }
-    nav[data-open]::after { content: none; }
-    #page-header { height: calc(2 * var(--bar) - 1px); }
-    #drawer-toggle { display: none; }
     #drawer, [data-open] > #drawer { display: contents; }
     #shelves ul { max-height: 30vh; }
-    main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
     .round > header { position: sticky; top: 0; }
     .question { scroll-margin-block-start: calc(var(--bar) + 1rem); }
     #new-below { left: calc(50% + 10rem); }
   }
-  /* A phone on its side has no height to give to a fixed bar. */
-  @media (height < 28rem) and (pointer: coarse) {
-    :root { scroll-padding-block-start: 0; }
-    nav { position: relative; top: 0; }
-  }
 
   @media (hover: hover) {
-    #drawer-toggle:hover { background: var(--hover); }
     nav li:hover { background: var(--hover); }
     nav li:has([aria-current="page"]):hover { background: var(--selected); }
     .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
-    .option:has(input:enabled):hover { background: var(--hover); }
-    .option:has(input:checked:enabled):hover { background: var(--panel); }
-    button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
     .round .fold:enabled:hover { background: none; }
-    button.primary:enabled:hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
-    button.danger:enabled:hover { color: var(--editor); background: var(--error); }
     button.dismiss:hover { color: var(--text); background: var(--line); }
+    button.dismiss[data-confirm]:hover { color: var(--editor); background: var(--error); }
   }
 
   /* Paper has no fold to open. The display is for browsers that hide a fold as any hidden element. */
@@ -292,33 +181,26 @@
     .part[hidden] { display: block; content-visibility: visible; }
   }
 
-  /* A finger needs larger text and targets than a mouse, at any width. */
   @media (pointer: coarse) {
-    :root { --fs: 16px; --small: 14px; --fs-note: 15px; --fs-pill: 13px; --bar: calc(2.75rem + 1px); --tap: 2.75rem; }
-    a, button, summary, label, input { touch-action: manipulation; }
-    button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
     nav a { padding-block: 0.7rem; }
-    .question > summary, .option, .conflict summary { padding-block: 0.65rem; }
-    .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }
-    .veto { min-height: var(--tap); }
+    .question > summary { padding-block: 0.65rem; }
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
-    .row-actions:not(:has(.go)) { display: flex; }
-    .move, .attach, .stays { display: revert; }
+    .stays { display: revert; }
     .done-banner a { display: inline-block; padding-block: 0.65rem; }
-    .drop-hint { display: none; }
   }
 </style>
 </head>
-<body>
+<body class="app-shell">
+<a class="skip-link" href="#main">Skip to main content</a>
 <nav id="tenants" aria-label="Tenants"></nav>
-<nav aria-label="Sessions">
+<div class="sidebar">
   <header id="page-header"></header>
   <button id="drawer-toggle" type="button" aria-expanded="false" aria-controls="drawer">
     <span class="current">Sessions</span>
     <span class="waiting" hidden></span>
   </button>
-  <div id="drawer">
+  <nav id="drawer" aria-label="Sessions">
     <section data-group="active">
       <h2 class="group-name"></h2>
       <ul id="sessions"></ul>
@@ -326,16 +208,16 @@
     <div id="shelves">
       <details class="shelf" data-group="done"><summary class="group-name"></summary><ul></ul></details>
     </div>
-  </div>
-</nav>
-<main id="main"><p class="empty">No session yet.</p></main>
+  </nav>
+</div>
+<main id="main" tabindex="-1"><p class="empty">No session yet.</p></main>
 <button id="new-below" type="button" hidden>New questions below ↓</button>
 <script type="importmap">
 { "imports": { "preact": "./vendor/preact.mjs", "preact/hooks": "./vendor/hooks.mjs", "htm": "./vendor/htm.mjs" } }
 </script>
 <script type="module">
 import { render } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   actualInput, changedInput, confirmInput, conflicts, enterInput, followInput, inputCard, inputToSave, keepMine,
   lostConnection, newerAnswer, releaseInput, takeNewer,
@@ -343,8 +225,9 @@ import {
 import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
-  askLater, autosave, ConflictBanner, CopyButton, Figures, follow, GoButton, Handoff, holdStill, html, PanelAnswers,
-  peerTags, request, rich, sendNotification, UnreadLine, uploadAttachment,
+  askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
+  GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
+  scrollBehavior, sendNotification, UnreadLine, uploadAttachment,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -362,6 +245,8 @@ let current = null;
 // The session on the page as the server last sent it, or the line that says why there is none.
 let shown = null;
 let empty = 'No session yet.';
+let connectionStatus = 'connecting';
+let updateAvailable = false;
 // What this browser holds for each question, settled row and round note of that session, keyed
 // "round/kind/id". A card is made once, so whatever the user is typing survives updates.
 const cards = new Map();
@@ -398,7 +283,7 @@ const answers = (card) => answered(actualInput(card));
  * with the id `field`, the `busy` fields keep what he sees.
  */
 function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
-  const card = { ...inputCard(input), saved: '', ...extra };
+  const card = { ...inputCard(input), saved: '', uploadError: '', ...extra };
   card.draft = autosave({
     retry: true,
     link: () => link,
@@ -459,6 +344,7 @@ const SCROLLED_PX = 24;
 
 function changed(card, input, delay) {
   refused = null;
+  card.uploadError = '';
   enterInput(card, input);
   if (card.isNew && answered(card.input)) card.isNew = false;
   card.draft.changed(delay);
@@ -488,7 +374,9 @@ function leave(card) {
 
 function savedLine(card) {
   if (Object.keys(card.held).length) return 'Changed on another page. Leave this field to see the change.';
-  return conflicts(card).length ? 'Not saved: another page has a newer answer.' : card.saved;
+  if (conflicts(card).length) return 'Not saved: another page has a newer answer.';
+  if (card.uploadError) return card.uploadError;
+  return card.saved;
 }
 
 /** Lets the user choose between his unsaved input and the newer answer of another page. `name` says what it is for. */
@@ -505,7 +393,7 @@ function Conflict({ card, name }) {
     [document.getElementById(card.field), $('input', box)].find((field) => field?.checkVisibility())?.focus();
   }
   return html`
-    <${ConflictBanner} name=${name} newer=${newerAnswer(card)} takeLabel="Use the newer one"
+    <${ConflictBanner} name=${name} newer=${newerAnswer(card)}
       onKeepMine=${(e) => choose(e, keepMine)} onTakeTheirs=${(e) => choose(e, takeNewer)} />
   `;
 }
@@ -559,11 +447,33 @@ function MoveButton({ s }) {
     moveTo(s, group);
     draw();
     // The row is a new one, so focus follows the session to its new group, or to the heading of a closed shelf.
-    const link = $(`nav a[href="#${s.id}"]`);
+    const link = $(`#drawer a[href="#${s.id}"]`);
     const shelf = link.closest('details:not([open])');
     (shelf ? $('summary', shelf) : link).focus();
   }
   return html`<button class="move" type="button" aria-label=${`${label}: ${s.topic}`} onClick=${move}>${label}</button>`;
+}
+
+function DismissButton({ s, dismiss }) {
+  const [confirming, setConfirming] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  function onClick() {
+    clearTimeout(timer.current);
+    if (confirming) {
+      setConfirming(false);
+      follow(dismiss, { session: s.id });
+      return;
+    }
+    setConfirming(true);
+    timer.current = setTimeout(() => setConfirming(false), 4000);
+  }
+  return html`
+    <button class="dismiss" type="button" data-confirm=${confirming ? '' : null}
+      aria-label=${confirming ? `Confirm removing ${s.topic} from the list` : `Remove ${s.topic} from the list`}
+      title=${confirming ? 'Click again to remove from the list' : 'Remove from the list'}
+      onClick=${onClick}>${confirming ? 'Remove?' : '×'}</button>
+  `;
 }
 
 function SessionRow({ s }) {
@@ -600,10 +510,7 @@ function SessionRow({ s }) {
           </div>
         ` : null}
       </div>
-      ${dismiss ? html`
-        <button class="dismiss" type="button" title="Remove from the list"
-          onClick=${() => follow(dismiss, { session: s.id })}>×</button>
-      ` : null}
+      ${dismiss ? html`<${DismissButton} s=${s} dismiss=${dismiss} />` : null}
     </li>
   `;
 }
@@ -616,7 +523,7 @@ function drawSessions() {
   if (session?.open && round) session.unanswered = unansweredIn(round).length;
   const waiting = sessions.filter((s) => s.open).length;
   document.title = waiting ? `(${waiting}) Grills` : 'Grills';
-  for (const zone of document.querySelectorAll('nav [data-group]')) {
+  for (const zone of document.querySelectorAll('#drawer [data-group]')) {
     const { group } = zone.dataset;
     const rows = sessions.filter((s) => s.group === group);
     render(rows.map((s) => html`<${SessionRow} key=${s.id} s=${s} />`), $('ul', zone));
@@ -631,7 +538,7 @@ function drawSessions() {
   else $('#drawer-toggle').removeAttribute('aria-label');
 }
 
-const nav = $('#tenants + nav');
+const nav = $('#drawer');
 
 function markDropTarget(zone) {
   $('.drop-target', nav)?.classList.remove('drop-target');
@@ -684,8 +591,8 @@ function Question({ round, q, number }) {
     : answers(card) ? ['answered', '✓ Answered']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
-  const field = useRef(null);
   const picker = useRef(null);
+  const canAttach = Boolean(open && card.attach);
 
   function pick(e, option) {
     const input = e.currentTarget;
@@ -701,43 +608,62 @@ function Question({ round, q, number }) {
     changed(card, { selected: [] }, 0);
   }
   async function upload(file) {
-    // The user can leave the session before the upload ends, and the answer still gets its marker.
-    const textarea = field.current;
+    if (!card.attach) return;
+    const sessionId = shown.id;
     const say = (text) => { card.saved = text; draw(); };
     say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({
-      session: shown.id, round: round.n, id: q.id, name: file.name || 'pasted',
+      session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
     });
     try {
       const attachment = await uploadAttachment(card.attach, query, file);
-      card.attachments.push(attachment);
-      textarea.setRangeText(attachment.marker + ' ', textarea.selectionStart, textarea.selectionEnd, 'end');
-      changed(card, { notes: textarea.value }, 0);
+      if (!card.attachments.some((a) => a.marker === attachment.marker)) {
+        card.attachments = [...card.attachments, attachment];
+      }
+      // Resolve the live textarea by id after await so switching sessions cannot clobber a detached ref.
+      const live = shown?.id === sessionId ? document.getElementById(card.field) : null;
+      const nextNotes = live && !live.readOnly
+        ? insertMarker(live, attachment.marker)
+        : (card.input.notes ? `${card.input.notes} ${attachment.marker} ` : `${attachment.marker} `);
+      const keptError = card.uploadError;
+      changed(card, { notes: nextNotes }, 0);
+      card.uploadError = keptError;
     } catch (err) {
-      say('Upload failed: ' + err.message);
+      card.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      draw();
     }
   }
+  function uploadBatch(files) {
+    card.uploadError = '';
+    files.forEach(upload);
+  }
   function paste(e) {
+    if (!canAttach) return;
     const files = [...(e.clipboardData?.files ?? [])];
     if (files.length === 0) return;
     e.preventDefault();
-    files.forEach(upload);
+    uploadBatch(files);
   }
   function dragOver(e) {
-    if (!open || dragged) return;
+    if (!canAttach || dragged) return;
     e.preventDefault();
     setDropping(true);
   }
   function drop(e) {
     setDropping(false);
     const files = [...(e.dataTransfer?.files ?? [])];
-    if (files.length === 0 || !open) return;
+    if (files.length === 0 || !canAttach) return;
     e.preventDefault();
-    files.forEach(upload);
+    uploadBatch(files);
   }
   function choose() {
-    [...picker.current.files].forEach(upload);
+    uploadBatch([...picker.current.files]);
     picker.current.value = '';
+  }
+  function removeAttachment(attachment) {
+    const nextNotes = removeMarker(card.input.notes, attachment.marker);
+    changed(card, { notes: nextNotes }, 0);
+    document.getElementById(card.field)?.focus();
   }
 
   return html`
@@ -769,23 +695,21 @@ function Question({ round, q, number }) {
       </fieldset>
       <div class="question-tools">
         <label class="notes" for=${`${id}-notes`}>
-          Notes<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>
+          Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
         <button type="button" class="clear" hidden=${!open || selected.length === 0} onClick=${clear}>Clear selection</button>
         <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
           title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
           onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
-        <button type="button" class="attach" disabled=${!open} onClick=${() => picker.current.click()}>Attach</button>
-        <input type="file" multiple hidden ref=${picker} onChange=${choose} />
+        ${canAttach ? html`
+          <button type="button" class="attach" onClick=${() => picker.current.click()}>Attach</button>
+          <input type="file" multiple hidden ref=${picker} onChange=${choose} />
+        ` : null}
       </div>
-      <textarea id=${`${id}-notes`} class=${dropping ? 'dropping' : undefined} ref=${field} value=${notes} readOnly=${!open}
+      <textarea id=${`${id}-notes`} rows="3" class=${dropping ? 'dropping' : undefined} value=${notes} readOnly=${!open}
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
-      <div class="chips">
-        ${attachments.filter((a) => notes.includes(a.marker)).map((a) => html`
-          <span class="chip" key=${a.marker}>${a.kind === 'image' ? html`<img alt="" src=${a.href} />` : null}${a.marker}</span>
-        `)}
-      </div>
+      <${AttachmentChips} attachments=${attachments} notes=${notes} onRemove=${open ? removeAttachment : null} />
       ${open && unclear && selected.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
@@ -799,6 +723,7 @@ function Settled({ round, s }) {
   const showInput = showsInput(round, card);
   const { vetoed, reason } = showInput ? card.input : s.veto;
   const field = useRef(null);
+  const wordsId = `s-${round.n}-${s.id}-words`;
   function toggle(e) {
     changed(card, { vetoed: e.currentTarget.checked }, 0);
     if (card.input.vetoed) field.current.focus();
@@ -806,15 +731,15 @@ function Settled({ round, s }) {
   return html`
     <li class=${vetoed ? 'vetoed' : null}>
       ${open
-        ? html`<label class="veto"><input type="checkbox" checked=${vetoed} onChange=${toggle} />Veto</label>`
+        ? html`<label class="veto"><input type="checkbox" aria-describedby=${wordsId} checked=${vetoed} onChange=${toggle} />Veto</label>`
         : html`<span class="veto">${vetoed ? 'Vetoed' : 'Kept'}</span>`}
       <div>
-        <span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>
-        ${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}
+        <span id=${wordsId}><span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}</span>
         ${!showInput && vetoed && reason ? html`<div>${`Your reason: ${reason}`}</div>` : null}
         <span class="saved" aria-live="polite">${showInput ? ' ' + savedLine(card) : ''}</span>
       </div>
-      <input type="text" class="veto-reason" id=${reasonId(round, s)} placeholder="Why veto it? (optional)" ref=${field}
+      <input type="text" class="veto-reason" id=${reasonId(round, s)} placeholder="Why veto it? (optional)"
+        aria-label="Why veto it?" aria-describedby=${wordsId} ref=${field}
         hidden=${!vetoed || !showInput} value=${reason} readOnly=${!open}
         onInput=${(e) => changed(card, { reason: e.currentTarget.value }, 600)} onBlur=${() => leave(card)} />
       ${open ? html`<${Conflict} card=${card} name=${s.id} />` : null}
@@ -832,7 +757,7 @@ function RoundNote({ round }) {
   return html`
     <div class="round-note" hidden=${!showInput && notes.trim() === ''}>
       <label class="notes" for=${id}>Note on the whole round</label>
-      <textarea id=${id} value=${notes} readOnly=${!open}
+      <textarea id=${id} rows="3" value=${notes} readOnly=${!open}
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}></textarea>
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name="the round note" />` : null}
@@ -847,7 +772,7 @@ function goToChoice(choice) {
   if (!choice) return;
   const question = choice.closest('.question');
   if (question) question.open = true;
-  choice.scrollIntoView({ block: 'center' });
+  choice.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   choice.focus({ preventScroll: true, focusVisible: true });
 }
 
@@ -942,11 +867,16 @@ function Round({ round, before }) {
         </span>
         ${round.status === 'submitted' ? html`<${UnreadLine} message=${isUnread(round) ? unread().message : null} />` : null}
       </header>
-      <div class="part" hidden=${hidden(...round.settled.map((s) => settledKey(round, s)))}>
-        <ul class="settled" data-heading=${round.settledHeading}>
-          ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
-        </ul>
-      </div>
+      ${round.settled.length ? html`
+        <div class="part" hidden=${hidden(...round.settled.map((s) => settledKey(round, s)))}>
+          <div class="settled-box">
+            <h3 class="settled-heading">${round.settledHeading}</h3>
+            <ul class="settled">
+              ${round.settled.map((s) => html`<${Settled} key=${s.id} round=${round} s=${s} />`)}
+            </ul>
+          </div>
+        </div>
+      ` : null}
       <div class="questions">
         ${round.questions.map((q, i) => html`
           <div class="part" key=${q.id} hidden=${hidden(questionKey(round, q))}>
@@ -975,13 +905,20 @@ function DoneBanner() {
 }
 
 function Session() {
-  if (!shown) return empty && html`<p class="empty">${empty}</p>`;
-  const { rounds, related, agentPane, done } = shown;
+  if (!shown) {
+    return html`
+      <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
+      ${empty ? html`<p class="empty">${empty}</p>` : null}
+    `;
+  }
+  const { topic, rounds, related, agentPane, done } = shown;
   return html`
+    <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
     <div class="session-bar">
       ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
       ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
     </div>
+    <h1 class="session-title">${rich(topic)}</h1>
     ${done ? html`<${DoneBanner} />` : null}
     ${rounds.map((round, i) => html`
       <${Round} key=${round.n} round=${round} before=${rounds.slice(0, i).reduce((n, r) => n + r.questions.length, 0)} />
@@ -1037,12 +974,12 @@ function show(data, initial, asked) {
   else holdStill(draw);
   if (data.done) {
     updateNewBelow();
-    if (!hadBanner) $('.done-banner').scrollIntoView({ behavior: initial ? 'instant' : 'smooth' });
+    if (!hadBanner) $('.done-banner').scrollIntoView({ behavior: initial ? 'instant' : scrollBehavior() });
     return;
   }
   if (initial) {
     const target = data.rounds.find(isOpen) ?? data.rounds.find(isUnread);
-    if (target) $(`section[data-round="${target.n}"]`).scrollIntoView();
+    if (target) $(`section[data-round="${target.n}"]`).scrollIntoView({ behavior: 'instant' });
   } else {
     if (firstNew) newQuestion = document.getElementById(firstNew);
     updateNewBelow();
@@ -1081,11 +1018,22 @@ async function loadSession() {
   draw();
   if (initial) updateNewBelow();
   if (!id) return;
+  const entry = sessions.find((s) => s.id === id);
+  if (!entry) {
+    if (listLost) {
+      if (!shown) empty = NO_CONNECTION;
+      askSessionLater(RETRY_MS);
+    } else {
+      clear('This session is gone.');
+    }
+    draw();
+    return;
+  }
   const load = ++loads;
   const asked = ++clock;
   let data;
   try {
-    data = await request(sessions.find((s) => s.id === id).links.self.href);
+    data = await request(entry.links.self.href);
   } catch (err) {
     if (id !== current || load !== loads) return;
     // Without a connection the session may still be there, and the page may hold input that is not saved.
@@ -1159,7 +1107,7 @@ drawer($('#drawer-toggle'), $('#drawer'));
 // Preact takes over the line in the markup, which it can remove only once it has drawn it.
 render(html`<${Session} />`, $('#main'));
 
-newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior: 'smooth' }));
+newBelow.addEventListener('click', () => newQuestion?.scrollIntoView({ behavior: scrollBehavior() }));
 addEventListener('scroll', updateNewBelow, { passive: true });
 addEventListener('resize', updateNewBelow);
 addEventListener('hashchange', loadSession);
@@ -1168,23 +1116,41 @@ addEventListener('beforematch', (e) => {
   unfolded.add(Number(e.target.closest('.round').dataset.round));
   draw();
 });
+const allCards = () => [...cards.values(), ...[...left.values()].flat().map(([, card]) => card)];
+const anyConflict = () => allCards().some((c) => conflicts(c).length > 0);
+const anyUnsaved = () => allCards().some((c) => c.draft.unsaved());
+const anyFailing = () => allCards().some((c) => c.draft.failing());
+addEventListener('beforeunload', (e) => {
+  const disconnected = connectionStatus === 'offline' || connectionStatus === 'reconnecting';
+  if (anyConflict() || anyFailing() || (disconnected && anyUnsaved())) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
 addEventListener('pagehide', () => {
-  for (const [, card] of [...cards, ...[...left.values()].flat()]) card.draft.beacon();
+  for (const card of allCards()) card.draft.beacon();
 });
 
-const events = new EventSource('events');
-events.addEventListener('open', () => { refresh(); refreshPages(); });
-events.addEventListener('links', () => { refresh(); refreshPages(); });
-events.addEventListener('message', async (e) => {
-  const message = JSON.parse(e.data);
-  if (message.kind === 'draft') {
-    if (message.session === current && message.page !== PAGE) await loadSession();
-    return;
-  }
-  await loadSessions();
-  if (message.session === current) await loadSession();
-  else draw();
-  if (message.kind === 'round' || message.kind === 'done') notify(message);
+const tenantKey = location.pathname.match(/\/t\/([^/]+)\//)?.[1];
+const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
+connectEvents({
+  channel: grillChannel,
+  isDirty: () => anyConflict() || anyUnsaved(),
+  onOpen: () => { refresh(); refreshPages(); },
+  onLinks: () => { refresh(); refreshPages(); },
+  onMessage: async (message) => {
+    if (message.kind === 'draft') {
+      if (message.session === current && message.page !== PAGE) await loadSession();
+      return;
+    }
+    await loadSessions();
+    if (message.session === current) await loadSession();
+    else draw();
+    if (message.kind === 'round' || message.kind === 'done') notify(message);
+  },
+  onWake: () => { refresh(); refreshPages(); },
+  onStatus: (next) => { connectionStatus = next; draw(); },
+  onUpdate: (available) => { updateAvailable = available; draw(); },
 });
 </script>
 </body>
