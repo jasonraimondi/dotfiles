@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { basename, dirname } from 'node:path';
+import { HttpError } from './http.mts';
 
 /**
  * The tenant an agent in `cwd` works for: the main checkout of its repository,
@@ -21,6 +22,20 @@ export function tenantOf(cwd: string): string {
 }
 
 export const tenantName = (tenant: string) => basename(tenant);
+
+/** Refuses a push to the desk or session in `dir` from a tenant that does not own it. */
+export function requireOwner(
+  kind: 'desk' | 'session',
+  dir: string | null,
+  owner: string | undefined,
+  pushed: string | undefined,
+): void {
+  if (!owner || !pushed || owner === pushed) return;
+  throw new HttpError(
+    409,
+    `${kind} ${dir} belongs to tenant "${tenantName(owner)}" (${owner}), not "${tenantName(pushed)}" (${pushed}); pass --repo ${owner} or push to a ${kind} for ${tenantName(pushed)}`,
+  );
+}
 
 /** A tenant in a URL: its name, and a hash that keeps two folders of one name apart. */
 export function tenantKey(tenant: string): string {

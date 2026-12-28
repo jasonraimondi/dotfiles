@@ -980,7 +980,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await pages.brief('go-brief', workstream('a', { ...decision, headline: 'Headless.' }));
     await until(() => desktop.texts('.headline'), ['Headless.']);
     assert.deepEqual(await desktop.texts('.top .pane'), []);
-    assert.deepEqual(await mobile.texts('.top .pane'), []);
+    await until(() => mobile.texts('.top .pane'), []);
     await desktop.type('X');
     assert.deepEqual([await desktop.eval(focused), await desktop.value('[id="a/gate/notes"]'), await desktop.eval(caret)], ['a/gate/notes', 'haXlf', 3]);
   });

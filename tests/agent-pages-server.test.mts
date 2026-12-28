@@ -573,6 +573,74 @@ test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades se
   assert.equal(existsSync(join(scratch, 'home', 'server.lock')), false);
 });
 
+test('a launcher uses the global Node in place of the one a folder pins, and the Node on PATH without mise', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
+  t.after(() => guarded.stop());
+  const script = (folder: string, name: string, body: string) => {
+    mkdirSync(join(scratch, folder), { recursive: true });
+    writeFileSync(join(scratch, folder, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const node = `exec '${process.execPath}' "$@"`;
+  script('pinned', 'node', 'echo "old Node" >&2; exit 1');
+  script('global', 'node', node);
+  // Like mise, it gives the global Node only to a caller that leaves the folder with -C.
+  script('pinned', 'mise', `case "$*" in
+  '-q -C / exec node -- '*) grep -q '^node ' "$MISE_GLOBAL_CONFIG_FILE" || exit 1; shift 6; PATH='${join(scratch, 'global')}':$PATH exec "$@" ;;
+  *) exit 1 ;;
+esac`);
+  const help = async (name: string, folder: string) => (await promisify(execFile)(
+    join(import.meta.dirname, '..', 'bin', name), ['--help'],
+    { cwd: scratch, env: { ...process.env, PATH: `${join(scratch, folder)}:/usr/bin:/bin` } },
+  )).stdout;
+  for (const name of ['ea-page', 'grill-page']) {
+    assert.match(await help(name, 'pinned'), new RegExp(`^usage:\\n  ${name} `));
+    assert.match(await help(name, 'global'), new RegExp(`^usage:\\n  ${name} `));
+  }
+});
+
+test('a server that does not answer in time is stopped, unless it has begun to answer', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
+  const pids: number[] = [];
+  t.after(async () => {
+    for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch {}
+    await guarded.stop();
+  });
+  const alive = (pid: number) => {
+    try { return process.kill(pid, 0); } catch { return false; }
+  };
+  /** Opens a page while the server never gets past `start`, and returns the pid of that server. */
+  const openWith = async (name: string, start: string) => {
+    const home = join(scratch, name);
+    const hook = join(scratch, `${name}.mjs`);
+    mkdirSync(home);
+    writeFileSync(hook, `import { writeFileSync } from 'node:fs';
+if (process.argv[1].endsWith('serve.mts')) {
+  writeFileSync(${JSON.stringify(join(home, 'pid'))}, String(process.pid));
+  ${start}
+  setInterval(() => {}, 1000);
+  await new Promise(() => {});
+}
+`);
+    const opened = promisify(execFile)(process.execPath, [join(currentPages, 'grill', 'cli.mts'), 'open', scratch], {
+      env: { ...process.env, AGENT_PAGES_HOME: home, AGENT_PAGES_PORT: '0', NODE_OPTIONS: `--import=${hook}` },
+    });
+    await assert.rejects(opened, /the server didn't start/);
+    const pid = Number(readFileSync(join(home, 'pid'), 'utf8'));
+    pids.push(pid);
+    return pid;
+  };
+  const [silent, answering] = await Promise.all([
+    openWith('silent', ''),
+    openWith('answering', `writeFileSync(${JSON.stringify(join(scratch, 'answering', 'server.json'))},
+    JSON.stringify({ port: 1, token: 'x', pid: process.pid, version: 'other' }));`),
+  ]);
+  for (let i = 0; i < 100 && alive(silent); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(alive(silent), false);
+  assert.equal(alive(answering), true);
+});
+
 test('home, server.json, and serve.log get strict permissions, serve.log omits raw token, and proxy headers are refused', async (t) => {
   const { scratch, pushRound } = scratchAgents(t);
   const grills = pageOf(await pushRound('perms'));
