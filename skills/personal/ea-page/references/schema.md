@@ -22,7 +22,7 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 }
 ```
 
-- **`n` and `brief`:** `n` is the submission number to pass to `--handled N`; `brief` is the brief number (`briefs/<n>.json`) it answered.
+- **`n` and `brief`:** `n` is the submission number to pass to `--handled N`; `brief` is the brief number (`briefs/<brief>.json`) it answered.
 - **Partial delivery:** Only items Jason answered this time appear. Every absent item stays open; an absent question never means "go with the recommendation".
 - **`answers[]`:** `selected` is always `[]` when `unclear: true` ("Explain this"). `notes` can refine or override a pick; a note with no pick stays undecided.
 - **`concerns[]`:** `response` is `"Agree"`, `"Leave it"`, `"Talk it through"` or `null` (note only). `"Agree"` agrees with the proposal as a plan and never authorizes mutations.
@@ -60,7 +60,7 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 
 ### Field rules and optional fields
 
-- **Empty strings:** `""` (or whitespace-only) on any optional text field is treated as omitted. Required text fields (`title`, `summary`, `id`, `name`, `headline`, `nextStep.goal`, `nextStep.doneWhen`, `task.text`, `action.text`, `concern.title`, `concern.proposal`, `settled.decision`, `waitingOnOthers.who`, `waitingOnOthers.text`, `session.terminal`, `session.name`, `source.label`, and `action.message` when present) must be non-empty strings.
+- **Empty strings:** `""` (or whitespace-only) is treated as omitted on optional free-text fields (`asOf`, `nextStep.freeze`, `task.waitsOn`, `action.detail`, `action.command`, `concern.detail`, `settled.reason`, `session.{agent,worktree,state,closeWhen}`, `question.header`, `option.description` and `panel.reason`). Structured, path or content optional fields (`task.url`, `handoff`, `action.message`, `panel.confidence`, `context[].lines`, `context[].highlight`) must be omitted rather than `""`. Required text fields (`title`, `summary`, `id`, `name`, `headline`, `nextStep.goal`, `nextStep.doneWhen`, `task.text`, `action.text`, `concern.title`, `concern.proposal`, `settled.decision`, `waitingOnOthers.who`, `waitingOnOthers.text`, `session.terminal`, `session.name`, `source.label`) must be non-empty strings.
 - **`asOf`** (optional): ISO date and time; omitted or `""` auto-stamps the current local ISO time.
 - **`id`:** letters, digits, `.`, `_` and `-` only. Unique for workstreams across the brief; unique across `actions`, `questions` and `concerns` within a workstream; unique among `settled` within a workstream; unique for `tasks` across the whole brief.
 - **`status`:** `waiting-on-you`, `in-progress`, `blocked`, `on-track` or `done`. `done` moves the workstream into a closed fold below active ones, so set it once nothing in it waits on Jason.
