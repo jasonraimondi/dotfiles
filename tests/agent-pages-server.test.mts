@@ -133,6 +133,15 @@ test('a page loads the shared scripts and the library below every tenant, and no
       assert.match(res.headers.get('content-type')!, /javascript/);
       assert.match(await res.text(), /export\b/, `${name} is a module`);
     }
+    const css = await fetch(base + 'base.css');
+    assert.equal(css.status, 200, base + 'base.css');
+    assert.match(css.headers.get('content-type')!, /text\/css/);
+    assert.equal(css.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(css.headers.get('cross-origin-resource-policy'), 'same-origin');
+    assert.equal(css.headers.get('referrer-policy'), 'same-origin');
+    assert.equal(css.headers.get('cache-control'), 'no-store');
+    assert.match(css.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
+    assert.match(await css.text(), /@layer tokens, base, shell, components/);
     const settings = await fetch(base + 'settings');
     assert.equal(settings.status, 200);
     assert.match(settings.headers.get('content-type')!, /html/);
@@ -663,4 +672,37 @@ test('assertOutcome accepts valid fault outcomes and rejects typos or out-of-ran
   for (const bad of ['hang', '', 0, 99, 600, 500.5, Number.NaN, null, undefined]) {
     assert.throws(() => assertOutcome(bad), TypeError, String(bad));
   }
+});
+
+test('SSE stream emits hello with asset version and relays channel updates', async (t) => {
+  const { pushRound } = scratchAgents(t);
+  const grills = pageOf(await pushRound('first'));
+  const root = new URL('../..', grills).href;
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+
+  const res = await fetch(`${root}stream`, { signal: abort.signal });
+  assert.equal(res.status, 200);
+  const reader = res.body!.getReader();
+  const decode = new TextDecoder();
+  const firstChunk = decode.decode((await reader.read()).value);
+  assert.match(firstChunk, /: connected/);
+  assert.match(firstChunk, /event: hello\ndata: \{"assets":"[0-9a-f]{12}"\}/);
+
+  const nextUpdate = (async () => {
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return '';
+      buf += decode.decode(value, { stream: true });
+      const match = /event: update\ndata: (.+)\n\n/.exec(buf);
+      if (match) return JSON.parse(match[1]);
+    }
+  })();
+
+  await pushRound('second');
+  const update = await nextUpdate;
+  assert.equal(update.channel, 'grill');
+  assert.equal(update.message.kind, 'round');
+  abort.abort();
 });

@@ -33,6 +33,19 @@ export function version(): string {
   return hash.digest('hex').slice(0, 12);
 }
 
+/** Changes whenever any browser-facing asset changes, so open tabs can reload or offer an update banner. */
+export function assetVersion(): string {
+  const hash = createHash('sha256');
+  const files = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' });
+  const isAsset = (f: string) =>
+    (f.endsWith('.html') || f.endsWith('.js') || f.endsWith('.mjs') || f.endsWith('.css')) &&
+    !f.startsWith('vendor/') && !f.startsWith('vendor\\');
+  for (const file of files.filter(isAsset).sort()) {
+    hash.update(file).update(readFileSync(join(import.meta.dirname, file)));
+  }
+  return hash.digest('hex').slice(0, 12);
+}
+
 export function readJson(path: string): unknown {
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
