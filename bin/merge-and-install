@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+#
+# Merges a pull request of this repository when every check on it passed, runs
+# setup-home.sh in the main checkout, and reports the workflow runs that the
+# merge starts on main. It cannot tell whether anyone approved the merge.
+# Running it again for a merged pull request finishes the install and report.
+#
+# Usage: merge-and-install PR_NUMBER
+
+set -euo pipefail
+
+if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
+  echo "Usage: merge-and-install PR_NUMBER" >&2
+  exit 2
+fi
+number=$1
+done_steps="every check passed"
+left=""
+
+die() { echo "merge-and-install: $*" >&2; exit 1; }
+
+report_stop() {
+  [[ -z "$left" ]] || printf 'Stopped. Done: %s.\nLeft: %s. To finish, run: merge-and-install %s\n' "$done_steps" "$left" "$number" >&2
+}
+trap report_stop EXIT
+
+mark_merged() {
+  done_steps="#$number is merged"
+  left="the install and the report of the runs on main"
+}
+
+# This script can run from a worktree. Git lists the main checkout first.
+main="$(git -C "$(dirname "${BASH_SOURCE[0]}")" worktree list --porcelain | sed -n '1s/^worktree //p')"
+cd "$main"
+unset GH_REPO
+
+read_pr() {
+  local pr
+  pr="$(gh pr view "$number" --json state,isDraft,baseRefName,headRefOid,mergeable,updatedAt,mergeCommit \
+    --jq '[.state, .isDraft, .baseRefName, .headRefOid, .mergeable, (.updatedAt | fromdate), .mergeCommit.oid] | @tsv')"
+  IFS=$'\t' read -r state draft base head mergeable updated merged <<< "$pr"
+}
+
+github_time() {
+  gh api --include rate_limit | sed -n 's/^[Dd]ate: //p' | tr -d '\r' |
+    jq -Rr 'strptime("%a, %d %b %Y %H:%M:%S GMT") | mktime'
+}
+
+require_passing_checks() {
+  local checks bucket name workflow own="" bad=""
+  checks="$(gh pr checks "$number" --json bucket,name,workflow --jq '.[] | [.bucket, .name, .workflow] | @tsv')" ||
+    die "#$number has no checks that can be read; nothing was merged"
+  while IFS=$'\t' read -r bucket name workflow; do
+    case "$bucket" in
+      pass) [[ -z "$workflow" ]] || own=1 ;;
+      # A skipped check had nothing to do for this change (a check that needs a
+      # failed one is skipped too, but the failed one stops the merge).
+      skipping) echo "Skipped check, not counted as a pass: $name" ;;
+      *) bad+="${bad:+, }$name ($bucket)" ;;
+    esac
+  done <<< "$checks"
+  [[ -z "$bad" ]] || die "not every check on #$number passed: $bad; nothing was merged"
+  # Other apps can report before the workflows of this repository have started.
+  [[ -n "$own" ]] || die "no workflow of this repository has passed on #$number; nothing was merged"
+}
+
+report_runs() {
+  local waited runs status result name url pending="" last="" failed=""
+  for ((waited = 0; waited <= 600; waited += 10)); do
+    ((waited == 0)) || sleep 10
+    if ! runs="$(gh run list --commit "$merged" --branch main --event push --limit 50 \
+      --json status,conclusion,workflowName,url \
+      --jq '.[] | [.status, (.conclusion | if . == "" then "none" else . end), .workflowName, .url] | @tsv')"; then
+      pending="an answer from GitHub"
+      continue
+    fi
+    pending=""
+    while IFS=$'\t' read -r status result name url; do
+      [[ -z "$status" || "$status" == completed ]] || pending+="${pending:+, }$name"
+    done <<< "$runs"
+    [[ -z "$pending" || "$pending" == "$last" ]] || echo "Waiting for: $pending"
+    last="$pending"
+    # GitHub creates the runs some seconds after the merge.
+    [[ -n "$pending" || $waited -lt 30 ]] || break
+  done
+  [[ -z "$pending" ]] || die "gave up after 10 minutes of waiting for: $pending"
+
+  left=""
+  if [[ -z "$runs" ]]; then
+    echo "The merge started no workflow run on main."
+    return
+  fi
+  while IFS=$'\t' read -r status result name url; do
+    echo "On main: $name: $result $url"
+    case "$result" in success|skipped|neutral) ;; *) failed+="${failed:+, }$name ($result)" ;; esac
+  done <<< "$runs"
+  [[ -z "$failed" ]] || die "#$number is merged and installed, but main did not pass: $failed"
+}
+
+settling=0
+for _ in 1 2 3 4 5 6; do
+  read_pr
+  settling=0
+  [[ "$state" == OPEN ]] || break
+  now="$(github_time)"
+  [[ "$now" =~ ^[0-9]+$ ]] || die "GitHub gave no time; nothing was merged"
+  settling=$((updated + 60 - now))
+  if ((settling > 0)); then
+    # A workflow can appear some seconds after a push or after the pull request opens.
+    echo "#$number changed less than a minute ago; waiting ${settling}s for its checks to appear"
+    sleep "$settling"
+  elif [[ "$mergeable" == UNKNOWN ]]; then
+    # GitHub works out whether a pull request can be merged only when asked.
+    sleep 3
+  else
+    break
+  fi
+done
+((settling <= 0)) || die "#$number keeps changing; nothing was merged"
+[[ "$state" == OPEN || "$state" == MERGED ]] || die "#$number is $state"
+[[ "$base" == main ]] || die "#$number targets $base, not main"
+[[ "$state" == OPEN ]] || mark_merged
+
+branch="$(git symbolic-ref --quiet --short HEAD || echo "a detached commit")"
+[[ "$branch" == main ]] || die "$main is on $branch, not main"
+git fetch --quiet origin main
+git merge-base --is-ancestor HEAD origin/main || die "main in $main has commits that origin does not have"
+
+if [[ "$state" == OPEN ]]; then
+  [[ "$mergeable" == MERGEABLE ]] || die "#$number cannot be merged ($mergeable)"
+  require_passing_checks
+  echo "Every check on #$number passed at ${head:0:7}"
+  if [[ "$draft" == true ]]; then
+    gh pr ready "$number" || die "#$number could not be marked ready; nothing was merged"
+    done_steps="#$number is marked ready"
+  fi
+  # A push after the checks were read makes GitHub refuse this commit.
+  checked="$head"
+  if gh pr merge "$number" --merge --match-head-commit "$checked"; then
+    mark_merged
+    read_pr
+  else
+    read_pr || state=""
+    if [[ "$state" == OPEN && "$head" != "$checked" ]]; then
+      die "nothing was merged ($done_steps): the head of #$number moved from ${checked:0:7} to ${head:0:7}, which needs a review and an approval"
+    elif [[ "$state" != MERGED || "$head" != "$checked" ]]; then
+      die "the merge of #$number at ${checked:0:7} is not confirmed ($done_steps); look at the pull request before you run this again"
+    fi
+    mark_merged
+  fi
+fi
+[[ "$state" == MERGED && -n "$merged" ]] || die "GitHub does not show #$number as merged yet"
+echo "Merged #$number as ${merged:0:7}"
+
+git fetch --quiet origin main
+# Autostash would put conflict markers into uncommitted edits. Without it, git
+# stops before it touches a file that has some. By default it replaces a
+# git-ignored file without a word.
+git merge --quiet --ff-only --no-autostash --no-overwrite-ignore origin/main || die "main in $main could not be fast-forwarded"
+git merge-base --is-ancestor "$merged" HEAD || die "origin/main does not have ${merged:0:7} yet"
+echo "Updated $main; running its setup-home.sh"
+bash "$main/setup-home.sh"
+done_steps="#$number is merged and installed"
+left="the report of the runs on main"
+report_runs

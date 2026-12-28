@@ -29,7 +29,8 @@
     ],
     "ask": [
       "command(ea-page stop)",
-      "command(grill-page stop)"
+      "command(grill-page stop)",
+      "command(merge-and-install)"
     ],
     "deny": [
       "read_file(~/.ssh)",

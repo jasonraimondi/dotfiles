@@ -14,6 +14,8 @@ Brief the subagent with **context pointers**: wiki pages, research notes, commit
 
 When it reports back, relay the result to the user: lead with the outcome and anything they must decide, and add detail only when it changes what they would do.
 
+To merge and install a dotfiles PR the user approved, run `merge-and-install <pr>`.
+
 When a task plainly recurs, offer the user a recurring job for it, harness-permitting.
 
 ### Procedures
