@@ -2711,6 +2711,12 @@ test('brief enforces cross-tenant guard, refuses $AI_NOTEBOOK_PATH cwd, and hono
   const badRepo = await exec(cli, { env, cwd: alpha }, ['brief', nbDesk, file, '--repo', join(scratch, 'no-such-repo')]);
   assert.equal(badRepo.code, 1);
   assert.match(badRepo.stderr, /--repo: no directory/);
+
+  // Once alpha's folder is gone, no --repo can name it, so beta may push.
+  rmSync(alpha, { recursive: true });
+  const orphaned = await exec(cli, { env, cwd: beta }, ['brief', nbDesk, file]);
+  assert.equal(orphaned.code, 0, orphaned.stderr);
+  assert.equal((await view(url)).n, 3);
 });
 
 test('CLI flags accept --flag=value, reject consuming another flag, and validate --timeout', async () => {

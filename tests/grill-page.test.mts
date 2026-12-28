@@ -835,6 +835,11 @@ test('round refuses the notebook folder and a session of another repository, unl
   assert.equal(named.code, 0, named.stderr);
   assert.equal(round(), 2);
   assert.deepEqual(await topicsAt(page), ['stays']);
+
+  rmSync(owner, { recursive: true });
+  const orphaned = await pushFrom(other, 'c');
+  assert.equal(orphaned.code, 0, orphaned.stderr);
+  assert.equal(round(), 3);
 });
 
 /** The first message about a session that an open tab receives. */

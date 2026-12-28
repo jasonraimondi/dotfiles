@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { HttpError } from './http.mts';
 
@@ -23,14 +24,14 @@ export function tenantOf(cwd: string): string {
 
 export const tenantName = (tenant: string) => basename(tenant);
 
-/** Refuses a push to the desk or session in `dir` from a tenant that does not own it. */
+/** Refuses a push to the desk or session in `dir` from a tenant that does not own it, unless the owner's folder is gone. */
 export function requireOwner(
   kind: 'desk' | 'session',
   dir: string | null,
   owner: string | undefined,
   pushed: string | undefined,
 ): void {
-  if (!owner || !pushed || owner === pushed) return;
+  if (!owner || !pushed || owner === pushed || !existsSync(owner)) return;
   throw new HttpError(
     409,
     `${kind} ${dir} belongs to tenant "${tenantName(owner)}" (${owner}), not "${tenantName(pushed)}" (${pushed}); pass --repo ${owner} or push to a ${kind} for ${tenantName(pushed)}`,

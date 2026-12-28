@@ -3,7 +3,8 @@ import { closeSync, fchmodSync, openSync, readFileSync, realpathSync, statSync, 
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ensureHomeDir, home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
-const START_TIMEOUT_MS = 5_000;
+const START_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
 
 export class UsageError extends Error {}
@@ -148,7 +149,7 @@ function isPidAlive(pid: number): boolean {
 
 async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
   const lockPath = join(ensureHomeDir(), 'server.lock');
-  const deadline = Date.now() + START_TIMEOUT_MS * 2;
+  const deadline = Date.now() + STOP_TIMEOUT_MS + START_TIMEOUT_MS;
   for (;;) {
     try {
       const fd = openSync(lockPath, 'wx', 0o600);
@@ -195,7 +196,7 @@ async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
 
 async function stopServer(info: ServerInfo): Promise<void> {
   await call(info, 'api/stop', { pid: info.pid }).catch(() => {});
-  const deadline = Date.now() + START_TIMEOUT_MS;
+  const deadline = Date.now() + STOP_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const ping = await call(info, 'api/ping');
@@ -232,9 +233,11 @@ export async function ensureServer(): Promise<ServerInfo> {
     }
 
     const deadline = Date.now() + START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    for (;;) {
+      const over = child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline;
       const info = await running();
       if (info?.version === current) return info;
+      if (over) break;
       await sleep(100);
     }
     // A server that wrote its address has begun to answer, so other processes may already use it.
