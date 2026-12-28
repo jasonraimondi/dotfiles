@@ -11,6 +11,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  pushFolder,
   readJsonFile,
   runCli,
 } from '../client.mts';
@@ -31,12 +32,13 @@ import { detectPane } from '../hosts.mts';
 import { acquireWaiter } from '../waiter.mts';
 
 const USAGE = `usage:
-  grill-page round <dir> <file> [--topic text]
+  grill-page round <dir> <file> [--topic text] [--repo <path>]
       Show a round of questions in the session <dir>, starting the server if
       needed. While the session's latest round is still open, the questions
       are added to the bottom of it. It prints each address of the page, the
       one to give the user first. AGENT_PAGES_URL adds the base address of a
       reverse proxy.
+      --repo resolves the session's tenant from <path> instead of the working directory.
   grill-page wait <dir> [--timeout seconds] [--replace]
       Print the round's answers as JSON once it is submitted (exit 0). A
       submitted round that no wait has printed yet comes before a newer one.
@@ -64,9 +66,9 @@ const USAGE = `usage:
   grill-page serve
       Run the server in the foreground; round and open start it for you.`;
 
-function git(args: string[]): string | null {
+function git(cwd: string, args: string[]): string | null {
   try {
-    return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
       .trim() || null;
   } catch {
     return null;
@@ -81,7 +83,9 @@ function sessionPath(dir: string): string {
 
 async function round(args: string[]): Promise<number> {
   const topic = flag(args, '--topic');
+  const repo = flag(args, '--repo');
   const [dirArg, file] = positional(args, 2);
+  const folder = pushFolder(repo);
   const dir = resolve(dirArg);
   const questions = readJsonFile(file);
   const info = await ensureServer();
@@ -89,9 +93,9 @@ async function round(args: string[]): Promise<number> {
     dir,
     topic,
     cwd: process.cwd(),
-    repo: git(['rev-parse', '--show-toplevel']),
-    branch: git(['branch', '--show-current']),
-    tenant: tenantOf(process.cwd()),
+    repo: git(folder, ['rev-parse', '--show-toplevel']),
+    branch: git(folder, ['branch', '--show-current']),
+    tenant: tenantOf(folder),
     agentPane: detectPane(process.env),
     round: questions,
   });

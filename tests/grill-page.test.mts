@@ -804,12 +804,42 @@ test('list prints only the sessions of the repository it runs in', async () => {
   assert.doesNotMatch(listed.stdout, /listed-there/);
 });
 
-test('a session stays with the tenant of its first round', async () => {
-  const first = await pushIn(makeRepo(join(scratch, 'stay-first')), 'stays');
-  const second = await pushIn(makeRepo(join(scratch, 'stay-second')), 'stays', 'b');
+test('round refuses the notebook folder and a session of another repository, unless --repo names the owner', async () => {
+  const owner = makeRepo(join(scratch, 'stay-first'));
+  const other = makeRepo(join(scratch, 'stay-second'));
+  const notebook = join(scratch, 'stay-notebook');
+  mkdirSync(join(notebook, 'topics'), { recursive: true });
+  const dir = join(notebook, 'stays');
+  const pushFrom = (cwd: string, id: string, ...args: string[]) =>
+    exec({ env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd }, ['round', dir, roundFile('stays.json', [question(id)]), '--topic', 'stays', ...args]);
 
-  assert.equal(second.page, first.page);
-  assert.deepEqual(await topicsAt(first.page), ['stays']);
+  const fromNotebook = await pushFrom(join(notebook, 'topics'), 'a');
+  assert.equal(fromNotebook.code, 1);
+  assert.match(fromNotebook.stderr, /\$AI_NOTEBOOK_PATH.*--repo/);
+  assert.equal(existsSync(dir), false);
+
+  const first = await pushFrom(join(notebook, 'topics'), 'a', '--repo', owner);
+  assert.equal(first.code, 0, first.stderr);
+  const page = first.stdout.match(/http\S+/)![0].split('#')[0];
+  assert.match(page, /\/t\/stay-first-[0-9a-f]{6}\/$/);
+  const [shown] = await (await fetch(`${page}api/sessions`)).json();
+  assert.equal(shown.repo.split('/').pop(), 'stay-first');
+
+  const fromOther = await pushFrom(other, 'b');
+  assert.equal(fromOther.code, 1);
+  assert.match(fromOther.stderr, /session .* belongs to tenant "stay-first".*not "stay-second".*--repo/);
+  const round = () => JSON.parse(readFileSync(join(dir, 'rounds', '1.json'), 'utf8')).questions.length;
+  assert.equal(round(), 1);
+
+  const named = await pushFrom(other, 'b', '--repo', owner);
+  assert.equal(named.code, 0, named.stderr);
+  assert.equal(round(), 2);
+  assert.deepEqual(await topicsAt(page), ['stays']);
+
+  rmSync(owner, { recursive: true });
+  const orphaned = await pushFrom(other, 'c');
+  assert.equal(orphaned.code, 0, orphaned.stderr);
+  assert.equal(round(), 3);
 });
 
 /** The first message about a session that an open tab receives. */

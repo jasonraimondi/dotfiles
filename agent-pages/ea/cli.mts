@@ -1,5 +1,4 @@
-import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { resolve } from 'node:path';
 import {
   announce,
   call,
@@ -10,6 +9,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  pushFolder,
   readJsonFile,
   runCli,
   UsageError,
@@ -85,39 +85,6 @@ function submissionNumbers(list: string | undefined): number[] {
   return list.split(',').map(Number);
 }
 
-function realOrResolved(path: string): string {
-  const abs = resolve(path);
-  try {
-    return realpathSync(abs);
-  } catch {
-    return abs;
-  }
-}
-
-function isInsideDir(target: string, parent: string): boolean {
-  const rel = relative(realOrResolved(parent), realOrResolved(target));
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-function resolveBriefTenant(repo: string | undefined): string {
-  if (repo !== undefined) {
-    if (repo.trim() === '') throw new UsageError('--repo needs a directory');
-    const repoDir = resolve(repo);
-    if (!statSync(repoDir, { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error(`--repo: no directory ${repoDir}`);
-    }
-    return tenantOf(repoDir);
-  }
-  const notebook = process.env.AI_NOTEBOOK_PATH;
-  const cwd = process.cwd();
-  if (notebook && isInsideDir(cwd, notebook)) {
-    throw new Error(
-      `refusing to push a brief with cwd inside $AI_NOTEBOOK_PATH (${cwd}); run from the target repository or pass --repo <path>`,
-    );
-  }
-  return tenantOf(cwd);
-}
-
 function currentTenantDesk(): string {
   const tenant = tenantOf(process.cwd());
   const dir = newestDesk(tenantKey(tenant));
@@ -145,7 +112,7 @@ async function brief(args: string[]): Promise<number> {
   const base = baseNumber(flag(args, '--base'));
   const handled = submissionNumbers(flag(args, '--handled'));
   const [dirArg, file] = positional(args, 2);
-  const tenant = resolveBriefTenant(repo);
+  const tenant = tenantOf(pushFolder(repo));
   const dir = resolve(dirArg);
   for (const n of handled) requireSubmission(dir, n);
   const content = readJsonFile(file);

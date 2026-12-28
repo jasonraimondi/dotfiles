@@ -18,7 +18,7 @@ import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.
 import { lenient, parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
+import { requireOwner, shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 
@@ -463,9 +463,11 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   }
   const incoming = parseRound(body.round);
   const agentPane = parseAgentPane(body.agentPane);
+  const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
   const id = sessionId(dir);
+  requireOwner('session', dir, readSessions().find((s) => s.id === id)?.tenant, str(body.tenant) ?? undefined);
   const latest = latestRound(dir);
   let round: Round;
   const appended = latest?.status === 'open';
@@ -507,7 +509,6 @@ const push = async (tabs: Tabs, req: Request['req']) => {
 
   const sessions = readSessions();
   const existing = sessions.find((s) => s.id === id);
-  const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
   const session: Session = {
     id,
     dir,

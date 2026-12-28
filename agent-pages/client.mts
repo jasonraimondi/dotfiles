@@ -1,9 +1,10 @@
-import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, fchmodSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
-import { join } from 'node:path';
+import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { closeSync, fchmodSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ensureHomeDir, home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
-const START_TIMEOUT_MS = 5_000;
+const START_TIMEOUT_MS = 30_000;
+const STOP_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
 
 export class UsageError extends Error {}
@@ -44,6 +45,40 @@ export function readJsonFile(file: string): unknown {
   } catch (err) {
     throw new Error(`can't read ${file}: ${(err as Error).message}`);
   }
+}
+
+function realOrResolved(path: string): string {
+  const abs = resolve(path);
+  try {
+    return realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function isInsideDir(target: string, parent: string): boolean {
+  const rel = relative(realOrResolved(parent), realOrResolved(target));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/** The folder whose repository owns a push: `--repo`, or the working directory unless that is in the notebook. */
+export function pushFolder(repo: string | undefined): string {
+  if (repo !== undefined) {
+    if (repo.trim() === '') throw new UsageError('--repo needs a directory');
+    const repoDir = resolve(repo);
+    if (!statSync(repoDir, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new Error(`--repo: no directory ${repoDir}`);
+    }
+    return repoDir;
+  }
+  const notebook = process.env.AI_NOTEBOOK_PATH;
+  const cwd = process.cwd();
+  if (notebook && isInsideDir(cwd, notebook)) {
+    throw new Error(
+      `refusing to push with cwd inside $AI_NOTEBOOK_PATH (${cwd}); run from the target repository or pass --repo <path>`,
+    );
+  }
+  return cwd;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -114,7 +149,7 @@ function isPidAlive(pid: number): boolean {
 
 async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
   const lockPath = join(ensureHomeDir(), 'server.lock');
-  const deadline = Date.now() + START_TIMEOUT_MS * 2;
+  const deadline = Date.now() + STOP_TIMEOUT_MS + START_TIMEOUT_MS;
   for (;;) {
     try {
       const fd = openSync(lockPath, 'wx', 0o600);
@@ -161,7 +196,7 @@ async function withStartLock<T>(fn: () => Promise<T>): Promise<T> {
 
 async function stopServer(info: ServerInfo): Promise<void> {
   await call(info, 'api/stop', { pid: info.pid }).catch(() => {});
-  const deadline = Date.now() + START_TIMEOUT_MS;
+  const deadline = Date.now() + STOP_TIMEOUT_MS;
   while (Date.now() < deadline) {
     try {
       const ping = await call(info, 'api/ping');
@@ -185,22 +220,28 @@ export async function ensureServer(): Promise<ServerInfo> {
     if (again) await stopServer(again);
 
     const log = openSync(join(ensureHomeDir(), 'serve.log'), 'a', 0o600);
+    let child: ChildProcess;
     try {
       try { fchmodSync(log, 0o600); } catch {}
-      spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
+      child = spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
         detached: true,
         stdio: ['ignore', log, log],
-      }).unref();
+      });
+      child.unref();
     } finally {
       closeSync(log);
     }
 
     const deadline = Date.now() + START_TIMEOUT_MS;
-    while (Date.now() < deadline) {
+    for (;;) {
+      const over = child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline;
       const info = await running();
       if (info?.version === current) return info;
+      if (over) break;
       await sleep(100);
     }
+    // A server that wrote its address has begun to answer, so other processes may already use it.
+    if (readServerInfo()?.pid !== child.pid) child.kill();
     throw new Error(`the server didn't start; see ${join(home(), 'serve.log')}`);
   });
 }

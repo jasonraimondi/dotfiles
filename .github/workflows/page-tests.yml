@@ -44,5 +44,10 @@ jobs:
         run: |
           # The tests of what only this machine may do need a second loopback address, or they skip.
           sudo ip address add 10.255.255.1/32 dev lo
-          # The files mostly wait, so all of them run at once, also on a runner with few cores.
-          node --test --test-concurrency=16 tests/*.test.mts
+          # These files mostly wait, so all of them run at once, also on a runner with few cores.
+          shopt -s extglob
+          node --test --test-concurrency=16 tests/!(agent-pages-browser*).test.mts
+
+      - name: Browser tests
+        # A file with a busy Chrome beside it misses its deadlines.
+        run: node --test --test-concurrency=1 tests/agent-pages-browser*.test.mts

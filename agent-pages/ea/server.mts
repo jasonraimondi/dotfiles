@@ -25,7 +25,7 @@ import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { shows, tenantName, tenantPath } from '../tenant.mts';
+import { requireOwner, shows, tenantPath } from '../tenant.mts';
 import { type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
@@ -586,12 +586,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const pushed = typeof body.tenant === 'string' && body.tenant !== '' ? body.tenant : undefined;
   const existingPath = existsSync(body.dir) ? realpathSync(body.dir) : null;
   const existingDesk = existingPath ? desks()[deskId(existingPath)] : undefined;
-  if (existingDesk?.tenant && pushed && existingDesk.tenant !== pushed) {
-    throw new HttpError(
-      409,
-      `desk ${existingPath} belongs to tenant "${tenantName(existingDesk.tenant)}" (${existingDesk.tenant}), not "${tenantName(pushed)}" (${pushed}); pass --repo ${existingDesk.tenant} or push to a desk for ${tenantName(pushed)}`,
-    );
-  }
+  requireOwner('desk', existingPath, existingDesk?.tenant, pushed);
   const before = existingPath ? currentBrief(existingPath) : null;
   const currentN = before?.n ?? 0;
   if (body.base !== undefined && currentN !== body.base) {
