@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,8 +12,10 @@ import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'grill-page-test-'));
+symlinkSync('/usr/bin/false', join(scratch, 'hc'));
 const env = {
   ...process.env,
+  PATH: `${scratch}:${process.env.PATH}`,
   AGENT_PAGES_HOME: join(scratch, 'home'),
   AGENT_PAGES_HOST: '127.0.0.1',
   AGENT_PAGES_URL: '',
@@ -941,11 +943,11 @@ test('the list of tenants names each one, counts what waits there and marks the 
   const fromOne = await tenants(inOne.page);
   assert.deepEqual(
     { ...fromOne[0], waiting: 0 },
-    { name: 'All tenants', href: base, waiting: 0, current: false },
+    { name: 'All tenants', href: base, waiting: 0, blocked: 0, current: false },
   );
   assert.deepEqual(
     fromOne.find((t) => t.name === 'menu-one'),
-    { name: 'menu-one', href: inOne.page, waiting: 1, current: true },
+    { name: 'menu-one', href: inOne.page, waiting: 1, blocked: 0, current: true },
   );
   assert.equal(fromOne.find((t) => t.name === 'menu-two')!.current, false);
 

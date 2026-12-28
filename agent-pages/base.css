@@ -29,6 +29,8 @@
     --gutter: 1rem;
     --bar: 2.25rem;
     --header-h: calc(2 * var(--bar) - 1px);
+    /* The height of the banner of blocked agents, which its script keeps up to date. */
+    --attention-h: 0px;
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
   }
@@ -100,7 +102,7 @@
   }
 
   @media (forced-colors: active) {
-    .waiting, #pages .n, #tenants .n { border: 1px solid; }
+    .waiting, #pages .n, #tenants .n, #tenants .blocked { border: 1px solid; }
     #tenants .circle { border: 1px solid CanvasText; }
     [aria-current="page"], [aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   }
@@ -170,6 +172,20 @@
     font-weight: 600;
     line-height: 1.4;
     background: var(--accent);
+    box-shadow: 0 0 0 2px var(--chrome);
+  }
+  /* At the other corner than the count of what waits on the user, and square, so the two differ without colour. */
+  #tenants .blocked {
+    position: absolute;
+    inset-block-end: 2px;
+    inset-inline-end: 1px;
+    padding: 0 0.3rem;
+    border-radius: 3px;
+    font-size: 11px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    background: var(--error);
     box-shadow: 0 0 0 2px var(--chrome);
   }
   #tenants .name { display: none; }
@@ -402,9 +418,53 @@
   .shelf ul { border-block-start: 1px solid var(--line-soft); }
   .shelf li:last-child { border-block-end: 0; }
 
+  #attention {
+    position: sticky;
+    top: calc(var(--bar) + 1px);
+    z-index: 1;
+    flex: none;
+    max-height: 40vh;
+    max-height: 40dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    container: attention / inline-size;
+    background: color-mix(in srgb, var(--error) 16%, var(--editor));
+    border-block-end: 1px solid var(--error);
+    border-inline-start: 5px solid var(--error);
+  }
+  #attention ul { margin: 0; padding: 0; list-style: none; }
+  #attention li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.1rem 0.75rem;
+    padding: 0.4rem 0.75rem;
+    font-size: var(--small);
+  }
+  #attention li + li { border-block-start: 1px solid color-mix(in srgb, var(--error) 40%, var(--editor)); }
+  #attention strong { font-size: var(--fs); font-weight: 600; }
+  #attention .who { grid-row: 2; grid-column: 1; overflow-wrap: anywhere; }
+  #attention .waited { justify-self: end; font-variant-numeric: tabular-nums; }
+  #attention code {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    background: var(--editor);
+  }
+  #attention button { grid-row: 2; grid-column: 2; }
+  @container attention (width >= 44rem) {
+    #attention li { grid-template-columns: auto auto auto minmax(0, 1fr) auto; }
+    #attention :is(strong, .who, .waited, code, button) { grid-row: 1; grid-column: auto; }
+    #attention button { grid-column: -2; }
+    #attention code { justify-self: start; }
+  }
+
   .app-banners {
     position: sticky;
-    inset-block-start: 0;
+    inset-block-start: var(--attention-h);
     z-index: 3;
     display: flex;
     flex-direction: column;
@@ -441,9 +501,10 @@
   main:focus { outline: 0; }
 
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    body.app-shell { display: grid; grid-template-columns: auto 17rem minmax(0, 1fr); }
+    body.app-shell { display: grid; grid-template: auto 1fr / auto 17rem minmax(0, 1fr); }
     #tenants {
       grid-column: 1;
+      grid-row: 1 / -1;
       position: sticky;
       top: 0;
       z-index: 3;
@@ -465,8 +526,10 @@
     @supports (position-area: block-end) {
       #tenants .name { position-area: inline-end; }
     }
+    #attention { grid-column: 3; grid-row: 1; top: 0; }
     .sidebar {
       grid-column: 2;
+      grid-row: 1 / -1;
       position: sticky;
       top: 0;
       z-index: auto;
@@ -481,12 +544,14 @@
     .sidebar[data-open]::after { content: none; }
     #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; }
     #drawer-toggle { display: none; }
-    main { grid-column: 3; min-height: 100vh; min-height: 100dvh; }
+    main { grid-column: 3; grid-row: 2; min-height: 100vh; min-height: 100dvh; }
   }
 
   @media (height < 28rem) and (pointer: coarse) {
     :root { scroll-padding-block-start: 0; }
     .sidebar { position: relative; top: 0; }
+    /* This little height is for the content. */
+    #attention { position: relative; top: 0; }
     #page-header a, #drawer-toggle { scroll-margin-block-start: 0; }
   }
 

@@ -16,6 +16,7 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
@@ -69,6 +70,7 @@ test('every page imports from the shared script only what it exports', async (t)
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
@@ -105,6 +107,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], {
@@ -174,6 +177,7 @@ function scratchAgents(t: TestContext, port = 0) {
   const guarded = guardScratch(scratch);
   const opened = join(scratch, 'opened');
   writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (args: string[], { cwd = scratch, pages = currentPages } = {}) =>
     (await promisify(execFile)(process.execPath, [join(pages, args[0], 'cli.mts'), ...args.slice(1)], { cwd, env })).stdout;
@@ -308,6 +312,7 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-order-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const env = {
     ...process.env,
     AGENT_PAGES_HOME: join(scratch, 'home'),
@@ -602,6 +607,7 @@ test('pre-existing loose home and serve.log permissions are tightened even with 
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-perms-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const homeDir = join(scratch, 'home');
   const logPath = join(homeDir, 'serve.log');
   mkdirSync(homeDir, { mode: 0o755 });

@@ -25,6 +25,7 @@ async function scratchAgents(t: TestContext) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  symlinkSync('/usr/bin/false', join(scratch, 'hc'));
   const port = await freePort();
   const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (tenant: string, page: string, ...args: string[]) => {

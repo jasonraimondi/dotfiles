@@ -93,6 +93,48 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -r \"$HOME/.claude/hooks/agent-pages-attention.sh\" ] || bash \"$HOME/.claude/hooks/agent-pages-attention.sh\" clear-all",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -r \"$HOME/.claude/hooks/agent-pages-attention.sh\" ] || bash \"$HOME/.claude/hooks/agent-pages-attention.sh\" set",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -r \"$HOME/.claude/hooks/agent-pages-attention.sh\" ] || bash \"$HOME/.claude/hooks/agent-pages-attention.sh\" clear",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -r \"$HOME/.claude/hooks/agent-pages-attention.sh\" ] || bash \"$HOME/.claude/hooks/agent-pages-attention.sh\" clear",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
@@ -102,6 +144,15 @@
             "type": "command",
             "command": "bash \"$HOME/.claude/hooks/topic-page-stop.sh\"",
             "timeout": 10
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -r \"$HOME/.claude/hooks/agent-pages-attention.sh\" ] || bash \"$HOME/.claude/hooks/agent-pages-attention.sh\" clear-all",
+            "timeout": 5
           }
         ]
       }

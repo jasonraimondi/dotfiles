@@ -7,7 +7,9 @@ import {
 } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { Attention } from './attention.mts';
 import { repositoryLinks } from './github.mts';
+import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
@@ -22,10 +24,17 @@ export class Tabs {
   #channels = new Map<ServerResponse, string>();
   #reconnectBy: number;
   #assets: string;
+  #onCount: (open: number) => void;
 
-  constructor(reconnectBy: number, assets = '') {
+  /** `onCount` gets the number of open tabs each time that one opens or closes. */
+  constructor(reconnectBy: number, assets = '', onCount: (open: number) => void = () => {}) {
     this.#reconnectBy = reconnectBy;
     this.#assets = assets;
+    this.#onCount = onCount;
+  }
+
+  #drop(res: ServerResponse): void {
+    if (this.#channels.delete(res)) this.#onCount(this.#channels.size);
   }
 
   open(req: IncomingMessage, res: ServerResponse, channel: string): void {
@@ -34,8 +43,9 @@ export class Tabs {
       'cache-control': 'no-store',
       connection: 'keep-alive',
     });
-    const drop = () => { this.#channels.delete(res); };
+    const drop = () => this.#drop(res);
     this.#channels.set(res, channel);
+    this.#onCount(this.#channels.size);
     req.on('close', drop);
     res.on('close', drop);
     res.on('error', () => {
@@ -48,13 +58,13 @@ export class Tabs {
 
   #write(res: ServerResponse, chunk: string): void {
     if (res.destroyed || res.writableEnded) {
-      this.#channels.delete(res);
+      this.#drop(res);
       return;
     }
     try {
       res.write(chunk);
     } catch {
-      this.#channels.delete(res);
+      this.#drop(res);
       res.destroy();
     }
   }
@@ -90,7 +100,7 @@ export class Tabs {
 
   close(): void {
     for (const res of [...this.#channels.keys()]) {
-      this.#channels.delete(res);
+      this.#drop(res);
       try {
         if (!res.destroyed && !res.writableEnded) {
           res.once('finish', () => res.socket?.end());
@@ -164,7 +174,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 /** The stylesheets a page may load. */
@@ -191,15 +201,36 @@ export async function serve(pages: Page[]): Promise<void> {
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
   const ownAssets = assetVersion();
-  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets);
+  const attention = new Attention({ onChange: () => tabs.linksChanged() });
+  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets, (open) => attention.tabsOpen(open));
   const prefix = `/${token}/`;
+
+  // A tenant opens on the first page that has something to show: its brief, else its grills.
+  const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
+  /**
+   * Gives the agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists.
+   * It is made for one request, because it keeps what it read of the briefs and grills.
+   */
+  const readBlocked = () => {
+    const alerts = attention.alerts();
+    const links = new Map<string, string[]>();
+    const linksOf = (terminal: string) => {
+      const known = links.get(terminal) ?? pages.flatMap((p) => p.related(terminal, prefix).map((r) => r.href));
+      links.set(terminal, known);
+      return known;
+    };
+    return (key: string | null) => alerts.filter(({ tenant, terminal }) =>
+      key === null || (tenant !== null && tenantKey(tenant) === key) ||
+      (terminal !== null && linksOf(terminal).some((href) => href.startsWith(prefix + keyPath(key)))));
+  };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
     if (!url?.pathname.startsWith(prefix)) {
       // The one path that the cookie opens. Every other path needs the token.
       if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
-        return sendStartPage(res, pages, prefix);
+        const blockedIn = readBlocked();
+        return sendStartPage(res, pages, prefix, (key) => blockedIn(key).length);
       }
       return sendText(res, 404, 'not found');
     }
@@ -236,13 +267,13 @@ export async function serve(pages: Page[]): Promise<void> {
       );
     }
     if (rest === 'api/tenants') {
-      // A tenant opens on the first page that has something to show: its brief, else its grills.
-      const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
+      const blockedIn = readBlocked();
       const entry = (name: string, key: string, repo?: string) => {
         const shown = {
           name,
           href: prefix + keyPath(key) + landing(key),
           waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
+          blocked: blockedIn(key).length,
           current: key === tenant,
         };
         const links = repo && shown.current ? repositoryLinks(repo) : undefined;
@@ -267,6 +298,8 @@ export async function serve(pages: Page[]): Promise<void> {
             // The sum of the entries below. The Briefs tab it opens can show less, because it
             // counts only the newest brief of all tenants, and an entry counts the newest of its own.
             waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
+            // Not a sum: a blocked agent can work outside every tenant, or show in two of them.
+            blocked: blockedIn(null).length,
             current: tenant === null,
           },
           ...owners,
@@ -280,6 +313,26 @@ export async function serve(pages: Page[]): Promise<void> {
       const order = saveTenantOrder(parseTenantOrder(body.order));
       tabs.linksChanged();
       return sendJson(res, { ok: true, order });
+    }
+    if (rest === 'api/attention' && req.method === 'GET') {
+      const known = new Set(pages.flatMap((p) => p.tenants()));
+      return sendJson(res, readBlocked()(tenant).map(({ pane, tenant: owner, ...alert }) => ({
+        ...alert,
+        tenantName: owner && tenantName(owner),
+        tenantHref: owner && known.has(owner) ? prefix + keyPath(tenantKey(owner)) + landing(tenantKey(owner)) : null,
+        links: pane ? { focus: { href: `${base}api/attention/focus`, method: 'POST' } satisfies Link } : {},
+      })));
+    }
+    if (rest === 'api/attention' && req.method === 'POST') {
+      if (!local) return refuse();
+      attention.report(await readJsonBody(req));
+      return sendJson(res, { ok: true });
+    }
+    if (rest === 'api/attention/focus' && req.method === 'POST') {
+      const { id } = await readJsonBody(req);
+      const pane = attention.alerts().find((a) => a.id === id)?.pane;
+      if (!pane) throw new HttpError(404, 'that agent no longer waits, or has no pane');
+      return sendJson(res, { result: await focusPane(pane) });
     }
     if (SHARED_SCRIPTS.has(rest)) {
       return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
@@ -311,6 +364,7 @@ export async function serve(pages: Page[]): Promise<void> {
       sendJson(res, { ok: true }, { connection: 'close' });
       if (res.writableFinished) closeIdle();
       tabs.close();
+      attention.stop();
       const force = setTimeout(() => process.exit(0), 1_500);
       force.unref();
       server.close(() => process.exit(0));

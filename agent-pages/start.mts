@@ -45,11 +45,15 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 const waitingFirst = (a: { waiting: number }, b: { waiting: number }) =>
   Number(b.waiting > 0) - Number(a.waiting > 0);
 
-function groups(items: OpenItem[]) {
+/** How many agents are blocked in the tenant with this key, or in all of them. */
+type BlockedIn = (key: string | null) => number;
+
+function groups(items: OpenItem[], blockedIn: BlockedIn) {
   const order = readTenantOrder();
   return [...Map.groupBy(items, (item) => item.tenant)]
     .map(([tenant, owned]) => ({
       key: tenant === undefined ? undefined : tenantKey(tenant),
+      blocked: tenant === undefined ? 0 : blockedIn(tenantKey(tenant)),
       name: tenant === undefined ? 'No tenant' : tenantName(tenant),
       waiting: owned.reduce((sum, item) => sum + item.waiting, 0),
       items: owned.toSorted(waitingFirst),
@@ -64,9 +68,13 @@ const row = ({ kind, title, href, waiting }: OpenItem) => `
         ${waiting ? `<span class="waiting">${waiting} waiting on you</span>` : ''}
       </a></li>`;
 
-const section = ({ name, items }: ReturnType<typeof groups>[number], index: number) => `
+/** Only a count: what an agent asks for stays behind the token. */
+const blockedBadge = (count: number, href: string) =>
+  count ? ` <a class="blocked" href="${escape(href)}">${count} blocked</a>` : '';
+
+const section = ({ key, name, items, blocked }: ReturnType<typeof groups>[number], index: number) => `
   <section aria-labelledby="tenant-${index}">
-    <h2 id="tenant-${index}">${escape(name)}</h2>
+    <div class="heading"><h2 id="tenant-${index}">${escape(name)}</h2>${key ? blockedBadge(blocked, items[0].href) : ''}</div>
     <ul role="list">${items.map(row).join('')}
     </ul>
   </section>`;
@@ -81,6 +89,7 @@ const STYLE = `
     --line-soft: light-dark(#dfdfe0, #363c46);
     --hover: light-dark(#dfdfe0, #363c46);
     --accent: light-dark(#3c57c6, #74ade8);
+    --error: light-dark(#b8412f, #de8388);
     --sans: "Zed Sans", "Zed Plex Sans", "IBM Plex Sans", system-ui, sans-serif;
     --fs: 14px;
     --small: 12px;
@@ -113,15 +122,20 @@ const STYLE = `
   .title { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
   .kind { flex: none; font-size: var(--small); color: var(--muted); }
   .waiting { flex: none; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
+  .heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
+  a.blocked { min-height: 0; padding: 0 0.5rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.8; color: var(--editor); background: var(--error); white-space: nowrap; }
+  a.blocked:focus-visible { outline-offset: 2px; }
   .empty { margin-block-start: 0.5rem; color: var(--muted); }
   @media (hover: hover) {
-    a:hover { background: var(--hover); }
+    li a:hover { background: var(--hover); }
+    a.blocked:hover { text-decoration: underline; }
   }
   @media (pointer: coarse) {
     :root { --row: 2.75rem; }
+    a.blocked { min-height: 2.75rem; padding-inline: 0.9rem; }
   }
   @media (forced-colors: active) {
-    .waiting { border: 1px solid; }
+    .waiting, .blocked { border: 1px solid; }
   }
 `;
 
@@ -136,9 +150,10 @@ const REFRESH = `
     const fresh = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('main');
     const shown = document.querySelector('main');
     if (fresh.innerHTML === shown.innerHTML) return;
-    const focused = document.activeElement?.getAttribute('href');
+    const focused = document.activeElement;
     shown.replaceWith(fresh);
-    [...fresh.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused)?.focus();
+    [...fresh.querySelectorAll('a')].find((a) =>
+      a.className === focused?.className && a.getAttribute('href') === focused.getAttribute('href'))?.focus();
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   addEventListener('focus', refresh);
@@ -166,8 +181,8 @@ const HEADERS = {
 };
 
 /** The page at `/`: a link to each open brief and grill of every tenant, and nothing to answer. */
-export function sendStartPage(res: ServerResponse, pages: Page[], root: string): void {
-  const tenants = groups(pages.flatMap((page) => page.openItems(root)));
+export function sendStartPage(res: ServerResponse, pages: Page[], root: string, blockedIn: BlockedIn): void {
+  const tenants = groups(pages.flatMap((page) => page.openItems(root)), blockedIn);
   res.writeHead(200, HEADERS);
   res.end(`<!doctype html>
 <html lang="en">
@@ -180,7 +195,7 @@ export function sendStartPage(res: ServerResponse, pages: Page[], root: string):
 </head>
 <body>
 <main>
-  <h1>Open briefs and grills</h1>${tenants.map(section).join('') || `
+  <div class="heading"><h1>Open briefs and grills</h1>${blockedBadge(blockedIn(null), root)}</div>${tenants.map(section).join('') || `
   <p class="empty">Nothing is open. A brief or grill shows here when an agent pushes one.</p>`}
 </main>
 <script>${REFRESH}</script>

@@ -11,7 +11,7 @@
 @layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
-    scroll-padding-block-start: calc(var(--bar) + 1px);
+    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h));
     scroll-padding-block-end: calc(var(--bar) + 3rem + env(safe-area-inset-bottom));
   }
   :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 6rem + env(safe-area-inset-bottom)); }
@@ -203,10 +203,10 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    :root { scroll-padding-block-start: 0; }
+    :root { scroll-padding-block-start: var(--attention-h); }
     #drawer, [data-open] > #drawer { flex: 1 0 auto; display: flex; flex-direction: column; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
     #done { margin-block-start: auto; }
-    .workstream > header { position: sticky; top: 0; z-index: 1; }
+    .workstream > header { position: sticky; top: var(--attention-h); z-index: 1; }
     .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
   }
   /* The button of the drawer names the workstream, so there its header is only for a screen reader and for focus. */
@@ -251,6 +251,7 @@
   </button>
   <nav id="drawer" aria-label="Workstreams"></nav>
 </div>
+<section id="attention" aria-label="Blocked agents" hidden></section>
 <main id="main" tabindex="-1">
   <p id="empty" class="empty">Loading the brief…</p>
 </main>
@@ -260,6 +261,7 @@
 <script type="module">
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
+import { refreshAttention } from '../../attention.js';
 import { drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
@@ -1177,11 +1179,16 @@ function draw() {
   drawToggle();
 }
 
+let seenHash = null;
+
 /** Picks the workstream to show, and makes the address name it. */
 function select() {
+  // A push can come after the user went to another workstream and before `hashchange` says so.
+  if (location.hash !== seenHash) current = null;
   const named = decodeURIComponent(location.hash.slice(1));
   current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
   if (named !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
+  seenHash = location.hash;
 }
 
 // Set while the address changes to a workstream because the user asked for its first open item.
@@ -1202,7 +1209,8 @@ function showItem(key) {
   item.scrollIntoView({ behavior: 'instant' });
   // A long name makes the sticky header higher than any margin in the styles; on mobile the header is sr-only so measure #drawer-toggle.
   const header = $('header', item.closest('.workstream')).getBoundingClientRect();
-  const topEdge = header.height > 2 ? header.bottom : $('#drawer-toggle').getBoundingClientRect().bottom;
+  const topEdge = header.height > 2 ? header.bottom
+    : Math.max(...['#drawer-toggle', '#attention'].map((bar) => $(bar).getBoundingClientRect().bottom));
   scrollBy(0, Math.min(0, item.getBoundingClientRect().top - topEdge - 16));
   summary.focus({ preventScroll: true, focusVisible: true });
 }
@@ -1446,7 +1454,6 @@ addEventListener('hashchange', () => {
     releaseInput(overall);
     overall.saved = '';
   }
-  current = null;
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);
@@ -1472,13 +1479,13 @@ const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
 connectEvents({
   channel: deskChannel,
   isDirty: () => anyConflict() || anyUnsaved() || sending || uploading > 0,
-  onOpen: () => { load({ resend: true }); refreshPages(); },
+  onOpen: () => { load({ resend: true }); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
-  onLinks: () => { load({ resend: false }); refreshPages(); },
+  onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
   onMessage: ({ kind, page }) => {
     if (page !== PAGE) load({ resend: kind !== 'draft' });
   },
-  onWake: ({ online }) => { load({ resend: online }); refreshPages(); },
+  onWake: ({ online }) => { load({ resend: online }); refreshPages(); refreshAttention(); },
   onStatus: (next) => { connectionStatus = next; draw(); },
   onUpdate: (available) => { updateAvailable = available; draw(); },
 });

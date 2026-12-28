@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -174,7 +174,11 @@ export function guard(
     },
   );
   const [stdin, , stderr, input, output] = child.stdio as any[];
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const exited = new Promise<void>((resolve) => child.once('exit', () => {
+    // A helper process of Chrome can outlive it with the pipe open, which would keep this process running.
+    stderr.destroy();
+    resolve();
+  }));
   const ended = Promise.withResolvers<never>();
   ended.promise.catch(() => {});
   let log = '';
@@ -211,7 +215,45 @@ export function guardScratch(folder: string) {
   };
 }
 
+/** A terminal as `hc` lists it. */
+export const terminal = (address: string, cwd: string, status: object | null, statusMs = Date.now()) =>
+  ({ address, cwd: '/', foreground: { cwd, name: 'agent' }, status, status_ms: statusMs });
+
+/**
+ * Puts an `hc` and a `herdr-app` in `folder`, in place of the ones of the user. `hc events` prints what `say` gets,
+ * from the start, and does not end by itself.
+ */
+export function fakeHerdr(folder: string) {
+  const [events, starts, focused] = ['hc.events', 'hc.starts', 'herdr-app.calls'].map((name) => join(folder, name));
+  for (const file of [events, starts, focused]) writeFileSync(file, '');
+  writeFileSync(join(folder, 'hc'), `#!/bin/sh
+if [ "$1" = events ]; then echo "$$ $*" >> '${starts}'; exec tail -n +1 -f '${events}'; fi
+cat "${folder}/hc.$2.json"
+`, { mode: 0o755 });
+  writeFileSync(join(folder, 'herdr-app'), `#!/bin/sh\necho "$*" >> '${focused}'\n`, { mode: 0o755 });
+  const lines = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const say = (line: unknown) => appendFileSync(events, `${typeof line === 'string' ? line : JSON.stringify(line)}\n`);
+  let seq = 1;
+  const event = (type: string, address: string, data: object = {}) =>
+    say({ jsonrpc: '2.0', method: 'event', params: { seq: ++seq, terminal: address, type, data } });
+  return {
+    say,
+    snapshot: (...terminals: object[]) => say({ channel: null, seq, terminals }),
+    event,
+    status: (address: string, status: object | null, statusMs = Date.now()) =>
+      event('status', address, { status, status_ms: statusMs }),
+    /** What `hc get` answers for a terminal. */
+    place: (address: string, cwd: string) =>
+      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify(terminal(address, cwd, null))),
+    /** The process id and the arguments of each `hc events` so far. */
+    starts: () => lines(starts).map((line) => ({ pid: Number(line.split(' ')[0]), args: line.split(' ').slice(1).join(' ') })),
+    focused: () => lines(focused),
+  };
+}
+
 export type Pages = {
+  /** The Herdr that the server follows. */
+  herdr: ReturnType<typeof fakeHerdr>;
   /** Pushes a round to the grill `name` and returns the address of the grill. */
   round(name: string, round: object, tenant?: string): Promise<string>;
   /** Ends the grill `name`, as its agent does. */
@@ -236,6 +278,7 @@ export async function startPages(t: TestContext): Promise<Pages> {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-harness-')));
   const home = join(scratch, 'home');
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const herdr = fakeHerdr(scratch);
   const server = guard(scratch, [process.execPath, join(import.meta.dirname, '..', 'agent-pages', 'serve.mts')], {
     ...process.env,
     AGENT_PAGES_HOME: home,
@@ -267,6 +310,7 @@ export async function startPages(t: TestContext): Promise<Pages> {
     return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
   };
   return {
+    herdr,
     async round(name, round, tenant = defaultTenant) {
       await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
@@ -331,8 +375,11 @@ export type Page = {
 };
 
 export type Browser = {
-  /** Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test. */
-  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean }): Promise<Page>;
+  /**
+   * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
+   * `before` runs in the page ahead of its scripts.
+   */
+  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -377,7 +424,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, context, waitForEventSource = true } = {}) {
+    async page(t, url, { width = 1280, context, waitForEventSource = true, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -404,6 +451,10 @@ export async function startBrowser(): Promise<Browser> {
         }
         assert.deepEqual(errors, [], 'the page threw');
       });
+      if (before) {
+        await send('Page.enable', {}, sessionId);
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${before})()` }, sessionId);
+      }
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),

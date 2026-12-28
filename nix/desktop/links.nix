@@ -16,6 +16,7 @@
     ".claude/settings.json" = "claude/settings.json";
     ".claude/hooks/herdr-tab-title.sh" = "claude/hooks/herdr-tab-title.sh";
     ".claude/hooks/herdr-session-context.sh" = "claude/hooks/herdr-session-context.sh";
+    ".claude/hooks/agent-pages-attention.sh" = "claude/hooks/agent-pages-attention.sh";
     ".claude/hooks/topic-page-stop.sh" = "claude/hooks/topic-page-stop.sh";
     ".gemini/config/hooks.json" = "agy/hooks.json";
     ".gemini/hooks/session-context.sh" = "agy/hooks/session-context.sh";

@@ -94,7 +94,7 @@ function draw() {
   // Not `disabled`, which would take the focus away from a user who has just been refused.
   notifications.setAttribute('aria-disabled', String(state in ABOUT));
   const about = document.querySelector('#notifications-about');
-  about.textContent = ABOUT[state] ?? 'They say when new items wait on you on Grills or Briefs, and when a grill is finished.';
+  about.textContent = ABOUT[state] ?? 'They say when new items wait on you on Grills or Briefs, when a grill is finished, and when an agent is blocked.';
 }
 
 document.querySelector('#theme').addEventListener('change', (e) => chooseScheme(e.target.value));

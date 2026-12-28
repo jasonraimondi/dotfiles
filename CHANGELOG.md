@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-27: the agent pages show which agents are blocked
+
+Briefs and Grills show a banner while an agent waits for a permission, an answer or a sign-in, and a count on its tenant. Agents in Herdr appear without any setup. For Claude Code, `claude/settings.json` also runs the new `claude/hooks/agent-pages-attention.sh`, which sends the command that waits and covers other terminals. Until the hook is linked, it does nothing.
+
+From the checkout, run `bash setup-home.sh` to link the hook.
+
 ## 2026-12-27: `ea`, `grilling` and `handoff` move to `skills/personal/`
 
 The `ea`, `grilling` and `handoff` skills moved from `skills/vendor-mattpocock/` to `skills/personal/` because their local workflows diverged from upstream. Their names stay the same, but their symlink targets changed.
