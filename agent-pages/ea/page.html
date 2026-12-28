@@ -37,6 +37,7 @@
   .status[data-status="on-track"] { --status: var(--ok); --mark: '→'; }
   .status[data-status="done"] { --status: var(--ok); --mark: '✓'; }
   .status[data-status="dropped"] { --mark: '–'; }
+  .status[data-status="request"] { --status: var(--text); }
   .status[data-status="unread"] { --status: var(--warn); --mark: '▲'; }
 
   main > * { flex: none; }
@@ -147,6 +148,46 @@
   .reference details ul, .tasks details ul { display: grid; gap: 0.4rem; padding: 0.2rem 0.5rem 0.75rem 1.4rem; }
   .reference strong { color: var(--text); font-weight: 600; }
 
+  .steer { display: flex; align-items: center; gap: 0.75rem; }
+  .workstream > .steer { margin-block-start: 0.5rem; }
+  .steer p { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-note); }
+  .steer button { margin-inline-start: auto; }
+  .steer time, .lines time { font-size: var(--small); color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .conversation:empty { display: none; }
+  .conversation h3 { margin-block-end: 0.5rem; }
+  .lines { display: grid; gap: 0.6rem; margin: 0 0 0.75rem; padding: 0; list-style: none; }
+  .conversation > button { margin-block-end: 0.6rem; }
+  .lines li { min-width: 0; overflow-wrap: anywhere; }
+  .lines .mine, .lines .theirs { padding: 0.5rem 0.75rem; border: 1px solid var(--line-soft); border-radius: 6px; }
+  .lines .mine { margin-inline-start: 2rem; background: var(--panel); }
+  .lines .theirs { margin-inline-end: 2rem; border-color: var(--line); }
+  .lines .pending { border-style: dashed; border-color: var(--muted); }
+  .lines .by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; font-size: var(--small); }
+  .lines .update { display: flex; align-items: baseline; gap: 0.6rem; padding-inline: 0.75rem; font-size: var(--fs-note); color: var(--muted); }
+  .lines .update span { min-width: 0; }
+  .delivery { font-size: var(--small); color: var(--muted); }
+  .delivery.late { font-weight: 600; color: var(--warn); }
+  .formatted { display: grid; gap: 0.5rem; overflow-wrap: anywhere; }
+  .formatted > * { min-width: 0; margin: 0; }
+  .formatted :is(p, li) { white-space: pre-wrap; }
+  .formatted :is(ul, ol) { padding-inline-start: 1.5rem; }
+  .formatted ul { list-style: disc; }
+  .formatted pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
+  .formatted pre code { padding: 0; font: inherit; background: none; overflow-wrap: normal; }
+  .composer .chips { margin-block-end: 0.4rem; }
+  .composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.4rem 0.2rem; }
+  .composer-tools > :last-child { margin-inline-start: auto; }
+  .composer select { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
+  .composer .problem { font-size: var(--small); font-weight: 600; color: var(--error); }
+  .composer .problem:empty { display: none; }
+  .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
+  .requests:not(:has(*)) { display: none; }
+  .requests .new-request { justify-self: start; }
+  .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+  .saved-ideas { min-width: 0; font-size: var(--fs-note); }
+  .saved-ideas > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
+  .saved-ideas li { padding: 0.6rem 0.25rem; border-block-start: 1px solid var(--line-soft); }
+
   .past { border-block-start: 1px solid var(--line-soft); font-size: var(--fs-note); }
   .past > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
   .past > :is(p, ul) { padding-inline: 1.4rem 0.5rem; }
@@ -231,7 +272,7 @@
     .tools button { padding-inline: 0.65rem; }
     #drawer a { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
-    :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
+    :is(.reference, .tasks, .past, .saved-ideas) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
@@ -262,7 +303,7 @@
 import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { refreshAttention } from '../../attention.js';
-import { drawer, drawHeader, refreshPages } from '../../pages.js';
+import { announce, drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
@@ -271,6 +312,7 @@ import {
   takeTheirs, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
+import { clockTime, conversations, duration } from '../../ea/conversation.js';
 import {
   askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements, Figures,
   follow, GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
@@ -285,7 +327,20 @@ const STATUS = {
   blocked: 'Blocked',
   'on-track': 'On track',
   done: 'Done',
+  request: 'Requested',
+  off: 'Off the brief',
+  left: 'Off the brief',
 };
+const OFF_BRIEF = {
+  request: 'You asked for this. Your EA has not put it on the brief yet.',
+  off: 'This workstream is no longer on the brief.',
+  left: 'This workstream is no longer on the brief.',
+};
+/** A card for a conversation that the brief has no workstream for. */
+const offBriefCard = (card) => ({
+  headline: OFF_BRIEF[card.status], nextStep: null, tasks: [], actions: [], concerns: [], questions: [], sessions: [], sources: [],
+  progress: { done: [], inFlight: [], waitingOnOthers: [] }, ...card,
+});
 // The status whose mark each task state borrows.
 const TASK_STATES = {
   todo: { label: 'To do' },
@@ -305,6 +360,8 @@ const RESPONSES = [
 ];
 
 let view = null;
+// When the view came, on the clock of the page.
+let viewAt = 0;
 let current = null;
 let loaded = false;
 let offlineLoad = false;
@@ -328,6 +385,24 @@ const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', uploa
 const past = new Map();
 // Tells this page's own saves from those of another page.
 const PAGE = Math.random().toString(36).slice(2);
+
+const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
+const talk = conversations({
+  desk: deskChannel,
+  getView: () => view,
+  draw: () => draw(),
+  load: () => load({ resend: false }),
+  sent(id) {
+    if (!view.workstreams.some((ws) => ws.id === id)) {
+      // An idea saved for later has no card.
+      openFolds.add('saved');
+      return draw();
+    }
+    const { activeElement } = document;
+    if (document.hidden || activeElement?.matches('textarea, input, select')) return;
+    location.hash = encodeURIComponent(id);
+  },
+});
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const savedLine = (target, field = 'notes') => {
@@ -795,6 +870,12 @@ function Reference({ ws }) {
   return blocks.length ? [html`<h3>Reference</h3>`, ...blocks] : null;
 }
 
+/** How long a task is in work, from the stored briefs, so it also counts while no agent runs. */
+function inWork({ since, changed }) {
+  const start = `In work for ${duration(view.now + performance.now() - viewAt - since)}, since ${clockTime(since)}.`;
+  return changed > since ? `${start} The brief last changed it ${clockTime(changed)}.` : `${start} No change in the brief since.`;
+}
+
 function Tasks({ ws, tasks }) {
   const finished = tasks.filter((t) => t.state === 'done' || t.state === 'dropped');
   const left = tasks.filter((t) => !finished.includes(t));
@@ -807,6 +888,7 @@ function Tasks({ ws, tasks }) {
       <div>
         ${rich(t.text)}
         ${t.url ? html` <a href=${t.url} target="_blank" rel="noreferrer" aria-label=${`Link: ${t.text}`}>Link</a>` : null}
+        ${t.inWork ? html`<div class="after">${inWork(t.inWork)}</div>` : null}
         ${reasons.map((reason) => html`<div class="after">${reason}</div>`)}
       </div>
     </li>
@@ -920,6 +1002,7 @@ function Workstream({ ws }) {
         <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
       </header>
       <p class="headline">${rich(ws.headline)}</p>
+      <${talk.Steer} ws=${ws} />
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
       <${Figures} contexts=${view.contexts[ws.id]} />
       ${ws.handoff ? html`
@@ -942,6 +1025,7 @@ function Workstream({ ws }) {
         <h3>Decided without you<span>${vetoes ? `${vetoes} vetoed` : 'veto what you do not want'}</span></h3>
         <ul class="settled">${settled.map((answer) => html`<${Settled} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}</ul>
       </section>
+      <section class="group conversation" aria-labelledby=${`${ws.id}/conversation`}><${talk.Conversation} ws=${ws} /></section>
       <section class="related" hidden=${related.length === 0}>${related}</section>
       <section class="next" hidden=${!ws.nextStep}>
         ${ws.nextStep ? html`
@@ -963,6 +1047,7 @@ function Tab({ ws }) {
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
   const done = own.filter(ready).length;
+  const late = talk.late(ws);
   return html`
     <li>
       <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
@@ -971,13 +1056,14 @@ function Tab({ ws }) {
         <span class="status" data-status=${ws.status}>
           ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
         </span>
+        ${late ? html`<span class="status" data-status="unread">${`Message: ${talk.stateText(late)}`}</span>` : null}
         ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
       </a>
     </li>
   `;
 }
 
-const isDone = (ws) => ws.status === 'done';
+const isDone = (ws) => ws.status === 'done' || ws.status === 'left';
 
 function Tabs() {
   const done = view.workstreams.filter(isDone);
@@ -1118,6 +1204,10 @@ function Brief() {
             : html`<span class="nothing">Nothing waits on you</span>`}
           <span class="parts">${parts}</span>
         </div>
+        <div class="requests">
+          <${talk.NewRequest} />
+          <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
+        </div>
       ` : null}
     </header>
     <div id="workstreams">
@@ -1185,9 +1275,11 @@ let seenHash = null;
 function select() {
   // A push can come after the user went to another workstream and before `hashchange` says so.
   if (location.hash !== seenHash) current = null;
-  const named = decodeURIComponent(location.hash.slice(1));
+  const goesOn = (id) => view.folded?.[id] ?? id;
+  current = goesOn(current);
+  const named = goesOn(decodeURIComponent(location.hash.slice(1)));
   current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
-  if (named !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
+  if (decodeURIComponent(location.hash.slice(1)) !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
   seenHash = location.hash;
 }
 
@@ -1243,14 +1335,35 @@ function notify(fresh, count) {
   );
 }
 
+let lastReply = -1;
+
+/** Tells the user of what the EA wrote since the last view. A progress update is no reason to disturb him. */
+function tellReplies(isUpdate) {
+  const known = lastReply;
+  for (const ws of view.workstreams) {
+    const replies = (ws.conversation?.lines ?? []).filter((line) => line.from === 'ea' && line.kind === 'message');
+    const newest = Math.max(-1, ...replies.map((line) => Number(line.id.slice(1))));
+    lastReply = Math.max(lastReply, newest);
+    if (!isUpdate || newest <= known) continue;
+    announce(`Your EA replied in ${ws.name}`);
+    if (!document.hidden && ws.id === current) continue;
+    sendNotification(`${ws.name}: your EA replied`, { body: view.title, tag: `${location.pathname}#${ws.id}` },
+      () => { location.hash = encodeURIComponent(ws.id); });
+  }
+}
+
 function show(next, asked) {
   const focused = document.activeElement;
   const activeId = document.hasFocus() ? focused?.id : null;
   const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const before = view;
   const newBrief = before !== null && next.n !== before.n;
+  talk.follow(next);
+  const cards = [...next.workstreams, ...(next.offBrief ?? []).map(offBriefCard)];
+  cards.push(...talk.orphans(new Set(cards.map((ws) => ws.id))).map((ws) => offBriefCard({ ...ws, status: 'off' })));
+  viewAt = performance.now();
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
-  view = { ...next, workstreams: [...next.workstreams.filter((ws) => !isDone(ws)), ...next.workstreams.filter(isDone)] };
+  view = { ...next, workstreams: [...cards.filter((ws) => !isDone(ws)), ...cards.filter(isDone)] };
   const keys = new Set();
   const fresh = [];
   let freshCount = 0;
@@ -1297,7 +1410,8 @@ function show(next, asked) {
   // A replaced answer has new elements, so the field the user was in is found again by its id.
   if (focused.id && document.activeElement !== focused) {
     // The fold goes when nothing is done any more.
-    const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : focused.id);
+    const goesOn = Object.entries(view.folded ?? {}).find(([id]) => talk.fieldId(id) === focused.id);
+    const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : goesOn ? talk.fieldId(goesOn[1]) : focused.id);
     // A workstream that is done now can have taken its link into the closed fold.
     const again = same?.closest('#done:not([open])') ? $('#done-name') : same;
     again?.focus({ preventScroll: true });
@@ -1307,6 +1421,7 @@ function show(next, asked) {
     focused.setSelectionRange(...caret);
   }
   if (before !== null && next.n > before.n) notify(fresh, freshCount);
+  tellReplies(before !== null);
 }
 
 const RETRY_MS = 3_000;
@@ -1317,8 +1432,11 @@ const askUnreadLater = askLater(async () => {
   const unread = await request('api/unread');
   // A view that loaded in the meantime is newer and has planned the next request.
   if (view !== asked) return;
+  const before = view.unread;
   view.unread = unread;
   draw();
+  // A `wait` that takes a message tells the server nothing, so the page asks for the new state of the message.
+  if (unread?.message !== before?.message) load({ resend: false });
   askUnreadLater(unread?.askAgainIn);
 });
 
@@ -1333,7 +1451,7 @@ function load({ resend = true } = {}) {
   loading = loading.then(async () => {
     try {
       const asked = ++clock;
-      show(await request('api/view'), asked);
+      show(await request('api/view' + talk.query()), asked);
       offlineLoad = false;
       problem = null;
       askViewLater();
@@ -1436,6 +1554,8 @@ async function submit(e) {
   }
 }
 
+setInterval(() => { if (view && !document.hidden) holdStill(draw); }, 30_000);
+
 drawHeader();
 drawer($('#drawer-toggle'), $('#drawer'));
 draw();
@@ -1465,7 +1585,7 @@ addEventListener('hashchange', () => {
 });
 addEventListener('beforeunload', (e) => {
   const disconnected = connectionStatus === 'offline' || connectionStatus === 'reconnecting';
-  if (anyConflict() || anyFailing() || (disconnected && anyUnsaved())) {
+  if (anyConflict() || anyFailing() || talk.unsent() || (disconnected && anyUnsaved())) {
     e.preventDefault();
     e.returnValue = '';
   }
@@ -1475,17 +1595,16 @@ addEventListener('pagehide', () => {
   for (const answer of answers.values()) if (conflicts(answer).length === 0) answer.draft.beacon();
 });
 
-const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || sending || uploading > 0,
-  onOpen: () => { load({ resend: true }); refreshPages(); refreshAttention(); },
+  isDirty: () => anyConflict() || anyUnsaved() || sending || uploading > 0 || talk.busy(),
+  onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
   onMessage: ({ kind, page }) => {
-    if (page !== PAGE) load({ resend: kind !== 'draft' });
+    if (page !== PAGE) load({ resend: kind !== 'draft' && kind !== 'conversation' });
   },
-  onWake: ({ online }) => { load({ resend: online }); refreshPages(); refreshAttention(); },
+  onWake: ({ online }) => { load({ resend: online }).then(talk.flush); refreshPages(); refreshAttention(); },
   onStatus: (next) => { connectionStatus = next; draw(); },
   onUpdate: (available) => { updateAvailable = available; draw(); },
 });

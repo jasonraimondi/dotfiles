@@ -264,6 +264,10 @@ export type Pages = {
   briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
   /** Pushes a brief for a specific tenant and returns the address of the desk. */
   briefIn(tenant: string, name: string, ...workstreams: object[]): Promise<string>;
+  /** Writes in a conversation of the desk `name`, as the commands of an EA do. */
+  write(name: string, entry: object): Promise<void>;
+  /** The folder of the desk `name`. */
+  folder(name: string): string;
   /** What the server saved for one question of the first round of the grill `name`. */
   draft(name: string, question: string): { selected: string[]; notes: string };
   /** What the server saved for submission `n` (default 1) of the desk `name`. */
@@ -319,6 +323,8 @@ export async function startPages(t: TestContext): Promise<Pages> {
     brief: (name, ...workstreams) => pushBrief(defaultTenant, name, workstreams),
     briefWith: (name, extra, ...workstreams) => pushBrief(defaultTenant, name, workstreams, extra),
     briefIn: (tenant, name, ...workstreams) => pushBrief(tenant, name, workstreams),
+    write: (name, entry) => post('ea/api/entry', { dir: dir(name), ...entry }),
+    folder: dir,
     draft: (name, question) =>
       JSON.parse(readFileSync(join(dir(name), 'rounds', '1.json'), 'utf8')).questions
         .find((q: { id: string }) => q.id === question).draft,

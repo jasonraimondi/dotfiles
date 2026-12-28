@@ -2377,4 +2377,229 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await sleep(100);
     assert.deepEqual(await terminals(), ['t3']);
   });
+
+  const STEER = '[id="api/steer"]';
+  const messagesOf = (page: Page) => page.texts('.workstream .lines .mine .formatted');
+  const states = (page: Page) => page.texts('.workstream .lines .delivery');
+
+  test('sending a message leaves half-finished answers and the note as they are', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('steer', workstream('api', decision)));
+    await page.click('[id="api/gate/notes"]');
+    await page.type('half an ans');
+    await page.click('#overall-notes');
+    await page.type('half a no');
+    await until(() => page.texts(':is(.item, #overall) .saved'), ['Saved', 'Saved']);
+    const saved = readFileSync(join(pages.folder('steer'), 'desk.json'), 'utf8');
+    const failing = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click('[id="api/gate/notes"]');
+    await page.type('wer');
+    await failing.hit();
+    await page.click('.steer button', 'Steer');
+    await page.type('How is it going?');
+    await page.click('.composer button', 'Send');
+    await until(() => messagesOf(page), ['How is it going?']);
+    await until(() => states(page), ['Sent']);
+    assert.equal(await page.value('[id="api/gate/notes"]'), 'half an answer');
+    assert.equal(await page.value('#overall-notes'), 'half a no');
+    assert.equal(readFileSync(join(pages.folder('steer'), 'desk.json'), 'utf8'), saved);
+    failing.end();
+  });
+
+  test('a push, a reply and a second device neither clear a half-typed message nor move its caret', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('typing', workstream('api', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    await mine.click('.steer button', 'Steer');
+    await mine.type('ab');
+    await mine.press('ArrowLeft');
+    await other.click('.steer button', 'Steer');
+    await other.type('from the desk');
+    await other.click('.composer button', 'Send');
+    await until(() => messagesOf(mine), ['from the desk']);
+    await pages.write('typing', { kind: 'message', workstream: 'api', text: 'A **reply**' });
+    await until(() => mine.texts('.lines .theirs .formatted'), ['A reply']);
+    await pages.brief('typing', workstream('api', { ...decision, headline: 'Pushed.' }));
+    await until(() => mine.texts('.headline'), ['Pushed.']);
+    assert.equal(await mine.eval(focused), 'api/steer');
+    assert.equal(await mine.eval(caret), 1);
+    await mine.type('X');
+    assert.equal(await mine.value(STEER), 'aXb');
+    assert.equal(await other.value(STEER), '');
+  });
+
+  test('a half-typed message stays in reach when a push drops its workstream, and after a reload', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('dropped', workstream('api', decision), workstream('web', decision)));
+    await page.click('.steer button', 'Steer');
+    await page.type('half');
+    await pages.brief('dropped', workstream('web', decision));
+    await until(() => page.texts('.headline'), ['This workstream is no longer on the brief.']);
+    await page.type(' typed');
+    assert.equal(await page.value(STEER), 'half typed');
+    await page.reload();
+    await until(() => page.texts('.workstream h2'), ['api']);
+    assert.equal(await page.value(STEER), 'half typed');
+    await page.click('.composer button', 'Send');
+    await until(() => states(page), ['Sent']);
+    assert.equal(pages.submission('dropped').submission.message.workstream, 'api');
+  });
+
+  test('messages reach the server once and in order when a reply is lost and the next request fails', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('once', workstream('api', decision)));
+    await page.click('.steer button', 'Steer');
+    const lost = page.fault('api/message', 'lost-reply');
+    await page.type('one');
+    await page.click('.composer button', 'Send');
+    await lost.hit();
+    const failing = page.fault('api/message', 503, 2);
+    await page.click(STEER);
+    await page.type('two');
+    await page.click('.composer button', 'Send');
+    await page.click(STEER);
+    await page.type('three');
+    await page.click('.composer button', 'Send');
+    await failing.hit();
+    await until(() => messagesOf(page), ['one', 'two', 'three']);
+    await until(() => states(page), ['Sent', 'Sent', 'Sent']);
+    assert.deepEqual([1, 2, 3].map((n) => pages.submission('once', n).submission.message.text), ['one', 'two', 'three']);
+    assert.equal(existsSync(join(pages.folder('once'), 'submissions', '4.json')), false);
+  });
+
+  test('a message that did not leave its tab is sent by the next one, and a refused one can be edited', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('unsent', workstream('api', decision));
+    const first = await browser.page(t, url);
+    await first.click('.steer button', 'Steer');
+    const offline = first.fault('api/message', 'lost-request', Infinity);
+    await first.type('kept');
+    await first.click('.composer button', 'Send');
+    await until(() => states(first), ['Not sent yet: no connection. Trying again.']);
+    const page = await browser.page(t, url, { context: first, waitForEventSource: false });
+    await until(() => states(page), ['Sent']);
+    await until(() => states(first), ['Sent']);
+    offline.end();
+    page.fault('api/message', 400);
+    await page.click(STEER);
+    await page.type('wrong');
+    await page.click('.composer button', 'Send');
+    await until(() => states(page), ['Sent', 'Not sent: refused']);
+    await page.click('.pending button', 'Edit');
+    assert.equal(await page.value(STEER), 'wrong');
+    assert.equal(existsSync(join(pages.folder('unsent'), 'submissions', '2.json')), false);
+  });
+
+  test('a new request on a phone is a card at once, and the brief that takes its id keeps the card and its text', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('request', workstream('api', decision));
+    const page = await browser.page(t, url, { width: 390 });
+    await page.click('button', 'New request');
+    await page.type('Dark <b>icons</b>');
+    await page.click('.composer button', 'Send');
+    await until(() => page.texts('#drawer-toggle .current'), ['Dark <b>icons</b>']);
+    await until(() => messagesOf(page), ['Dark <b>icons</b>']);
+    assert.equal(await page.eval(() => document.querySelectorAll('.lines b').length), 0);
+    await page.click('[id="request-1/steer"]');
+    await page.type('Also ');
+    await pages.brief('request', workstream('api', decision), workstream('request-1', { name: 'Icons' }));
+    await until(() => page.texts('#drawer-toggle .current'), ['Icons']);
+    await page.type('blue');
+    assert.equal(await page.value('[id="request-1/steer"]'), 'Also blue');
+    assert.deepEqual(await messagesOf(page), ['Dark <b>icons</b>']);
+    assert.equal(await page.eval(() => document.querySelectorAll('#drawer [data-id="request-1"]').length), 1);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+
+  test('a request that goes on in another workstream takes the user and his half-typed text there', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('fold', workstream('api', decision)));
+    await page.click('button', 'New request');
+    await page.type('Same thing');
+    await page.click('.composer button', 'Send');
+    await page.click('[id="request-1/steer"]');
+    await page.type('ab');
+    await page.press('ArrowLeft');
+    await pages.write('fold', { kind: 'fold', workstream: 'request-1', into: 'api' });
+    await until(() => page.texts('.workstream h2'), ['api']);
+    assert.deepEqual(await messagesOf(page), ['Same thing']);
+    await page.type('X');
+    assert.equal(await page.value(STEER), 'aXb');
+  });
+
+  test('an idea saved for later is in the list without an EA, and Start makes it a card', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('later', workstream('api', decision)), { width: 390 });
+    await page.click('button', 'New request');
+    await page.eval(() => {
+      const select = document.querySelector('.composer select') as HTMLSelectElement;
+      select.value = 'later';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.click('#new-request');
+    await page.type('A widget');
+    await page.click('.composer button', 'Send');
+    await until(() => page.texts('.saved-ideas .formatted'), ['A widget']);
+    assert.equal(await page.eval(() => document.querySelectorAll('#drawer [data-id="request-1"]').length), 0);
+    page.fault('api/message', 400);
+    await page.click('.saved-ideas button', 'Start');
+    await until(() => page.texts('.saved-ideas .late'), ['Not started: refused']);
+    await page.click('.saved-ideas button', 'Start');
+    await page.until(() => document.querySelector('.saved-ideas') === null, true);
+    assert.equal(await page.eval(() => document.querySelectorAll('#drawer [data-id="request-1"]').length), 1);
+    assert.equal(pages.submission('later', 2).submission.message.mode, 'auto');
+  });
+
+  test('a message says that it was received, for how long nothing happened, and that the EA acted', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('state', workstream('api', decision)));
+    await page.click('.steer button', 'Steer');
+    await page.type('hi');
+    await page.click('.composer button', 'Send');
+    await until(() => states(page), ['Sent']);
+    const delivered = join(pages.folder('state'), 'submissions', '1.delivered');
+    writeFileSync(delivered, `${new Date(Date.now() - 12.5 * 60_000).toISOString()}\n`);
+    await until(() => states(page), ['Received 12 min ago, no action yet']);
+    assert.deepEqual(await page.texts('#drawer [data-status=unread]'), ['Message: Received 12 min ago, no action yet']);
+    await pages.write('state', { kind: 'progress', workstream: 'api', text: 'Reading `a.ts`' });
+    await until(() => states(page), ['Acted on']);
+    assert.deepEqual(await page.texts('.lines .update span'), ['Reading a.ts']);
+    assert.deepEqual(await page.texts('#drawer [data-status=unread]'), []);
+  });
+
+  test('a reply tells the user of a workstream he does not see, and a progress update does not', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('notify', workstream('api', decision), workstream('web', decision));
+    const page = await browser.page(t, url, { before: () => {
+      localStorage.setItem('notifications', 'on');
+      (window as any).told = [];
+      class Fake { static permission = 'granted'; constructor(title: string) { (window as any).told.push(title); } close() {} }
+      (window as any).Notification = Fake;
+    } });
+    await pages.write('notify', { kind: 'progress', workstream: 'web', text: 'Working' });
+    await pages.write('notify', { kind: 'message', workstream: 'api', text: 'He sees this one' });
+    await until(() => page.texts('.lines .theirs .formatted'), ['He sees this one']);
+    assert.deepEqual(await page.eval(() => (window as any).told), []);
+    await pages.write('notify', { kind: 'message', workstream: 'web', text: 'Not this one' });
+    await page.until(() => (window as any).told, ['web: your EA replied']);
+  });
+
+  test('a task in work says for how long, and a screenshot goes with a message', async (t) => {
+    const pages = await startPages(t);
+    const tasks = [{ id: 'build', text: 'Build it', state: 'doing' }];
+    const page = await browser.page(t, await pages.brief('work', workstream('api', { tasks })));
+    assert.match((await page.texts('.tasks .after'))[0], /^In work for less than a minute, since .* No change in the brief since\.$/);
+    await page.click('.steer button', 'Steer');
+    await page.eval(() => {
+      const files = new DataTransfer();
+      files.items.add(new File([new Uint8Array([1, 2])], 'shot.png', { type: 'image/png' }));
+      document.querySelector('.composer textarea')!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+    });
+    await until(() => page.texts('.composer .chip a'), ['[Image #1]']);
+    await page.type('see');
+    await page.click('.composer button', 'Send');
+    await until(() => page.texts('.lines .chip a'), ['[Image #1]']);
+    assert.equal(pages.submission('work').submission.message.text, '[Image #1] see');
+    assert.equal(existsSync(pages.submission('work').submission.message.attachments[0].path), true);
+  });
 });

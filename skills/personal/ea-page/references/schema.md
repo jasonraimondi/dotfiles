@@ -22,6 +22,7 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 }
 ```
 
+- **`message`:** Present when Jason wrote in a conversation instead of answering items; `notes` and `workstreams` are then empty. `{ "workstream": "request-7", "isNew": true, "mode": "build", "text": "…", "attachments": [] }`, with `mode` one of `auto`, `brainstorm`, `research`, `build` or `later`. `howToAnswer` repeats the reply command.
 - **`n` and `brief`:** `n` is the submission number to pass to `--handled N`; `brief` is the brief number (`briefs/<brief>.json`) it answered.
 - **Partial delivery:** Only items Jason answered this time appear. Every absent item stays open; an absent question never means "go with the recommendation".
 - **`answers[]`:** `selected` is always `[]` when `unclear: true` ("Explain this"). `notes` can refine or override a pick; a note with no pick stays undecided.
@@ -83,5 +84,5 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 - **Base & tenant conflicts (HTTP 409):** `--base <n>` rejects with 409 if the latest brief is no longer `<n>` (`0` for the first brief) — read the latest brief (`ea-page next <desk>` prints `note latest brief: <path>`), merge your changes and push again with the current brief number. Pushing from `$AI_NOTEBOOK_PATH` without `--repo <path>` is refused, and pushing to an existing desk owned by another repo fails with 409.
 - **Lookup and recovery commands:**
   - `ea-page open <desk>` — reopen the desk in the browser if Jason says the page is gone.
-  - `ea-page log <desk>` — print every submission as markdown in the words Jason read (claims none).
+  - `ea-page log <desk>` — print every submission as markdown in the words Jason read, and every conversation (claims none).
   - `ea-page list [--open]` — list desks of this repo: `<title>\tbrief <n>, <state>\t<url>\t<dir>` when the server runs (`<title>\tbrief <n>, <state>\t<dir>` when stopped), with `<dir>` always the last tab-separated field.

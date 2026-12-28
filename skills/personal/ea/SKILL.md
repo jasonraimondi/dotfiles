@@ -24,7 +24,7 @@ Some procedures you delegate live in other installed skills. To run one, read it
 
 ## Brief the user
 
-The user follows your work and answers you on one page. At the start of every session, read the `ea` topic page in the notebook and load the `ea-page` skill: it owns the session loop (finding or creating the desk, pushing briefs, waiting, acting on submissions, and starting only authorized tasks). As you act on each submission, ingest every durable decision into the wiki, citing its submission file. The loop rests when no work is in flight and no item in the last brief is open.
+The user follows your work and answers you on one page. At the start of every session, read the `ea` topic page in the notebook and load the `ea-page` skill: it owns the session loop (finding or creating the desk, pushing briefs, waiting, acting on submissions, and starting only authorized tasks). As you act on each submission, ingest every durable decision into the wiki, citing its submission file. He also sends you new work and ideas from that page, so keep its wait running for as long as the session is open.
 
 ## Remember
 

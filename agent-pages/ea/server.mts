@@ -26,7 +26,7 @@ import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { requireOwner, shows, tenantPath } from '../tenant.mts';
-import { type Unread, unreadAnswers } from '../unread.mts';
+import { shellQuote, type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
   type Decision,
@@ -41,6 +41,11 @@ import {
   unfinishedNeeds,
   type Workstream,
 } from './brief.mts';
+import {
+  appendEntry, type Conversations, conversationsOf, isMessage, type Line, MAX_TEXT, type Message, parseEntry, parseMessage,
+  type SentMessage,
+} from './conversation.mts';
+import { historyOf } from './history.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -74,7 +79,16 @@ export type SentWorkstream = {
   /** Left out when there are none. */
   vetoes?: { id: string; decision: string; reason: string }[];
 };
-export type Submission = { submittedAt: string; notes: string; attachments?: Attachment[]; workstreams: SentWorkstream[] };
+export type Submission = {
+  submittedAt: string;
+  notes: string;
+  attachments?: Attachment[];
+  workstreams: SentWorkstream[];
+  /** What the user wrote in a conversation. Such a submission has no notes and answers no item. */
+  message?: Message;
+  /** Tells an agent whose skill does not know messages what one is. */
+  howToAnswer?: string;
+};
 export type ClaimedSubmission = { n: number; brief: number } & Submission;
 
 const MOUNT = 'ea/';
@@ -196,17 +210,18 @@ function validWorkstream(ws: unknown): ws is SentWorkstream {
   );
 }
 
-function readSubmission(dir: string, n: number): { brief: number; submission: Submission } {
+function readSubmission(dir: string, n: number): { brief: number; key?: string; submission: Submission } {
   const stored: unknown = JSON.parse(readFileSync(join(dir, 'submissions', `${n}.json`), 'utf8'));
   if (
     !isRecord(stored) || typeof stored.brief !== 'number' || !Number.isInteger(stored.brief) ||
     !isRecord(stored.submission) || typeof stored.submission.submittedAt !== 'string' || !stored.submission.submittedAt ||
     !isOptionalAttachments(stored.submission.attachments) ||
-    !Array.isArray(stored.submission.workstreams) || !stored.submission.workstreams.every(validWorkstream)
+    !Array.isArray(stored.submission.workstreams) || !stored.submission.workstreams.every(validWorkstream) ||
+    (stored.submission.message !== undefined && !isMessage(stored.submission.message))
   ) {
     throw new Error(`submission ${n} is damaged`);
   }
-  return stored as { brief: number; submission: Submission };
+  return stored as { brief: number; key?: string; submission: Submission };
 }
 
 function readAnswered(dir: string, n: number): Answered {
@@ -229,6 +244,29 @@ function submissionsOf(dir: string): number[] {
   } catch {
     return [];
   }
+}
+
+/** The messages of the user, in order. One that cannot be read is left out, and `pastCounts` counts it. */
+function messagesIn(dir: string): SentMessage[] {
+  return submissionsOf(dir).flatMap((n) => {
+    try {
+      const { key, submission: { submittedAt, message } } = readSubmission(dir, n);
+      if (!message) return [];
+      const marker = (kind: string) => join(dir, 'submissions', `${n}.${kind}`);
+      return [{
+        n, at: submittedAt, key, message,
+        deliveredAt: existsSync(marker('delivered')) ? readFileSync(marker('delivered'), 'utf8').trim() : null,
+        handled: existsSync(marker('handled')),
+      }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function conversationsIn(dir: string, brief: Brief, all?: string | null): Conversations {
+  const { names } = historyOf(dir, numbered(join(dir, 'briefs')));
+  return conversationsOf(dir, { brief, messages: messagesIn(dir), names, all });
 }
 
 /** The number of past answers by workstream, and how many submissions could not be read. It reads no brief, because each view asks for it. */
@@ -306,9 +344,15 @@ export function deskFacts(dir: string): DeskFacts {
     !existsSync(marker(n, 'handled')) &&
     (n === claimed.at(-1) || statSync(marker(n, 'delivered')).size > 0)
   );
-  const at = (n: number) => ({ n, path: join(folder, `${n}.json`) });
+  const messages = new Map(messagesIn(dir).map((m) => [m.n, m.message]));
+  const at = (n: number) => {
+    const message = messages.get(n);
+    return { n, path: join(folder, `${n}.json`), ...(message && { message: { workstream: message.workstream, mode: message.mode } }) };
+  };
   const desk = readDesk(dir);
   const { n, brief } = currentBrief(dir)!;
+  const { offBrief, saved } = conversationsIn(dir, brief);
+  const { names } = historyOf(dir, numbered(join(dir, 'briefs')));
   const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
   const after = unfinishedNeeds(brief);
   return {
@@ -318,6 +362,8 @@ export function deskFacts(dir: string): DeskFacts {
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
     vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
     drafts: draftsIn(brief, desk),
+    requests: offBrief.filter(({ id }) => !names.has(id)).map(({ id }) => id),
+    saved: saved.length,
     latestBrief: join(dir, 'briefs', `${n}.json`),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
@@ -575,6 +621,14 @@ function openItems(root: string): OpenItem[] {
   });
 }
 
+function parseHandled(dir: string, value: unknown): number[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((n) => Number.isInteger(n) && existsSync(join(dir, 'submissions', `${n}.json`)))) {
+    throw new HttpError(400, '"handled" must list submissions of this desk');
+  }
+  return value;
+}
+
 const push = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
@@ -599,6 +653,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   }
   const brief = parseBrief(body.brief);
   const agentPane = parseAgentPane(body.agentPane);
+  const handled = existingPath ? parseHandled(existingPath, body.handled) : [];
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
   const id = deskId(dir);
@@ -612,6 +667,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     ...others,
     [id]: { dir, ...(tenant && { tenant }), ...(agentPane && { agentPane }) },
   });
+  for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
   return { brief: briefNumber };
@@ -725,13 +781,60 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
   writeDesk(dir, desk);
 };
 
+/** Stores one message as a submission. A page that did not get the answer sends the same `key` again. */
+const sendMessage = (dir: string, body: Record<string, unknown>) => {
+  const { key } = body;
+  if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw new HttpError(400, '"key" must name the message');
+  const messages = messagesIn(dir);
+  const known = messages.find((m) => m.key === key);
+  if (known) return { n: known.n, workstream: known.message.workstream };
+  const current = currentBrief(dir);
+  if (!current) throw new HttpError(404, 'this desk has no brief');
+  const { ids, folded } = conversationsIn(dir, current.brief);
+  const folder = join(dir, 'submissions');
+  const n = (numbered(folder).at(-1) ?? 0) + 1;
+  const workstream = typeof body.workstream === 'string' ? folded[body.workstream] ?? body.workstream : body.workstream;
+  const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages });
+  const submission: Submission = {
+    submittedAt: new Date().toISOString(),
+    notes: '',
+    workstreams: [],
+    message,
+    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not mention messages, read the skill again before you change anything.`,
+  };
+  writeJson(join(folder, `${n}.json`), { brief: current.n, key, submission });
+  return { n, workstream: message.workstream };
+};
+
+/** Stores what the EA writes in a conversation. */
+const writeEntry = async (tabs: Tabs, req: Request['req']) => {
+  const body = await readJsonBody(req);
+  if (typeof body.dir !== 'string' || !isAbsolute(body.dir) || !existsSync(body.dir)) {
+    throw new HttpError(400, '"dir" must be the absolute path of a desk');
+  }
+  const id = deskId(body.dir);
+  const dir = desks()[id]?.dir;
+  const current = dir && currentBrief(dir);
+  if (!dir || !current) throw new HttpError(404, 'no such desk: push a brief first');
+  const handled = parseHandled(dir, body.handled);
+  const { ids } = conversationsIn(dir, current.brief);
+  appendEntry(dir, parseEntry(body, {
+    known: (ws) => ids.has(ws),
+    onBrief: (ws) => current.brief.workstreams.some((w) => w.id === ws),
+  }));
+  for (const n of handled) markHandled(dir, n);
+  tabs.send(id, { kind: 'conversation' });
+};
+
 const attach = async (dir: string, req: Request['req'], q: URLSearchParams, at: string) => {
+  const forMessage = q.get('message') === '1';
   const isOverall = q.get('overall') === '1';
   const key = q.get('key');
   const briefParam = q.get('brief');
   const target = () => {
     const current = currentBrief(dir);
     if (!current) throw new HttpError(404, 'this desk has no brief');
+    if (forMessage) return { briefNumber: current.n, slot: null };
     if (isOverall) return { briefNumber: current.n, slot: '' };
     const brief = briefFor(dir, { brief: Number(briefParam) });
     const item = key ? answerable(brief).get(key) : undefined;
@@ -752,9 +855,11 @@ const attach = async (dir: string, req: Request['req'], q: URLSearchParams, at: 
     contentType: req.headers['content-type'],
     data,
   });
-  const uploads = { ...desk.uploads };
-  uploads[slot] = [...(uploads[slot] ?? []), attachment];
-  writeDesk(dir, { ...desk, nextAttachment: number + 1, uploads });
+  // The page sends the files of a message with it, so the desk keeps only the number.
+  const uploads = slot === null
+    ? desk.uploads
+    : { ...desk.uploads, [slot]: [...(desk.uploads?.[slot] ?? []), attachment] };
+  writeDesk(dir, { ...desk, nextAttachment: number + 1, ...(uploads && { uploads }) });
   return attachmentView(attachment, at);
 };
 
@@ -883,12 +988,17 @@ const answerView = <T extends Answer>(
     : normalized;
 };
 
-const view = (id: string, dir: string, { base, related }: Site) => {
+const view = (id: string, dir: string, { base, related }: Site, all: string | null) => {
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
   const desk = readDesk(dir);
   const { counts, unreadable } = pastCounts(dir, desk);
+  const { of, offBrief, saved, folded, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
+  const history = historyOf(dir, numbered(join(dir, 'briefs')));
+  const shownLine = <T extends Line>(line: T) =>
+    line.attachments ? { ...line, attachments: line.attachments.map((a) => attachmentView(a, at)) } : line;
+  const shownLines = ({ lines, earlier }: ReturnType<typeof of>) => ({ lines: lines.map(shownLine), earlier });
   const shown = (of: Workstream | Item['item']) =>
     figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`));
   // Keyed "workstream/item", and "workstream" for its own.
@@ -902,7 +1012,7 @@ const view = (id: string, dir: string, { base, related }: Site) => {
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
-    attach: post('attach'), note: post('note'), submit: post('submit'),
+    attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
     ...(agentPane && { focus: post('focus') }),
   };
   const after = unfinishedNeeds(current.brief);
@@ -929,13 +1039,23 @@ const view = (id: string, dir: string, { base, related }: Site) => {
         ...((count > 0 || unreadable > 0) && {
           past: { count, ...(unreadable > 0 && { unreadable }), href: ofWorkstream('past', ws) },
         }),
-        tasks: ws.tasks.map((t) => ({ ...t, after: after(t) })),
+        tasks: ws.tasks.map((t) => {
+          const track = t.state === 'doing' && history.tasks.get(t.id);
+          return { ...t, after: after(t), ...(track && { inWork: { since: track.since, changed: track.changed } }) };
+        }),
+        conversation: shownLines(of(ws.id)),
         sources: ws.sources.map((s) => ({
           ...s,
           href: 'url' in s ? s.url : `${at}source?${new URLSearchParams({ path: s.path })}`,
         })),
       };
     }),
+    offBrief: offBrief.map((card) => ({ ...card, conversation: shownLines(card.conversation) })),
+    saved: saved.map(shownLine),
+    folded,
+    ...(lostLines && { lostLines }),
+    maxMessage: MAX_TEXT,
+    now: Date.now(),
     links,
     unread: unreadIn(dir),
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
@@ -966,6 +1086,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     const { brief } = await push(tabs, req);
     return sendJson(res, { ok: true, brief });
   }
+  if (req.method === 'POST' && path === 'api/entry') {
+    await writeEntry(tabs, req);
+    return sendJson(res, { ok: true });
+  }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
     if (!newest) return sendText(res, 404, 'no brief yet');
@@ -982,7 +1106,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET events':
       return tabs.open(req, res, id);
     case 'GET api/view':
-      return sendJson(res, view(id, dir, site));
+      return sendJson(res, view(id, dir, site, query.get('all')));
     case 'GET api/unread':
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':
@@ -1011,6 +1135,11 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       announceDraft(tabs, id, body);
       return sendJson(res, { ok: true });
     }
+    case 'POST api/message': {
+      const sent = sendMessage(dir, await readJsonBody(req));
+      tabs.send(id, { kind: 'conversation' });
+      return sendJson(res, sent);
+    }
     case 'POST api/focus': {
       const pane = desks()[id]?.agentPane;
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');
@@ -1028,7 +1157,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const eaPage: Page = {
   name: 'Briefs',
   mount: MOUNT,
-  localOnly: ['api/push'],
+  localOnly: ['api/push', 'api/entry'],
   waiting,
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   related,

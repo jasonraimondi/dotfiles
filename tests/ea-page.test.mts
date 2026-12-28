@@ -2865,3 +2865,259 @@ test('concerns use Agree while historical Do it submissions and desk state remai
   assert.ok(pastConcern);
   assert.deepEqual(pastConcern.answer, ['Do it']);
 });
+
+const deskPages = (url: string) => {
+  let made = 0;
+  const send = async (body: Record<string, unknown>) => {
+    const res = await fetch(`${url}api/message`, {
+      method: 'POST', body: JSON.stringify({ key: `test-key-${++made}`, mode: 'auto', ...body }),
+    });
+    const text = await res.text();
+    return { status: res.status, text, ...(res.ok ? JSON.parse(text) as { n: number; workstream: string } : { n: 0, workstream: '' }) };
+  };
+  return { send };
+};
+const linesOf = (card: { conversation: { lines: { text: string }[] } }) => card.conversation.lines.map((l) => l.text);
+const replyFile = (text: string) => {
+  const file = join(scratch, 'reply.md');
+  writeFileSync(file, text);
+  return file;
+};
+const ok = async (...args: string[]) => {
+  const { code, stderr } = await run(...args);
+  assert.equal(code, 0, stderr);
+};
+
+test('a message leaves drafts, sent answers and the note byte for byte the same, and answers no item', async () => {
+  const dir = join(scratch, 'message-drafts');
+  const url = await push(dir, workstream());
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['Yes'], notes: 'sent' });
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'half an ans' });
+  await post(url, 'note', { notes: 'half a no' });
+  const before = readFileSync(join(dir, 'desk.json'), 'utf8');
+  const { send } = deskPages(url);
+  assert.equal((await send({ workstream: 'api', text: 'How is it going?' })).status, 200);
+  assert.equal((await send({ text: 'A new idea' })).status, 200);
+  assert.equal(readFileSync(join(dir, 'desk.json'), 'utf8'), before);
+  await wait(dir);
+  const { howToAnswer, submittedAt, ...message } = JSON.parse((await wait(dir)).stdout);
+  assert.deepEqual(message, {
+    n: 2, brief: 1, notes: '', workstreams: [],
+    message: { workstream: 'api', isNew: false, mode: 'auto', text: 'How is it going?' },
+  });
+  assert.match(howToAnswer, /ea-page reply '.*message-drafts' api <file> --handled 2/);
+  assert.doesNotMatch(howToAnswer, /How is it going/);
+});
+
+test('messages sent again with their key are one message, and several reach the EA in order, one for each wait', async () => {
+  const dir = join(scratch, 'message-once');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  const same = { key: 'the-same-key', text: 'first' };
+  const tries = await Promise.all([send(same), send(same), send(same)]);
+  assert.deepEqual(tries.map((t) => [t.status, t.n, t.workstream]), Array(3).fill([200, 1, 'request-1']));
+  await send({ workstream: 'request-1', text: 'second' });
+  await send({ workstream: 'request-1', text: 'third' });
+  await send(same);
+  const texts = [];
+  for (const _ of [1, 2, 3]) texts.push(JSON.parse((await wait(dir)).stdout).message.text);
+  assert.deepEqual(texts, ['first', 'second', 'third']);
+  assert.equal((await wait(dir)).code, 2);
+});
+
+test('a message is sent, then received, and acted on only once the EA writes about it or handles it', async () => {
+  const dir = join(scratch, 'message-state');
+  const url = await push(dir, workstream(), workstream({ id: 'other' }));
+  const { send } = deskPages(url);
+  const states = async () => (await view(url)).workstreams.flatMap((ws: any) =>
+    ws.conversation.lines.filter((l: any) => l.from === 'user').map((l: any) => l.state));
+  await send({ workstream: 'api', text: 'one' });
+  await send({ workstream: 'api', text: 'two' });
+  await send({ workstream: 'other', text: 'three' });
+  await ok('progress', dir, 'api', 'Written before the EA had read anything');
+  assert.deepEqual(await states(), ['sent', 'sent', 'sent']);
+  await wait(dir);
+  await wait(dir);
+  assert.deepEqual(await states(), ['received', 'received', 'sent']);
+  await ok('reply', dir, 'api', replyFile('About one'), '--handled', '1');
+  assert.deepEqual(await states(), ['acted', 'received', 'sent']);
+  await ok('progress', dir, 'api', 'On it');
+  assert.deepEqual(await states(), ['acted', 'acted', 'sent']);
+  await ok('brief', dir, join(scratch, 'brief.json'), '--handled', '3');
+  assert.deepEqual(await states(), ['acted', 'acted', 'acted']);
+  assert.match((await run('next', dir)).stdout, /^do act on submission 2, a message on api \(mode auto\), claimed but not marked handled/m);
+});
+
+test('a request is a card of its own, and becomes the workstream of the brief that takes its id', async () => {
+  const dir = join(scratch, 'message-adopt');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  const { workstream: id } = await send({ mode: 'brainstorm', text: 'Dark icons\nfor the app' });
+  await send({ workstream: id, text: 'Also in the tray' });
+  await ok('reply', dir, id, replyFile('Which **size**?'));
+  const lines = ['Dark icons\nfor the app', 'Also in the tray', 'Which **size**?'];
+  const before = await view(url);
+  assert.deepEqual(before.offBrief.map((c: any) => [c.id, c.name, c.status]), [[id, 'Dark icons', 'request']]);
+  assert.deepEqual(linesOf(before.offBrief[0]), lines);
+  assert.match((await run('next', dir)).stdout, new RegExp(`^do put request ${id} on the brief`, 'm'));
+  await push(dir, workstream(), workstream({ id, name: 'Icons' }));
+  const after = await view(url);
+  assert.deepEqual(after.offBrief, []);
+  assert.deepEqual(linesOf(after.workstreams[1]), lines);
+  assert.doesNotMatch((await run('next', dir)).stdout, /do put request/);
+  await push(dir, workstream());
+  assert.deepEqual((await view(url)).offBrief.map((c: any) => [c.id, c.name, c.status]), [[id, 'Icons', 'request']]);
+  await wait(dir);
+  await wait(dir);
+  await ok('progress', dir, id, 'Shipped', '--handled', '1,2');
+  assert.deepEqual((await view(url)).offBrief.map((c: any) => [c.id, c.status]), [[id, 'left']]);
+});
+
+test('a request that goes on in another workstream takes its messages there, also those sent to the old id', async () => {
+  const dir = join(scratch, 'message-fold');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  const { workstream: id } = await send({ text: 'Same as the API work' });
+  assert.match((await run('fold', dir, id, 'nowhere')).stderr, /no workstream nowhere on the brief/);
+  await ok('fold', dir, id, 'api');
+  const late = await send({ workstream: id, text: 'From a page that is behind' });
+  assert.equal(late.workstream, 'api');
+  await send({ workstream: 'api', text: 'On the new card' });
+  const { offBrief, folded, workstreams } = await view(url);
+  assert.deepEqual(offBrief, []);
+  assert.deepEqual(folded, { [id]: 'api' });
+  assert.deepEqual(linesOf(workstreams[0]), ['Same as the API work', 'From a page that is behind', 'On the new card']);
+  await push(dir, workstream({ id: 'web' }));
+  assert.deepEqual((await view(url)).offBrief.map((c: any) => [c.id, c.conversation.lines.length]), [['api', 3]]);
+});
+
+test('an idea saved for later is in a list without an EA, and starting it twice makes one message on one card', async () => {
+  const dir = join(scratch, 'message-later');
+  const url = await push(dir, workstream({ actions: [], concerns: [], questions: [] }));
+  const { send } = deskPages(url);
+  const { workstream: id } = await send({ mode: 'later', text: 'A widget' });
+  assert.equal((await send({ mode: 'later', workstream: 'api', text: 'x' })).status, 400);
+  const saved = await view(url);
+  assert.deepEqual(saved.saved.map((i: any) => [i.workstream, i.text, i.state]), [[id, 'A widget', 'sent']]);
+  assert.deepEqual(saved.offBrief, []);
+  await wait(dir);
+  await ok('progress', dir, id, 'In the backlog', '--handled', '1');
+  const { stdout } = await run('next', dir);
+  assert.match(stdout, /^note 1 idea the user saved for later on this desk$/m);
+  assert.doesNotMatch(stdout, /nothing to do|do put request/);
+  const start = { key: `start-${id}`, workstream: id, text: 'A widget' };
+  await Promise.all([send(start), send(start)]);
+  const started = await view(url);
+  assert.deepEqual(started.saved, []);
+  assert.deepEqual(started.offBrief.map((c: any) => [c.id, c.status]), [[id, 'request']]);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).message, { workstream: id, isNew: true, mode: 'auto', text: 'A widget' });
+  assert.equal((await wait(dir)).code, 2);
+});
+
+test('a conversation with markup, a very long text or damaged files breaks neither its desk nor another tenant', async () => {
+  const dir = join(scratch, 'message-damage');
+  const url = await push(dir, workstream());
+  const other = await push(join(scratch, 'message-damage-other'), workstream());
+  const { send } = deskPages(url);
+  const markup = '<img src=x onerror=alert(1)> [x](javascript:alert(1))';
+  await send({ workstream: 'api', text: markup });
+  assert.equal((await send({ workstream: 'api', text: '**a'.repeat(6_666) })).status, 200);
+  assert.equal((await send({ workstream: 'api', text: 'x'.repeat(20_001) })).status, 400);
+  assert.equal((await send({ workstream: 'api', text: ' \n ' })).status, 400);
+  assert.match((await run('progress', dir, 'api', 'two\nlines')).stderr, /one line/);
+  await ok('reply', dir, 'api', replyFile('Before the damage'));
+  const file = join(dir, 'conversation.jsonl');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}{"at":"2026-01-01T00:00:00Z","kind":"mess`);
+  await ok('reply', dir, 'api', replyFile('After the damage'));
+  writeFileSync(join(dir, 'submissions', '3.json'), JSON.stringify({
+    brief: 1, submission: { submittedAt: 'x', notes: '', workstreams: [], message: { workstream: '../x', text: 4 } },
+  }));
+  const shown = await view(url);
+  assert.equal(shown.lostLines, 1);
+  assert.deepEqual([linesOf(shown.workstreams[0])[0], ...linesOf(shown.workstreams[0]).slice(2)],
+    [markup, 'Before the damage', 'After the damage']);
+  rmSync(file);
+  execFileSync('mkfifo', [file]);
+  assert.equal((await view(url)).lostLines, 1);
+  assert.equal((await fetch(`${other}api/view`)).status, 200);
+  rmSync(file);
+});
+
+test('a message takes only files uploaded to its desk, and only known workstreams, modes and keys', async () => {
+  const dir = join(scratch, 'message-guard');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  const upload = await fetch(`${url}api/attach?message=1&name=a.png`, { method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(png(2, 2, 0)) });
+  const { href, ...file } = await upload.json() as Record<string, string>;
+  const secret = join(scratch, 'message-secret.txt');
+  writeFileSync(secret, 'secret');
+  const text = `Look: ${file.marker}`;
+  for (const path of [secret, join(dir, 'attachments', '..', 'desk.json'), join(dir, 'attachments', 'none.png')]) {
+    assert.equal((await send({ text, attachments: [{ ...file, path }] })).status, 400, path);
+  }
+  for (const bad of [{ workstream: 'nope' }, { workstream: '../x' }, { mode: 'merge' }, { key: 'short' }, { key: 'a/b/c/d/e/f' }]) {
+    assert.equal((await send({ text: 'hi', ...bad })).status, 400, JSON.stringify(bad));
+  }
+  assert.deepEqual(readdirSync(dir).includes('submissions'), false);
+  await send({ text, attachments: [file] });
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).message.attachments, [file]);
+  const [line] = (await view(url)).offBrief[0].conversation.lines;
+  assert.equal(new URL(line.attachments[0].href, url).pathname, new URL(href, url).pathname);
+
+  const entry = { dir, workstream: 'api', kind: 'message', text: 'forged' };
+  const root = new URL('../../../..', url).href;
+  const forged = await fetch(`${root}ea/api/entry`, { method: 'POST', headers: { 'x-forwarded-for': '192.0.2.10' }, body: JSON.stringify(entry) });
+  assert.equal(forged.status, 403);
+  assert.equal(existsSync(join(dir, 'conversation.jsonl')), false);
+});
+
+test('log tells a conversation in order, with the mode of each message', async () => {
+  const dir = join(scratch, 'message-log');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  await send({ workstream: 'api', mode: 'build', text: 'Build it' });
+  await ok('progress', dir, 'api', 'Tests pass');
+  await ok('reply', dir, 'api', replyFile('Done.\n\nSee the PR.'));
+  const { stdout } = await run('log', dir);
+  assert.match(stdout, /^## Submission 1, .*\n\n### Message on API\n\n- Mode: build\n- Text: Build it\n[^]*## Progress on api, .*\n\n- Text: Tests pass\n[^]*## Reply on api, .*\n\n- Text:\n\n  > Done\.\n  >\n  > See the PR\.$/m);
+});
+
+test('a long conversation shows its end and whatever is not acted on, and all of it when asked', async () => {
+  const dir = join(scratch, 'message-long');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  for (let i = 0; i < 12; i++) await send({ workstream: 'api', text: `m${i}` });
+  const shown = async (all = '') => (await (await fetch(`${url}api/view${all}`)).json()).workstreams[0].conversation;
+  assert.equal((await shown()).lines.length, 12);
+  await ok('progress', dir, 'api', 'All read', '--handled', Array.from({ length: 12 }, (_, i) => i + 1).join(','));
+  const end = await shown();
+  assert.deepEqual([end.lines.length, end.earlier, end.lines.at(-1).text], [8, 5, 'All read']);
+  assert.equal((await shown('?all=api')).lines.length, 13);
+});
+
+test('a task in work shows since when, and when a brief last changed it, from the stored briefs alone', async () => {
+  const dir = join(scratch, 'in-work');
+  const task = (state: string, text = 'Build it') => workstream({ tasks: [{ id: 'build', text, state }] });
+  const steps = [task('doing'), task('todo'), task('doing'), task('doing'), task('doing', 'Build all of it'), task('doing', 'Build all of it')];
+  let url = '';
+  for (const [i, step] of steps.entries()) {
+    url = await push(dir, step);
+    const at = Date.parse('2026-01-01T00:00:00Z') / 1000 + i * 3600;
+    utimesSync(join(dir, 'briefs', `${i + 1}.json`), at, at);
+  }
+  // The server that is running has read some of the briefs before their time changed.
+  await run('stop');
+  await ok('open', dir);
+  const { port, token } = JSON.parse(readFileSync(join(env.AGENT_PAGES_HOME, 'server.json'), 'utf8'));
+  const again = new URL(url);
+  again.port = port;
+  assert.ok(again.pathname.startsWith(`/${token}/`));
+  const [shown] = (await view(again.href)).workstreams[0].tasks;
+  assert.deepEqual(shown.inWork, { since: Date.parse('2026-01-01T02:00:00Z'), changed: Date.parse('2026-01-01T04:00:00Z') });
+  writeFileSync(join(dir, 'briefs', '7.json'), '{"workstreams": 3}');
+  writeFileSync(join(dir, 'briefs', '8.json'), readFileSync(join(dir, 'briefs', '6.json')));
+  assert.deepEqual((await view(again.href)).workstreams[0].tasks[0].inWork, shown.inWork);
+  await push(dir, task('done'));
+  assert.equal((await view(again.href)).workstreams[0].tasks[0].inWork, undefined);
+});
