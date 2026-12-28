@@ -1,0 +1,744 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { after, before, describe, test } from 'node:test';
+import {
+  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page,
+  questions, settled, startBrowser, startPages, until, vetoBox, vetoes, workstream,
+} from './page-harness.mts';
+import { png } from './picture-files.mts';
+
+let browser: Browser;
+
+describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
+  before(async () => { browser = await startBrowser(); });
+  after(() => browser?.stop());
+
+  test('a finished grill that is removed while it is open leaves the page', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('gone', questions('a'));
+    const page = await browser.page(t, url);
+    await page.click('.actions .primary');
+    await page.until(() => document.querySelector('.fold') !== null, true);
+    await pages.done('gone');
+    await page.click('[data-group=done] summary');
+    const dismissSelector = `li:has(a[href="${new URL(url).hash}"]) .dismiss`;
+    await page.click(dismissSelector);
+    await until(() => page.texts(dismissSelector), ['Remove?']);
+    await page.click(dismissSelector);
+    await until(() => page.texts('main .empty'), ['This session is gone.']);
+  });
+
+  test('the round the user submits folds to its line, which gets the focus', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('fold', questions('a', 'b', 'c', 'd', 'e', 'f'));
+    const page = await browser.page(t, url);
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    assert.deepEqual(await page.texts('.question'), []);
+  });
+
+  test('a slow Submit does not pull the user back from where he scrolled', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('slow', questions(...Array.from({ length: 30 }, (_, i) => `p${i}`)));
+    const page = await browser.page(t, url, { width: 390 });
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    // Unfolded again, the past round keeps the page long enough to scroll.
+    await page.click('.fold');
+    await pages.round('slow', questions('g'));
+    await page.click('#q-2-g-notes');
+    await page.type('last');
+    const slow = page.fault('api/draft', 'hold');
+    await page.click('.actions .primary');
+    await slow.hit();
+    await page.eval(() => scrollTo({ top: 200, behavior: 'instant' }));
+    slow.end();
+    await page.until(() => document.querySelector('[data-round="2"] .fold') === document.activeElement, true);
+    assert.equal(await page.eval(() => scrollY), 200);
+  });
+
+  test('a refused Submit keeps the focus on its button, on both pages', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      pages.round('refused', questions('a')).then((url) => browser.page(t, url)),
+      pages.brief('refused-desk', workstream('api', decision)).then((url) => browser.page(t, url)),
+    ]);
+    await brief.click('[id="api/gate/Yes"]');
+    for (const [page, status] of [[grill, '.actions [role=status]'], [brief, '#send .count']] as const) {
+      page.fault('api/submit', 503);
+      await page.click('.primary');
+      await until(() => page.texts(status), ['Not submitted: refused']);
+      assert.equal(await page.eval(focused), 'primary');
+    }
+  });
+
+  test('a workstream that comes back does not take the user out of the one he types in', async (t) => {
+    const pages = await startPages(t);
+    const a = workstream('a', decision);
+    const b = workstream('b', decision);
+    const page = await browser.page(t, `${await pages.brief('back', a, b)}#b`);
+    await pages.brief('back', a);
+    await until(() => page.texts('.workstream h2'), ['a']);
+    await page.click('[id="a/gate/notes"]');
+    await page.type('half');
+    await pages.brief('back', b, a);
+    await page.until(() => document.querySelectorAll('#tabs li').length, 2);
+    await page.type(' typed');
+    assert.equal(await page.eval(focused), 'a/gate/notes');
+    assert.equal(await page.value('[id="a/gate/notes"]'), 'half typed');
+  });
+
+  test('a phone names the workstream of the ready answers that it does not show', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('phone', workstream('alpha', decision), workstream('beta', decision));
+    const page = await browser.page(t, `${url}#beta`, { width: 390 });
+    await page.click('[id="beta/gate/Yes"]');
+    await page.eval(() => { location.hash = 'alpha'; });
+    await until(() => page.texts('.workstream h2'), ['alpha']);
+    await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
+  });
+
+  test('the save of a field the user leaves moves nothing under his click', async (t) => {
+    const pages = await startPages(t);
+    const [gate] = decision.questions;
+    const checked = (id: string) => (document.getElementById(id) as HTMLInputElement).checked;
+    for (const width of [1280, 390]) {
+      const url = await pages.brief(`leave-${width}`, workstream('api', { ...action('One'), questions: [gate, { ...gate, id: 'next' }] }));
+      const page = await browser.page(t, url, { width });
+      await page.click('[id="api/gate/notes"]');
+      await page.type('a');
+      await page.click('[id="api/next/Yes"]');
+      assert.equal(await page.eval(checked, 'api/next/Yes'), true, `from a note to the next decision at ${width}px`);
+      await page.click('button', 'Edit');
+      await page.type('a');
+      await page.click('[id="api/send/Done"]');
+      assert.equal(await page.eval(checked, 'api/send/Done'), true, `from the message to Done at ${width}px`);
+    }
+  });
+
+  test('Submit on a brief says what it sends', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('label', workstream('a', decision), workstream('b', decision)));
+    const label = (text: string) => until(() => page.texts('#send .primary'), [text]);
+    await label('Submit');
+    await page.click('#overall-notes');
+    await page.type('hi');
+    await label('Submit your note');
+    await page.click('[id="a/gate/Yes"]');
+    await label('Submit 1 answer');
+    await page.eval(() => { location.hash = 'b'; });
+    await page.click('[id="b/gate/notes"]');
+    await page.type('why');
+    await label('Submit 2 answers');
+    await page.click('#send .primary');
+    await label('Submit');
+  });
+
+  test('a question on a brief shows the answers of other agents, and names them at the option they chose', async (t) => {
+    const pages = await startPages(t);
+    const panel = [
+      { name: 'panel-opus', answer: 'Yes', confidence: 'high', reason: 'cheap', evidence: ['src/a.ts:12'] },
+      { name: 'panel-sol', answer: 'Neither' },
+    ];
+    const page = await browser.page(t, await pages.brief('panel', workstream('a', { questions: [{ ...decision.questions[0], panel }] })));
+    assert.deepEqual(await page.texts('.panel li'), ['panel-opushighYes — cheap src/a.ts:12', 'panel-sol Neither']);
+    assert.deepEqual(await page.texts('.option:has([value=Yes]) .peer'), ['panel-opus']);
+    assert.deepEqual(await page.texts('.option:has([value=No]) .peer'), []);
+  });
+
+  test('an answer of another agent that comes late keeps the pick, the note and the sent answer of the user', async (t) => {
+    const pages = await startPages(t);
+    const [ask] = decision.questions;
+    const brief = (extra = {}) =>
+      pages.brief('late', workstream('a', { questions: [{ ...ask, ...extra }, { ...ask, id: 'other', ...extra }] }));
+    const page = await browser.page(t, await brief());
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    const states = () => page.eval(() => [...document.querySelectorAll<HTMLElement>('.item')].map((e) => e.dataset.state));
+    await until(states, ['sent', 'open']);
+    await page.click('[id="a/other/No"]');
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click('[id="a/other/notes"]');
+    await page.type('half');
+    await offline.hit();
+    await brief({ panel: [{ name: 'panel-opus', answer: 'Yes' }] });
+    await until(() => page.texts('.panel li'), ['panel-opus Yes']);
+    await page.type(' typed');
+    assert.deepEqual(await states(), ['sent', 'ready']);
+    assert.equal(await page.value('[id="a/other/notes"]'), 'half typed');
+    assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
+    assert.deepEqual(await page.texts('.state.fresh'), []);
+    offline.end();
+  });
+
+  test('Submit counts what another device saved, and that device disturbs no typing, caret or scroll', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('devices', workstream('a', { ...decision, actions: [{ id: 'send', text: 'Send it.' }] }));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    const label = () => mine.texts('#send .primary');
+    await other.click('[id="a/gate/Yes"]');
+    await until(label, ['Submit 1 answer']);
+
+    const held = mine.fault('api/note', 'hold');
+    await mine.click('#overall-notes');
+    await mine.type('mine');
+    await held.hit();
+    const scroll = await mine.eval(() => scrollY);
+    assert.ok(scroll > 0);
+    await other.click('[id="a/send/notes"]');
+    await other.type('abcd');
+    await until(label, ['Submit 2 answers']);
+    // The label is right from the first letter that the other device saved.
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcd');
+    assert.deepEqual([await mine.value('#overall-notes'), await mine.eval(caret), await mine.eval(() => scrollY)], ['mine', 4, scroll]);
+    held.end();
+    await until(() => other.value('#overall-notes'), 'mine');
+
+    await mine.click('[id="a/send/notes"]');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await other.type('ef');
+    await until(() => mine.texts('.item:has([id="a/send/notes"]) .saved'), ['Changed on another page. Leave this field to see the change.']);
+    assert.equal(await mine.value('[id="a/send/notes"]'), 'abcd', 'focused textarea holds remote update until blur');
+    assert.deepEqual([await mine.eval(focused), await mine.eval(caret)], ['a/send/notes', 2]);
+    await mine.eval(() => (document.activeElement as HTMLElement).blur());
+    await until(() => mine.value('[id="a/send/notes"]'), 'abcdef');
+  });
+
+  const REASON = '[id="a/settled/gate/notes"]';
+
+  test('"Explain this" on a brief is an answer that leaves the pick and the note, and shows as sent', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('explain', workstream('a', {
+      ...decision, actions: [{ id: 'send', text: 'Send it.' }], concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+    }));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(
+      await other.texts('.item:has([id="a/risk/notes"]) .option span:first-of-type'),
+      ['Agree', 'Leave it', 'Talk it through'],
+    );
+    assert.deepEqual(
+      await other.texts('.item:has([id="a/risk/notes"]) .option .desc'),
+      ['Agree with the proposal as a plan.', 'Take no action.', 'Discuss it before anything happens.'],
+    );
+    const pressed = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll('[aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
+    assert.deepEqual(await pressed(mine), ['false']);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('what gate?');
+    await mine.click('button', 'Explain this');
+    assert.deepEqual(await pressed(mine), ['true']);
+    await until(() => pressed(other), ['true']);
+    assert.deepEqual(await label(other), ['Submit 1 answer']);
+    await other.click('[id="a/gate/No"]');
+    await until(() => mine.eval(() => (document.getElementById('a/gate/No') as HTMLInputElement).checked), true);
+    assert.deepEqual([await pressed(mine), await pressed(other)], [['true'], ['true']]);
+    assert.deepEqual(await mine.texts('.tally .waiting'), ['2 waiting on you']);
+
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain · what gate?']);
+    await other.click('[id="a/gate/summary"]');
+    await other.click('.item[data-state=sent] button', 'Change');
+    assert.deepEqual(await pressed(other), ['true']);
+    await other.click('button', 'Explain this');
+    await until(() => pressed(mine), ['false']);
+    assert.deepEqual(await label(mine), ['Submit 1 answer']);
+  });
+
+  test('a veto counts on the button of each device, goes out with Submit and stays through a push', async (t) => {
+    const pages = await startPages(t);
+    // The question has the id of a decision.
+    const brief = (extra = {}) => pages.brief('veto', workstream('a', { ...decision, settled, ...extra }));
+    const url = await brief();
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(await mine.texts('.tally .waiting'), ['1 waiting on you']);
+    assert.deepEqual(await vetoes(mine), ['Veto Drop the retry — It never fires.', 'Veto Call it shop']);
+    await mine.click(vetoBox);
+    await mine.until(focused, 'a/settled/gate/notes');
+    await mine.type('it fires');
+    await until(() => label(other), ['Submit 1 answer']);
+    await until(() => other.value(REASON), 'it fires');
+    await other.click('[id="a/gate/Yes"]');
+    await until(() => label(mine), ['Submit 2 answers']);
+    await other.click('#send .primary');
+    const sent = 'Vetoed Drop the retry — It never fires. ✓ Sent. Your reason: it fires Change';
+    for (const page of [mine, other]) await until(() => vetoes(page), [sent, 'Veto Call it shop']);
+    assert.deepEqual(await mine.texts('.tally .nothing'), ['Nothing waits on you']);
+    assert.deepEqual(await mine.texts('#send .count'), []);
+    assert.deepEqual((await other.texts('#send .count'))[0].match(/^Sent 2 answers at /)?.length, 1);
+
+    await brief({ headline: 'Moved on.' });
+    await until(() => mine.texts('.headline'), ['Moved on.']);
+    assert.deepEqual(await vetoes(mine), [sent, 'Veto Call it shop']);
+    await brief({ settled: [{ ...settled[0], decision: 'Keep one retry' }, settled[1]] });
+    await until(() => vetoes(mine), ['Veto Keep one retry — It never fires. Updated', 'Veto Call it shop']);
+  });
+
+  test('a push takes neither the caret nor the text of a reason, also when it words the decision again', async (t) => {
+    const pages = await startPages(t);
+    const brief = (decided: object[], extra = {}) => pages.brief('reason', workstream('a', { settled: decided, ...decision, ...extra }));
+    const page = await browser.page(t, await brief(settled), { width: 390 });
+    await page.click(vetoBox);
+    await page.type('half');
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await brief([{ id: 'new', decision: 'Use tabs' }, ...settled], { headline: 'One more.' });
+    await until(() => page.texts('.headline'), ['One more.']);
+    const place = () => page.eval(() => {
+      const field = document.activeElement as HTMLTextAreaElement;
+      return [field.id, field.value, field.selectionStart];
+    });
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'half', 2]);
+    assert.deepEqual(await label(page), ['Submit 1 answer']);
+
+    await brief([{ ...settled[0], decision: 'Keep one retry' }], { headline: 'Reworded.' });
+    await until(() => page.texts('.headline'), ['Reworded.']);
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'half', 2]);
+    await page.type('X');
+    assert.deepEqual(await place(), ['a/settled/gate/notes', 'haXlf', 3]);
+    assert.deepEqual(await label(page), ['Submit']);
+    await page.click(vetoBox);
+    assert.equal(await page.value(REASON), 'haXlf');
+    await until(() => label(page), ['Submit 1 answer']);
+  });
+
+  test('a click lands on a veto and on "Explain this" when it makes the user leave a field that saves', async (t) => {
+    const pages = await startPages(t);
+    for (const width of [1280, 390]) {
+      const [gate] = decision.questions;
+      const url = await pages.brief(`press-${width}`, workstream('a', { questions: [gate, { ...gate, id: 'next' }], settled }));
+      const page = await browser.page(t, url, { width });
+      await page.click('[id="a/gate/notes"]');
+      await page.type('a');
+      await page.click('.item:has([id="a/next/notes"]) [aria-pressed]');
+      assert.equal(await page.eval(() => document.querySelectorAll('[aria-pressed=true]').length), 1, `Explain this at ${width}px`);
+      await page.click('[id="a/next/notes"]');
+      await page.type('b');
+      await page.click(vetoBox);
+      await page.type('c');
+      await page.click('[id="a/settled/name/veto"]');
+      assert.equal(await page.eval(() => document.querySelectorAll('.settled :checked').length), 2, `Veto at ${width}px`);
+      await until(() => label(page), ['Submit 4 answers']);
+    }
+  });
+
+  test('"Explain this" that is taken back after it was sent does not go out with the next answer', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unmark', workstream('a', decision)));
+    const sent = (text: string) => until(() => page.texts('.item[data-state=sent] .state'), [text]);
+    await page.click('button', 'Explain this');
+    await page.click('#send .primary');
+    await sent('Sent: Asked to explain');
+    await page.click('[id="a/gate/summary"]');
+    await page.click('button', 'Change');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const save = page.fault('api/draft', 'hold');
+    await page.click('button', 'Explain this');
+    await save.hit();
+    save.end();
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await sent('Sent: Yes');
+  });
+
+  test('the reason of a veto that a push cleared shows on each device, and stays when he submits something else', async (t) => {
+    const pages = await startPages(t);
+    const brief = (words: string) => pages.brief('kept', workstream('a', { ...decision, settled: [{ id: 'gate', decision: words }] }));
+    const url = await brief('Drop the retry');
+    const mine = await browser.page(t, url);
+    await mine.click(vetoBox);
+    await mine.type('it fires');
+    const before = await browser.page(t, url);
+    await until(() => before.value(REASON), 'it fires');
+    await brief('Keep one retry');
+    const hint = 'Not vetoed, so Submit does not send your reason.';
+    // The last save can end before or after the push, and only then does the page say so.
+    const shown = async (page: typeof mine) => (await vetoes(page)).map((text) => text.replace(/ Saved$/, ''));
+    await until(() => shown(mine), [`Veto Keep one retry Updated ${hint}`]);
+    const other = await browser.page(t, url);
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('#send .primary');
+    for (const page of [mine, other]) {
+      await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+      assert.match((await shown(page))[0], new RegExp(`${hint}$`));
+      assert.deepEqual([await page.value(REASON), (await page.texts(REASON)).length], ['it fires', 1]);
+    }
+  });
+
+  test('a pick does not wrap the row above the notes on a narrow phone', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('narrow', workstream('a', decision)), { width: 320 });
+    const height = () => page.eval(() => document.querySelector('.tools')!.getBoundingClientRect().height);
+    const before = await height();
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('button', 'Explain this');
+    assert.deepEqual(await page.texts('.item .tools button'), ['Clear', 'Explain this', 'Attach']);
+    assert.equal(await height(), before);
+  });
+
+  test('a veto that did not save stays on the page, and Submit does not send without it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unsaved', workstream('a', { settled })));
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click(vetoBox);
+    await offline.hit();
+    await until(() => page.texts('.settled .saved:not(:empty)'), ['Not saved: Failed to fetch']);
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: some answers did not save']);
+    offline.end();
+    await page.click('#send .primary');
+    await until(() => vetoes(page), ['Vetoed Drop the retry — It never fires. ✓ Sent Change', 'Veto Call it shop']);
+  });
+
+  test('a sent veto that is taken back stays as sent, and the page says so', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('back-veto', workstream('a', { settled })));
+    await page.click(vetoBox);
+    await page.click('#send .primary');
+    await page.click('.settled button', 'Change');
+    await page.until(focused, 'a/settled/gate/veto');
+    await until(() => label(page), ['Submit 1 answer']);
+    await page.eval(() => document.getElementById('a/settled/gate/veto')!.click());
+    assert.deepEqual(await label(page), ['Submit']);
+    assert.match((await vetoes(page))[0], /Your sent veto stays\./);
+  });
+
+  test('a question that is unclear and has a pick says that the pick is not sent, and moves nothing above that line', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('unsent', workstream('a', decision)), { width: 390 });
+    const tops = () => page.eval(() => ['.option', '.tools', '.item textarea'].map((s) => document.querySelector(s)!.getBoundingClientRect().top));
+    const hint = () => page.texts('.unsent');
+    // When Herdr is slow this line comes after the brief, and can take more room.
+    await until(async () => (await page.texts('.ea-state .status'))[0] !== '', true);
+    await page.click('[id="a/gate/Yes"]');
+    const before = await tops();
+    assert.deepEqual(await hint(), []);
+    await page.click('button', 'Explain this');
+    assert.deepEqual(await hint(), ['Marked as unclear, so Submit does not send your pick.']);
+    assert.deepEqual(await tops(), before);
+    await page.click('button', 'Clear selection');
+    assert.deepEqual(await hint(), []);
+    await page.click('[id="a/gate/No"]');
+    assert.equal((await hint()).length, 1);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain']);
+    assert.deepEqual(await hint(), []);
+  });
+
+  for (const picked of [true, false]) {
+    test(`a failed save on a brief ${picked ? 'with' : 'without'} a pick does not replace what another device saved since`, async (t) => {
+      const pages = await startPages(t);
+      const brief = (extra = {}) => pages.brief('newer', workstream('a', { ...decision, ...extra }));
+      const url = await brief();
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const notes = '[id="a/gate/notes"]';
+      const saved = () => mine.texts('.item .saved');
+      if (picked) {
+        await other.click('[id="a/gate/Yes"]');
+        await until(() => mine.eval(() => (document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
+      }
+      const lost = mine.fault('api/draft', 'lost-request', Infinity);
+      await mine.click(notes);
+      await mine.type('OLD');
+      await lost.hit();
+      await until(saved, ['Not saved: Failed to fetch']);
+
+      await other.click(notes);
+      await other.type('NEW');
+      await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate']?.notes, 'NEW');
+      lost.end();
+
+      // Conflict is detected immediately without overwriting Device B.
+      await until(() => conflict(mine), ['Newer: NEW']);
+      assert.deepEqual(await mine.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+      assert.deepEqual([await mine.value(notes), await saved()], ['OLD', ['Not saved: another page has a newer answer.']]);
+      assert.equal(await other.value(notes), 'NEW');
+
+      // Keystroke, reconnect, and a new brief push STILL never overwrite Device B's NEW.
+      const rejected = mine.fault('api/draft', 'hold');
+      await mine.type('ER');
+      await rejected.hit();
+      rejected.end();
+      await mine.eval(() => window.dispatchEvent(new Event('online')));
+      await brief({ headline: 'Pushed after conflict.' });
+      await until(() => mine.texts('.headline'), ['Pushed after conflict.']);
+
+      const third = await browser.page(t, url);
+      assert.deepEqual([await third.value(notes), await other.value(notes)], ['NEW', 'NEW']);
+      assert.equal(await mine.value(notes), 'OLDER');
+      assert.deepEqual(await conflict(mine), ['Newer: NEW']);
+
+      // Explicit Keep mine saves OLDER against the latest server revision and syncs to Device B on blur.
+      await mine.click('.conflict button', 'Keep mine');
+      await until(saved, ['Saved']);
+      await until(() => other.texts('.item .saved'), ['Changed on another page. Leave this field to see the change.']);
+      await other.eval(() => (document.activeElement as HTMLElement).blur());
+      await until(() => other.value(notes), 'OLDER');
+      assert.deepEqual(await conflict(mine), []);
+    });
+  }
+
+  test('attachments on a brief work via picker, paste and drop, survive pushes and rewords, and never reuse numbers', async (t) => {
+    const pages = await startPages(t);
+    const shotBytes = [...png(40, 30, 77)];
+    const brief = (extra = {}) => pages.brief('attach-brief', workstream('a', {
+      ...decision,
+      actions: [{ id: 'send', text: 'Send it.' }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+      ...extra,
+    }));
+    const url = await brief();
+    const [desktop, mobile] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+
+    // 1. Attach image via file picker on the question (with NO pick -> counts as 1 answer!).
+    await desktop.eval((bytes) => {
+      const input = document.querySelector<HTMLInputElement>('.item:has([id="a/gate/notes"]) input[type=file]')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'shot.png', { type: 'image/png' }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/gate/notes"]'), '[Image #1] ');
+    await until(() => desktop.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+    await until(() => mobile.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+    await until(() => label(desktop), ['Submit 1 answer']);
+
+    // Image thumbnail loads cleanly inside the chip.
+    await desktop.until(() => {
+      const img = document.querySelector<HTMLImageElement>('.item:has([id="a/gate/notes"]) .chip img');
+      return Boolean(img?.complete && img.naturalWidth === 40);
+    }, true);
+
+    // 2. Paste screenshot into action notes, then drag-and-drop a text file onto concern notes.
+    await desktop.click('[id="a/send/notes"]');
+    await desktop.eval((bytes) => {
+      const ta = document.getElementById('a/send/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'paste.png', { type: 'image/png' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/send/notes"]'), '[Image #2] ');
+
+    await desktop.eval(() => {
+      const ta = document.getElementById('a/risk/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['trace line'], 'trace.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await desktop.until(() => document.getElementById('a/risk/notes')!.classList.contains('dropping'), true);
+    await desktop.eval(() => {
+      const ta = document.getElementById('a/risk/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['trace line'], 'trace.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+    });
+    await until(() => desktop.value('[id="a/risk/notes"]'), '[File #3: trace.txt] ');
+    assert.equal(await desktop.eval(() => document.getElementById('a/risk/notes')!.classList.contains('dropping')), false);
+
+    // 3. Remove the concern attachment via the chip remove button -> returns focus to textarea and drops Submit count.
+    await desktop.click('.item:has([id="a/risk/notes"]) .chip-remove');
+    await until(() => desktop.value('[id="a/risk/notes"]'), '');
+    assert.equal(await desktop.eval(focused), 'a/risk/notes');
+    assert.deepEqual(await desktop.texts('.item:has([id="a/risk/notes"]) .chip'), []);
+    await until(() => label(desktop), ['Submit 2 answers']);
+
+    // 4. While typing in question notes, a brief push (including rewording!) keeps focus, caret, text and chip intact.
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('check');
+    await desktop.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(13, 13));
+    await brief({
+      headline: 'Reworded.',
+      questions: [{ ...decision.questions[0], question: 'Updated gate?' }],
+    });
+    await until(() => desktop.texts('.headline'), ['Reworded.']);
+    await desktop.type('!');
+    const place = await desktop.eval(() => {
+      const el = document.activeElement as HTMLTextAreaElement;
+      return [el.id, el.value, el.selectionStart];
+    });
+    assert.deepEqual(place, ['a/gate/notes', '[Image #1] ch!eck', 14]);
+    await until(() => desktop.texts('.item:has([id="a/gate/notes"]) .chip a'), ['[Image #1]']);
+
+    // 5. Paste onto overall notes, submit, and verify attachments on disk.
+    await desktop.click('#overall-notes');
+    await desktop.eval(() => {
+      const ta = document.getElementById('overall-notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['whole'], 'whole.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await until(() => desktop.value('#overall-notes'), '[File #4: whole.txt] ');
+    await desktop.click('#send .primary');
+    await until(() => desktop.texts('.item[data-state=sent] .state'), [
+      'Sent: [Image #2]',
+      'Sent: [Image #1] ch!eck',
+    ]);
+    await until(() => desktop.value('#overall-notes'), '');
+
+    const { submission: sub1 } = pages.submission('attach-brief', 1);
+    assert.equal(sub1.attachments.length, 1);
+    assert.equal(readFileSync(sub1.attachments[0].path, 'utf8'), 'whole');
+    const [ws1] = sub1.workstreams;
+    assert.equal(ws1.answers[0].attachments.length, 1);
+    assert.deepEqual([...readFileSync(ws1.answers[0].attachments[0].path)], shotBytes);
+    assert.equal(ws1.actions[0].attachments.length, 1);
+    assert.deepEqual([...readFileSync(ws1.actions[0].attachments[0].path)], shotBytes);
+
+    // 6. After a new brief push and submission, the next attachment number is #5 (never reused!).
+    await brief({ headline: 'Next round.' });
+    await until(() => desktop.texts('.headline'), ['Next round.']);
+    await desktop.eval((bytes) => {
+      const input = document.querySelector<HTMLInputElement>('.item:has([id="a/risk/notes"]) input[type=file]')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], 'next.png', { type: 'image/png' }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, shotBytes);
+    await until(() => desktop.value('[id="a/risk/notes"]'), '[Image #5] ');
+  });
+
+  test('Grill desktop parity: h1, landmarks, settled h3 and veto aria-label, desktop Attach + chips remove, keyboard Move, closed-round paste, and unified conflict copy', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('retry-design', {
+      ...questions('a'),
+      settledHeading: 'Settled in review',
+      settled: [{ id: 'S1', decision: 'Use backoff', reason: 'Avoids spikes.' }],
+    });
+    const [page, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+
+    // Semantic structure: topic <h1>, #page-header/#drawer-toggle outside <nav>, skip link, real settled <h3>, veto aria-label, and intact #tenants styles.
+    assert.deepEqual(await page.texts('main h1'), ['retry-design']);
+    assert.deepEqual(await page.eval(() => [
+      document.querySelector('a.skip-link')?.getAttribute('href'),
+      document.querySelector('nav[aria-label="Sessions"] #page-header'),
+      document.querySelector('nav[aria-label="Sessions"] #drawer-toggle'),
+      document.querySelector('.settled-heading')?.tagName,
+      document.querySelector('.veto-reason')?.getAttribute('aria-label'),
+      Boolean(document.querySelector('.veto-reason')?.getAttribute('aria-describedby')),
+    ]), ['#main', null, null, 'H3', 'Why veto it?', true]);
+    await until(() => page.eval(() => document.querySelector('#tenants a') !== null), true);
+    const grillTenantStyle = await page.eval(() => {
+      const a = document.querySelector('#tenants a')!;
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--editor)';
+      document.body.append(probe);
+      const editorColor = getComputedStyle(probe).color;
+      probe.remove();
+      const cs = getComputedStyle(a);
+      return { display: cs.display, color: cs.color, editorColor };
+    });
+    assert.equal(grillTenantStyle.display, 'grid');
+    assert.equal(grillTenantStyle.color, grillTenantStyle.editorColor);
+
+    // Attach button is visible on desktop, and AttachmentChips supports clickable link + remove x.
+    assert.equal(await page.eval(() => document.querySelector('.question .attach')!.checkVisibility()), true);
+    await page.click(NOTES);
+    await page.eval((selector) => {
+      const ta = document.querySelector(selector)!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['hello'], 'note.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, NOTES);
+    await until(() => page.texts('.chip a span'), ['[File #1: note.txt]']);
+    assert.match(await page.eval(() => document.querySelector<HTMLAnchorElement>('.chip a')!.getAttribute('href') ?? ''), /api\/file/);
+    await page.click('.chip-remove');
+    await until(() => page.texts('.chip'), []);
+    await until(() => page.value(NOTES), '');
+    await until(() => other.value(NOTES), '');
+    await until(() => page.texts('.question .saved'), ['Saved']);
+
+    // Conflict copy matches Briefs ("Keep mine", "Take theirs").
+    const offline = page.fault('api/draft', 'lost-request', Infinity);
+    await page.click(NOTES);
+    await page.type('mine');
+    await offline.hit();
+    await other.click(NOTES);
+    await other.type('theirs');
+    await until(() => pages.draft('retry-design', 'a').notes, 'theirs');
+    offline.end();
+    await until(() => page.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+    await page.click('.conflict button', 'Take theirs');
+    await until(() => conflict(page), []);
+
+    // Submit closes the round; pasting into a closed round does not throw; keyboard focus reveals .move on desktop.
+    await page.click('.actions .primary');
+    await page.until(() => document.querySelector('.fold') !== null, true);
+    await page.click('.fold');
+    await page.eval((selector) => {
+      const ta = document.querySelector(selector)!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['nope'], 'closed.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    }, NOTES);
+    assert.equal(await page.value(NOTES), 'theirs');
+
+    const sessionLink = `#drawer a[href="${new URL(url).hash}"]`;
+    await page.eval((sel) => document.querySelector<HTMLElement>(sel)!.focus(), sessionLink);
+    await page.until(() => document.querySelector('.move')?.checkVisibility() ?? false, true);
+    await page.click('.move');
+    await until(() => page.texts('[data-group="done"] summary'), ['Done 1']);
+  });
+
+  test('"Explain this" on a grill leaves the pick and the note, says that the pick is not sent, and shows on each device', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('explain', questions('a', 'b'));
+    const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    const EXPLAIN = '#q-1-a .explain';
+    const picked = (page: Page) => page.eval(() => document.querySelector<HTMLInputElement>('#q-1-a input:checked')?.value);
+    await mine.click('#q-1-a input[value=No]');
+    await mine.click(NOTES);
+    await mine.type('what is a?');
+    await mine.click(EXPLAIN);
+    await other.until(() => document.querySelector('#q-1-a .explain')!.getAttribute('aria-pressed'), 'true');
+    for (const page of [mine, other]) {
+      await until(() => page.value(NOTES), 'what is a?');
+      assert.equal(await picked(page), 'No');
+      assert.deepEqual(await page.texts('.unsent'), ['Marked as unclear, so Submit does not send your pick.']);
+    }
+    await other.click(EXPLAIN);
+    await until(() => mine.texts('.unsent'), []);
+    assert.equal(await picked(mine), 'No');
+  });
+
+  test('a veto on a grill that did not save stays on the page, and Submit does not send without it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('unsaved-veto', { ...questions('a'), settled }));
+    const offline = page.fault('api/veto', 'lost-request', Infinity);
+    await page.click('.veto input');
+    await offline.hit();
+    await until(() => page.texts('.settled li:first-child .saved'), ['Not saved: Failed to fetch']);
+    await page.click('.actions .primary');
+    await until(() => page.texts('.actions [role=status]'), ['Not submitted: some answers did not save']);
+    offline.end();
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    await page.click('.fold');
+    assert.deepEqual(await page.texts('.settled .veto'), ['Vetoed', 'Kept']);
+  });
+
+  test('a push to a grill takes neither the caret nor the text of a reason', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('reason', { ...questions('a'), settled }), { width: 390 });
+    await page.click('.veto input');
+    await page.until(focused, 's-1-gate-reason');
+    await page.type('half');
+    await page.eval(() => (document.activeElement as HTMLInputElement).setSelectionRange(2, 2));
+    await pages.round('reason', { ...questions('b'), settled: [{ id: 'tabs', decision: 'Use tabs' }] });
+    await page.until(() => document.querySelector('#q-1-b') !== null, true);
+    await page.type('X');
+    assert.deepEqual(
+      [await page.eval(focused), await page.value('#s-1-gate-reason'), await page.eval(caret)],
+      ['s-1-gate-reason', 'haXlf', 3],
+    );
+  });
+
+  test('the save of a note on a grill moves nothing under the click of the user', async (t) => {
+    const pages = await startPages(t);
+    for (const width of [1280, 390]) {
+      const page = await browser.page(t, await pages.round(`leave-${width}`, questions('a', 'b')), { width });
+      await page.click(NOTES);
+      await page.type('a');
+      await page.click('#q-1-b input[value=Yes]');
+      assert.equal(await page.eval(() => document.querySelector<HTMLInputElement>('#q-1-b input[value=Yes]')!.checked), true, `at ${width}px`);
+    }
+  });
+});

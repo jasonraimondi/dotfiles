@@ -17,7 +17,7 @@ bash setup-home.sh -D            # Delete all symlinks
 bash setup-home.sh -b            # Move a file in the way to FILE.hm-backup, then link
 bash setup-home.sh -p server     # Headless profile: core dotfiles, no desktop links, packages or work skills
 bash tests/setup-home.test.sh    # Activate into throwaway homes and check the links
-node --test --test-concurrency=16 tests/*.test.mts  # Run all agent-pages test suites in parallel
+bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*).test.mts'  # Run all agent-pages test suites but the browser ones in parallel
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
@@ -27,7 +27,12 @@ node --test tests/agent-pages-tenant-order.test.mts  # Saved order of tenants an
 node --test tests/agent-pages-server.test.mts  # Shared scripts, tenant routes, and when a push opens a tab
 node --test tests/agent-pages-attention.test.mts  # Which agents are blocked, from a fake Herdr and from hooks
 bash tests/agent-pages-attention-hook.test.sh  # Feed the Claude Code hook fake requests, with a stub for curl
-node --test tests/agent-pages-browser.test.mts  # Both pages in a Chrome without a window; skipped where there is none
+node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
+node --test tests/agent-pages-browser-answers.test.mts  # Picks, notes, vetoes, attachments and Submit
+node --test tests/agent-pages-browser-saves.test.mts  # Failed and lost saves, retries and conflicts between devices
+node --test tests/agent-pages-browser-brief.test.mts  # What a brief shows: workstreams, pictures, past answers, notifications
+node --test tests/agent-pages-browser-shell.test.mts  # Tenants, blocked agents, settings, the start page and a server that restarts
+node --test tests/agent-pages-browser-conversation.test.mts  # Messages to an EA, requests, and starting one
 node --test tests/agent-pages-start.test.mts  # The start page at / and the cookie that opens it
 node --test tests/agent-pages-pictures.test.mts  # Which pictures a push takes, and how it copies them
 node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
@@ -51,7 +56,7 @@ nix flake update prezto          # Move another pinned dependency (prezto, dracu
 
 `agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`. To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link. A page script draws with Preact and `htm`, with no build step: its import map names the copies in `agent-pages/vendor/` by relative URL, and `ui.js` holds what the pages share. The script keeps its data in module variables and redraws from the root with `draw()`; a keyed list is what keeps a field the user is typing in across a push. The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why. All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips an optional `t/<tenant>/` after the token before it routes, so every page, API route and shared file answers at both depths and a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, or everything when it is null, and builds each link to an item from `Site.root` and that item's own tenant. The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`. `GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token.
 
-A change to focus, the caret, scrolling, or what a page does when a request fails, hangs or loses its reply gets a case in `tests/agent-pages-browser.test.mts`, in place of a harness of its own; `tests/page-harness.mts` has real keys and clicks, several devices, and those network faults. Give each case its own `startPages`, and wait for a state with `until` or `fault().hit()`.
+A change to focus, the caret, scrolling, or what a page does when a request fails, hangs or loses its reply gets a case in the `tests/agent-pages-browser-<area>.test.mts` file that covers it, in place of a harness of its own; `tests/page-harness.mts` has real keys and clicks, several devices, those network faults, and the helpers that more than one of these files uses. Give each case its own `startPages`, and wait for a state with `until` or `fault().hit()`.
 
 `attention.mts` keeps the list of blocked agents. It runs one `hc events --json` while a tab is open and for 20 seconds after, and `claude/hooks/agent-pages-attention.sh` adds the command that a Claude Code session asks about through `api/attention`, which takes a POST from this machine only. `attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
 

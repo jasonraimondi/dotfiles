@@ -1,0 +1,697 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, test } from 'node:test';
+import {
+  type Browser, caret, chrome, decision, focused, label, type Page, question, questions, settled,
+  startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
+} from './page-harness.mts';
+import { png } from './picture-files.mts';
+
+let browser: Browser;
+
+describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
+  before(async () => { browser = await startBrowser(); });
+  after(() => browser?.stop());
+
+  test('a done workstream moves into a fold, and takes neither the caret nor the focus of the user', async (t) => {
+    const pages = await startPages(t);
+    const [a, b, c] = ['a', 'b', 'c'].map((id) => workstream(id, decision));
+    const done = (ws: object) => ({ ...ws, status: 'done' });
+    const page = await browser.page(t, await pages.brief('done', done(a), b, c));
+    const links = () => page.texts('#drawer li a');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+    assert.deepEqual(await links(), ['1 b Waiting on you', '1 c Waiting on you']);
+    assert.deepEqual(await page.texts('#done summary'), ['Done 1 1']);
+
+    await page.click('[id="b/gate/notes"]');
+    await page.type('half');
+    await pages.brief('done', done(a), done(b), c);
+    await until(() => page.texts('#done summary'), ['Done 2 1']);
+    await page.type(' typed');
+    assert.equal(await page.value('[id="b/gate/notes"]'), 'half typed');
+    assert.deepEqual(await page.texts('.workstream h2'), ['b']);
+
+    await page.eval(() => document.getElementById('c/tab')!.focus());
+    await pages.brief('done', done(a), done(b), done(c));
+    await until(links, []);
+    assert.equal(await page.eval(() => document.activeElement?.closest('#done')?.firstElementChild === document.activeElement), true);
+
+    await page.click('#done summary');
+    await pages.brief('done', done(a), done(b), done({ ...c, headline: 'Shipped.' }));
+    await until(links, ['1 a Done', 'b Done 1 ready', '1 c Done']);
+    assert.equal(await page.eval(() => document.querySelectorAll('.workstream').length), 1, 'only active workstream is mounted');
+    await page.click('#c\\/tab');
+    await until(() => page.texts('.workstream .headline'), ['Shipped.']);
+  });
+
+  test('a picture keeps its place before it loads, so loading one moves nothing under the caret of the user', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const image = join(folder, 'after.png');
+    const brief = (shade: number, height: number) => {
+      writeFileSync(image, png(1200, height, shade));
+      const context = [{ image, label: 'After' }];
+      // They give the page the height to scroll, so the browser can hold the field in place.
+      const actions = ['one', 'two'].map((id) => ({ id, text: `Do ${id}.` }));
+      const concerns = ['three', 'four'].map((id) => ({ id, level: 'low', title: id, proposal: 'Wait.' }));
+      return pages.brief('pictures', workstream('a', { actions, questions: [{ ...decision.questions[0], context }], concerns }));
+    };
+    const page = await browser.page(t, await brief(1, 900), { width: 390 });
+    const shown = () => page.eval(() => {
+      const img = document.querySelector<HTMLImageElement>('.item img')!;
+      return { loaded: img.complete && img.naturalHeight, ratio: Math.round(100 * img.clientWidth / img.clientHeight), alt: img.alt };
+    });
+    await until(shown, { loaded: 900, ratio: 133, alt: 'After' });
+    assert.deepEqual(await page.texts('.item figcaption'), ['After']);
+
+    await page.click('[id="a/gate/notes"]');
+    await page.type('half');
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    const place = () => page.eval(() => {
+      const field = document.activeElement as HTMLTextAreaElement;
+      return [field.id, field.value, field.selectionStart, Math.round(field.getBoundingClientRect().top)];
+    });
+    const start = await place();
+    assert.deepEqual(start.slice(0, 3), ['a/gate/notes', 'half', 2]);
+    // One of the same shape, and one of another, which moves what is below it when the push comes but not when it loads.
+    for (const [shade, height, ratio] of [[2, 900, 133], [3, 600, 200]]) {
+      const old = await page.eval(() => document.querySelector<HTMLImageElement>('.item img')!.src);
+      const held = page.fault('api/picture', 'hold');
+      await brief(shade, height);
+      await held.hit();
+      await page.until((src) => document.querySelector<HTMLImageElement>('.item img')!.src !== src, true, old);
+      const waiting = await place();
+      assert.deepEqual(height === 900 ? waiting : waiting.slice(0, 3), height === 900 ? start : start.slice(0, 3));
+      held.end();
+      await until(shown, { loaded: height, ratio, alt: 'After' });
+      await page.eval(() => new Promise(requestAnimationFrame));
+      assert.deepEqual(await place(), waiting);
+    }
+  });
+
+  test('a picture opens in full in a new tab, and one that does not load shows its label', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const image = join(folder, 'after.png');
+    writeFileSync(image, png(1200, 900, 1));
+    const url = await pages.round('picture', questions('a'));
+    const page = await browser.page(t, url);
+    const broken = page.fault('api/picture', 500, Infinity);
+    await pages.round('picture', { questions: [{ ...question('b'), context: [{ image, label: 'After' }] }] });
+    await broken.hit();
+    await page.until(() => document.querySelector<HTMLImageElement>('.picture img')!.complete, true);
+    assert.deepEqual(await page.texts('.picture figcaption'), ['After']);
+    const link = await page.eval(() => {
+      const a = document.querySelector<HTMLAnchorElement>('.picture a')!;
+      return [a.target, a.href === a.querySelector('img')!.src];
+    });
+    assert.deepEqual(link, ['_blank', true]);
+  });
+
+  test('a picture fits the window, takes its space before it loads and is never larger than it is', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const picture = (label: string, content: Buffer) => {
+      const image = join(folder, `${label}.png`);
+      writeFileSync(image, content);
+      return { image, label };
+    };
+    const lying = png(1, 1, 1);
+    lying.writeUInt32BE(0xffffffff, 20);
+    const tall = picture('tall', png(300, 3000, 1));
+    const small = picture('small', png(40, 30, 1));
+    const context = [tall, small, picture('lying', lying)];
+    const boxes = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll<HTMLImageElement>('.picture img')].map((img) => [img.alt, img.clientWidth, img.clientHeight]));
+    const loaded = (page: Page) => page.until(() =>
+      [...document.querySelectorAll<HTMLImageElement>('.picture img')].every((img) => img.complete), true);
+    // 591 is 70% of the 844 pixels that the window is high.
+    const [tallBox, smallBox, lyingBox] = [['tall', 300, 591], ['small', 40, 30], ['lying', 1, 591]];
+
+    const grill = await browser.page(t, await pages.round('sizes', questions('a')));
+    const held = grill.fault('api/picture', 'hold', Infinity);
+    await pages.round('sizes', { questions: [{ ...question('b'), context }] });
+    await until(() => boxes(grill), [tallBox, smallBox, lyingBox]);
+    held.end();
+    await loaded(grill);
+    assert.deepEqual(await boxes(grill), [tallBox, smallBox, lyingBox]);
+
+    const brief = await browser.page(t, await pages.brief('sizes-desk', workstream('a', {
+      images: [tall],
+      actions: [{ id: 'send', text: 'Send it.', images: [small] }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.', images: [small] }],
+    })));
+    await loaded(brief);
+    assert.deepEqual(await boxes(brief), [tallBox, smallBox, smallBox]);
+    assert.deepEqual(await brief.texts('.workstream > .figures figcaption'), ['tall']);
+    assert.deepEqual(await brief.texts('.item figcaption'), ['small', 'small']);
+  });
+
+  test('a brief draws from a server that is older than pictures', async (t) => {
+    const pages = await startPages(t);
+    const context = [{ label: 'The rule', code: 'x' }];
+    const brief = (id: string) => pages.brief('older', workstream(id, {
+      questions: [{ ...decision.questions[0], context }],
+      actions: [{ id: 'send', text: 'Send it.' }],
+      concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }],
+    }));
+    const page = await browser.page(t, await brief('now'));
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const view = await res.json();
+        return Response.json({ ...view, contexts: { 'later/gate': view.contexts['later/gate'] } });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('[aria-labelledby="later/heading"] .item h4'), ['Send it.', 'Gate?', 'Risk']);
+    assert.deepEqual(await page.texts('.item figcaption'), ['The rule']);
+  });
+
+  test('the focus on the fold goes to the workstream on the page when the last done one leaves it', async (t) => {
+    const pages = await startPages(t);
+    const [a, b] = ['a', 'b'].map((id) => workstream(id, decision));
+    const page = await browser.page(t, await pages.brief('undone', a, { ...b, status: 'done' }));
+    await page.click('#done summary');
+    await pages.brief('undone', a, b);
+    await page.until(() => document.querySelector('#done') === null, true);
+    await page.until(focused, 'a/tab');
+  });
+
+  test('a brief draws from a server that is older than vetoes, and offers no answer that the server would drop', async (t) => {
+    const pages = await startPages(t);
+    const brief = (id: string) => pages.brief('older-veto', workstream(id, { ...decision, settled }));
+    const page = await browser.page(t, await brief('now'));
+    assert.equal((await page.texts('[aria-pressed]')).length, 1);
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const { links: { explain, veto, ...links }, ...view } = await res.json();
+        return Response.json({ ...view, links });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('.workstream h2'), ['later']);
+    assert.deepEqual([await page.texts('[aria-pressed]'), await vetoes(page)], [[], []]);
+    await page.click('[id="later/gate/Yes"]');
+    await until(() => label(page), ['Submit 1 answer']);
+  });
+
+  const pastFold = '.workstream:not([hidden]) .past';
+  const pastEntries = async (page: Page) => (await page.texts(`${pastFold} > ul > li`)).map((text) => text.replace(/^.*?[AP]M /, ''));
+
+  test('past answers stay folded, load when the user opens them, and keep up with each push and device', async (t) => {
+    const pages = await startPages(t);
+    const gate = (text: string) => ({ questions: [{ ...decision.questions[0], question: text }] });
+    const brief = (extra: object) => pages.brief('past', workstream('a', extra), workstream('b', { ...gate('Other?'), settled }));
+    const url = await brief({ ...gate('First?'), settled });
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    assert.deepEqual(await mine.texts('.past'), []);
+    await mine.click('[id="a/gate/No"]');
+    await mine.click(vetoBox);
+    await mine.type('it fires');
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    assert.deepEqual(await other.texts('.past'), [], 'the brief itself shows what was sent');
+
+    await brief({ ...gate('Second?'), settled: [settled[1]] });
+    for (const page of [mine, other]) {
+      await until(() => page.texts('.past'), ['Past answers 2']);
+      await page.click('.past > summary');
+      await until(() => pastEntries(page), ['First? Your answer No', 'Drop the retry It never fires. Your answer Vetoed it fires']);
+    }
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await mine.click('#overall-notes');
+    await mine.type('half');
+    await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await brief({});
+    for (const page of [mine, other]) {
+      await until(async () => (await pastEntries(page))[0], 'Second? Your answer Yes');
+      assert.equal((await pastEntries(page)).length, 3);
+      assert.deepEqual(await page.texts('.past > summary'), ['Past answers 3']);
+    }
+    assert.deepEqual([await mine.eval(focused), await mine.eval(caret), await mine.value('#overall-notes')], ['overall-notes', 2, 'half']);
+    await mine.eval(() => { location.hash = 'b'; });
+    await until(() => mine.texts('.workstream h2'), ['b']);
+    assert.deepEqual(await mine.texts('.past'), [], 'equal ids in another workstream are not mixed in');
+  });
+
+  test('past answers that do not load say so, and load with the next push', async (t) => {
+    const pages = await startPages(t);
+    const brief = (extra: object) => pages.brief('past-lost', workstream('a', extra));
+    const page = await browser.page(t, await brief(decision));
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief({});
+    const lost = page.fault('api/past', 'lost-request', Infinity);
+    await page.click('.past > summary');
+    await until(() => page.texts('.past > p'), ['Not loaded: Failed to fetch']);
+    lost.end();
+    await brief({ headline: 'Moved on.' });
+    await until(() => pastEntries(page), ['Gate? Your answer Yes']);
+    assert.deepEqual(await page.texts('.past > p'), []);
+  });
+
+  test('a push that adds a past answer does not move what the user reads', async (t) => {
+    const pages = await startPages(t);
+    const many = Array.from({ length: 30 }, (_, i) => ({ ...decision.questions[0], id: `q${i}`, question: `Number ${i}?` }));
+    const brief = (questions: object[]) => pages.brief('past-scroll', workstream('a', { questions }));
+    const url = await brief(many);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    for (const { id } of many) await mine.click(`[id="a/${id}/Yes"]`);
+    await mine.click('#send .primary');
+    const all30 = async (what: string, count: () => Promise<number>) => {
+      try {
+        await until(count, 30);
+      } catch {
+        const bars = await Promise.all([mine, other].map(async (page) => (await page.texts('#send')).join(' ')));
+        assert.fail(`${what}: ${await count()} of 30. #send of the page that submits: "${bars[0]}", of the other: "${bars[1]}"`);
+      }
+    };
+    await all30('the other page shows the answers as sent', async () => (await other.texts('.item[data-state=sent]')).length);
+    await brief(decision.questions);
+    await mine.click('.past > summary');
+    await all30('the past answers load', async () => (await pastEntries(mine)).length);
+    const top = () => mine.eval(() => {
+      const li = [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!;
+      return Math.round(li.getBoundingClientRect().top);
+    });
+    await mine.eval(() => [...document.querySelectorAll('.past > ul > li')].find((e) => e.textContent!.includes('Number 15?'))!
+      .scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const before = await top();
+    await other.click('[id="a/gate/Yes"]');
+    await other.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief([]);
+    await until(async () => (await pastEntries(mine)).length, 31);
+    await until(async () => Math.abs(await top() - before) <= 1, true);
+  });
+
+  test('a brief draws from a server that is older than past answers and handoffs', async (t) => {
+    const pages = await startPages(t);
+    const brief = (extra: object) => pages.brief('older-past', workstream('now', { status: 'done', handoff: import.meta.filename, ...extra }));
+    const page = await browser.page(t, await brief(decision));
+    // Installed before the second brief so no queued load from its events can fetch brief 3 unstripped.
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const view = await res.json();
+        if (view.n < 3) return Response.json(view);
+        (window as any).stripped = view.workstreams.map((ws: any) => [Boolean(ws.past), Boolean(ws.handoff)]);
+        return Response.json({ ...view, workstreams: view.workstreams.map(({ past, handoff, ...ws }: any) => ws) });
+      };
+    });
+    await page.click('[id="now/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await brief({});
+    await until(() => page.texts('.past'), ['Past answers 1']);
+    await page.click('.past > summary');
+    await until(() => pastEntries(page), ['Gate? Your answer Yes']);
+    assert.equal((await page.texts('.handoff')).length, 1);
+    await brief({ headline: 'Older server.' });
+    await until(() => page.texts('.headline'), ['Older server.']);
+    assert.deepEqual(await page.eval(() => (window as any).stripped), [[true, true]]);
+    assert.deepEqual([await page.texts('.past'), await page.texts('.handoff')], [[], []]);
+  });
+
+  test('a done workstream links its handoff, and copies a prompt that names it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('handoff', workstream('a', { status: 'done', handoff: import.meta.filename })), { width: 390 });
+    const [link] = await page.eval(() =>
+      [...document.querySelectorAll<HTMLAnchorElement>('.handoff a')].map((a) => ({ href: a.href, target: a.target, rel: a.rel })),
+    );
+    assert.deepEqual([link.target, link.rel], ['_blank', 'noreferrer']);
+    assert.match(await (await fetch(link.href)).text(), /a done workstream links its handoff/);
+    await page.eval(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => { (window as any).copied = text; } } });
+    });
+    await page.click('.handoff button', 'Copy prompt for next agent');
+    await until(() => page.texts('.handoff button'), ['Copy file path', 'Copied']);
+    const prompt = await page.eval(() => (window as any).copied as string);
+    assert.ok(prompt.startsWith(`Read the handoff at ${import.meta.filename} and carry out the work`), prompt);
+    assert.match(prompt, /workstream “a”/);
+  });
+
+  test('"Go to session" on a brief focuses the agent pane, reports gone panes, and hides without a pane', async (t) => {
+    const pages = await startPages(t);
+    const bin = mkdtempSync(join(tmpdir(), 'browser-pane-'));
+    t.after(() => rmSync(bin, { recursive: true, force: true }));
+    const calls = join(bin, 'calls.log');
+    const herdr = join(bin, 'herdr-app');
+    writeFileSync(herdr, `#!/bin/sh\necho "$*" >> "${calls}"\nexit 0\n`);
+    chmodSync(herdr, 0o755);
+    const pane = { host: 'herdr', id: 't42', label: 'Herdr t42', bin: herdr, raise: ['-b', 'dev.herdr.app'] };
+
+    const url = await pages.briefWith('go-brief', { agentPane: pane }, workstream('a', decision));
+    const [desktop, mobile] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    for (const page of [desktop, mobile]) {
+      assert.deepEqual(await page.texts('.top .pane'), ['Agent pane: Herdr t42 Go to session']);
+    }
+    await desktop.click('.top .pane .go');
+    await until(() => (existsSync(calls) ? readFileSync(calls, 'utf8').trim() : ''), 'do agent.focus --terminal t42');
+    assert.deepEqual(await desktop.texts('.top .pane .go'), ['Go to session']);
+
+    writeFileSync(herdr, '#!/bin/sh\nexit 1\n');
+    await mobile.click('.top .pane .go');
+    await until(() => mobile.texts('.top .pane .go'), ['That pane is gone']);
+
+    // Pushing without a pane hides the button without disturbing typing or caret.
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('half');
+    await desktop.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+    await pages.brief('go-brief', workstream('a', { ...decision, headline: 'Headless.' }));
+    await until(() => desktop.texts('.headline'), ['Headless.']);
+    assert.deepEqual(await desktop.texts('.top .pane'), []);
+    await until(() => mobile.texts('.top .pane'), []);
+    await desktop.type('X');
+    assert.deepEqual([await desktop.eval(focused), await desktop.value('[id="a/gate/notes"]'), await desktop.eval(caret)], ['a/gate/notes', 'haXlf', 3]);
+  });
+
+  test('a brief without an agent pane loads cleanly with no "Go to session" button', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('no-pane', workstream('a', decision)));
+    assert.deepEqual(await page.texts('.top .pane'), []);
+    assert.deepEqual(await page.texts('.go'), []);
+  });
+
+  test('brief notifications respect settings, skip load/self-save/routine pushes, and focus on click', async (t) => {
+    const pages = await startPages(t);
+    const a = (extra = {}) => workstream('a', { ...decision, ...extra });
+    const b = (extra = {}) => workstream('b', { status: 'on-track', ...extra });
+    const url = await pages.brief('notify-brief', a(), b());
+    const page = await browser.page(t, url);
+
+    const installSpy = (permission: string) => page.eval((perm) => {
+      const sent: { title: string; body: string; tag: string; closed: boolean; click(): void }[] = [];
+      (window as any).__notifs = sent;
+      (window as any).__focused = 0;
+      window.focus = () => { (window as any).__focused += 1; };
+      let hidden = false;
+      (window as any).__setHidden = (v: boolean) => { hidden = v; };
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+      class FakeNotification {
+        static permission = perm;
+        onclick: (() => void) | null = null;
+        #entry: typeof sent[number];
+        constructor(title: string, options: { body?: string; tag?: string } = {}) {
+          const entry = {
+            title,
+            body: options.body ?? '',
+            tag: options.tag ?? '',
+            closed: false,
+            click: () => { this.onclick?.(); },
+          };
+          this.#entry = entry;
+          sent.push(entry);
+        }
+        close() { this.#entry.closed = true; }
+      }
+      Object.defineProperty(window, 'Notification', { configurable: true, writable: true, value: FakeNotification });
+    }, permission);
+
+    const notifs = () => page.eval(() => (window as any).__notifs.map(({ title, body, tag, closed }: any) => ({ title, body, tag, closed })));
+
+    await installSpy('granted');
+    assert.deepEqual(await notifs(), [], 'no notification on initial load');
+
+    // User draft save and submit never notify, even if hidden.
+    await page.click('[id="a/gate/Yes"]');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.deepEqual(await notifs(), []);
+
+    // Routine push (headline + settled + panel, no new/updated waiting items) never notifies even when hidden.
+    await page.eval(() => (window as any).__setHidden(true));
+    await pages.brief('notify-brief', a({
+      headline: 'Routine update.',
+      settled: [{ id: 's1', decision: 'Keep it simple' }],
+      questions: [{ ...decision.questions[0], panel: [{ name: 'peer', answer: 'Yes' }] }],
+    }), b());
+    await until(() => page.texts('.headline'), ['Routine update.']);
+    assert.deepEqual(await notifs(), []);
+
+    // Visible tab on the same workstream does not notify on a new item in that workstream.
+    await page.eval(() => (window as any).__setHidden(false));
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }] }), b());
+    await until(() => page.texts('.item h4'), ['Do act1.', 'Gate?']);
+    assert.deepEqual(await notifs(), []);
+
+    // Settings switched off suppresses notification even when hidden.
+    await page.eval(() => {
+      localStorage.setItem('notifications', 'off');
+      (window as any).__setHidden(true);
+    });
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }] }), b());
+    await until(() => page.texts('.item h4'), ['Do act1.', 'Do act2.', 'Gate?']);
+    assert.deepEqual(await notifs(), []);
+
+    // Turning notifications back on notifies when hidden on a new waiting item, and click focuses + navigates.
+    await page.eval(() => localStorage.setItem('notifications', 'on'));
+    await pages.brief('notify-brief', a({ actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }] }), b({
+      status: 'waiting-on-you',
+      actions: [{ id: 'ship', text: 'Ship docs.' }],
+    }));
+    await until(async () => (await notifs()).length, 1);
+    const [first] = await notifs();
+    assert.equal(first.title, 'notify-brief: waiting on you');
+    assert.equal(first.body, '1 item in b.');
+    assert.equal(first.tag, new URL(url).pathname);
+    assert.equal(first.closed, false);
+
+    // Clicking the notification focuses the window, switches to #b, and closes it.
+    await page.eval(() => (window as any).__notifs[0].click());
+    await until(() => page.texts('.workstream h2'), ['b']);
+    assert.equal(await page.eval(() => (window as any).__focused), 1);
+    assert.equal((await notifs())[0].closed, true);
+
+    // Rewording a previously sent item on a hidden tab notifies too.
+    await pages.brief('notify-brief', a({
+      questions: [{ ...decision.questions[0], question: 'Reworded gate?' }],
+      actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }],
+    }), b({ status: 'waiting-on-you', actions: [{ id: 'ship', text: 'Ship docs.' }] }));
+    await until(async () => (await notifs()).length, 2);
+    assert.equal((await notifs())[1].body, '1 item in a.');
+
+    // Visible tab on workstream b notifies when a new waiting item arrives in hidden workstream a.
+    await page.eval(() => (window as any).__setHidden(false));
+    await pages.brief('notify-brief', a({
+      questions: [{ ...decision.questions[0], question: 'Reworded gate?' }],
+      actions: [{ id: 'act1', text: 'Do act1.' }, { id: 'act2', text: 'Do act2.' }, { id: 'act3', text: 'Do act3.' }],
+    }), b({ status: 'waiting-on-you', actions: [{ id: 'ship', text: 'Ship docs.' }] }));
+    await until(async () => (await notifs()).length, 3);
+    assert.equal((await notifs())[2].body, '1 item in a.');
+    await page.eval(() => (window as any).__notifs[2].click());
+    await until(() => page.texts('.workstream h2'), ['a']);
+
+    // Graceful when Notification is denied or absent.
+    await page.eval(() => { (window as any).__setHidden(true); (window as any).Notification.permission = 'denied'; });
+    await pages.brief('notify-brief', a({ headline: 'Denied.' }), b({ actions: [{ id: 'ship2', text: 'Ship again.' }] }));
+    await until(() => page.texts('.headline'), ['Denied.']);
+    assert.equal((await notifs()).length, 3);
+
+    await page.eval(() => { delete (window as any).Notification; });
+    await pages.brief('notify-brief', a({ headline: 'Absent.' }), b({ actions: [{ id: 'ship3', text: 'Ship third.' }] }));
+    await until(() => page.texts('.headline'), ['Absent.']);
+  });
+
+  test('a push that comes between a move to another workstream and its hashchange does not undo the move', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string) => pages.brief('moves', workstream('a', { headline }), workstream('b', { ...decision, headline }));
+    const url = await push('One.');
+    const moves: [string, (page: Page) => Promise<unknown>][] = [
+      ['a notification', async (page) => {
+        await page.eval(() => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+          (window as any).Notification = class { static permission = 'granted'; constructor() { (window as any).__sent = this; } close() {} };
+        });
+        await pages.brief('moves', workstream('a'), workstream('b', { ...decision, actions: [{ id: 'new', text: 'New.' }] }));
+        await until(() => page.eval(() => '__sent' in window), true);
+        await page.eval(() => (window as any).__sent.onclick());
+      }],
+      ['the count of what waits', (page) => page.click('.tally .waiting')],
+      ['the list', (page) => page.click('#drawer a[href="#b"]')],
+    ];
+    for (const [name, move] of moves) {
+      await push('One.');
+      const page = await browser.page(t, `${url}#a`, {
+        before: () => addEventListener('hashchange', (e) => {
+          if (!e.isTrusted) return;
+          e.stopImmediatePropagation();
+          (window as any).__held = true;
+        }),
+      });
+      await until(() => page.texts('.workstream h2'), ['a']);
+      await move(page);
+      await until(() => page.eval(() => (window as any).__held), true);
+      await push('Two.');
+      await until(() => page.texts('.headline'), ['Two.']);
+      await page.eval(() => dispatchEvent(new HashChangeEvent('hashchange')));
+      assert.deepEqual([await page.texts('.workstream h2'), await page.eval(() => location.hash)], [['b'], '#b'], name);
+      await page.close();
+    }
+  });
+
+  test('a brief draws cleanly from a server that has no attach link', async (t) => {
+    const pages = await startPages(t);
+    const brief = (id: string) => pages.brief('older-attach', workstream(id, decision));
+    const page = await browser.page(t, await brief('now'));
+    assert.equal((await page.texts('button.attach')).length, 2);
+
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/view')) return res;
+        const { links: { attach, ...links }, ...view } = await res.json();
+        return Response.json({ ...view, links });
+      };
+    });
+    await brief('later');
+    await until(() => page.texts('.workstream h2'), ['later']);
+    assert.deepEqual(await page.texts('button.attach'), []);
+    assert.deepEqual(await page.texts('.drop-hint'), []);
+
+    // Pasting a file without attach link does nothing and throws no error.
+    await page.click('[id="later/gate/notes"]');
+    await page.eval(() => {
+      const ta = document.getElementById('later/gate/notes')!;
+      const dt = new DataTransfer();
+      dt.items.add(new File(['x'], 'a.txt', { type: 'text/plain' }));
+      ta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    assert.equal(await page.value('[id="later/gate/notes"]'), '');
+  });
+
+  test('mobile shows active tenant name visibly, allows native touch-action auto on tenant rail, and preserves Brief details state with active-only DOM + conflict border + overall held protection', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    await pages.briefIn(
+      '/projects/shop',
+      'shop-desk',
+      workstream('a', {
+        ...decision,
+        progress: { inFlight: ['Building feature'], done: [], waitingOnOthers: [] },
+      }),
+      workstream('b', decision),
+    );
+    const [phone, desktop] = await Promise.all([
+      browser.page(t, shop, { width: 390 }),
+      browser.page(t, shop),
+    ]);
+
+    // Mobile shows the active tenant name visibly, keeps tenant rail styles intact (not beaten by drawer rules), and keeps touch-action: auto.
+    await until(() => phone.texts('#tenant'), ['shop']);
+    assert.equal(await phone.eval(() => document.querySelector('#tenant')!.checkVisibility()), true);
+    const tenantRailStyle = await desktop.eval(() => {
+      const a = document.querySelector('#tenants a[data-tenant]')!;
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--editor)';
+      document.body.append(probe);
+      const editorColor = getComputedStyle(probe).color;
+      probe.remove();
+      const cs = getComputedStyle(a);
+      return { display: cs.display, color: cs.color, editorColor, touchAction: cs.touchAction };
+    });
+    assert.equal(tenantRailStyle.display, 'grid');
+    assert.equal(tenantRailStyle.color, tenantRailStyle.editorColor);
+    assert.equal(tenantRailStyle.touchAction, 'auto');
+    assert.equal(
+      await phone.eval(() => getComputedStyle(document.querySelector('#tenants a[data-tenant]')!).touchAction),
+      'auto',
+    );
+    assert.equal(
+      await phone.eval(() => document.querySelector('#tenants a[data-tenant^="shop-"]')!.getAttribute('title')),
+      'shop',
+    );
+
+    // Only the active workstream is mounted, and per-workstream <details> state survives workstream switching.
+    assert.equal(await desktop.eval(() => document.querySelectorAll('.workstream').length), 1);
+    await desktop.click('[data-block="In flight"] summary');
+    await desktop.click('[id="a/gate/summary"]');
+    assert.equal(await desktop.eval(() => (document.querySelector('[data-block="In flight"]') as HTMLDetailsElement).open), true);
+    assert.equal(await desktop.eval(() => (document.querySelector('.item') as HTMLDetailsElement).open), false);
+
+    await desktop.click('#b\\/tab');
+    await until(() => desktop.texts('.workstream h2'), ['b']);
+    assert.equal(await desktop.eval(() => document.querySelectorAll('.workstream').length), 1);
+
+    await desktop.click('#a\\/tab');
+    await until(() => desktop.texts('.workstream h2'), ['a']);
+    assert.equal(await desktop.eval(() => (document.querySelector('[data-block="In flight"]') as HTMLDetailsElement).open), true);
+    assert.equal(await desktop.eval(() => (document.querySelector('.item') as HTMLDetailsElement).open), false);
+    await desktop.click('[id="a/gate/summary"]');
+
+    // Focused #overall-notes holds remote changes until blur.
+    await desktop.click('#overall-notes');
+    await phone.click('#overall-notes');
+    await phone.type('from phone');
+    await until(() => desktop.texts('#overall .saved'), ['Changed on another page. Leave this field to see the change.']);
+    assert.equal(await desktop.value('#overall-notes'), '');
+    await desktop.eval(() => (document.activeElement as HTMLElement).blur());
+    await until(() => desktop.value('#overall-notes'), 'from phone');
+
+    // Conflict item uses error border color (distinct from open accent border).
+    const openBorder = await desktop.eval(() => getComputedStyle(document.querySelector('.item')!).borderInlineStartColor);
+    const offline = desktop.fault('api/draft', 'lost-request', Infinity);
+    await desktop.click('[id="a/gate/notes"]');
+    await desktop.type('desk');
+    await offline.hit();
+    await phone.click('[id="a/gate/notes"]');
+    await phone.type('mob');
+    await until(() => phone.texts('.item .saved'), ['Saved']);
+    offline.end();
+    await until(() => desktop.texts('.conflict button'), ['Keep mine', 'Take theirs']);
+    const conflictBorder = await desktop.eval(() => getComputedStyle(document.querySelector('.item')!).borderInlineStartColor);
+    assert.notEqual(conflictBorder, openBorder, 'conflict item border must stand out from open accent border');
+  });
+
+  test('the workstream drawer on a phone opens over the page, stays open through a push, and closes on each way out', async (t) => {
+    const pages = await startPages(t);
+    const brief = (headline: string) => pages.brief('drawer', workstream('a', { ...decision, headline }), workstream('b', { headline }));
+    const page = await browser.page(t, await brief('One.'), { width: 390 });
+    const TOGGLE = '#drawer-toggle';
+    const drawer = () => page.eval(() => [
+      document.querySelector('#drawer')!.checkVisibility(),
+      document.querySelector('#drawer-toggle')!.getAttribute('aria-expanded'),
+    ]);
+    const [open, closed] = [[true, 'true'], [false, 'false']];
+    assert.deepEqual(await drawer(), closed);
+    await page.click(TOGGLE);
+    assert.deepEqual(await drawer(), open);
+    await brief('Two.');
+    await until(() => page.texts('.headline'), ['Two.']);
+    assert.deepEqual(await drawer(), open);
+
+    await page.press('Escape');
+    assert.deepEqual(await drawer(), closed);
+    assert.equal(await page.eval(focused), 'drawer-toggle');
+    await page.click(TOGGLE);
+    await page.click('#tenant');
+    assert.deepEqual(await drawer(), closed);
+    await page.click(TOGGLE);
+    await page.eval(() => document.getElementById('overall-notes')!.focus());
+    assert.deepEqual(await drawer(), closed);
+
+    await page.click(TOGGLE);
+    await page.click('#drawer a[href="#b"]');
+    await until(() => page.texts(`${TOGGLE} .current`), ['b']);
+    assert.deepEqual(await drawer(), closed);
+    await page.until(focused, 'b/heading');
+  });
+});
