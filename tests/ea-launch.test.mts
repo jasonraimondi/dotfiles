@@ -503,8 +503,18 @@ test('a day after its last act on the desk, a terminal counts only while its age
     recordOld('t5');
     assert.equal(await state(), expected, `${status} ${program}`);
     assert.equal(await state(), expected, `${status} ${program}, and a look is no act`);
-    assert.equal(readdirSync(panes).length, expected === 'none' ? 0 : 1, `${status} ${program}`);
+    assert.equal(readdirSync(panes).length, 1, `${status} ${program}, and the record of a live terminal stays`);
   }
+  Object.assign(terminals.get('t5')!, { status: { state: 'idle' }, program: 'claude', records: { a: { state: 'working' } } });
+  assert.equal(await state(), 'stuck', 'idle between two turns, with work that still runs');
+  delete terminals.get('t5')!.records;
+  assert.equal(await state(), 'none', 'idle, and that work is over');
+  terminals.get('t5')!.status = { state: 'working' };
+  assert.equal(await state(), 'working', 'its next turn, after it looked idle');
+  terminals.delete('t5');
+  assert.equal(await state(), 'none', 'it is gone');
+  assert.deepEqual(readdirSync(panes), [], 'and so is its record');
+  terminals.set('t5', { address: 't5', status: { state: 'idle' }, program: 'claude', labels: {} });
   recordOld('t5');
   terminals.get('t5')!.status = { state: 'idle' };
   recordPane(dir, pane('t5'));

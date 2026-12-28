@@ -370,11 +370,11 @@ export class Launcher {
     for (let i = 0; i < inHerdr.length; i += ASK_AT_ONCE) {
       found.push(...await Promise.all(inHerdr.slice(i, i + ASK_AT_ONCE).map(async (seen) => {
         const terminal = await this.#terminal(seen.pane.id);
-        const counts = terminal === undefined || (terminal !== null &&
-          (isRecent(seen) || terminal.status === 'working' || terminal.status === 'blocked'));
-        if (counts) return terminal;
-        seen.forget();
-        return null;
+        if (terminal === null) seen.forget();
+        // Between two turns an agent looks idle while its own work still runs, so the record of a live terminal stays.
+        const counts = !terminal || isRecent(seen) || terminal.busy ||
+          terminal.status === 'working' || terminal.status === 'blocked';
+        return counts ? terminal : null;
       })));
     }
     for (const seen of elsewhere) if (!isRecent(seen)) seen.forget();
