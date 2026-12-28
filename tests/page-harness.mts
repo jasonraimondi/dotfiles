@@ -313,7 +313,7 @@ export type Page = {
   /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
   click(selector: string, text?: string): Promise<void>;
   /** Drags from one visible element to another with real mouse or touch input. */
-  drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean }): Promise<{ release(): Promise<void> }>;
+  drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean; longPressMs?: number }): Promise<{ release(): Promise<void> }>;
   /** Presses a keyboard key with optional modifiers. */
   press(key: string, options?: { alt?: boolean }): Promise<void>;
   /** Reloads the current page and waits for it to reconnect and draw. */
@@ -322,11 +322,17 @@ export type Page = {
   type(text: string): Promise<void>;
   /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`. */
   fault(path: string, outcome: Outcome, times?: number): Fault;
+  /** Number of EventSource connections opened by this tab so far. */
+  eventSourceCount(): number;
+  /** Closes this tab cleanly (without disposing a shared browser context). */
+  close(): Promise<void>;
+  /** Browser context id, so another tab can open inside the same storage/BroadcastChannel partition. */
+  contextId: string;
 };
 
 export type Browser = {
-  /** Opens a page in a context of its own, as another device would, and closes it after the test. */
-  page(t: TestContext, url: string, options?: { width?: number }): Promise<Page>;
+  /** Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test. */
+  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -371,21 +377,37 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280 } = {}) {
-      const { browserContextId } = await send('Target.createBrowserContext');
+    async page(t, url, { width = 1280, context, waitForEventSource = true } = {}) {
+      const ownsContext = !context;
+      const browserContextId = context
+        ? context.contextId
+        : (await send('Target.createBrowserContext')).browserContextId;
       const errors: string[] = [];
       let closing = false;
-      cleanUp(t, async () => {
-        closing = true;
-        await send('Target.disposeBrowserContext', { browserContextId });
-        assert.deepEqual(errors, [], 'the page threw');
-      });
+      let closed = false;
       const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+      const closeTarget = async () => {
+        if (closed) return;
+        closed = true;
+        closing = true;
+        listeners.delete(sessionId);
+        await send('Target.closeTarget', { targetId }).catch(() => {});
+      };
+      cleanUp(t, async () => {
+        closing = true;
+        if (ownsContext) {
+          listeners.delete(sessionId);
+          await send('Target.disposeBrowserContext', { browserContextId });
+        } else {
+          await closeTarget();
+        }
+        assert.deepEqual(errors, [], 'the page threw');
+      });
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, width,
+        errors, () => closing, url, width, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -393,13 +415,22 @@ export async function startBrowser(): Promise<Browser> {
 }
 
 async function openPage(
-  send: Send, listen: (listener: Listener) => void, errors: string[], isClosing: () => boolean, url: string, width: number,
+  send: Send,
+  listen: (listener: Listener) => void,
+  errors: string[],
+  isClosing: () => boolean,
+  url: string,
+  width: number,
+  contextId: string,
+  close: () => Promise<void>,
+  waitForEventSource: boolean,
 ): Promise<Page> {
   type Rule = { path: string; outcome: Outcome; left: number; hit(): void; held: (() => void)[] };
   const rules: Rule[] = [];
   const losing = new Map<string, Rule>();
   const connected = Promise.withResolvers<void>();
   connected.promise.catch(() => {});
+  let eventSources = 0;
   let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
@@ -433,7 +464,10 @@ async function openPage(
 
   listen((method, params) => {
     if (method === 'Fetch.requestPaused') intercept(params);
-    if (method === 'Network.responseReceived' && params.type === 'EventSource') onEventSource();
+    if (method === 'Network.responseReceived' && params.type === 'EventSource') {
+      eventSources += 1;
+      onEventSource();
+    }
     if (method === 'Runtime.exceptionThrown') {
       const error = params.exceptionDetails.exception?.description ?? params.exceptionDetails.text;
       errors.push(error);
@@ -494,7 +528,7 @@ async function openPage(
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
     },
-    async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false } = {}) {
+    async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false, longPressMs = 0 } = {}) {
       const locate = async (selector: string) => {
         let at: Awaited<ReturnType<typeof target>> = null;
         const deadline = Date.now() + TIMEOUT_MS;
@@ -506,6 +540,7 @@ async function openPage(
       const to = await locate(toSelector);
       if (touch) {
         await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: from.x, y: from.y, id: 1 }] });
+        if (longPressMs > 0) await sleep(longPressMs);
         for (let i = 1; i <= steps; i += 1) {
           const t = i / steps;
           await send('Input.dispatchTouchEvent', {
@@ -579,9 +614,12 @@ async function openPage(
         },
       };
     },
+    eventSourceCount: () => eventSources,
+    close,
+    contextId,
   };
   // Before this the page would miss what another page or a push changes.
-  await within(connected.promise, 'the event stream of the page');
+  if (waitForEventSource) await within(connected.promise, 'the event stream of the page');
   await page.until(() => document.querySelector('main .round, main .workstream') !== null, true);
   return page;
 }

@@ -1,6 +1,6 @@
 // What the pages share to draw themselves with Preact.
 import { h } from 'preact';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 import { lostConnection } from './answer.mjs';
 import { inline } from './message.mjs';
@@ -8,6 +8,10 @@ import { copyText } from './pages.js';
 import { notificationState } from './settings.mjs';
 
 export const html = htm.bind(h);
+
+/** Respects prefers-reduced-motion for programmatic scrolling. */
+export const scrollBehavior = () =>
+  globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 
 /** Turns the nodes of message.mjs into elements. */
 export const elements = (nodes) =>
@@ -63,6 +67,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   let saving = false;
   let lost = false;
   let retrying = false;
+  let failedState = false;
   let attempts = 0;
   let queue = Promise.resolve();
   function save() {
@@ -80,6 +85,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         confirmed(sent);
         saving = false;
         lost = false;
+        failedState = false;
         attempts = 0;
         show('Saved');
       } catch (err) {
@@ -87,6 +93,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         dirty ||= saving;
         saving = false;
         if (!dirty) return;
+        failedState = true;
         lost = retry && lostConnection(err);
         if (lost) {
           clearTimeout(timer);
@@ -104,6 +111,8 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     pending: () => dirty,
     /** Whether the server may lack the input. Unlike `pending`, it stays true while a save is on its way. */
     unsaved: () => dirty || saving,
+    /** Whether the last save failed and has not yet succeeded or been cancelled. */
+    failing: () => failedState,
     changed(delay) {
       dirty = true;
       retrying = false;
@@ -124,6 +133,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
       saving = false;
       lost = false;
       retrying = false;
+      failedState = false;
       attempts = 0;
       clearTimeout(timer);
     },
@@ -133,33 +143,44 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   };
 }
 
-/** Copies `text`, or `types`, the same content for each type a paste may ask for. */
-export function CopyButton({ label, text, types, name }) {
+/** Copies `text`, or `types` / lazy `getTypes`, the same content for each type a paste may ask for. */
+export function CopyButton({ label, text, types, getTypes, name }) {
   const [result, setResult] = useState(null);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
   async function copy() {
+    clearTimeout(timer.current);
     try {
-      await copyText(text, types);
+      const resolvedTypes = getTypes ? getTypes() : types;
+      const resolvedText = getTypes ? resolvedTypes['text/plain'] : text;
+      await copyText(resolvedText, resolvedTypes);
       setResult('Copied');
     } catch (err) {
       setResult('Failed: ' + err.message);
     }
-    setTimeout(() => setResult(null), 2000);
+    timer.current = setTimeout(() => setResult(null), 2000);
   }
-  return html`<button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>`;
+  return html`
+    <button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>
+    <span class="sr-only" role="status" aria-live="polite">${result ?? ''}</span>
+  `;
 }
 
 /** Brings the user back to the agent's terminal pane. */
 export function GoButton({ link, label, body = {} }) {
   const [result, setResult] = useState(null);
+  const timer = useRef(null);
+  useEffect(() => () => clearTimeout(timer.current), []);
   if (!link) return null;
   async function go() {
+    clearTimeout(timer.current);
     try {
       const { result } = await follow(link, body);
       if (result === 'gone') setResult('That pane is gone');
     } catch (err) {
       setResult('Failed: ' + err.message);
     }
-    setTimeout(() => setResult(null), 4000);
+    timer.current = setTimeout(() => setResult(null), 4000);
   }
   return html`
     <button class="go" type="button" title=${`Go to ${label}`} onClick=${go}>${result ?? 'Go to session'}</button>
@@ -347,4 +368,307 @@ export function ConflictBanner({ name, newer, onKeepMine, onTakeTheirs, takeLabe
       <button type="button" onClick=${onTakeTheirs}>${takeLabel}</button>
     </div>
   `;
+}
+
+/** Shows connection status when offline/reconnecting and an update prompt when assets changed while dirty. */
+export function ConnectionBanner({ status, updateAvailable }) {
+  const conn = status === 'offline'
+    ? 'Offline. Changes stay in this tab until reconnected.'
+    : status === 'reconnecting'
+      ? 'Reconnecting to server…'
+      : null;
+  return html`
+    <div class="app-banners">
+      ${conn ? html`<div class="conn-banner" role="status">${conn}</div>` : null}
+      ${updateAvailable ? html`
+        <div class="update-banner" role="status">
+          <span>Update available</span>
+          <button type="button" onClick=${() => location.reload()}>Reload</button>
+        </div>
+      ` : null}
+    </div>
+  `;
+}
+
+/**
+ * Shares one SSE connection per browser origin/token via BroadcastChannel + Web Locks (with a heartbeat fallback
+ * over plain HTTP), tracks asset version for clean auto-reload vs sticky update banner, exposes live/reconnecting/offline
+ * status, and triggers wake refreshes on visibilitychange, pageshow (bfcache), and online.
+ */
+export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
+  const root = new URL('stream', import.meta.url);
+  root.pathname = root.pathname.replace(/\/t\/[^/]+\//, '/');
+  const streamUrl = root.href;
+  const bcName = `agent-pages-sse:${root.pathname}`;
+  const lockName = `agent-pages-sse-lock:${root.pathname}`;
+  const tabId = Math.random().toString(36).slice(2);
+
+  let status = navigator.onLine ? 'connecting' : 'offline';
+  let initialAssets = null;
+  let latestAssets = null;
+  let updateShown = false;
+  let openedOnce = false;
+  let isLeader = false;
+  let unloading = false;
+  let es = null;
+  let releaseLock = null;
+  let lockRequested = false;
+  let heartbeat = null;
+  let leaderSeenAt = 0;
+  let electionTimer = null;
+  let syncFallback = null;
+  let staleCheck = null;
+
+  const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(bcName) : null;
+
+  function setStatus(next) {
+    if (status === next) return;
+    status = next;
+    onStatus?.(status);
+  }
+
+  function emitOpen() {
+    openedOnce = true;
+    clearTimeout(syncFallback);
+    onOpen?.();
+  }
+
+  function handleHello(assets) {
+    if (!assets) return;
+    latestAssets = assets;
+    if (initialAssets === null) {
+      initialAssets = assets;
+      return;
+    }
+    if (assets !== initialAssets) {
+      if (!isDirty?.()) {
+        location.reload();
+      } else if (!updateShown) {
+        updateShown = true;
+        onUpdate?.(true);
+      }
+    }
+  }
+
+  function openSource() {
+    if (es || unloading) return;
+    clearTimeout(syncFallback);
+    const source = new EventSource(streamUrl);
+    es = source;
+    source.addEventListener('open', () => {
+      if (es !== source || unloading) return;
+      setStatus('live');
+      bc?.postMessage({ type: 'open', from: tabId, assets: latestAssets });
+      emitOpen();
+    });
+    source.addEventListener('hello', (e) => {
+      if (es !== source || unloading) return;
+      try {
+        const { assets } = JSON.parse(e.data);
+        bc?.postMessage({ type: 'hello', from: tabId, assets });
+        handleHello(assets);
+      } catch {}
+    });
+    source.addEventListener('links', () => {
+      if (es !== source || unloading) return;
+      bc?.postMessage({ type: 'links', from: tabId });
+      onLinks?.();
+    });
+    source.addEventListener('update', (e) => {
+      if (es !== source || unloading) return;
+      try {
+        const { channel: ch, message } = JSON.parse(e.data);
+        bc?.postMessage({ type: 'update', from: tabId, channel: ch, message });
+        if (ch === channel) onMessage?.(message);
+      } catch {}
+    });
+    source.addEventListener('error', () => {
+      if (es !== source || unloading) return;
+      const next = navigator.onLine ? 'reconnecting' : 'offline';
+      setStatus(next);
+      bc?.postMessage({ type: 'status', from: tabId, status: next });
+    });
+  }
+
+  function stepDown() {
+    if (es) {
+      es.close();
+      es = null;
+    }
+    clearInterval(heartbeat);
+    heartbeat = null;
+    isLeader = false;
+  }
+
+  function closeSource() {
+    const wasLeader = isLeader;
+    stepDown();
+    if (wasLeader) bc?.postMessage({ type: 'bye', from: tabId });
+    if (releaseLock) {
+      const done = releaseLock;
+      releaseLock = null;
+      done();
+    }
+  }
+
+  function startStaleCheck() {
+    if (!bc || navigator.locks?.request || staleCheck) return;
+    staleCheck = setInterval(() => {
+      if (!unloading && !isLeader && Date.now() - leaderSeenAt > 6_000) startElection();
+    }, 3_000);
+  }
+
+  function startElection() {
+    if (unloading) return;
+    if (!bc) {
+      isLeader = true;
+      openSource();
+      return;
+    }
+    if (navigator.locks?.request) {
+      if (!lockRequested) {
+        lockRequested = true;
+        navigator.locks.request(lockName, () => new Promise((resolve) => {
+          if (unloading) return resolve();
+          releaseLock = resolve;
+          isLeader = true;
+          openSource();
+        })).catch(() => {
+          if (!unloading && !es) {
+            isLeader = true;
+            openSource();
+          }
+        }).finally(() => {
+          lockRequested = false;
+        });
+      }
+      bc.postMessage({ type: 'sync', from: tabId });
+      syncFallback = setTimeout(() => { if (!isLeader && !openedOnce && !unloading) emitOpen(); }, 150);
+      return;
+    }
+    // Plain HTTP fallback without Web Locks: probe with jitter, then claim leadership if no leader responds.
+    bc.postMessage({ type: 'sync', from: tabId });
+    clearTimeout(electionTimer);
+    const delay = 160 + Math.floor(Math.random() * 200);
+    electionTimer = setTimeout(() => {
+      if (unloading || isLeader) return;
+      if (Date.now() - leaderSeenAt > delay - 10) {
+        isLeader = true;
+        openSource();
+        heartbeat = setInterval(() => {
+          if (isLeader) bc.postMessage({ type: 'ping', from: tabId, status, assets: latestAssets });
+        }, 2_000);
+      }
+    }, delay);
+  }
+
+  if (bc) {
+    bc.addEventListener('message', ({ data }) => {
+      if (!data || data.from === tabId || unloading) return;
+      if (data.type === 'sync') {
+        if (isLeader) bc.postMessage({ type: 'sync-reply', from: tabId, status, assets: latestAssets });
+        return;
+      }
+      // Deterministic tie-breaker for plain-HTTP split-brain: higher tabId yields to lower tabId without broadcasting bye.
+      if (
+        !navigator.locks?.request &&
+        isLeader &&
+        (data.type === 'ping' || data.type === 'sync-reply' || data.type === 'open') &&
+        data.from < tabId
+      ) {
+        stepDown();
+      }
+      if (data.type === 'sync-reply' || data.type === 'ping') {
+        leaderSeenAt = Date.now();
+        if (data.assets) handleHello(data.assets);
+        if (data.status && data.status !== 'connecting') setStatus(data.status);
+        if (data.type === 'sync-reply' && !openedOnce) emitOpen();
+        return;
+      }
+      if (data.type === 'open') {
+        leaderSeenAt = Date.now();
+        if (data.assets) handleHello(data.assets);
+        setStatus('live');
+        emitOpen();
+        return;
+      }
+      if (data.type === 'hello') {
+        leaderSeenAt = Date.now();
+        handleHello(data.assets);
+        return;
+      }
+      if (data.type === 'links') {
+        leaderSeenAt = Date.now();
+        onLinks?.();
+        return;
+      }
+      if (data.type === 'update') {
+        leaderSeenAt = Date.now();
+        if (data.channel === channel) onMessage?.(data.message);
+        return;
+      }
+      if (data.type === 'status') {
+        leaderSeenAt = Date.now();
+        setStatus(data.status);
+        return;
+      }
+      if (data.type === 'bye' && !navigator.locks?.request) {
+        leaderSeenAt = 0;
+        startElection();
+      }
+    });
+  }
+
+  // Fallback takeover if a plain-HTTP leader crashes without firing pagehide.
+  startStaleCheck();
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !unloading) onWake?.({ online: false });
+  });
+  addEventListener('pageshow', (e) => {
+    if (e.persisted) {
+      unloading = false;
+      startStaleCheck();
+      startElection();
+      onWake?.({ online: false });
+    }
+  });
+  addEventListener('online', () => {
+    if (unloading) return;
+    if (status === 'offline') setStatus('reconnecting');
+    if (isLeader && es?.readyState === EventSource.CLOSED) {
+      es = null;
+      openSource();
+    }
+    onWake?.({ online: true });
+  });
+  addEventListener('offline', () => {
+    if (unloading) return;
+    setStatus('offline');
+    if (isLeader) bc?.postMessage({ type: 'status', from: tabId, status: 'offline' });
+  });
+  addEventListener('pagehide', () => {
+    unloading = true;
+    clearTimeout(electionTimer);
+    clearTimeout(syncFallback);
+    clearInterval(staleCheck);
+    staleCheck = null;
+    closeSource();
+  });
+
+  if (!navigator.onLine) onStatus?.('offline');
+  startElection();
+
+  return {
+    status: () => status,
+    close() {
+      unloading = true;
+      clearTimeout(electionTimer);
+      clearTimeout(syncFallback);
+      clearInterval(staleCheck);
+      staleCheck = null;
+      closeSource();
+      bc?.close();
+    },
+  };
 }

@@ -5,87 +5,10 @@ import htm from 'htm';
 import { followScheme } from './settings.mjs';
 
 const html = htm.bind(h);
-
-const style = document.createElement('style');
-style.textContent = `
-  /* Each page's own styles hold the height, so that nothing moves when this script fills the header. */
-  #page-header { display: grid; grid-template-columns: auto minmax(6rem, 1fr); align-items: center; reading-flow: grid-rows; }
-  /* Over a drawer the circles alone name the tenant. */
-  #tenant { display: none; margin: 0; padding-inline-start: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs); font-weight: 600; }
-  #header-icons { order: 1; display: flex; justify-content: end; }
-  #header-icons > * { display: grid; place-items: center; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); padding: 0; color: var(--muted); border-radius: var(--radius); }
-  #header-icons :focus-visible { outline-offset: -1px; }
-  #header-icons svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-  #pages { align-self: stretch; display: flex; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-  #pages a { position: relative; flex: none; display: flex; align-items: center; justify-content: center; gap: 0.35rem; padding: 0 0.5rem; font-size: var(--small); font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; }
-  #pages a:focus-visible { outline-offset: -1px; }
-  #pages a[aria-current] { font-weight: 600; color: var(--text); }
-  #pages a[aria-current]::after { content: ''; position: absolute; inset-inline: 0; inset-block-end: 0; border-block-end: 2px solid var(--text); }
-  /* The top of the window is kept free for these, so focus on one that stands there does not move the page. */
-  #page-header a, #drawer-toggle { scroll-margin-block-start: calc(-1px - var(--bar)); }
-  #pages .n { padding: 0 0.4rem; border-radius: 999px; font-size: var(--fs-pill, 11px); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); }
-  /* Each page's own styles hold the box of the tenants, so that its space is there before this script runs. */
-  #tenants[hidden] { display: none; }
-  #tenants a { position: relative; flex: none; display: grid; place-items: center; min-width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); background: none; text-decoration: none; anchor-name: --tenant; anchor-scope: --tenant; }
-  #tenants a:first-child { box-shadow: 1px 0 var(--line); }
-  #tenants a:focus-visible { outline: 0; }
-  #tenants a:focus-visible .circle { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #tenants a[aria-current]::before { content: ''; position: absolute; inset-inline: 0.75rem; inset-block-end: 0; border-block-end: 3px solid var(--text); border-radius: 3px 3px 0 0; }
-  #tenants .circle { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 1; background: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0))); }
-  #tenants .n { position: absolute; inset-block-start: 0; inset-inline-end: 1px; padding: 0 0.3rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.4; background: var(--accent); box-shadow: 0 0 0 2px var(--chrome); }
-  /* Fixed, because the column clips what leaves it. */
-  #tenants .name { display: none; position: fixed; position-anchor: --tenant; position-area: block-end; z-index: 3; margin: 0.25rem; padding: 0.2rem 0.5rem; max-width: 16rem; overflow-wrap: anywhere; font-size: var(--small); font-weight: 500; color: var(--editor); background: var(--text); border-radius: 4px; pointer-events: none; }
-  #tenants a:focus-visible .name { display: block; }
-  #tenants[data-reorder] a[data-tenant] { cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
-  #tenants[data-dragging], #tenants[data-dragging] a, html.tenant-dragging, html.tenant-dragging * { cursor: grabbing !important; }
-  #tenants[data-dragging] .name { display: none !important; }
-  #tenants a.drag-slot { opacity: 0.35; }
-  #tenants a.drag-slot .circle { outline: 1.5px dashed var(--muted); outline-offset: 2px; }
-  #tenants a.drag-slot[aria-current]::before { opacity: 0.4; }
-  #tenant-drag-ghost { position: fixed; z-index: 10; display: grid; place-items: center; width: 2.75rem; height: 2.75rem; padding: 4px 0 0; color: var(--editor); pointer-events: none; transform: translate(-50%, -50%) scale(1.08); }
-  #tenant-drag-ghost .circle { display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; font-size: 12px; font-weight: 600; line-height: 1; background: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0))); box-shadow: 0 6px 16px #0006, 0 0 0 2px color-mix(in srgb, var(--text) 30%, transparent); }
-  #tenant-drag-ghost .n { position: absolute; inset-block-start: 0; inset-inline-end: 1px; padding: 0 0.3rem; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.4; background: var(--accent); box-shadow: 0 0 0 2px var(--chrome); }
-  #tenants-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
-  /* The name of a group in the list of a page, and the fold that holds what is done. */
-  .group-name { flex: none; display: flex; align-items: center; gap: 0.5rem; height: var(--bar); margin: 0; padding-inline: 0.75rem; font-size: var(--small); font-weight: 600; color: var(--muted); }
-  .group-name .count { font-weight: 400; font-variant-numeric: tabular-nums; }
-  .shelf { border-block-start: 1px solid var(--line); }
-  .shelf summary { cursor: pointer; }
-  .shelf summary::-webkit-details-marker { display: none; }
-  .shelf summary.group-name::before { content: none; }
-  .shelf summary::after { content: '▸' / ''; margin-inline-start: auto; font-size: var(--fs); }
-  .shelf[open] summary::after { content: '▾' / ''; }
-  .shelf summary:focus-visible { outline-offset: -1px; }
-  .shelf:not([open]):has([aria-current="page"]) summary { position: relative; color: inherit; background: var(--selected); }
-  .shelf:not([open]):has([aria-current="page"]) summary::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  .shelf ul { border-block-start: 1px solid var(--line-soft); }
-  .shelf li:last-child { border-block-end: 0; }
-  /* Where a page puts its list beside the content, the header names the tenant and the circles are a column. */
-  @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    #page-header { grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr) auto; }
-    #tenant { display: block; }
-    #header-icons { order: 0; padding-inline-end: 0.375rem; }
-    #pages { grid-column: 1 / -1; }
-    #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; }
-    #tenants a:first-child { box-shadow: 0 1px var(--line); }
-    #tenants a[aria-current]::before { inset-inline: 0 auto; inset-block: 0.6rem; border-block-end: 0; border-inline-start: 4px solid var(--text); border-radius: 0 4px 4px 0; }
-    #tenants .name { position-area: inline-end; }
-    #tenants[data-reorder] a[data-tenant] { touch-action: pan-x; }
-  }
-  @media (height < 28rem) and (pointer: coarse) {
-    #page-header a, #drawer-toggle { scroll-margin-block-start: 0; }
-  }
-  @media (hover: hover) {
-    #pages a:hover { color: var(--text); }
-    #header-icons > :hover { color: var(--text); background: var(--hover); }
-    #tenants a:hover .name { display: block; }
-    .shelf summary:hover { color: var(--text); background: var(--hover); }
-  }
-`;
-document.head.append(style);
 followScheme();
 
 const DRAG_THRESHOLD = 6;
+const TOUCH_HOLD_MS = 260;
 const tenantKeyOf = (tenant) => tenant.href.match(/\/t\/([^/]+)\//)?.[1];
 const reorderLinkFrom = (res) => {
   const href = res.headers.get('link')?.match(/<([^>]+)>;\s*rel="reorder"/)?.[1];
@@ -180,6 +103,7 @@ function tenantCircle(tenant, index, { canReorder, draggedKey }) {
   return html`<a
     key=${key ?? ''}
     href=${href}
+    title=${name}
     data-tenant=${key ?? null}
     draggable=${draggable ? 'false' : null}
     class=${draggedKey && draggedKey === key ? 'drag-slot' : null}
@@ -279,13 +203,30 @@ function startSuppressTimer() {
   suppressTimer = setTimeout(() => { suppressClick = false; }, 400);
 }
 
+function activateDrag(x, y) {
+  if (!drag || drag.active) return;
+  clearTimeout(drag.holdTimer);
+  drag.holdTimer = null;
+  drag.active = true;
+  document.documentElement.classList.add('tenant-dragging');
+  try { wiredNav?.setPointerCapture(drag.pointerId); } catch {}
+  drag.ghost = createGhost(drag.tenant, x, y);
+  drawTenants(latestTenants);
+}
+
+function onTouchMove(e) {
+  if (drag?.active && e.cancelable) e.preventDefault();
+}
+
 function endDrag(cancel, { waitForRelease = false } = {}) {
   if (!drag) return;
   const finished = drag;
   drag = null;
+  clearTimeout(finished.holdTimer);
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
   window.removeEventListener('pointercancel', onPointerCancel);
+  window.removeEventListener('touchmove', onTouchMove);
   window.removeEventListener('keydown', onDragKeyDown);
   finished.ghost?.remove();
   document.documentElement.classList.remove('tenant-dragging');
@@ -337,18 +278,12 @@ function onPointerMove(e) {
   const dy = e.clientY - drag.startY;
   if (!drag.active) {
     if (drag.pointerType === 'touch') {
-      const main = drag.vertical ? Math.abs(dy) : Math.abs(dx);
-      const cross = drag.vertical ? Math.abs(dx) : Math.abs(dy);
-      if (cross > main && cross >= DRAG_THRESHOLD) return endDrag(true);
-      if (main < DRAG_THRESHOLD) return;
-    } else if (Math.hypot(dx, dy) < DRAG_THRESHOLD) {
+      // Moving before the long-press fires cancels drag so native touch scrolling stays smooth.
+      if (Math.hypot(dx, dy) >= DRAG_THRESHOLD) endDrag(true);
       return;
     }
-    drag.active = true;
-    document.documentElement.classList.add('tenant-dragging');
-    try { wiredNav?.setPointerCapture(drag.pointerId); } catch {}
-    drag.ghost = createGhost(drag.tenant, e.clientX, e.clientY);
-    drawTenants(latestTenants);
+    if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+    activateDrag(e.clientX, e.clientY);
   }
   if (e.cancelable) e.preventDefault();
   if (drag.ghost) {
@@ -460,7 +395,12 @@ function wireTenants(nav) {
       startScroll: vertical ? nav.scrollTop : nav.scrollLeft,
       active: false,
       ghost: null,
+      holdTimer: null,
     };
+    if (e.pointerType === 'touch') {
+      drag.holdTimer = setTimeout(() => activateDrag(e.clientX, e.clientY), TOUCH_HOLD_MS);
+      window.addEventListener('touchmove', onTouchMove, { passive: false });
+    }
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerCancel);
@@ -527,11 +467,13 @@ let shown = { tenant: { name: '' }, pages: [] };
 /** Draws the header of the sidebar, on every page the same. */
 export function drawHeader() {
   const { tenant, pages, current } = shown;
+  const header = document.querySelector('#page-header');
+  if (!header) return;
   render(html`
     <p id="tenant" title=${tenant.name}>${tenant.name}</p>
     <div id="header-icons">${externalLinks(tenant.links ?? {})}${settingsLink}</div>
     <div id="pages">${pages.map((p) => pageTab(p, p === current))}</div>
-  `, document.querySelector('#page-header'));
+  `, header);
 }
 
 export async function refreshPages() {
@@ -539,10 +481,22 @@ export async function refreshPages() {
   const genAtStart = orderGen;
   const savingAtStart = isSaving();
   if (savingAtStart) sawRefreshWhileSaving = true;
-  const [pagesRes, tenantsRes] = await Promise.all(['api/pages', 'api/tenants'].map((path) =>
-    fetch(new URL(path, import.meta.url))));
+  let pagesRes;
+  let tenantsRes;
+  try {
+    [pagesRes, tenantsRes] = await Promise.all(['api/pages', 'api/tenants'].map((path) =>
+      fetch(new URL(path, import.meta.url))));
+  } catch {
+    return;
+  }
   if (!pagesRes.ok || !tenantsRes.ok) return;
-  const [pages, tenants] = await Promise.all([pagesRes.json(), tenantsRes.json()]);
+  let pages;
+  let tenants;
+  try {
+    [pages, tenants] = await Promise.all([pagesRes.json(), tenantsRes.json()]);
+  } catch {
+    return;
+  }
   if (seq !== refreshSeq) return;
   if (isSaving()) sawRefreshWhileSaving = true;
   const keepOrder = savingAtStart || isSaving() || genAtStart !== orderGen;
@@ -551,7 +505,11 @@ export async function refreshPages() {
     .filter((p) => location.pathname.startsWith(p.href))
     .sort((a, b) => b.href.length - a.href.length)[0];
   showTenants(tenants, reorderLinkFrom(tenantsRes), keepOrder);
-  shown = { tenant: tenants.find((t) => t.current), pages, current };
+  shown = {
+    tenant: tenants.find((t) => t.current) ?? { name: '' },
+    pages,
+    current,
+  };
   drawHeader();
 }
 
@@ -591,12 +549,23 @@ export function drawer(toggle, panel) {
 }
 
 /**
- * Puts text on the clipboard. `navigator.clipboard` exists only on a secure origin, and another
- * device reaches these pages over plain HTTP, so there the copy goes through a selection instead.
- * So does a copy with `types`, on every origin: its `copy` event takes each type as it is.
+ * Puts text on the clipboard. Uses the Async Clipboard API on secure origins (including multi-type
+ * `ClipboardItem`), falling back to a selection + `execCommand` copy over plain HTTP on a LAN.
  */
 export async function copyText(text, types) {
-  if (navigator.clipboard && !types) return navigator.clipboard.writeText(text);
+  if (isSecureContext && navigator.clipboard) {
+    if (!types) return navigator.clipboard.writeText(text);
+    if (navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+      try {
+        const blobs = Object.fromEntries(
+          Object.entries(types).map(([type, data]) => [type, new Blob([data], { type })]),
+        );
+        return await navigator.clipboard.write([new ClipboardItem(blobs)]);
+      } catch {
+        // Fall through to execCommand when a browser restricts ClipboardItem types.
+      }
+    }
+  }
   const focused = document.activeElement;
   const area = document.createElement('textarea');
   area.value = text;

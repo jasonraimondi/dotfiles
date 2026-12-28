@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { repositoryLinks } from './github.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
-import { readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
+import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 
@@ -21,9 +21,11 @@ const RECONNECT_MS = 5_000;
 export class Tabs {
   #channels = new Map<ServerResponse, string>();
   #reconnectBy: number;
+  #assets: string;
 
-  constructor(reconnectBy: number) {
+  constructor(reconnectBy: number, assets = '') {
     this.#reconnectBy = reconnectBy;
+    this.#assets = assets;
   }
 
   open(req: IncomingMessage, res: ServerResponse, channel: string): void {
@@ -40,7 +42,8 @@ export class Tabs {
       drop();
       res.destroy();
     });
-    this.#write(res, ': connected\n\n');
+    const hello = `event: hello\ndata: ${JSON.stringify({ assets: this.#assets })}\n\n`;
+    this.#write(res, `: connected\n\n${hello}`);
   }
 
   #write(res: ServerResponse, chunk: string): void {
@@ -69,6 +72,11 @@ export class Tabs {
   send(channel: string, message: unknown): void {
     const chunk = `data: ${JSON.stringify(message)}\n\n`;
     for (const res of this.#on(channel)) this.#write(res, chunk);
+    const shared = this.#on('*');
+    if (shared.length) {
+      const wrapped = `event: update\ndata: ${JSON.stringify({ channel, message })}\n\n`;
+      for (const res of shared) this.#write(res, wrapped);
+    }
   }
 
   /** Tells every tab that what a page links to, or how much waits on the user, changed. */
@@ -159,6 +167,9 @@ const SHARED_SCRIPTS = new Set([
   'pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
+/** The stylesheets a page may load. */
+const SHARED_STYLES = new Set(['base.css']);
+
 function listen(server: Server, port: number): Promise<number> {
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -179,7 +190,8 @@ export async function serve(pages: Page[]): Promise<void> {
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
-  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0);
+  const ownAssets = assetVersion();
+  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets);
   const prefix = `/${token}/`;
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
@@ -271,6 +283,12 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (SHARED_SCRIPTS.has(rest)) {
       return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
+    }
+    if (SHARED_STYLES.has(rest)) {
+      return sendAsset(res, 'css', join(import.meta.dirname, rest));
+    }
+    if (rest === 'stream' && req.method === 'GET') {
+      return tabs.open(req, res, '*');
     }
     if (rest === 'settings') return sendAsset(res, 'html', join(import.meta.dirname, 'settings.html'));
     if (rest === 'api/stop' && req.method === 'POST') {

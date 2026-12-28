@@ -53,6 +53,7 @@ const serverValues = (draft, sent) => {
  *   attachments: Array<{ marker: string; kind: string; name: string; path: string; href: string }>;
  *   known: { picked: string[]; notes: string; edit: string | null; unclear: boolean };
  *   base: Record<string, unknown[]>;
+ *   held: Record<string, any>;
  *   hasServerDraft: boolean;
  *   serverEditNewer: boolean;
  *   unsure: boolean;
@@ -62,7 +63,7 @@ export const emptyAnswer = () =>
   ({
     item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
     agentText: null, savedAt: {}, attachments: [],
-    known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, hasServerDraft: false, serverEditNewer: false, unsure: false,
+    known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, held: {}, hasServerDraft: false, serverEditNewer: false, unsure: false,
   });
 
 export const locked = (answer) => answer.mode !== 'open';
@@ -108,10 +109,12 @@ export const shownWorkstream = (ids, current, named) => [current, named].find((i
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
   if (locked(answer)) answer.reopened = answer.mode;
-  Object.assign(answer, values, { mode: 'open' });
   for (const field of Object.keys(values)) {
-    answer.base[field] ??= [answer.known[field]];
+    const seen = answer.held && field in answer.held ? fieldValue(answer, field) : answer.known[field];
+    answer.base[field] ??= [seen];
+    if (answer.held) delete answer.held[field];
   }
+  Object.assign(answer, values, { mode: 'open' });
 }
 
 /**
@@ -199,16 +202,19 @@ function mergeAttachments(saved = [], local = []) {
 /**
  * Returns what changes in `old` when a view shows this item, draft, sent answer and undone message. `asked` is the time
  * the page asked for the view: it cannot hold what the server confirmed later.
- * Whatever is not saved wins and keeps the item open. Whatever is saved follows the server.
+ * Whatever is not saved wins and keeps the item open. Whatever is saved follows the server, except fields in `busy`
+ * whose incoming change is held until the user leaves the field.
  * @param {ReturnType<typeof emptyAnswer>} old
  * @param {{ item: any; draft?: any; sent?: any; undone?: string }} view
  * @param {number} asked
+ * @param {string[]} [busy]
  */
-export function merge(old, { item, draft = null, sent = null, undone = undefined }, asked) {
+export function merge(old, { item, draft = null, sent = null, undone = undefined }, asked, busy = []) {
   const agentText = undone ?? sent?.edit?.text ?? null;
   const server = serverValues(draft, sent);
   const known = { ...old.known };
   const base = { ...old.base };
+  const held = {};
   const reworded = old.item !== null && !sameWords(old.item, item);
   let unsure = false;
 
@@ -239,41 +245,75 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const isUnsaved = (field) => field in base || (old.savedAt[field] ?? 0) > asked;
   const hasServerDraft = Boolean(draft);
   const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
+  const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
+  const own = (field) => isUnsaved(field) || sameReopened;
+  const remote = draft ?? sent;
 
-  if (!draft && sent && !FIELDS.some(isUnsaved)) {
+  let notes = own('notes') ? old.notes : remote?.notes ?? '';
+  if (!own('notes') && !locked(old) && busy.includes('notes') && old.item !== null && !same(notes, old.notes)) {
+    held.notes = notes;
+    notes = old.notes;
+  }
+
+  let edit = mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit'));
+  if (!isUnsaved('edit') && !locked(old) && busy.includes('edit') && old.item !== null) {
+    const oldText = edited(old) ? old.edit.text : null;
+    const nextText = edit && isEdit(item.message, edit.text) ? edit.text : null;
+    if (!same(nextText, oldText)) {
+      held.edit = edit;
+      edit = old.edit;
+    }
+  }
+
+  const hasHeld = Object.keys(held).length > 0;
+  if (!draft && sent && !FIELDS.some(isUnsaved) && !hasHeld) {
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
       editing: false, reopened: undefined, sent, agentText, attachments: sent.attachments ?? [],
-      known, base, hasServerDraft, serverEditNewer, unsure,
+      known, base, held, hasServerDraft, serverEditNewer, unsure,
     };
   }
-  const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
-  // A sent answer this page reopened is not what this open item holds, so it changes no pick and no note;
-  // a newer submission from another page is a real remote change.
-  const own = (field) => isUnsaved(field) || sameReopened;
-  const remote = draft ?? sent;
   return {
     item,
     mode: 'open',
     // A pick answers the exact words it was made on, and "Explain this" is about them.
     picked: !own('picked') ? remote?.picked ?? [] : reworded ? [] : old.picked,
     unclear: !own('unclear') ? remote?.unclear ?? false : !reworded && old.unclear,
-    notes: own('notes') ? old.notes : remote?.notes ?? '',
-    edit: mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit')),
+    notes,
+    edit,
     editing: old.editing,
     reopened: draft && sent ? sent.at : old.reopened,
     sent: sent ?? null,
     agentText,
     attachments: mergeAttachments(
       remote?.attachments,
-      own('notes') || draft ? old.attachments : [],
+      own('notes') || draft || 'notes' in held ? old.attachments : [],
     ),
     known,
     base,
+    held,
     hasServerDraft,
     serverEditNewer,
     unsure,
   };
+}
+
+/** Shows what another page saved on a brief answer, once the user leaves the focused field. */
+export function releaseAnswer(answer) {
+  if (!answer.held || Object.keys(answer.held).length === 0) return;
+  if ('notes' in answer.held) answer.notes = answer.held.notes;
+  if ('edit' in answer.held) answer.edit = answer.held.edit;
+  answer.held = {};
+  if (!answer.hasServerDraft && answer.sent && changedInput(answer).length === 0) {
+    answer.mode = answer.sent.at;
+    answer.reopened = undefined;
+    answer.picked = answer.sent.picked;
+    answer.notes = answer.sent.notes;
+    answer.edit = answer.sent.edit ?? null;
+    answer.unclear = answer.sent.unclear ?? false;
+    answer.editing = false;
+    answer.attachments = answer.sent.attachments ?? [];
+  }
 }
 
 function mergeEdit(old, message, saved, isUnsaved) {
@@ -299,11 +339,12 @@ export const actualInput = (card) => ({ ...card.input, ...card.held });
 export const changedInput = (card) => Object.keys(card.base);
 
 export function enterInput(card, values) {
-  Object.assign(card.input, values);
   for (const field of Object.keys(values)) {
-    card.base[field] ??= [card.known[field]];
+    const seen = field in card.held ? card.input[field] : card.known[field];
+    card.base[field] ??= [seen];
     delete card.held[field];
   }
+  Object.assign(card.input, values);
 }
 
 /** Whether input made on the values in `base` may replace what the server has now. */
@@ -392,6 +433,7 @@ export function takeTheirs(answer) {
     }
     delete answer.base[field];
   }
+  if (answer.held) answer.held = {};
   for (const field of changedInput(answer)) {
     if (same(fieldValue(answer, field), answer.known[field])) delete answer.base[field];
   }

@@ -75,7 +75,7 @@ const STYLE = `
   :root {
     color-scheme: light dark;
     --text: light-dark(#242529, #dce0e5);
-    --muted: light-dark(#58585a, #a9afbc);
+    --muted: light-dark(#58585a, #b8becb);
     --editor: light-dark(#fafafa, #282c33);
     --line: light-dark(#c9c9ca, #464b57);
     --line-soft: light-dark(#dfdfe0, #363c46);
@@ -99,7 +99,7 @@ const STYLE = `
     color: var(--text);
     background: var(--editor);
   }
-  :focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   h1, h2, p, ul { margin: 0; }
   main { max-width: 42rem; margin-inline: auto; padding: 1.25rem var(--gutter) calc(2rem + env(safe-area-inset-bottom)); }
   h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
@@ -112,7 +112,7 @@ const STYLE = `
   li:last-child a { border-end-start-radius: 5px; border-end-end-radius: 5px; }
   .title { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
   .kind { flex: none; font-size: var(--small); color: var(--muted); }
-  .waiting { flex: none; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
+  .waiting { flex: none; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
   .empty { margin-block-start: 0.5rem; color: var(--muted); }
   @media (hover: hover) {
     a:hover { background: var(--hover); }
@@ -136,7 +136,7 @@ const REFRESH = `
     const fresh = new DOMParser().parseFromString(await res.text(), 'text/html').querySelector('main');
     const shown = document.querySelector('main');
     if (fresh.innerHTML === shown.innerHTML) return;
-    const focused = document.activeElement.getAttribute('href');
+    const focused = document.activeElement?.getAttribute('href');
     shown.replaceWith(fresh);
     [...fresh.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused)?.focus();
   }
