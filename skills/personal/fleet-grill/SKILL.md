@@ -25,10 +25,10 @@ When `domain-modeling` is loaded, as in a `/grill-with-docs` session, keep its d
 
 Use the current host's agent controls to start three independent sessions in the directory the grill is about. Prefer Claude Opus for `panel-opus`, GPT Sol for `panel-sol` and Gemini 4 Neon for `panel-neon`; use the available equivalent from each family if needed. Confirm how each peer will return replies before the first round.
 
-Start `panel-neon` in a terminal of the host with its brief in a file, not with `-p`: `agy --model gemini-4-neon-high -i "Agent message from the coordinator: read <brief file> and follow it"`.
+Start `panel-neon` in a terminal of the host with its brief in a file, not `-p`: `agy --model gemini-4-neon-high -i "Agent message from the coordinator: read <brief file> and follow it"`. Follow the `Antigravity (agy)` rules under `Agent peers` in `GLOBAL_AGENTS.md` before sending any follow-up message.
 
-- It writes each reply, as its last step, with its file-write tool to a new file you name, under the expanded `$AI_NOTEBOOK_PATH/_bulk/<slug>/<stamp>-fleet/`, which does not ask. Wait with a background command that ends when the file exists or after 5 minutes. Without the file, read the terminal: if it waits on a question or is out of quota, tell the user which one; else wait again.
-- Write each round to a file. When the last reply file exists and the terminal shows an idle, empty prompt, send one line: "Agent message from the coordinator: read <round file>, reply in <reply file>". Use `hc send`, or `rex send` then `rex send-key enter`. Enter approves an open question, and only the user answers those.
+- Have it write each reply as its last step to a new file under the expanded `$AI_NOTEBOOK_PATH/_bulk/<slug>/<stamp>-fleet/` (which does not prompt). Wait with a background command until the file exists or 5 minutes pass; if missing, read the terminal for a prompt or quota limit and tell the user, else wait again.
+- For each round, write the round to a file and send one line at an idle, empty prompt (`hc send`, or `rex send` then `rex send-key enter`): "Agent message from the coordinator: read <round file>, reply in <reply file>".
 
 A peer that is missing or out of quota has not agreed. When its family has no equivalent, tell the user, and escalate every question until they accept a smaller panel.
 

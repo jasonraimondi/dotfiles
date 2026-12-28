@@ -17,6 +17,7 @@ bash setup-home.sh -D            # Delete all symlinks
 bash setup-home.sh -b            # Move a file in the way to FILE.hm-backup, then link
 bash setup-home.sh -p server     # Headless profile: core dotfiles, no desktop links, packages or work skills
 bash tests/setup-home.test.sh    # Activate into throwaway homes and check the links
+node --test --test-concurrency=16 tests/*.test.mts  # Run all agent-pages test suites in parallel
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
@@ -32,6 +33,8 @@ node --test tests/agent-pages-settings.test.mts  # The theme and notification se
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
 bash tests/agent-shell.test.sh   # Aliases and word splitting in an agent's zsh and a person's
+bash tests/git-cleanup.sh        # Branch cleanup script against a throwaway bare repo
+bash tests/secrets.sh            # Lazy secret wrappers in 01-secrets.zsh with a stub secret binary
 brew bundle --file brew/Brewfile  # Install a specific Brewfile category
 mise install --yes && mise reshim # Install/update language versions
 nix flake update nixpkgs         # Upgrade the command-line tools; apply with bash setup-home.sh
