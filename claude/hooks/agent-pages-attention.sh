@@ -53,7 +53,7 @@ work() {
         id: $id, action: "set", kind: "permission", agent: "claude-code", tool: .tool_name, cwd,
         summary: (.tool_input | (.command? // .file_path? // .url? // tojson) | tostring[:1000]),
         agentPane: (if $herdr != "" then {host: "herdr", id: $herdr} elif $rex != "" then {host: "rex", id: $rex} else null end)
-      }' <<<"$input" | post
+      }' <<<"$input" | post || true
       # An answer can come while the request is still on its way.
       [[ -e "$marks/$session.$call" ]] || send_clear "$session.$call"
       ;;

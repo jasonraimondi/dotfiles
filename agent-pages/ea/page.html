@@ -1179,11 +1179,16 @@ function draw() {
   drawToggle();
 }
 
+let seenHash = null;
+
 /** Picks the workstream to show, and makes the address name it. */
 function select() {
+  // A push can come after the user went to another workstream and before `hashchange` says so.
+  if (location.hash !== seenHash) current = null;
   const named = decodeURIComponent(location.hash.slice(1));
   current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
   if (named !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
+  seenHash = location.hash;
 }
 
 // Set while the address changes to a workstream because the user asked for its first open item.
@@ -1449,7 +1454,6 @@ addEventListener('hashchange', () => {
     releaseInput(overall);
     overall.saved = '';
   }
-  current = null;
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);

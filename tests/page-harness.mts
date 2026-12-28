@@ -174,7 +174,11 @@ export function guard(
     },
   );
   const [stdin, , stderr, input, output] = child.stdio as any[];
-  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const exited = new Promise<void>((resolve) => child.once('exit', () => {
+    // A helper process of Chrome can outlive it with the pipe open, which would keep this process running.
+    stderr.destroy();
+    resolve();
+  }));
   const ended = Promise.withResolvers<never>();
   ended.promise.catch(() => {});
   let log = '';
@@ -371,8 +375,11 @@ export type Page = {
 };
 
 export type Browser = {
-  /** Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test. */
-  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean }): Promise<Page>;
+  /**
+   * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
+   * `before` runs in the page ahead of its scripts.
+   */
+  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -417,7 +424,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, context, waitForEventSource = true } = {}) {
+    async page(t, url, { width = 1280, context, waitForEventSource = true, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -444,6 +451,10 @@ export async function startBrowser(): Promise<Browser> {
         }
         assert.deepEqual(errors, [], 'the page threw');
       });
+      if (before) {
+        await send('Page.enable', {}, sessionId);
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${before})()` }, sessionId);
+      }
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),

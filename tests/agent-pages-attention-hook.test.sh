@@ -14,6 +14,7 @@ while (($#)); do [[ "$1" == --config ]] && cat "$2" >> "$STUB_DIR/config"; shift
 body=$(cat)
 [[ ! -e "$STUB_DIR/sleeps" ]] || sleep 3
 echo "$body" >> "$STUB_DIR/sent"
+[[ ! -e "$STUB_DIR/fails" ]] || exit 28
 STUB
 chmod +x "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH" STUB_DIR="$tmp" AGENT_PAGES_HOME="$tmp/home"
@@ -88,13 +89,14 @@ sleep 0.3
 echo "PASS: stays quiet in claude -p"
 
 rm "$tmp/sent"
-touch "$tmp/sleeps"
+touch "$tmp/sleeps" "$tmp/fails"
 run_hook set "$(call quick)"
 for _ in {1..100}; do compgen -G "$tmp/home/attention/*" >/dev/null && break; sleep 0.02; done
 rm "$tmp"/home/attention/* "$tmp/sleeps"
 wait_sent 2
+rm "$tmp/fails"
 jq -se '.[0].action == "set" and .[1] == {id: .[0].id, action: "clear"}' "$tmp/sent" >/dev/null || fail "an early answer left the request"
-echo "PASS: an answer that comes while the request is on its way still clears it"
+echo "PASS: an answer that comes while the request is on its way still clears it, also when the request fails"
 
 touch "$tmp/sleeps"
 SECONDS=0

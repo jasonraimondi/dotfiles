@@ -1113,6 +1113,43 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('.headline'), ['Absent.']);
   });
 
+  test('a push that comes between a move to another workstream and its hashchange does not undo the move', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string) => pages.brief('moves', workstream('a', { headline }), workstream('b', { ...decision, headline }));
+    const url = await push('One.');
+    const moves: [string, (page: Page) => Promise<unknown>][] = [
+      ['a notification', async (page) => {
+        await page.eval(() => {
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+          (window as any).Notification = class { static permission = 'granted'; constructor() { (window as any).__sent = this; } close() {} };
+        });
+        await pages.brief('moves', workstream('a'), workstream('b', { ...decision, actions: [{ id: 'new', text: 'New.' }] }));
+        await until(() => page.eval(() => '__sent' in window), true);
+        await page.eval(() => (window as any).__sent.onclick());
+      }],
+      ['the count of what waits', (page) => page.click('.tally .waiting')],
+      ['the list', (page) => page.click('#drawer a[href="#b"]')],
+    ];
+    for (const [name, move] of moves) {
+      await push('One.');
+      const page = await browser.page(t, `${url}#a`, {
+        before: () => addEventListener('hashchange', (e) => {
+          if (!e.isTrusted) return;
+          e.stopImmediatePropagation();
+          (window as any).__held = true;
+        }),
+      });
+      await until(() => page.texts('.workstream h2'), ['a']);
+      await move(page);
+      await until(() => page.eval(() => (window as any).__held), true);
+      await push('Two.');
+      await until(() => page.texts('.headline'), ['Two.']);
+      await page.eval(() => dispatchEvent(new HashChangeEvent('hashchange')));
+      assert.deepEqual([await page.texts('.workstream h2'), await page.eval(() => location.hash)], [['b'], '#b'], name);
+      await page.close();
+    }
+  });
+
   const tenantCircles = (page: Page) => page.eval(() =>
     [...document.querySelectorAll('#tenants a .circle')].map((el) => el.textContent!.trim()));
 
