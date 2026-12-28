@@ -2695,6 +2695,24 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('#send .left'), []);
   });
 
+  test('the line about a typed message follows it when the EA folds its request', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('refold', workstream('api', decision)));
+    await page.click('button', 'New request');
+    await page.type('Same thing');
+    await page.click('.composer button', 'Send');
+    await page.click('[id="request-1/steer"]');
+    await page.type('half');
+    await page.click('#drawer [data-id=api]');
+    await page.click('[id="api/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .left'), ['1 message is typed but not sent: open Same thing.']);
+    await pages.write('refold', { kind: 'fold', workstream: 'request-1', into: 'api' });
+    await until(() => page.texts('#send .left'), ['1 message is typed but not sent: open api.']);
+    await page.click('#send .left a');
+    assert.equal(await page.value(STEER), 'half');
+  });
+
   test('without anything to answer the note and Submit are away, but not what he entered', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('boxes', workstream('api')));

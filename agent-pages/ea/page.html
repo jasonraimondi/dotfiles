@@ -1118,7 +1118,7 @@ function Brief() {
     hasBlank ? 'Blank items stay open.' : '',
     cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
   ];
-  const left = talk.typed().filter((id) => typedAtSubmit.includes(id));
+  const left = talk.typed().filter((id) => typedAtSubmit.some((typed) => (view.folded?.[typed] ?? typed) === id));
   const hasNews = isTold || refused || view?.unread?.late.length > 0 || cleared > 0 || left.length > 0;
   function goToTyped(e) {
     e.preventDefault();

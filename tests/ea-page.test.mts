@@ -2969,6 +2969,31 @@ test('a message that a wait took while the EA was in the middle of a turn stays 
   assert.match((await run('next', dir)).stdout, /^do act on submission 1, a message on api/m);
 });
 
+test('a view that calls a message sent also says that it is unread, so the page asks again', async () => {
+  const dir = join(scratch, 'message-race');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  await send({ workstream: 'api', text: 'one' });
+  const file = (name: string) => join(dir, 'submissions', name);
+  // Many messages after it give a `wait` the time to take the first one while the server builds the view.
+  for (let n = 2; n <= 400; n++) {
+    writeFileSync(file(`${n}.json`), readFileSync(file('1.json')));
+    writeFileSync(file(`${n}.delivered`), '2026-01-01T00:00:00Z');
+    writeFileSync(file(`${n}.handled`), '');
+  }
+  const start = performance.now();
+  await view(url);
+  const took = performance.now() - start;
+  for (let i = 0; i < 60; i++) {
+    rmSync(file('1.delivered'), { force: true });
+    const asked = view(url);
+    await new Promise((done) => setTimeout(done, took * i / 60));
+    writeFileSync(file('1.delivered'), new Date().toISOString());
+    const { workstreams, unread } = await asked;
+    if (workstreams[0].conversation.lines.some((l: any) => l.state === 'sent')) assert.notEqual(unread, null, `claimed after ${i}/60`);
+  }
+});
+
 test('a request is a card of its own, and becomes the workstream of the brief that takes its id', async () => {
   const dir = join(scratch, 'message-adopt');
   const url = await push(dir, workstream());
