@@ -57,7 +57,8 @@ function applyLocalOrder(tenants, keys) {
   return [all, ...ordered];
 }
 
-function announce(text) {
+/** Reads a text out to the user of a screen reader. */
+export function announce(text) {
   let live = document.querySelector('#tenants-live');
   if (!live) {
     live = document.createElement('span');
@@ -95,7 +96,7 @@ function createGhost(tenant, x, y) {
 
 /** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
 function tenantCircle(tenant, index, { canReorder, draggedKey }) {
-  const { name, href, waiting, current } = tenant;
+  const { name, href, waiting, blocked, current } = tenant;
   // The key ends in a hash of the tenant's folder, so its colour stays, and two names with the same letters differ.
   const key = tenantKeyOf(tenant);
   const hue = key && (parseInt(key.slice(-6), 16) % 360 || 0);
@@ -108,11 +109,12 @@ function tenantCircle(tenant, index, { canReorder, draggedKey }) {
     draggable=${draggable ? 'false' : null}
     class=${draggedKey && draggedKey === key ? 'drag-slot' : null}
     aria-current=${current ? 'true' : null}
-    aria-label=${waiting ? `${name}, ${waiting} waiting on you` : name}
+    aria-label=${[name, waiting && `${waiting} waiting on you`, blocked && `${blocked} blocked`].filter(Boolean).join(', ')}
     aria-keyshortcuts=${draggable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null}
   >
     <span class="circle" style=${key && { '--chroma-hue': `0.12 ${hue}` }}>${index ? [...name].slice(0, 2).join('').toUpperCase() : 'All'}</span>
     ${waiting > 0 && html`<span class="n">${waiting}</span>`}
+    ${blocked > 0 && html`<span class="blocked">${blocked}</span>`}
     <span class="name">${name}</span>
   </a>`;
 }

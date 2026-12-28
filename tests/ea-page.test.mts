@@ -34,6 +34,7 @@ const fakeBin = join(scratch, 'bin');
 mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'open'), '#!/bin/sh\n');
 chmodSync(join(fakeBin, 'open'), 0o755);
+symlinkSync('/usr/bin/false', join(fakeBin, 'hc'));
 const env = {
   ...process.env,
   AGENT_PAGES_HOME: join(scratch, 'home'),

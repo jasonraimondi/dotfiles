@@ -4,9 +4,10 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
-import { type Browser, chrome, guard, type Page, startBrowser, startPages, until } from './page-harness.mts';
+import { type Browser, chrome, guard, type Page, startBrowser, startPages, terminal, until } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -1986,6 +1987,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const copy = join(scratch, 'agent-pages');
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
+    symlinkSync('/usr/bin/false', join(scratch, 'hc'));
 
     const holder = createServer();
     await new Promise<void>((resolve) => holder.listen(0, '127.0.0.1', resolve));
@@ -2137,5 +2139,175 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => followerBrief.texts('.headline'), ['After leader failover.']);
     await pages.round('shared-grill', questions('c'));
     await followerGrill.until(() => document.querySelector('#q-1-c') !== null, true);
+  });
+
+  const blocked = (msg: string, kind = 'permission') => ({ app: 'agy', state: 'blocked', kind, msg });
+  function block(pages: Awaited<ReturnType<typeof startPages>>, address: string, status: object, since?: number) {
+    pages.herdr.place(address, '/projects/shop');
+    pages.herdr.status(address, status, since);
+  }
+  const rows = (page: Page) => page.texts('#attention li');
+  const topOf = (page: Page, selector: string) =>
+    page.eval((s) => Math.round(document.querySelector(s)!.getBoundingClientRect().top), selector);
+
+  test('a blocked agent shows on Briefs and Grills with its command as text, and leaves when it goes on', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t7', '/projects/shop', blocked('echo "<img src=x onerror=alert(1)>"'), Date.now() - 125_000));
+    const [brief, grill] = await Promise.all([
+      browser.page(t, await pages.brief('blocked-brief', workstream('api', decision))),
+      browser.page(t, await pages.round('blocked-grill', questions('a')), { width: 390 }),
+    ]);
+    const row = 'Blocked on permission t7 agy in shop waiting 2m echo "<img src=x onerror=alert(1)>" Go to session';
+    for (const page of [brief, grill]) {
+      await until(() => rows(page), [row]);
+      assert.equal(await page.eval(() => document.querySelectorAll('#attention img').length), 0);
+      await until(() => page.eval(() => document.querySelector('#tenants-live')?.textContent), 'Blocked on permission: t7 agy');
+    }
+    await brief.click('#attention button');
+    await until(() => pages.herdr.focused(), ['do agent.focus --terminal t7']);
+
+    pages.herdr.status('t7', { app: 'agy', state: 'working' });
+    for (const page of [brief, grill]) {
+      await until(() => rows(page), []);
+      assert.equal(await page.eval(() => document.querySelector<HTMLElement>('#attention')!.offsetHeight), 0);
+    }
+  });
+
+  test('a tenant circle counts its blocked agents, also those of a tenant the page does not show', async (t) => {
+    const pages = await startPages(t);
+    await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
+    const page = await browser.page(t, await pages.briefIn('/projects/shop', 'shop-desk', workstream('api', decision)));
+    pages.herdr.snapshot(terminal('t1', '/projects/blog', blocked('one')), terminal('t2', '/projects/blog', blocked('Which?', 'question')));
+    await until(() => page.texts('#tenants .blocked'), ['2', '2']);
+    assert.deepEqual(
+      await page.eval(() => [...document.querySelectorAll('#tenants a')].map((a) => a.getAttribute('aria-label'))),
+      ['All tenants, 2 waiting on you, 2 blocked', 'blog, 1 waiting on you, 2 blocked', 'shop, 1 waiting on you'],
+    );
+    assert.deepEqual(await rows(page), []);
+  });
+
+  test('a banner that comes, grows and goes leaves the field, the caret and the scroll place alone', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const ids = Array.from({ length: 12 }, (_, i) => `q${i}`);
+    for (const width of [1280, 390]) {
+      for (const id of ['q0', 'q9']) {
+        const page = await browser.page(t, await pages.round(`typing-${width}-${id}`, questions(...ids)), { width });
+        const field = `#q-1-${id}-notes`;
+        await page.click(field);
+        await page.type('abc');
+        await page.press('ArrowLeft');
+        const top = await topOf(page, field);
+        const steady = async (count: number) => {
+          await until(async () => (await rows(page)).length, count);
+          await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          assert.equal(await page.eval(focused), field.slice(1));
+          assert.equal(await page.eval(caret), 2);
+          assert.ok(Math.abs(await topOf(page, field) - top) <= 1, `${width} ${id} ${count}: ${top} is now ${await topOf(page, field)}`);
+        };
+        block(pages, 't1', blocked('one'));
+        await steady(1);
+        block(pages, 't2', blocked('two'));
+        await steady(2);
+        await page.type('X');
+        assert.equal(await page.value(field), 'abXc');
+        await page.press('ArrowLeft');
+        pages.herdr.status('t1', null);
+        pages.herdr.status('t2', null);
+        await steady(0);
+        await page.close();
+      }
+    }
+  });
+
+  test('the banner stays in view and what sticks below it does not cover it', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t1', '/projects/shop', blocked('one')));
+    const url = await pages.round('sticky', questions(...Array.from({ length: 12 }, (_, i) => `q${i}`)));
+    for (const [width, bar] of [[1280, '.round > header'], [390, '#drawer-toggle']] as const) {
+      const page = await browser.page(t, url, { width });
+      await until(async () => (await rows(page)).length, 1);
+      await page.eval(() => scrollTo(0, 900));
+      await page.until((bar) => {
+        const banner = document.querySelector('#attention')!.getBoundingClientRect();
+        const other = document.querySelector(bar)!.getBoundingClientRect();
+        const covered = document.elementFromPoint(banner.x + banner.width / 2, banner.y + banner.height / 2);
+        return scrollY > 500 && banner.top >= 0 && banner.bottom < innerHeight / 2 &&
+          (other.top >= banner.bottom - 1 || other.bottom <= banner.top + 1) && Boolean(covered?.closest('#attention'));
+      }, true, bar);
+    }
+  });
+
+  test('tabs of one browser send one notification for each incident, without the command, also after a reload', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const url = await pages.brief('notify-blocked', workstream('api', decision));
+    const first = await browser.page(t, url);
+    const tabs = [first, ...await Promise.all([
+      browser.page(t, url, { context: first, waitForEventSource: false }),
+      browser.page(t, await pages.round('notify-grill', questions('a')), { context: first, waitForEventSource: false }),
+    ])];
+    const spy = (page: Page) => page.eval(() => {
+      (window as any).__sent = [];
+      class FakeNotification {
+        static permission = 'granted';
+        constructor(title: string, { body, tag }: { body: string; tag: string }) { (window as any).__sent.push({ title, body, tag }); }
+      }
+      Object.defineProperty(window, 'Notification', { configurable: true, value: FakeNotification });
+    });
+    const sent = async () => (await Promise.all(tabs.map((tab) => tab.eval(() => (window as any).__sent)))).flat()
+      .map(({ title, body }) => [title, body]).sort();
+    await Promise.all(tabs.map(spy));
+    block(pages, 't1', blocked('deploy --key hunter2'), 1_000);
+    for (const tab of tabs) await until(async () => (await rows(tab)).length, 1);
+    await until(sent, [['Blocked on permission', 't1 agy in shop']]);
+
+    // Every tab has the second alert only after it had its chance to send the first one again.
+    block(pages, 't2', blocked('Which?', 'question'), 2_000);
+    for (const tab of tabs) await until(async () => (await rows(tab)).length, 2);
+    await until(sent, [['Blocked on permission', 't1 agy in shop'], ['Waiting on an answer', 't2 agy in shop']]);
+    await sleep(200);
+    assert.equal((await sent()).length, 2);
+
+    const later = await browser.page(t, url, { context: first, waitForEventSource: false });
+    await spy(later);
+    for (const tab of tabs) await tab.close();
+    // A new copy of the script knows of no alert, like the page after a reload.
+    await later.eval(async () => (await import(new URL('../../attention.js?again', location.href).href)).refreshAttention());
+    await sleep(200);
+    assert.deepEqual(await later.eval(() => (window as any).__sent), []);
+  });
+
+  test('a list of alerts that fails or comes late does not replace a newer one', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const page = await browser.page(t, await pages.brief('late', workstream('api', decision)));
+    block(pages, 't1', blocked('one'));
+    await until(async () => (await rows(page)).length, 1);
+    const lost = page.fault('api/attention', 500);
+    block(pages, 't2', blocked('two'));
+    await lost.hit();
+    await until(async () => (await rows(page)).length, 2);
+    // A held fault would hold the request, and the server would answer it with what is new by then.
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/attention')) return res;
+        window.fetch = real;
+        const late = new Response(await res.text());
+        await new Promise<void>((release) => { (window as any).__release = release; });
+        return late;
+      };
+    });
+    block(pages, 't3', blocked('three'));
+    await page.until(() => '__release' in window, true);
+    pages.herdr.status('t1', null);
+    pages.herdr.status('t2', null);
+    const terminals = () => page.texts('#attention li b');
+    await until(terminals, ['t3']);
+    await page.eval(() => (window as any).__release());
+    await sleep(100);
+    assert.deepEqual(await terminals(), ['t3']);
   });
 });

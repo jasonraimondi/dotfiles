@@ -11,7 +11,7 @@
 @layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
-    scroll-padding-block-start: calc(var(--bar) + 1px);
+    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h));
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
 
@@ -160,10 +160,10 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    :root { scroll-padding-block-start: 0; }
+    :root { scroll-padding-block-start: var(--attention-h); }
     #drawer, [data-open] > #drawer { display: contents; }
     #shelves ul { max-height: 30vh; }
-    .round > header { position: sticky; top: 0; }
+    .round > header { position: sticky; top: var(--attention-h); }
     .question { scroll-margin-block-start: calc(var(--bar) + 1rem); }
     #new-below { left: calc(50% + 10rem); }
   }
@@ -216,6 +216,7 @@
     </div>
   </nav>
 </div>
+<section id="attention" aria-label="Blocked agents" hidden></section>
 <main id="main" tabindex="-1"><p class="empty">No session yet.</p></main>
 <button id="new-below" type="button" hidden>New questions below ↓</button>
 <script type="importmap">
@@ -229,6 +230,7 @@ import {
   lostConnection, newerAnswer, releaseInput, takeNewer,
 } from './answer.mjs';
 import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
+import { refreshAttention } from './attention.js';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
   askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
@@ -1151,8 +1153,8 @@ const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
 connectEvents({
   channel: grillChannel,
   isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || uploading > 0,
-  onOpen: () => { refresh(); refreshPages(); },
-  onLinks: () => { refresh(); refreshPages(); },
+  onOpen: () => { refresh(); refreshPages(); refreshAttention(); },
+  onLinks: () => { refresh(); refreshPages(); refreshAttention(); },
   onMessage: async (message) => {
     if (message.kind === 'draft') {
       if (message.session === current && message.page !== PAGE) await loadSession();
@@ -1163,7 +1165,7 @@ connectEvents({
     else draw();
     if (message.kind === 'round' || message.kind === 'done') notify(message);
   },
-  onWake: () => { refresh(); refreshPages(); },
+  onWake: () => { refresh(); refreshPages(); refreshAttention(); },
   onStatus: (next) => { connectionStatus = next; draw(); },
   onUpdate: (available) => { updateAvailable = available; draw(); },
 });

@@ -1,0 +1,281 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Attention, MAX_SUMMARY } from '../agent-pages/attention.mts';
+import { fakeHerdr, startPages, terminal, until } from './page-harness.mts';
+import { addWorktree, makeRepo } from './scratch-repo.mts';
+
+const blocked = (msg: string, kind = 'permission') => ({ app: 'agy', state: 'blocked', kind, msg });
+const working = { app: 'agy', state: 'working' };
+
+function follow(t: TestContext, options: { graceMs?: number; retryMs?: number; ttlMs?: number; hc?: () => string | undefined } = {}) {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'attention-test-')));
+  const herdr = fakeHerdr(folder);
+  let changes = 0;
+  const attention = new Attention({
+    onChange: () => { changes += 1; }, hc: () => join(folder, 'hc'), graceMs: 50, retryMs: 20, ...options,
+  });
+  t.after(() => {
+    attention.stop();
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const shown = () => attention.alerts().map((a) => [a.terminal, a.kind, a.summary]);
+  return { folder, herdr, attention, shown, changes: () => changes };
+}
+
+const alive = (pid: number) => {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+};
+
+const report = (extra: object = {}) => ({
+  id: 'session.1', action: 'set', kind: 'permission', agent: 'claude-code', tool: 'Bash', summary: 'make deploy',
+  cwd: tmpdir(), agentPane: { host: 'herdr', id: 't1' }, ...extra,
+});
+
+test('one hc runs while tabs are open, survives a reload, and ends after the last tab', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('rm build')));
+  assert.deepEqual(herdr.starts(), []);
+  attention.tabsOpen(1);
+  attention.tabsOpen(2);
+  await until(shown, [['t1', 'permission', 'rm build']]);
+  attention.tabsOpen(0);
+  attention.tabsOpen(1);
+  await sleep(120);
+  assert.equal(herdr.starts().length, 1);
+  assert.equal(herdr.starts()[0].args, 'events --json');
+  attention.tabsOpen(0);
+  await until(() => alive(herdr.starts()[0].pid), false);
+  assert.deepEqual(shown(), []);
+  await sleep(60);
+  assert.equal(herdr.starts().length, 1, 'an hc that was stopped does not start again');
+  attention.tabsOpen(1);
+  await until(() => herdr.starts().length, 2);
+});
+
+test('an hc that is absent or cannot run leaves the hooks working', async (t) => {
+  for (const hc of [() => undefined, () => '/nowhere/hc']) {
+    const { attention, shown } = follow(t, { hc });
+    attention.tabsOpen(1);
+    await sleep(60);
+    attention.report(report());
+    assert.deepEqual(shown(), [['t1', 'permission', 'Bash: make deploy']]);
+  }
+});
+
+test('an hc that ends takes its terminals off the page, and its successor brings them back as the same incident', async (t) => {
+  const { herdr, attention, shown, changes } = follow(t);
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('rm build'), 1_000));
+  attention.tabsOpen(1);
+  await until(() => shown().length, 1);
+  const [{ id }] = attention.alerts();
+  process.kill(herdr.starts()[0].pid);
+  await until(() => herdr.starts().length, 2);
+  await until(() => shown().length, 1);
+  assert.equal(attention.alerts()[0].id, id);
+  assert.equal(changes(), 3);
+});
+
+test('damaged and unknown lines change nothing, and the lines after them count', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  herdr.snapshot();
+  for (const line of ['{"half', 'null', '7', '[]', '{"method":"event"}', { method: 'heartbeat', params: { seq: 1 } }]) herdr.say(line);
+  herdr.say({ method: 'event', params: { seq: 2, terminal: 't1', type: 'status', data: null } });
+  herdr.say({ channel: null, seq: 1, terminals: [null, { address: 5 }, { address: '--rm', status: blocked('no') }] });
+  herdr.status('t2', blocked('go test'));
+  attention.tabsOpen(1);
+  await until(shown, [['t2', 'permission', 'go test']]);
+});
+
+test('a terminal leaves the list on any other status and when it ends, and a new request is a new incident', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  herdr.snapshot();
+  attention.tabsOpen(1);
+  for (const end of [
+    () => herdr.status('t1', working), () => herdr.status('t1', null),
+    () => herdr.event('finished', 't1'), () => herdr.event('removed', 't1'), () => herdr.event('lost', 't1'),
+  ]) {
+    herdr.status('t1', blocked('one'));
+    await until(shown, [['t1', 'permission', 'one']]);
+    end();
+    await until(shown, []);
+  }
+  herdr.status('t1', blocked('one'), 1_000);
+  await until(shown, [['t1', 'permission', 'one']]);
+  const [first] = attention.alerts();
+  herdr.status('t1', blocked('one'), 2_000);
+  herdr.status('t1', blocked('Which?', 'question'), 3_000);
+  await until(shown, [['t1', 'question', 'Which?']]);
+  assert.equal(first.since, 1_000);
+  assert.notEqual(attention.alerts()[0].id, first.id);
+});
+
+test('a snapshot after missed events replaces the list, and events from before it do not count', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('one')));
+  attention.tabsOpen(1);
+  await until(() => shown().length, 1);
+  herdr.say({ method: 'missed', params: { seq: 50, terminals: [terminal('t2', tmpdir(), blocked('two'))] } });
+  herdr.status('t3', blocked('late'));
+  herdr.say({ method: 'event', params: { seq: 51, terminal: 't4', type: 'status', data: { status: blocked('four') } } });
+  await until(() => shown().map(([id]) => id).sort(), ['t2', 't4']);
+});
+
+test('a terminal belongs to the repository its agent is in now, worktrees included', async (t) => {
+  const { folder, herdr, attention } = follow(t);
+  const shop = makeRepo(join(folder, 'shop'));
+  const tree = join(folder, 'tree');
+  addWorktree(shop, tree);
+  herdr.snapshot(terminal('t1', tree, blocked('one'), 1_000));
+  herdr.place('t2', shop);
+  herdr.status('t2', blocked('two'), 2_000);
+  attention.tabsOpen(1);
+  await until(() => attention.alerts().map((a) => [a.terminal, a.tenant]), [['t1', shop], ['t2', shop]]);
+});
+
+test('the hook and Herdr tell of one incident, with the words of the hook, whichever comes first', async (t) => {
+  for (const hookFirst of [true, false]) {
+    const { herdr, attention, shown } = follow(t);
+    herdr.snapshot();
+    attention.tabsOpen(1);
+    await until(() => herdr.starts().length, 1);
+    const tell = [
+      () => attention.report(report()),
+      async () => {
+        herdr.status('t1', blocked('Bash'));
+        // A terminal that only marks that the line above it was read.
+        herdr.status('mark', blocked('mark'));
+        await until(() => shown().some(([id]) => id === 'mark'), true);
+        herdr.status('mark', working);
+      },
+    ];
+    if (!hookFirst) tell.reverse();
+    await tell[0]();
+    const [{ id }] = attention.alerts();
+    await tell[1]();
+    await until(shown, [['t1', 'permission', 'Bash: make deploy']]);
+    assert.equal(attention.alerts()[0].id, id, hookFirst ? 'hook first' : 'Herdr first');
+
+    herdr.status('t1', working);
+    await until(shown, []);
+  }
+});
+
+test('what a hook said of an earlier request does not describe the next one', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  attention.report(report());
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('rm -r other'), Date.now() + 60_000));
+  attention.tabsOpen(1);
+  await until(shown, [['t1', 'permission', 'rm -r other']]);
+});
+
+test('a hook alert ends with its clear, and by itself after its time', async (t) => {
+  const { attention, shown, changes } = follow(t, { ttlMs: 80 });
+  attention.report(report({ agentPane: null }));
+  attention.report(report({ id: 'session.2', agentPane: null, summary: 'other' }));
+  attention.report({ id: 'session.1', action: 'clear' });
+  assert.deepEqual(shown(), [[null, 'permission', 'Bash: other']]);
+  const before = changes();
+  await until(() => changes(), before + 1);
+  assert.deepEqual(shown(), []);
+});
+
+test('a summary is one short line without characters that hide or reorder text', (t) => {
+  const { attention } = follow(t);
+  attention.report(report({ tool: undefined, summary: `rm\u202e a\n\tb\u0007\u200b${'x'.repeat(5_000)}` }));
+  const [{ summary }] = attention.alerts();
+  assert.match(summary, /^rm a b x+…$/);
+  assert.equal([...summary].length, MAX_SUMMARY);
+});
+
+test('a hook cannot name a command, a path to one, or an option', (t) => {
+  const { attention } = follow(t);
+  attention.report(report({ agentPane: { host: 'herdr', id: 't1', bin: '/tmp/evil/herdr-app', raise: ['-a', 'Evil'] } }));
+  const [{ pane }] = attention.alerts();
+  assert.notEqual(pane?.bin, '/tmp/evil/herdr-app');
+  assert.deepEqual(pane?.raise, ['-b', 'dev.herdr.app']);
+  for (const agentPane of [{ host: 'app', id: 'Evil' }, { host: 'herdr', id: '--help' }, { host: 'herdr', id: 't1 x' }, 't1']) {
+    assert.throws(() => attention.report(report({ agentPane })), /agentPane/);
+  }
+  for (const bad of [{ id: '' }, { action: 'run' }, { kind: 'other' }, { cwd: '../x' }]) {
+    assert.throws(() => attention.report(report(bad)), { status: 400 });
+  }
+});
+
+/** Asks with headers and addresses that `fetch` does not let a test choose. */
+const status = (url: string, options: { headers?: Record<string, string>; host?: string }, body: object) =>
+  new Promise<number | undefined>((resolve, reject) => {
+    const { port, pathname } = new URL(url);
+    request({ host: '127.0.0.1', port, path: pathname, method: 'POST', ...options }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    }).on('error', reject).end(JSON.stringify(body));
+  });
+
+test('the server scopes alerts to a tenant, counts them, and focuses a pane by the id of its alert only', async (t) => {
+  const pages = await startPages(t);
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'attention-test-')));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const [shop, blog] = ['shop', 'blog'].map((name) => makeRepo(join(folder, name)));
+  const outside = join(folder, 'notes');
+  mkdirSync(outside);
+  const ws = (sessions: object[] = []) => ({ id: 'a', name: 'a', status: 'on-track', headline: 'Fine.', sessions });
+  const desk = await pages.briefIn(shop, 'shop-desk', ws([{ terminal: 't3', name: 'helper', state: 'working', detail: 'helps' }]));
+  await pages.briefIn(blog, 'blog-desk', ws());
+  const shopRoot = new URL('../../', desk).href;
+  const root = shopRoot.replace(/t\/[^/]+\/$/, '');
+
+  const secret = 'deploy --key hunter2';
+  pages.herdr.snapshot(
+    terminal('t1', shop, blocked(secret), 1_000), terminal('t2', blog, blocked('two'), 2_000),
+    terminal('t3', outside, blocked('three'), 3_000), terminal('t4', outside, working),
+  );
+  const get = async (url: string) => (await fetch(url)).json();
+  assert.deepEqual(await get(`${root}api/attention`), []);
+  assert.deepEqual(pages.herdr.starts(), [], 'a plain request does not start hc');
+  const tab = new AbortController();
+  t.after(() => tab.abort());
+  await fetch(`${root}stream`, { signal: tab.signal });
+
+  const ids = async (base: string) => (await get(`${base}api/attention`)).map((a: { terminal: string }) => a.terminal);
+  await until(() => ids(root), ['t1', 't2', 't3']);
+  assert.deepEqual(await ids(shopRoot), ['t1', 't3'], 'a brief of the shop lists t3');
+  const counts = (await get(`${root}api/tenants`)).map(({ name, blocked }: { name: string; blocked: number }) => [name, blocked]);
+  assert.deepEqual(counts, [['All tenants', 3], ['blog', 1], ['shop', 2]]);
+
+  const [first] = await get(`${shopRoot}api/attention`);
+  assert.deepEqual(Object.keys(first).sort(), ['agent', 'id', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
+  assert.equal(new URL(first.tenantHref, root).href, `${shopRoot}ea/`);
+
+  const start = await (await fetch(new URL('/', root), {
+    headers: { cookie: (await fetch(desk, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0] },
+  })).text();
+  assert.deepEqual(start.match(/\d+ blocked/g), ['3 blocked', '1 blocked', '2 blocked']);
+  assert.ok(!start.includes('hunter2') && !start.includes('t1<'), 'the start page shows no command');
+
+  const focus = new URL(first.links.focus.href, root).href;
+  const go = (body: object) => fetch(focus, { method: 'POST', body: JSON.stringify(body) });
+  assert.equal((await go({ id: 'nope', agentPane: { host: 'herdr', id: 't9' }, bin: '/bin/sh' })).status, 404);
+  assert.equal((await go({})).status, 404);
+  assert.deepEqual(pages.herdr.focused(), []);
+  assert.deepEqual(await (await go({ id: first.id, terminal: 't9' })).json(), { result: 'shown' });
+  assert.deepEqual(pages.herdr.focused(), ['do agent.focus --terminal t1']);
+  assert.equal(await status(focus, { headers: { origin: 'https://evil.example' } }, { id: first.id }), 403);
+});
+
+test('only this machine may report an alert', async (t) => {
+  const pages = await startPages(t);
+  const root = new URL('../../../../', await pages.briefIn(tmpdir(), 'desk', { id: 'a', name: 'a', status: 'on-track', headline: 'Fine.' })).href;
+  const url = `${root}api/attention`;
+  assert.equal(await status(url, {}, report()), 200);
+  assert.equal(await status(url, { headers: { 'x-forwarded-for': '10.0.0.9' } }, report()), 403);
+  assert.equal(await status(url, { headers: { origin: 'https://evil.example' } }, report()), 403);
+  assert.equal(await status(url.replace(/\/[0-9a-f]{32}\//, '/wrong/'), {}, report()), 404);
+  const lan = Object.values(networkInterfaces()).flat().find((i) => i?.family === 'IPv4' && !i.internal)?.address;
+  if (lan) assert.equal(await status(url, { host: lan }, report()), 403);
+  assert.equal((await (await fetch(url)).json()).length, 1);
+});
