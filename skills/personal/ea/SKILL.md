@@ -18,9 +18,9 @@ When a task plainly recurs, offer the user a recurring job for it, harness-permi
 
 ### Procedures
 
-Some procedures you delegate live in other skills, installed beside this one. To run one, read its `SKILL.md` at the path below, relative to this skill's directory, and follow it.
+Some procedures you delegate live in other installed skills. To run one, read its `SKILL.md` at the path below and follow it.
 
-- **Retro** (`../retro/SKILL.md`): run a retro on about one in five of your subagents' sessions. Pick first the ones where something went wrong. In place of retro's last step, pick the candidates worth pursuing, offer them to the user, and delegate the ones they accept.
+- **Retro** (`~/.agents/skills/retro/SKILL.md`): run a retro on about one in five of your subagents' sessions. Pick first the ones where something went wrong. In place of retro's last step, pick the candidates worth pursuing, offer them to the user, and delegate the ones they accept.
 
 ## Brief the user
 
