@@ -14,7 +14,7 @@ if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
   exit 2
 fi
 number=$1
-done_steps=""
+done_steps="every check passed"
 left=""
 
 die() { echo "merge-and-install: $*" >&2; exit 1; }
@@ -36,9 +36,14 @@ unset GH_REPO
 
 read_pr() {
   local pr
-  pr="$(gh pr view "$number" --json state,isDraft,baseRefName,headRefOid,mergeable,mergeCommit \
-    --jq '[.state, .isDraft, .baseRefName, .headRefOid, .mergeable, .mergeCommit.oid] | @tsv')"
-  IFS=$'\t' read -r state draft base head mergeable merged <<< "$pr"
+  pr="$(gh pr view "$number" --json state,isDraft,baseRefName,headRefOid,mergeable,updatedAt,mergeCommit \
+    --jq '[.state, .isDraft, .baseRefName, .headRefOid, .mergeable, (.updatedAt | fromdate), .mergeCommit.oid] | @tsv')"
+  IFS=$'\t' read -r state draft base head mergeable updated merged <<< "$pr"
+}
+
+github_time() {
+  gh api --include rate_limit | sed -n 's/^[Dd]ate: //p' | tr -d '\r' |
+    jq -Rr 'strptime("%a, %d %b %Y %H:%M:%S GMT") | mktime'
 }
 
 require_passing_checks() {
@@ -92,12 +97,25 @@ report_runs() {
   [[ -z "$failed" ]] || die "#$number is merged and installed, but main did not pass: $failed"
 }
 
-for attempt in 1 2 3 4 5; do
+settling=0
+for _ in 1 2 3 4 5 6; do
   read_pr
-  # GitHub works out whether a pull request can be merged only when asked.
-  [[ "$state" == OPEN && "$mergeable" == UNKNOWN && $attempt -lt 5 ]] || break
-  sleep 3
+  settling=0
+  [[ "$state" == OPEN ]] || break
+  now="$(github_time)"
+  settling=$((updated + 60 - now))
+  if ((settling > 0)); then
+    # A workflow can appear some seconds after a push or after the pull request opens.
+    echo "#$number changed less than a minute ago; waiting ${settling}s for its checks to appear"
+    sleep "$settling"
+  elif [[ "$mergeable" == UNKNOWN ]]; then
+    # GitHub works out whether a pull request can be merged only when asked.
+    sleep 3
+  else
+    break
+  fi
 done
+((settling <= 0)) || die "#$number keeps changing; nothing was merged"
 [[ "$state" == OPEN || "$state" == MERGED ]] || die "#$number is $state"
 [[ "$base" == main ]] || die "#$number targets $base, not main"
 [[ "$state" == OPEN ]] || mark_merged
@@ -114,20 +132,30 @@ if [[ "$state" == OPEN ]]; then
   if [[ "$draft" == true ]]; then
     gh pr ready "$number"
     done_steps="#$number is marked ready"
-    left="the merge and the install"
   fi
   # A push after the checks were read makes GitHub refuse this commit.
-  gh pr merge "$number" --merge --match-head-commit "$head" || die "the merge of #$number at ${head:0:7} failed"
-  mark_merged
-  read_pr
+  checked="$head"
+  if gh pr merge "$number" --merge --match-head-commit "$checked"; then
+    mark_merged
+    read_pr
+  else
+    read_pr || state=""
+    if [[ "$state" == OPEN && "$head" != "$checked" ]]; then
+      die "nothing was merged ($done_steps): the head of #$number moved from ${checked:0:7} to ${head:0:7}, which needs a review and an approval"
+    elif [[ "$state" != MERGED || "$head" != "$checked" ]]; then
+      die "the merge of #$number at ${checked:0:7} is not confirmed ($done_steps); look at the pull request before you run this again"
+    fi
+    mark_merged
+  fi
 fi
 [[ "$state" == MERGED && -n "$merged" ]] || die "GitHub does not show #$number as merged yet"
 echo "Merged #$number as ${merged:0:7}"
 
 git fetch --quiet origin main
 # Autostash would put conflict markers into uncommitted edits. Without it, git
-# stops before it touches a file that has some.
-git merge --quiet --ff-only --no-autostash origin/main || die "main in $main could not be fast-forwarded"
+# stops before it touches a file that has some. By default it replaces a
+# git-ignored file without a word.
+git merge --quiet --ff-only --no-autostash --no-overwrite-ignore origin/main || die "main in $main could not be fast-forwarded"
 git merge-base --is-ancestor "$merged" HEAD || die "origin/main does not have ${merged:0:7} yet"
 echo "Updated $main; running its setup-home.sh"
 bash "$main/setup-home.sh"
