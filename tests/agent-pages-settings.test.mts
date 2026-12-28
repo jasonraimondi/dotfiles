@@ -7,7 +7,12 @@ import {
 const style = { colorScheme: '' };
 
 /** A browser with nothing stored. `answer` is what the user does with its question about notifications. */
-function browser({ secure = true, permission = 'default', answer = permission, supported = true } = {}) {
+function browser({
+  secure = true,
+  permission = 'default',
+  answer = permission,
+  supported = true,
+}: { secure?: boolean; permission?: string; answer?: string; supported?: boolean } = {}) {
   const stored = new Map<string, string>();
   const Notification = {
     permission,

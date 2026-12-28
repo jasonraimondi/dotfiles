@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { tenantKey, tenantOf } from '../agent-pages/tenant.mts';
+import { guardScratch } from './page-harness.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'tenant-test-')));
-after(() => rmSync(scratch, { recursive: true, force: true }));
+const guarded = guardScratch(scratch);
+after(() => guarded.stop());
 
 test('a repository, its subfolders and its worktrees are one tenant', () => {
   const repo = makeRepo(join(scratch, 'shop'));
@@ -34,7 +36,7 @@ test('a server start gives a session from an older version its tenant, unless it
   const grill = (cwd: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
-  t.after(() => grill(scratch, 'stop'));
+  t.after(() => { try { grill(scratch, 'stop'); } catch {} });
   const side = addWorktree(makeRepo(join(scratch, 'upgraded')), join(scratch, 'upgraded-side'));
   const round = join(scratch, 'round.json');
   writeFileSync(round, JSON.stringify({
@@ -70,7 +72,7 @@ test('list shows a session from an older version before any server has started',
   const grill = (cwd: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
-  t.after(() => grill(scratch, 'stop'));
+  t.after(() => { try { grill(scratch, 'stop'); } catch {} });
   const repo = makeRepo(join(scratch, 'listed'));
   grill(repo, 'round', join(scratch, 'sessions', 'waits'), join(scratch, 'round.json'), '--topic', 'waits');
   grill(scratch, 'stop');

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createSocket } from 'node:dgram';
 import {
+  chmodSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export type ServerInfo = { port: number; token: string; pid: number; version: string };
 
@@ -23,7 +24,10 @@ export function home(): string {
 export function version(): string {
   const hash = createHash('sha256');
   const files = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' });
-  for (const file of files.filter((f) => f.endsWith('.mts')).sort()) {
+  const isSource = (f: string) =>
+    (f.endsWith('.mts') || f.endsWith('.mjs')) &&
+    !f.startsWith('vendor/') && !f.startsWith('vendor\\');
+  for (const file of files.filter(isSource).sort()) {
     hash.update(file).update(readFileSync(join(import.meta.dirname, file)));
   }
   return hash.digest('hex').slice(0, 12);
@@ -37,10 +41,22 @@ export function readJson(path: string): unknown {
   }
 }
 
-export function writeJson(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
+export function ensureHomeDir(): string {
+  const dir = home();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try { chmodSync(dir, 0o700); } catch {}
+  return dir;
+}
+
+export function writeJson(path: string, value: unknown, mode?: number): void {
+  const dir = dirname(path);
+  if (resolve(dir) === resolve(home())) {
+    ensureHomeDir();
+  } else {
+    mkdirSync(dir, { recursive: true });
+  }
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n');
+  writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', mode === undefined ? undefined : { mode });
   renameSync(tmp, path);
 }
 

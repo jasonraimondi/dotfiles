@@ -20,7 +20,7 @@ import {
 } from '../attach.mts';
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
-import { HttpError, isRecord, readJsonBody, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
+import { HttpError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
@@ -95,10 +95,17 @@ export function numbered(folder: string): number[] {
     .sort((a, b) => a - b);
 }
 
-export const hasBrief = (dir: string) => numbered(join(dir, 'briefs')).length > 0;
+export const hasBrief = (dir: string) => {
+  try {
+    return numbered(join(dir, 'briefs')).length > 0;
+  } catch {
+    return false;
+  }
+};
 
 function readBrief(dir: string, n: number): Brief {
   const brief = JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')) as Brief;
+  if (!isRecord(brief) || !Array.isArray(brief.workstreams)) throw new Error(`brief ${n} is damaged`);
   // Briefs from older versions have no tasks.
   for (const ws of brief.workstreams) ws.tasks ??= [];
   return brief;
@@ -107,6 +114,22 @@ function readBrief(dir: string, n: number): Brief {
 function currentBrief(dir: string): { n: number; brief: Brief } | null {
   const n = numbered(join(dir, 'briefs')).at(-1);
   return n === undefined ? null : { n, brief: readBrief(dir, n) };
+}
+
+const loggedBriefErrors = new Set<string>();
+
+function safeCurrentBrief(dir: string): { n: number; brief: Brief } | null {
+  try {
+    return currentBrief(dir);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const key = `${dir}:${message}`;
+    if (!loggedBriefErrors.has(key)) {
+      loggedBriefErrors.add(key);
+      console.error(`ea: ignoring damaged brief in ${dir}: ${message}`);
+    }
+    return null;
+  }
 }
 
 function readDesk(dir: string): Desk {
@@ -299,15 +322,20 @@ function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
   const folder = join(dir, 'submissions');
   const path = (n: number) => join(folder, `${n}.json`);
   try {
-    const files = numbered(folder)
-      .filter((n) => !existsSync(join(folder, `${n}.delivered`)))
-      .map((n) => ({ n, path: path(n) }));
+    const valid = new Map<number, Submission>();
+    const files: { n: number; path: string }[] = [];
+    for (const n of numbered(folder)) {
+      if (existsSync(join(folder, `${n}.delivered`))) continue;
+      try {
+        valid.set(n, readSubmission(dir, n).submission);
+        files.push({ n, path: path(n) });
+      } catch {
+        // Skip damaged submissions so healthy ones still surface without alerting on unreadable files.
+      }
+    }
     const unread = unreadAnswers(files, { where: 'the brief', command: 'ea-page wait', dir });
     if (!unread) return null;
-    const workstreams = unread.late.flatMap((n) => {
-      const { submission } = readJson(path(n)) as { submission: Submission };
-      return submission.workstreams.map((ws) => ws.id);
-    });
+    const workstreams = unread.late.flatMap((n) => (valid.get(n)?.workstreams ?? []).map((ws) => ws.id));
     return { ...unread, workstreams: [...new Set(workstreams)] };
   } catch {
     return null;
@@ -472,9 +500,9 @@ function waitingIn(ws: Workstream, desk: Desk): number {
   }).length;
 }
 
-function waitingOn(dir: string): number {
+function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
   const desk = readDesk(dir);
-  return (currentBrief(dir)?.brief.workstreams ?? [])
+  return (brief?.workstreams ?? [])
     .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
 }
 
@@ -483,7 +511,7 @@ export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
     try {
       const { n, brief } = currentBrief(dir)!;
-      return { dir, title: brief.title, n, waiting: waitingOn(dir) };
+      return { dir, title: brief.title, n, waiting: waitingOn(dir, brief) };
     } catch (err) {
       return { dir, damage: (err as Error).message };
     }
@@ -497,9 +525,10 @@ function waiting(tenant: string | null): number | null {
 /** The workstreams that list the agent session in a terminal. */
 function related(terminal: string, root: string): Related[] {
   return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
-    const { brief } = currentBrief(dir)!;
+    const current = safeCurrentBrief(dir);
+    if (!current) return [];
     const desk = readDesk(dir);
-    return brief.workstreams
+    return current.brief.workstreams
       .filter((ws) => ws.sessions.some((s) => s.terminal === terminal))
       .map((ws) => {
         const n = waitingIn(ws, desk);
@@ -516,13 +545,17 @@ function related(terminal: string, root: string): Related[] {
 /** The newest brief of each tenant, which is the one that the tenant's Briefs tab opens. */
 function openItems(root: string): OpenItem[] {
   const newest = new Map(shownDesks(null).map((desk) => [desk.tenant, desk]));
-  return [...newest.values()].map(({ id, dir, tenant }) => ({
-    kind: 'Brief',
-    title: currentBrief(dir)!.brief.title,
-    href: deskHref(root, id, tenant),
-    tenant,
-    waiting: waitingOn(dir),
-  }));
+  return [...newest.values()].flatMap(({ id, dir, tenant }) => {
+    const current = safeCurrentBrief(dir);
+    if (!current) return [];
+    return [{
+      kind: 'Brief',
+      title: current.brief.title,
+      href: deskHref(root, id, tenant),
+      tenant,
+      waiting: waitingOn(dir, current.brief),
+    }];
+  });
 }
 
 const push = async (tabs: Tabs, req: Request['req']) => {
@@ -604,9 +637,10 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
     edit: saved?.edit?.text ?? null,
     unclear: Boolean(saved?.unclear),
   };
-  if (isRecord(body.base)) {
+  const base = body.base;
+  if (isRecord(base)) {
     const conflict = Object.entries(currentValues).some(([field, value]) => {
-      const known = body.base[field];
+      const known = base[field];
       return sets(body, field) && Array.isArray(known) && !mayReplace(known, value);
     });
     if (conflict) {
@@ -793,10 +827,12 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   });
 };
 
-const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } =>
-  answer.attachments?.length
-    ? { ...answer, attachments: answer.attachments.map((a) => attachmentView(a, at)) }
-    : answer;
+const answerView = <T extends Answer>(answer: T, at: string): Omit<T, 'attachments'> & { attachments?: AttachmentView[] } => {
+  const { attachments, ...rest } = answer;
+  return attachments?.length
+    ? { ...rest, attachments: attachments.map((a) => attachmentView(a, at)) }
+    : rest;
+};
 
 const view = (id: string, dir: string, { base, related }: Site) => {
   const current = currentBrief(dir);
@@ -861,8 +897,14 @@ const sendSource = (res: ServerResponse, dir: string, query: URLSearchParams) =>
   const listed = currentBrief(dir)?.brief.workstreams.some((ws) =>
     ws.sources.some((s) => 'path' in s && s.path === path)
   );
-  if (!path || !listed || !existsSync(path)) throw new HttpError(404, 'no such file');
-  sendText(res, 200, readFileSync(path));
+  if (!path || !listed) throw new HttpError(404, 'no such file');
+  let bytes: Buffer;
+  try {
+    bytes = readRegularFile(path);
+  } catch {
+    throw new HttpError(404, 'no such file');
+  }
+  sendText(res, 200, bytes, { 'cache-control': 'no-store' });
 };
 
 const handoffOf = (dir: string, workstream: string | null) =>

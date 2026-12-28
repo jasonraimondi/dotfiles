@@ -9,7 +9,7 @@ export const isBlank = ({ selected, notes, unclear }) =>
  * The option that a question left blank settled on, or null when it stayed undecided. Only a round submitted before
  * blank questions stayed open has one, and it keeps its history.
  */
-export const acceptedBlank = ({ status, blanksStayOpen }, { escalated, options }) =>
+export const acceptedBlank = ({ status, blanksStayOpen = false }, { escalated, options }) =>
   status === 'submitted' && !blanksStayOpen && !escalated
     ? options.find((o) => o.recommended)?.label ?? null
     : null;

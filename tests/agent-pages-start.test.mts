@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
+import { guardScratch } from './page-harness.mts';
 
 const BROWSER = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
 
@@ -22,9 +23,10 @@ async function freePort(): Promise<number> {
 /** Agents of several tenants, a folder each, that push to a server of their own. */
 async function scratchAgents(t: TestContext) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const port = await freePort();
-  const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
+  const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (tenant: string, page: string, ...args: string[]) => {
     const cwd = join(scratch, 'tenants', tenant);
     mkdirSync(cwd, { recursive: true });
@@ -32,8 +34,11 @@ async function scratchAgents(t: TestContext) {
     return (await promisify(execFile)(process.execPath, [cli, ...args], { cwd, env })).stdout;
   };
   t.after(async () => {
-    await run('any', 'grill', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      await run('any', 'grill', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const questions = (n: number) => Array.from({ length: n }, (_, i) => ({
     id: `q${i}`, question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }],

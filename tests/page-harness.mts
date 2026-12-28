@@ -54,25 +54,125 @@ function cleanUp(t: TestContext, clean: () => Promise<void>): void {
   });
 }
 
+const GUARD_SCRIPT = `
+const { spawn } = require('node:child_process');
+const { closeSync, rmSync } = require('node:fs');
+const [folder, withPipes, cmd, ...args] = process.argv.slice(1);
+const stdio = withPipes === '1'
+  ? ['ignore', 'ignore', 'inherit', 3, 4]
+  : ['ignore', 'ignore', 'inherit'];
+const child = spawn(cmd, args, { detached: true, stdio });
+if (withPipes === '1') {
+  try { closeSync(3); } catch {}
+  try { closeSync(4); } catch {}
+}
+const killGroup = (sig) => {
+  if (!child.pid) return;
+  try { process.kill(-child.pid, sig); } catch {}
+  try { process.kill(child.pid, sig); } catch {}
+};
+let done = false;
+let stopping = false;
+let force;
+const finish = () => {
+  if (done) return;
+  done = true;
+  clearTimeout(force);
+  killGroup('SIGKILL');
+  if (child.pid) {
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      try { process.kill(-child.pid, 0); }
+      catch (err) { if (err.code === 'ESRCH') break; }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  for (let i = 0; i < 10; i++) {
+    try { rmSync(folder, { recursive: true, force: true }); break; } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  process.exit(0);
+};
+child.once('exit', finish);
+child.once('error', finish);
+const shutdown = () => {
+  if (done || stopping) return;
+  stopping = true;
+  killGroup('SIGTERM');
+  force = setTimeout(() => { killGroup('SIGKILL'); }, 5000);
+  force.unref();
+};
+process.stdin.resume();
+process.stdin.once('end', shutdown);
+process.stdin.once('close', shutdown);
+`;
+
+const GUARD_SCRATCH_SCRIPT = `
+const { existsSync, readdirSync, readFileSync, rmSync } = require('node:fs');
+const { join } = require('node:path');
+const [folder] = process.argv.slice(1);
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code === 'EPERM'; }
+};
+const serverPids = () => {
+  const pids = new Set();
+  const check = (file) => {
+    try {
+      const { pid } = JSON.parse(readFileSync(file, 'utf8'));
+      if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+    } catch {}
+  };
+  check(join(folder, 'server.json'));
+  try {
+    for (const entry of readdirSync(folder, { withFileTypes: true })) {
+      if (entry.isDirectory()) check(join(folder, entry.name, 'server.json'));
+    }
+  } catch {}
+  return [...pids];
+};
+let done = false;
+const cleanup = () => {
+  if (done) return;
+  done = true;
+  const pids = serverPids();
+  for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch {} }
+  const deadline = Date.now() + 3000;
+  while (Date.now() < deadline && pids.some(alive)) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+  for (const pid of pids) { if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} } }
+  for (let i = 0; i < 10; i++) {
+    try { if (!existsSync(folder)) break; rmSync(folder, { recursive: true, force: true }); break; } catch {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+  process.exit(0);
+};
+process.stdin.resume();
+process.stdin.once('end', cleanup);
+process.stdin.once('close', cleanup);
+`;
+
 /**
- * Runs a program that ends, and whose folder goes, when `stop` is called or this process ends, however it ends.
- * A shell in a process group of its own waits for that, because a killed test run cannot clean up.
+ * Runs a program in its own process group that ends, and whose folder goes, when `stop` is called or this process
+ * ends, however it ends. A detached supervisor waits on stdin EOF so a killed test run leaves no stray servers,
+ * Chrome helpers, or sleep processes.
  */
-function guard(folder: string, command: string[], env: NodeJS.ProcessEnv = process.env) {
-  const script = `
-    folder=$1; shift
-    "$@" & program=$!
-    exec 2>/dev/null 3>&- 4>&-
-    read -r _
-    kill $program
-    { sleep 5; kill -KILL $program; } & force=$!
-    wait $program
-    kill $force
-    rm -rf "$folder" || { sleep 1; rm -rf "$folder"; }
-  `;
-  const child = spawn('/bin/sh', ['-c', script, 'sh', folder, ...command], {
-    env, detached: true, stdio: ['pipe', 'ignore', 'pipe', 'pipe', 'pipe'],
-  });
+export function guard(
+  folder: string,
+  command: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  { pipes = false } = {},
+) {
+  const child = spawn(
+    process.execPath,
+    ['-e', GUARD_SCRIPT, folder, pipes ? '1' : '0', ...command],
+    {
+      env,
+      detached: true,
+      stdio: pipes ? ['pipe', 'ignore', 'pipe', 'pipe', 'pipe'] : ['pipe', 'ignore', 'pipe'],
+    },
+  );
   const [stdin, , stderr, input, output] = child.stdio as any[];
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
   const ended = Promise.withResolvers<never>();
@@ -85,6 +185,25 @@ function guard(folder: string, command: string[], env: NodeJS.ProcessEnv = proce
     output,
     /** Rejects with what the program wrote to stderr, once it ends. */
     ended: ended.promise,
+    stop() {
+      stdin.end();
+      return exited;
+    },
+  };
+}
+
+/**
+ * Watches a test scratch folder so any detached servers recorded in `server.json` under it are stopped and the folder
+ * is removed when `stop` is called or the test process exits unexpectedly.
+ */
+export function guardScratch(folder: string) {
+  const child = spawn(process.execPath, ['-e', GUARD_SCRATCH_SCRIPT, folder], {
+    detached: true,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  const [stdin] = child.stdio as any[];
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  return {
     stop() {
       stdin.end();
       return exited;
@@ -169,6 +288,14 @@ export async function startPages(t: TestContext): Promise<Pages> {
  * answer (`lost-reply`), it waits until `end()` (`hold`), or the page gets this HTTP status.
  */
 export type Outcome = 'lost-request' | 'lost-reply' | 'hold' | number;
+const NAMED_OUTCOMES = new Set(['lost-request', 'lost-reply', 'hold']);
+
+/** Rejects typos like `'hang'` up front instead of letting CDP fail silently on the first request. */
+export function assertOutcome(outcome: unknown): asserts outcome is Outcome {
+  if (typeof outcome === 'string' && NAMED_OUTCOMES.has(outcome)) return;
+  if (typeof outcome === 'number' && Number.isInteger(outcome) && outcome >= 100 && outcome <= 599) return;
+  throw new TypeError(`invalid fault outcome: ${JSON.stringify(outcome)}`);
+}
 export type Fault = {
   /** Waits until the first request has met the outcome. */
   hit(): Promise<void>;
@@ -216,7 +343,7 @@ export async function startBrowser(): Promise<Browser> {
     // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
     '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
     '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
-  ]);
+  ], process.env, { pipes: true });
 
   let id = 0;
   let rest = '';
@@ -247,7 +374,9 @@ export async function startBrowser(): Promise<Browser> {
     async page(t, url, { width = 1280 } = {}) {
       const { browserContextId } = await send('Target.createBrowserContext');
       const errors: string[] = [];
+      let closing = false;
       cleanUp(t, async () => {
+        closing = true;
         await send('Target.disposeBrowserContext', { browserContextId });
         assert.deepEqual(errors, [], 'the page threw');
       });
@@ -256,7 +385,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, url, width,
+        errors, () => closing, url, width,
       );
     },
     stop,
@@ -264,7 +393,7 @@ export async function startBrowser(): Promise<Browser> {
 }
 
 async function openPage(
-  send: Send, listen: (listener: Listener) => void, errors: string[], url: string, width: number,
+  send: Send, listen: (listener: Listener) => void, errors: string[], isClosing: () => boolean, url: string, width: number,
 ): Promise<Page> {
   type Rule = { path: string; outcome: Outcome; left: number; hit(): void; held: (() => void)[] };
   const rules: Rule[] = [];
@@ -274,8 +403,15 @@ async function openPage(
   let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
-    // A page that closes takes its paused requests with it.
-    const act = (method: string, params = {}) => void send(`Fetch.${method}`, { requestId, ...params }).catch(() => {});
+    // A page that closes or navigates takes its paused requests with it; surface any other CDP error.
+    const act = (method: string, params = {}) => void send(`Fetch.${method}`, { requestId, ...params }).catch((err: unknown) => {
+      if (isClosing()) return;
+      const message = err instanceof Error ? err.message : String(err);
+      if (/Invalid InterceptionId|Invalid state for continueInterceptedRequest|Session with given id not found|Target closed|Session closed/i.test(message)) {
+        return;
+      }
+      errors.push(`Fetch.${method}: ${message}`);
+    });
     const fail = () => act('failRequest', { errorReason: 'ConnectionReset' });
     if (responseStatusCode !== undefined) {
       fail();
@@ -431,6 +567,7 @@ async function openPage(
       }
     },
     fault(path, outcome, times = 1) {
+      assertOutcome(outcome);
       const { promise, resolve } = Promise.withResolvers<void>();
       const rule: Rule = { path, outcome, left: times, hit: resolve, held: [] };
       rules.push(rule);

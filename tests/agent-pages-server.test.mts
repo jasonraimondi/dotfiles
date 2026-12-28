@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { EventEmitter, once } from 'node:events';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
+import { Tabs } from '../agent-pages/server.mts';
+import { assertOutcome, guard, guardScratch } from './page-harness.mts';
 import { makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -19,9 +23,12 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
     cwd,
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    runIn(scratch, 'grill', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      runIn(scratch, 'grill', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const question = (id: string) => ({ id, question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] });
   const round = join(scratch, 'round.json');
@@ -60,6 +67,7 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
 
 test('every page imports from the shared script only what it exports', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -67,9 +75,12 @@ test('every page imports from the shared script only what it exports', async (t)
     encoding: 'utf8',
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    run('ea', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      run('ea', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const file = join(scratch, 'input.json');
   writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
@@ -92,6 +103,7 @@ test('every page imports from the shared script only what it exports', async (t)
 
 test('a page loads the shared scripts and the library below every tenant, and no other file', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const run = (page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
@@ -99,9 +111,12 @@ test('a page loads the shared scripts and the library below every tenant, and no
     encoding: 'utf8',
     env: { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: '0', PATH: `${scratch}:${process.env.PATH}` },
   });
-  t.after(() => {
-    run('ea', 'stop');
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      run('ea', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const file = join(scratch, 'input.json');
   writeFileSync(file, JSON.stringify({ title: 'Brief', asOf: '2026-01-01T00:00:00Z', summary: 'Update', workstreams: [
@@ -147,14 +162,18 @@ const currentPages = join(import.meta.dirname, '..', 'agent-pages');
 /** Agents that push to a server of their own, and the URLs that they opened in a browser. */
 function scratchAgents(t: TestContext, port = 0) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
+  const guarded = guardScratch(scratch);
   const opened = join(scratch, 'opened');
   writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
   const env = { ...process.env, AGENT_PAGES_HOME: join(scratch, 'home'), AGENT_PAGES_HOST: '127.0.0.1', AGENT_PAGES_URL: '', AGENT_PAGES_PORT: String(port), PATH: `${scratch}:${process.env.PATH}` };
   const run = async (args: string[], { cwd = scratch, pages = currentPages } = {}) =>
     (await promisify(execFile)(process.execPath, [join(pages, args[0], 'cli.mts'), ...args.slice(1)], { cwd, env })).stdout;
   t.after(async () => {
-    await run(['grill', 'stop']);
-    rmSync(scratch, { recursive: true, force: true });
+    try {
+      await run(['grill', 'stop']);
+    } finally {
+      await guarded.stop();
+    }
   });
   const round = join(scratch, 'round.json');
   writeFileSync(round, JSON.stringify({ questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] }));
@@ -278,6 +297,7 @@ test('a saved push succeeds when the server stops before it says whether a page 
 
 test('saved tenant order reorders api/tenants, keeps All first, persists across restart, keeps returning tenants in slot, and broadcasts SSE', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-order-'));
+  const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   const env = {
     ...process.env,
@@ -290,9 +310,12 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   const runIn = (cwd: string, page: string, ...args: string[]) => execFileSync(process.execPath, [
     join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts'), ...args,
   ], { encoding: 'utf8', cwd, env });
-  t.after(() => {
-    try { runIn(scratch, 'grill', 'stop'); } catch {}
-    rmSync(scratch, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      runIn(scratch, 'grill', 'stop');
+    } finally {
+      await guarded.stop();
+    }
   });
   const round = join(scratch, 'round.json');
   writeFileSync(round, JSON.stringify({
@@ -345,7 +368,16 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   });
   assert.equal(postRes.status, 200, await postRes.text());
 
-  const sseChunk = decoder.decode((await reader.read()).value);
+  let sseChunk = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const chunk = decoder.decode(value);
+    if (!chunk.startsWith(':')) {
+      sseChunk = chunk;
+      break;
+    }
+  }
   assert.match(sseChunk, /event: links/);
   abort.abort();
 
@@ -425,5 +457,210 @@ test('POST api/tenants/order rejects wrong origin, missing token, wrong method, 
       body,
     });
     assert.equal(res.status, 400, body);
+  }
+});
+
+test('Tabs isolates broken SSE responses without aborting broadcasts to healthy tabs', () => {
+  const tabs = new Tabs(0);
+  const makePair = (failAfter = Infinity) => {
+    const req = new EventEmitter();
+    const res = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableEnded: false,
+      writes: [] as string[],
+      writeHead() {},
+      write(chunk: string) {
+        if (this.writes.length >= failAfter) throw new Error('EPIPE');
+        this.writes.push(chunk);
+        return true;
+      },
+      destroy() { this.destroyed = true; return this; },
+      end() { this.writableEnded = true; return this; },
+    });
+    return { req: req as unknown as IncomingMessage, res: res as unknown as ServerResponse & { writes: string[]; destroyed: boolean } };
+  };
+
+  const broken = makePair(1);
+  const errored = makePair();
+  const healthy = makePair();
+  tabs.open(broken.req, broken.res, 'ch');
+  tabs.open(errored.req, errored.res, 'ch');
+  tabs.open(healthy.req, healthy.res, 'ch');
+
+  // res 'error' drops and destroys the tab.
+  errored.res.emit('error', new Error('reset'));
+  assert.equal(errored.res.destroyed, true);
+
+  // broken fails on next write, but healthy still receives every broadcast.
+  tabs.send('ch', { kind: 'brief' });
+  assert.equal(broken.res.destroyed, true);
+  assert.equal(healthy.res.writes.length, 2);
+  assert.match(healthy.res.writes[1], /"kind":"brief"/);
+
+  tabs.linksChanged();
+  tabs.keepAlive();
+  assert.equal(healthy.res.writes.length, 4);
+  assert.equal(errored.res.writes.length, 1);
+
+  // res 'close' removes healthy tab cleanly.
+  healthy.res.emit('close');
+  tabs.send('ch', { kind: 'after-close' });
+  assert.equal(healthy.res.writes.length, 4);
+});
+
+test('version() detects edits to server-imported .mjs files and replaces the running server', async (t) => {
+  const { scratch, pushRound, pushBrief } = scratchAgents(t, await freePort());
+  const copy = join(scratch, 'mjs-edited');
+  cpSync(currentPages, copy, { recursive: true });
+  appendFileSync(join(copy, 'answer.mjs'), '\n// edited\n');
+
+  const grills = pageOf(await pushRound('first', { pages: copy }));
+  const root = new URL('../..', grills).href;
+  const before = await (await fetch(`${root}api/ping`)).json();
+
+  await pushBrief('desk');
+  const after = await (await fetch(`${root}api/ping`)).json();
+  assert.notEqual(after.version, before.version);
+  assert.notEqual(after.pid, before.pid);
+});
+
+test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades serialize cleanly', async (t) => {
+  const port = await freePort();
+  const { scratch, pushRound, pushBrief } = scratchAgents(t, port);
+  const grills = pageOf(await pushRound('first', { pages: olderPages(scratch) }));
+  const root = new URL('../..', grills).href;
+  const v1 = await (await fetch(`${root}api/ping`)).json();
+
+  // Mismatched pid is refused with 409 and leaves v1 running.
+  const wrongPid = await fetch(`${root}api/stop`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ pid: v1.pid + 1 }),
+  });
+  assert.equal(wrongPid.status, 409);
+  const stillV1 = await (await fetch(`${root}api/ping`)).json();
+  assert.equal(stillV1.pid, v1.pid);
+
+  // A stale lockfile with a dead PID is recovered automatically during concurrent upgrades.
+  const dead = spawn(process.execPath, ['-e', '']);
+  await once(dead, 'exit');
+  writeFileSync(join(scratch, 'home', 'server.lock'), `${dead.pid}\n`);
+
+  const results = await Promise.all([
+    pushBrief('desk-1'),
+    pushBrief('desk-2'),
+    pushRound('session-2'),
+  ]);
+  assert.equal(results.length, 3);
+
+  const v2 = await (await fetch(`${root}api/ping`)).json();
+  assert.notEqual(v2.pid, v1.pid);
+  assert.notEqual(v2.version, v1.version);
+  assert.equal(existsSync(join(scratch, 'home', 'server.lock')), false);
+});
+
+test('home, server.json, and serve.log get strict permissions, serve.log omits raw token, and proxy headers are refused', async (t) => {
+  const { scratch, pushRound } = scratchAgents(t);
+  const grills = pageOf(await pushRound('perms'));
+  const root = new URL('../..', grills).href;
+  const homeDir = join(scratch, 'home');
+  const infoPath = join(homeDir, 'server.json');
+  const logPath = join(homeDir, 'serve.log');
+  const info = JSON.parse(readFileSync(infoPath, 'utf8'));
+
+  assert.equal(statSync(homeDir).mode & 0o777, 0o700);
+  assert.equal(statSync(infoPath).mode & 0o777, 0o600);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600);
+
+  const log = readFileSync(logPath, 'utf8');
+  assert.ok(!log.includes(info.token), 'serve.log must not contain the raw bearer token');
+
+  for (const [header, value] of [
+    ['x-forwarded-for', '198.51.100.1'],
+    ['forwarded', 'for=198.51.100.1'],
+    ['x-forwarded-proto', 'https'],
+    ['x-forwarded-host', 'proxy.example'],
+  ] as const) {
+    const res = await fetch(`${root}api/stop`, {
+      method: 'POST',
+      headers: { [header]: value },
+    });
+    assert.equal(res.status, 403, header);
+  }
+});
+
+test('pre-existing loose home and serve.log permissions are tightened even with trailing-slash AGENT_PAGES_HOME', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-perms-'));
+  const guarded = guardScratch(scratch);
+  symlinkSync('/usr/bin/true', join(scratch, 'open'));
+  const homeDir = join(scratch, 'home');
+  const logPath = join(homeDir, 'serve.log');
+  mkdirSync(homeDir, { mode: 0o755 });
+  chmodSync(homeDir, 0o755);
+  writeFileSync(logPath, 'old log\n', { mode: 0o644 });
+  chmodSync(logPath, 0o644);
+  const env = {
+    ...process.env,
+    AGENT_PAGES_HOME: `${homeDir}/`,
+    AGENT_PAGES_HOST: '127.0.0.1',
+    AGENT_PAGES_URL: '',
+    AGENT_PAGES_PORT: '0',
+    PATH: `${scratch}:${process.env.PATH}`,
+  };
+  const run = (...args: string[]) => execFileSync(process.execPath, [
+    join(currentPages, 'grill', 'cli.mts'), ...args,
+  ], { encoding: 'utf8', cwd: scratch, env });
+  t.after(async () => {
+    try {
+      run('stop');
+    } finally {
+      await guarded.stop();
+    }
+  });
+  const round = join(scratch, 'round.json');
+  writeFileSync(round, JSON.stringify({
+    questions: [{ id: 'one', question: 'Ready?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }],
+  }));
+  run('round', join(scratch, 'session'), round, '--topic', 'tighten');
+
+  assert.equal(statSync(homeDir).mode & 0o777, 0o700);
+  assert.equal(statSync(join(homeDir, 'server.json')).mode & 0o777, 0o600);
+  assert.equal(statSync(logPath).mode & 0o777, 0o600);
+});
+
+test('guard kills the child process group including stubborn helpers and removes its folder', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'guard-group-test-'));
+  const pidsFile = join(folder, 'pids.json');
+  const script = `
+    const { spawn } = require('node:child_process');
+    const { renameSync, writeFileSync } = require('node:fs');
+    const helper = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: 'ignore' });
+    const tmp = process.argv[1] + '.tmp';
+    writeFileSync(tmp, JSON.stringify({ parent: process.pid, helper: helper.pid }));
+    renameSync(tmp, process.argv[1]);
+    setInterval(() => {}, 1000);
+  `;
+  const guarded = guard(folder, [process.execPath, '-e', script, pidsFile]);
+  for (let i = 0; i < 100 && !existsSync(pidsFile); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  const { parent, helper } = JSON.parse(readFileSync(pidsFile, 'utf8')) as { parent: number; helper: number };
+  await guarded.stop();
+
+  const alive = (pid: number) => {
+    try { process.kill(pid, 0); return true; }
+    catch (err) { return (err as NodeJS.ErrnoException).code === 'EPERM'; }
+  };
+  assert.equal(alive(parent), false, 'parent process must be dead');
+  assert.equal(alive(helper), false, 'helper in process group must be dead');
+  assert.equal(existsSync(folder), false, 'guarded folder must be removed');
+});
+
+test('assertOutcome accepts valid fault outcomes and rejects typos or out-of-range statuses', () => {
+  for (const ok of ['lost-request', 'lost-reply', 'hold', 200, 500, 503]) {
+    assert.doesNotThrow(() => assertOutcome(ok), String(ok));
+  }
+  for (const bad of ['hang', '', 0, 99, 600, 500.5, Number.NaN, null, undefined]) {
+    assert.throws(() => assertOutcome(bad), TypeError, String(bad));
   }
 });

@@ -2,10 +2,22 @@ name: page-tests
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - agent-pages/**
+      - tests/*.mts
+      - bin/ea-page
+      - bin/grill-page
+      - tsconfig.json
+      - .github/workflows/page-tests.yml
   pull_request:
     paths:
       - agent-pages/**
       - tests/*.mts
+      - bin/ea-page
+      - bin/grill-page
+      - tsconfig.json
       - .github/workflows/page-tests.yml
 
 permissions:
@@ -21,6 +33,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+
+      - name: Type check
+        run: |
+          tools="$(mktemp -d)"
+          npm --prefix "$tools" install --no-save typescript@7 @types/node@24
+          "$tools/node_modules/.bin/tsc" --noEmit --typeRoots "$tools/node_modules/@types"
 
       - name: Page tests
         run: |

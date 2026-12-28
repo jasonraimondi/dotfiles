@@ -144,7 +144,7 @@ export function answersOf(round: Round) {
     answers: round.questions.map((q) => ({
       id: q.id,
       escalated: q.escalated,
-      selected: q.draft.selected,
+      selected: q.draft.unclear ? [] : q.draft.selected,
       notes: q.draft.notes,
       skipped: skipped(q),
       unclear: q.draft.unclear,
@@ -201,9 +201,26 @@ export function roundLog(round: Round): string {
 /** Fills fields that rounds written by older versions lack. */
 export function readRound(dir: string, n: number): Round {
   const round = JSON.parse(readFileSync(roundPath(dir, n), 'utf8')) as Round;
+  if (!isRecord(round) || !Array.isArray(round.questions)) throw new Error(`round ${n} is damaged`);
   round.notes ??= '';
   for (const q of round.questions) q.draft.unclear ??= false;
   return round;
+}
+
+const loggedRoundErrors = new Set<string>();
+
+function safeLatestRound(dir: string): Round | null {
+  try {
+    return latestRound(dir);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const key = `${dir}:${message}`;
+    if (!loggedRoundErrors.has(key)) {
+      loggedRoundErrors.add(key);
+      console.error(`grill: ignoring damaged round in ${dir}: ${message}`);
+    }
+    return null;
+  }
 }
 
 const roundPath = (dir: string, n: number) =>
@@ -272,7 +289,7 @@ function groupOf(s: Session, open: boolean): Group {
 
 const summaries = (tenant: string | null) =>
   readSessions().filter((s) => shows(tenant, s.tenant)).map((s) => {
-    const latest = latestRound(s.dir);
+    const latest = safeLatestRound(s.dir);
     const open = latest?.status === 'open';
     return {
       ...s,
@@ -319,7 +336,7 @@ function related(terminal: string, root: string): Related[] {
     .sort((a, b) => Number(b.open) - Number(a.open))
     .flatMap((s) => {
       const { dir, topic, open, unanswered } = s;
-      const latest = latestRound(dir);
+      const latest = safeLatestRound(dir);
       if (!latest) return [];
       const progress = latest.status === 'open'
         ? unanswered ? `open, ${unanswered} unanswered` : 'ready to submit'
@@ -603,7 +620,7 @@ const attach = async (req: Request['req'], q: URLSearchParams, base: string) => 
 const finish = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
-  const latest = latestRound(session.dir);
+  const latest = safeLatestRound(session.dir);
   if (latest?.status === 'open') {
     throw new HttpError(409, `round ${latest.n} is still open`);
   }
@@ -629,7 +646,7 @@ const move = async (tabs: Tabs, req: Request['req']) => {
   const session = sessionById(body.session);
   const group = GROUPS.find((g) => g === body.group);
   if (!group) throw new HttpError(400, `"group" must be one of ${GROUPS.join(', ')}`);
-  if (group === 'done' && latestRound(session.dir)?.status === 'open') {
+  if (group === 'done' && safeLatestRound(session.dir)?.status === 'open') {
     throw new HttpError(409, 'a session with an open round stays active');
   }
   writeSessions(readSessions().map((s) => s.id === session.id ? { ...s, group } : s));
@@ -719,7 +736,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     }
     case 'POST api/dismiss': {
       const session = sessionById((await readJsonBody(req)).session);
-      if (groupOf(session, latestRound(session.dir)?.status === 'open') !== 'done') {
+      if (groupOf(session, safeLatestRound(session.dir)?.status === 'open') !== 'done') {
         throw new HttpError(409, 'only a done session can be removed');
       }
       writeSessions(readSessions().filter((s) => s.id !== session.id));
@@ -734,7 +751,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const grillPage: Page = {
   name: 'Grills',
   mount: '',
-  localOnly: ['api/push', 'api/done'],
+  localOnly: ['api/push', 'api/done', 'api/close'],
   waiting,
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   related,

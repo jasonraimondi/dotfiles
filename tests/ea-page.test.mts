@@ -21,6 +21,7 @@ import assert from 'node:assert/strict';
 import { pastAnswers } from '../agent-pages/ea/log.mts';
 import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
+import { guardScratch } from './page-harness.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
@@ -28,6 +29,7 @@ const pages = join(import.meta.dirname, '..', 'agent-pages');
 const cli = join(pages, 'ea', 'cli.mts');
 const grillCli = join(pages, 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'ea-page-test-'));
+const guarded = guardScratch(scratch);
 const fakeBin = join(scratch, 'bin');
 mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'open'), '#!/bin/sh\n');
@@ -99,8 +101,11 @@ const view = async (url: string) => (await fetch(`${url}api/view`)).json();
 const wait = (dir: string) => run('wait', dir, '--timeout', '0');
 
 after(async () => {
-  await run('stop');
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    await run('stop');
+  } finally {
+    await guarded.stop();
+  }
 });
 
 test('a submission holds only the answered items and reaches exactly one wait', async () => {
@@ -355,14 +360,23 @@ test('the list of pages counts what waits, and leads to the newest brief', async
   assert.equal(await landed(), older);
 });
 
-test('an open brief hears about a grill', async () => {
+test('an open brief hears about a grill', async (t) => {
   const url = await push(join(scratch, 'events'), workstream({ sessions: [session('t-events')] }));
   const abort = new AbortController();
+  t.after(() => abort.abort());
   const stream = (await fetch(`${url}events`, { signal: abort.signal })).body!.getReader();
+  const decoder = new TextDecoder();
   await stream.read();
-  const heard = stream.read();
+  const nextEvent = (async () => {
+    while (true) {
+      const { value, done } = await stream.read();
+      if (done) return '';
+      const chunk = decoder.decode(value);
+      if (!chunk.startsWith(':')) return chunk;
+    }
+  })();
   await grill(join(scratch, 'events-grill'), 't-events');
-  assert.match(new TextDecoder().decode((await heard).value), /^event: links/);
+  assert.match(await nextEvent, /^event: links/);
   abort.abort();
 });
 
@@ -2068,7 +2082,11 @@ test('attachments on brief items and overall notes survive saves, pushes, reword
   const attachUrl = (params: Record<string, string>) =>
     `${new URL(initial.links.attach.href, url)}?${new URLSearchParams(params)}`;
   const upload = (params: Record<string, string>, body: Uint8Array | string, type: string, extraHeaders: Record<string, string> = {}) =>
-    fetch(attachUrl(params), { method: 'POST', headers: { 'content-type': type, ...extraHeaders }, body });
+    fetch(attachUrl(params), {
+      method: 'POST',
+      headers: { 'content-type': type, ...extraHeaders },
+      body: typeof body === 'string' ? body : new Uint8Array(body),
+    });
 
   // Upload image to question (no pick, only marker in notes -> counts as answer!).
   const imgBytes = png(20, 10, 42);
@@ -2269,7 +2287,7 @@ test('stale draft and overall-note saves return 409 with current server state ac
   const attachHref = new URL(links.attach.href, url).href;
   const upload = async (params: Record<string, string>) =>
     (await fetch(`${attachHref}?${new URLSearchParams(params)}`, {
-      method: 'POST', headers: { 'content-type': 'image/png' }, body: imgBytes,
+      method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(imgBytes),
     })).json();
   const qAtt = await upload({ brief: '1', key: 'api/gate', name: 'q.png' });
   const oAtt = await upload({ brief: '1', overall: '1', name: 'o.png' });
@@ -2407,4 +2425,131 @@ test('stale draft and overall-note saves return 409 with current server state ac
   });
   assert.equal(staleItemSubmit.status, 409);
   assert.match(String(staleItemSubmit.body), /API/);
+});
+
+test('a corrupt brief or unread submission degrades cleanly instead of taking down other tenants', async (t) => {
+  const goodDir = join(scratch, 'corrupt-good');
+  const badDir = join(scratch, 'corrupt-bad');
+  const goodRepo = makeRepo(join(scratch, 'corrupt-good-repo'));
+  const badRepo = makeRepo(join(scratch, 'corrupt-bad-repo'));
+  const goodUrl = await pushIn(goodRepo, goodDir, workstream({
+    sessions: [{ name: 'worker', terminal: 'term-corrupt-test' }],
+  }));
+  await pushIn(badRepo, badDir, workstream());
+
+  // Make two late unread submissions on goodDir, then corrupt one of them.
+  await answer(goodUrl, 1, 'api/plain', ['Yes']);
+  await answer(goodUrl, 1, 'api/gate', ['No']);
+  const subFolder = join(goodDir, 'submissions');
+  const old = new Date(Date.now() - 10 * 60_000);
+  utimesSync(join(subFolder, '1.json'), old, old);
+  utimesSync(join(subFolder, '2.json'), old, old);
+  writeFileSync(join(subFolder, '1.json'), '{truncated');
+
+  // Corrupt badDir's only brief.
+  const badBriefPath = join(badDir, 'briefs', '1.json');
+  const originalBad = readFileSync(badBriefPath, 'utf8');
+  t.after(() => writeFileSync(badBriefPath, originalBad));
+  writeFileSync(badBriefPath, '{not valid json');
+
+  const root = new URL('../../../../', goodUrl).href;
+  const tenantsRes = await fetch(`${root}api/tenants`);
+  assert.equal(tenantsRes.status, 200);
+  const pagesRes = await fetch(`${root}api/pages`);
+  assert.equal(pagesRes.status, 200);
+
+  const viewRes = await fetch(`${goodUrl}api/view`);
+  assert.equal(viewRes.status, 200);
+  const shown = await viewRes.json();
+  assert.equal(shown.title, 'Brief');
+  assert.ok(shown.unread, 'healthy unread submission is still reported');
+  assert.deepEqual(shown.unread.workstreams, ['api']);
+
+  // eaPage.related() survives the damaged brief and still links the healthy brief to its grill.
+  const grillDir = join(scratch, 'corrupt-related-grill');
+  const grillUrl = new URL((await grill(grillDir, 'term-corrupt-test')).match(/http\S+/)![0]);
+  const grillId = grillUrl.hash.slice(1);
+  const sessionRes = await fetch(`${root}api/session?id=${grillId}`);
+  assert.equal(sessionRes.status, 200);
+  const related = (await sessionRes.json()).related as Array<{ page: string; href: string }>;
+  assert.ok(related.some((r) => r.page === 'Briefs' && new URL(r.href, root).href === `${goodUrl}#api`));
+
+  // Start page (openItems) degrades cleanly and still renders the healthy brief.
+  const pageRes = await fetch(goodUrl, { headers: { accept: 'text/html' } });
+  const cookie = pageRes.headers.get('set-cookie')?.split(';')[0];
+  assert.ok(cookie);
+  const startRes = await fetch(new URL('/', goodUrl), { headers: { accept: 'text/html', cookie } });
+  assert.equal(startRes.status, 200);
+  const startHtml = await startRes.text();
+  assert.match(startHtml, /Brief/);
+});
+
+test('sendSource refuses directories, unreadable files, FIFOs, and oversized files with 404', async (t) => {
+  const dir = join(scratch, 'source-hardening');
+  const asDir = join(scratch, 'src-becomes-dir');
+  const asUnreadable = join(scratch, 'src-unreadable');
+  const asFifo = join(scratch, 'src-fifo');
+  const asHuge = join(scratch, 'src-huge');
+  for (const p of [asDir, asUnreadable, asFifo, asHuge]) writeFileSync(p, 'initial');
+  t.after(() => {
+    try { chmodSync(asUnreadable, 0o644); } catch {}
+  });
+
+  const url = await push(dir, workstream({
+    sources: [
+      { label: 'dir', path: asDir },
+      { label: 'unreadable', path: asUnreadable },
+      { label: 'fifo', path: asFifo },
+      { label: 'huge', path: asHuge },
+    ],
+  }));
+
+  rmSync(asDir);
+  mkdirSync(asDir);
+  chmodSync(asUnreadable, 0o000);
+  rmSync(asFifo);
+  execFileSync('mkfifo', [asFifo]);
+  writeFileSync(asHuge, Buffer.alloc(2 * 1024 * 1024 + 1, 'a'));
+
+  const { workstreams: [ws] } = await view(url);
+  for (const source of ws.sources) {
+    const res = await fetch(new URL(source.href, url));
+    assert.equal(res.status, 404, source.label);
+  }
+});
+
+test('assets carry baseline security headers and local files carry cache-control: no-store', async () => {
+  const dir = join(scratch, 'sec-headers');
+  const srcFile = join(scratch, 'sec-source.txt');
+  writeFileSync(srcFile, 'secret source');
+  const url = await push(dir, workstream({ sources: [{ label: 'sec', path: srcFile }] }));
+  const root = new URL('../../../../', url).href;
+
+  for (const assetUrl of [url, `${root}pages.js`, `${root}settings`]) {
+    const res = await fetch(assetUrl);
+    assert.equal(res.status, 200, assetUrl);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff', assetUrl);
+    assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-origin', assetUrl);
+    assert.equal(res.headers.get('referrer-policy'), 'same-origin', assetUrl);
+    assert.equal(
+      res.headers.get('content-security-policy'),
+      "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+      assetUrl,
+    );
+  }
+
+  const { workstreams: [ws], links } = await view(url);
+  const srcRes = await fetch(new URL(ws.sources[0].href, url));
+  assert.equal(srcRes.status, 200);
+  assert.equal(srcRes.headers.get('cache-control'), 'no-store');
+
+  const attachHref = new URL(links.attach.href, url).href;
+  const uploaded = await (await fetch(`${attachHref}?${new URLSearchParams({ brief: '1', key: 'api/gate', name: 'note.txt' })}`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: 'private note',
+  })).json();
+  const fileRes = await fetch(new URL(uploaded.href, url));
+  assert.equal(fileRes.status, 200);
+  assert.equal(fileRes.headers.get('cache-control'), 'no-store');
 });
