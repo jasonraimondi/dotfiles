@@ -202,6 +202,10 @@
 
   .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
+  /* A keyboard leaves little room, and while he writes a message he does not submit answers. */
+  @media (height < 40rem) { :root:has(.composer :focus) .send { position: static; } }
+  .landed:empty { display: none; }
+  .landed { overflow-wrap: anywhere; font-size: var(--fs-note); }
   .unread { flex: 1 1 100%; }
   .count { flex: 1; min-width: 0; font-size: var(--small); }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
@@ -312,7 +316,7 @@ import {
   takeTheirs, toSave, unsaved, waiting,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
-import { clockTime, conversations, duration } from '../../ea/conversation.js';
+import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
 import {
   askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements, Figures,
   follow, GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
@@ -327,19 +331,23 @@ const STATUS = {
   blocked: 'Blocked',
   'on-track': 'On track',
   done: 'Done',
-  request: 'Requested',
+  request: 'Not picked up yet',
+  talk: 'Not on the brief',
   off: 'Off the brief',
   left: 'Off the brief',
 };
 const OFF_BRIEF = {
+  talk: 'You asked for this. Your EA has not put it on the brief yet.',
   request: 'You asked for this. Your EA has not put it on the brief yet.',
   off: 'This workstream is no longer on the brief.',
   left: 'This workstream is no longer on the brief.',
 };
+const isPickedUp = ({ earlier, lines }) => earlier > 0 || lines.some((line) => line.from === 'ea' || line.state === 'acted');
 /** A card for a conversation that the brief has no workstream for. */
 const offBriefCard = (card) => ({
   headline: OFF_BRIEF[card.status], nextStep: null, tasks: [], actions: [], concerns: [], questions: [], sessions: [], sources: [],
   progress: { done: [], inFlight: [], waitingOnOthers: [] }, ...card,
+  ...(card.status === 'request' && isPickedUp(card.conversation) && { status: 'talk' }),
 });
 // The status whose mark each task state borrows.
 const TASK_STATES = {
@@ -366,6 +374,9 @@ let current = null;
 let loaded = false;
 let offlineLoad = false;
 let lastSent = null;
+// The brief that `lastSent` tells of, and the composers that held a text when he submitted.
+let sentOn = 0;
+let typedAtSubmit = [];
 let problem = null;
 let refused = null;
 let sending = false;
@@ -390,17 +401,22 @@ const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
 const talk = conversations({
   desk: deskChannel,
   getView: () => view,
-  draw: () => draw(),
+  draw: () => keepPlace(draw),
   load: () => load({ resend: false }),
-  sent(id) {
+  sent(id, canMove) {
     if (!view.workstreams.some((ws) => ws.id === id)) {
       // An idea saved for later has no card.
       openFolds.add('saved');
-      return draw();
+      draw();
+      return true;
     }
+    if (id === current) return true;
+    // The focus is where sending left it only while he has done nothing else.
     const { activeElement } = document;
-    if (document.hidden || activeElement?.matches('textarea, input, select')) return;
+    const isWaiting = activeElement === document.body || activeElement?.id === `${talk.fieldId(NEW)}/open`;
+    if (!canMove || document.hidden || !isWaiting) return false;
     location.hash = encodeURIComponent(id);
+    return true;
   },
 });
 
@@ -873,7 +889,7 @@ function Reference({ ws }) {
 /** How long a task is in work, from the stored briefs, so it also counts while no agent runs. */
 function inWork({ since, changed }) {
   const start = `In work for ${duration(view.now + performance.now() - viewAt - since)}, since ${clockTime(since)}.`;
-  return changed > since ? `${start} The brief last changed it ${clockTime(changed)}.` : `${start} No change in the brief since.`;
+  return changed > since ? `${start} The brief last changed it ${clockTime(changed)}.` : `${start} No update since.`;
 }
 
 function Tasks({ ws, tasks }) {
@@ -1087,16 +1103,33 @@ function Brief() {
   const hasConflict = conflicts(overall).length > 0 || all.some((a) => conflicts(a).length > 0);
   const from = view?.workstreams.filter((ws) => answersOf(ws).some(ready)) ?? [];
   const noted = overall.input.notes.trim() !== '' && conflicts(overall).length === 0;
+  // The note goes with a submission, so without anything to submit it would only wait. It stays while it holds something.
+  const toAnswer = view !== null && (open.length > 0 || done > 0 || hasConflict || anyUnsaved() || uploading > 0 ||
+    overall.input.notes.trim() !== '' || overall.attachments.length > 0 || overall.uploadError !== '' ||
+    document.activeElement?.id === 'overall-notes');
+  const isTold = sending || (lastSent !== null && sentOn === view?.n);
   const where = from.length === 1 ? html`<span class="where">${from[0].name}</span>` : `${from.length} workstreams`;
   const tally = done || noted
     ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
-    : lastSent ?? 'Answer what you can and submit.';
+    : lastSent ?? (toAnswer ? 'Answer what you can and submit.' : '');
   const cleared = all.filter(keepsSent).length;
   const hasBlank = all.some((answer) => answer.kind !== 'decision' && !locked(answer) && !answered(answer) && !keepsSent(answer));
   const blanks = [
     hasBlank ? 'Blank items stay open.' : '',
     cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
   ];
+  const left = talk.typed().filter((id) => typedAtSubmit.includes(id));
+  const hasNews = isTold || refused || view?.unread?.late.length > 0 || cleared > 0 || left.length > 0;
+  function goToTyped(e) {
+    e.preventDefault();
+    if (left[0] !== NEW && left[0] !== current) {
+      current = left[0];
+      history.pushState(null, '', `#${encodeURIComponent(current)}`);
+      seenHash = location.hash;
+      draw();
+    }
+    talk.goTo(left[0]);
+  }
   const parts = GROUPS
     .map((g) => [open.filter((answer) => answer.kind === g.kind).length, g])
     .filter(([n]) => n > 0)
@@ -1205,7 +1238,7 @@ function Brief() {
           <span class="parts">${parts}</span>
         </div>
         <div class="requests">
-          <${talk.NewRequest} />
+          <${talk.NewRequest} current=${current} />
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>
       ` : null}
@@ -1213,10 +1246,10 @@ function Brief() {
     <div id="workstreams">
       ${activeWs ? html`<${Workstream} key=${activeWs.id} ws=${activeWs} />` : null}
     </div>
-    <section id="overall" class="overall" aria-labelledby="overall-label" hidden=${view === null}>
+    <section id="overall" class="overall" aria-labelledby="overall-label" hidden=${!toAnswer}>
       <div class="tools">
         <label id="overall-label" class="notes" for="overall-notes">
-          Note to your EA on this whole submission${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
+          Note with your answers${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
         ${canAttach ? html`
           <button type="button" class="attach" onClick=${() => overallPicker.current.click()}>Attach</button>
@@ -1230,12 +1263,13 @@ function Brief() {
       <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall, 'notes')}</div>
       <${OverallConflict} />
     </section>
-    <div id="send" class="send" hidden=${view === null}>
+    <div id="send" class="send" hidden=${!toAnswer && !hasNews}>
       <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
+        ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
-      <button class="primary" type="button" disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -1258,6 +1292,36 @@ function drawToggle() {
   // Without this the button's name is only the workstream, and nothing says that it opens the list.
   $('#drawer-toggle').setAttribute('aria-label',
     ['Workstreams: ' + ws.name, ...badges, status.hidden ? '' : status.textContent].filter(Boolean).join(', '));
+}
+
+const composerBox = () => document.activeElement?.closest('.composer')?.getBoundingClientRect();
+/** Returns a function that puts the message he is typing back at its place on the screen. */
+function holdComposer() {
+  const before = composerBox();
+  return () => {
+    const now = composerBox();
+    if (before && now && before.bottom > 0 && before.top < innerHeight) scrollBy({ top: now.top - before.top, behavior: 'instant' });
+  };
+}
+function keepPlace(change) {
+  const release = holdComposer();
+  holdStill(change);
+  release();
+}
+
+/** Scrolls the button that sends a message above the keyboard and the Submit bar. */
+function revealSend() {
+  const box = document.activeElement?.matches('textarea') && composerBox();
+  if (!box) return;
+  const { top, bottom } = box;
+  const { offsetTop, height } = visualViewport;
+  const bar = $('#send');
+  const end = Math.min(offsetTop + height, getComputedStyle(bar).position === 'sticky' && !bar.hidden ? bar.getBoundingClientRect().top : Infinity);
+  const start = Math.max(offsetTop, ...['#drawer-toggle', '#attention'].map((id) => $(id).getBoundingClientRect().bottom));
+  if (bottom <= end || bottom - top >= end - start) return;
+  scrollBy({ top: bottom - end + 8, behavior: 'instant' });
+  // At the end of the page only the browser can move what the keyboard leaves visible.
+  if (composerBox().bottom > end) document.activeElement.closest('.composer').scrollIntoView({ block: 'nearest', behavior: 'instant' });
 }
 
 function draw() {
@@ -1353,6 +1417,7 @@ function tellReplies(isUpdate) {
 }
 
 function show(next, asked) {
+  const release = holdComposer();
   const focused = document.activeElement;
   const activeId = document.hasFocus() ? focused?.id : null;
   const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
@@ -1420,6 +1485,7 @@ function show(next, asked) {
     // Another page changed the text, which moves the caret to its end.
     focused.setSelectionRange(...caret);
   }
+  release();
   if (before !== null && next.n > before.n) notify(fresh, freshCount);
   tellReplies(before !== null);
 }
@@ -1541,6 +1607,8 @@ async function submit(e) {
     const count = [...answers.values()].filter(ready).length;
     await follow(view.links.submit, { brief: view.n, edits, seen: seenSnapshot() });
     const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+    sentOn = view.n;
+    typedAtSubmit = talk.typed();
     lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
     sending = false;
     await load({ resend: false });
@@ -1554,7 +1622,12 @@ async function submit(e) {
   }
 }
 
-setInterval(() => { if (view && !document.hidden) holdStill(draw); }, 30_000);
+setInterval(() => { if (view && !document.hidden) keepPlace(draw); }, 30_000);
+document.addEventListener('focusin', revealSend);
+// An empty note with nothing to answer goes once he left it, and after the click that left it has landed.
+document.addEventListener('focusout', (e) => { if (e.target.id === 'overall-notes') setTimeout(draw, 300); });
+document.addEventListener('input', revealSend);
+visualViewport.addEventListener('resize', revealSend);
 
 drawHeader();
 drawer($('#drawer-toggle'), $('#drawer'));

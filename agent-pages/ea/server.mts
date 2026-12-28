@@ -253,9 +253,11 @@ function messagesIn(dir: string): SentMessage[] {
       const { key, submission: { submittedAt, message } } = readSubmission(dir, n);
       if (!message) return [];
       const marker = (kind: string) => join(dir, 'submissions', `${n}.${kind}`);
+      const claimed = statSync(marker('delivered'), { throwIfNoEntry: false });
       return [{
         n, at: submittedAt, key, message,
-        deliveredAt: existsSync(marker('delivered')) ? readFileSync(marker('delivered'), 'utf8').trim() : null,
+        // An older `wait` leaves the file empty.
+        deliveredAt: claimed ? readFileSync(marker('delivered'), 'utf8').trim() || claimed.mtime.toISOString() : null,
         handled: existsSync(marker('handled')),
       }];
     } catch {
@@ -660,7 +662,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   keepPictures(dir, picturesOf(brief));
   if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
   const briefNumber = currentN + 1;
-  writeJson(join(dir, 'briefs', `${briefNumber}.json`), brief);
+  writeJson(join(dir, 'briefs', `${briefNumber}.json`), { ...brief, pushedAt: new Date().toISOString() });
   const { [id]: existing, ...others } = desks();
   const tenant = existing?.tenant ?? pushed;
   writeJson(desksPath(), {
@@ -994,6 +996,8 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
   const at = `${base}${MOUNT}${id}/api/`;
   const desk = readDesk(dir);
   const { counts, unreadable } = pastCounts(dir, desk);
+  // Before the conversations: a `wait` that takes a message in between then leaves the page asking for its new state.
+  const unread = unreadIn(dir);
   const { of, offBrief, saved, folded, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
   const history = historyOf(dir, numbered(join(dir, 'briefs')));
   const shownLine = <T extends Line>(line: T) =>
@@ -1057,7 +1061,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
     maxMessage: MAX_TEXT,
     now: Date.now(),
     links,
-    unread: unreadIn(dir),
+    unread,
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
   };
 };

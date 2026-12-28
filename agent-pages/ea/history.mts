@@ -13,26 +13,35 @@ export type History = {
 };
 
 // A stored brief never changes, so each one is read once and only this much of it is kept.
-const cache = new Map<string, History & { last: number; count: number }>();
+const cache = new Map<string, History & { last: number; count: number; stamp: string }>();
 
 const records = (value: unknown) => (Array.isArray(value) ? value.filter(isRecord) : []);
+
+const briefPath = (dir: string, n: number) => join(dir, 'briefs', `${n}.json`);
+/** Tells a brief from one that took its place, as in a desk that was deleted and made again. */
+function stampOf(dir: string, n: number): string {
+  const info = statSync(briefPath(dir, n), { throwIfNoEntry: false });
+  return info ? `${info.ino} ${info.mtimeMs}` : '';
+}
 
 /** `numbers` are those of the briefs in `dir`, in order. A damaged brief is left out. */
 export function historyOf(dir: string, numbers: number[]): History {
   let known = cache.get(dir);
-  if (!known || numbers.filter((n) => n <= known!.last).length !== known.count) {
-    known = { names: new Map(), tasks: new Map(), last: 0, count: 0 };
+  if (!known || numbers.filter((n) => n <= known!.last).length !== known.count || stampOf(dir, known.last) !== known.stamp) {
+    known = { names: new Map(), tasks: new Map(), last: 0, count: 0, stamp: '' };
     cache.set(dir, known);
   }
   for (const n of numbers) {
     if (n <= known.last) continue;
     known.last = n;
     known.count += 1;
+    known.stamp = stampOf(dir, n);
     try {
-      const path = join(dir, 'briefs', `${n}.json`);
-      const { workstreams } = JSON.parse(readFileSync(path, 'utf8')) as { workstreams?: unknown };
+      const path = briefPath(dir, n);
+      const { workstreams, pushedAt } = JSON.parse(readFileSync(path, 'utf8')) as { workstreams?: unknown; pushedAt?: unknown };
       if (!Array.isArray(workstreams)) continue;
-      const at = statSync(path).mtimeMs;
+      // A brief from before `pushedAt` has only the time of its file, which a copy can change.
+      const at = Date.parse(String(pushedAt)) || statSync(path).mtimeMs;
       const before = known.tasks;
       known.tasks = new Map();
       for (const ws of records(workstreams)) {

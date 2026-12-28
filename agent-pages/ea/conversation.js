@@ -37,11 +37,14 @@ const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map((n) => 
 
 /**
  * `desk` names the desk in the storage of the browser. `getView` gives the last view, `draw` draws the page, `load` asks
- * for a new view, and `sent` runs with the workstream of a message that the server took at the first try.
+ * for a new view, and `sent` runs with the workstream of a new request that the server took, and whether it took it at
+ * the first try. It returns whether the user is on his way to it.
  */
 export function conversations({ desk, getView, draw, load, sent }) {
   const composers = new Map();
   let outbox = [];
+  // Requests that arrived while the user was somewhere else on the page.
+  let landed = [];
   // The workstream whose earlier lines the user asked for.
   let expanded = null;
   let uploads = 0;
@@ -120,7 +123,11 @@ export function conversations({ desk, getView, draw, load, sent }) {
         message.taken = true;
         save(store('outbox', key), null);
         await load();
-        if (first && workstream === null) sent(reply.workstream);
+        if ((workstream === null || key.startsWith('start-')) && !sent(reply.workstream, first && workstream === null)) {
+          landed = [...new Set([...landed, reply.workstream])];
+          draw();
+          if (document.activeElement === document.body) document.querySelector('.landed a')?.focus({ preventScroll: true });
+        }
       }
     } finally {
       sending = false;
@@ -148,6 +155,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
     if (text.length > max) return change(id, { error: `This is ${(text.length - max).toLocaleString()} characters too long.` });
     // A mode counts for one message, so that no later one starts a build by accident.
     change(id, { text: '', mode: 'auto', attachments: [], open: id !== NEW });
+    if (id === NEW) close(id);
     post({ workstream: id === NEW ? null : id, mode, text, attachments: attachments.filter((a) => text.includes(a.marker)) });
   }
 
@@ -171,6 +179,12 @@ export function conversations({ desk, getView, draw, load, sent }) {
     } finally {
       uploads -= 1;
     }
+  }
+
+  /** Closes a composer and puts the focus on the button that opens it. */
+  function close(id) {
+    change(id, { open: false });
+    document.getElementById(`${fieldId(id)}/open`)?.focus({ preventScroll: true });
   }
 
   function Composer({ id, label, closable = false }) {
@@ -207,7 +221,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
             <button type="button" onClick=${() => picker.current.click()}>Attach</button>
             <input type="file" multiple hidden ref=${picker} onChange=${() => { take(picker.current.files); picker.current.value = ''; }} />
           ` : null}
-          ${closable && !own.text ? html`<button type="button" onClick=${() => change(id, { open: false })}>Close</button>` : null}
+          ${closable && !own.text ? html`<button type="button" onClick=${() => close(id)}>Close</button>` : null}
           <button type="submit" class="primary">Send</button>
         </div>
         <p id=${`${field}/hint`} class="notes">${MODES[own.mode].hint}</p>
@@ -305,19 +319,24 @@ export function conversations({ desk, getView, draw, load, sent }) {
     return html`
       <div class="steer">
         ${last ? html`<p><time datetime=${last.at}>${clockTime(last.at)}</time> ${last.kind === 'progress' ? rich(last.text) : 'Your EA replied.'}</p>` : null}
-        <button type="button" onClick=${() => open(ws.id)}>Steer</button>
+        <button type="button" id=${`${fieldId(ws.id)}/open`} onClick=${() => open(ws.id)}>Message</button>
       </div>
     `;
   }
 
-  function NewRequest() {
+  function NewRequest({ current }) {
+    landed = landed.filter((id) => id !== current);
     if (!linkOf()) return null;
     const pending = pendingOf(null);
+    const elsewhere = getView().workstreams.filter((ws) => landed.includes(ws.id));
     return html`
       ${composer(NEW).open ? html`
         <${Composer} id=${NEW} label="What do you want to work on?" closable />
-      ` : html`<button type="button" class="new-request" onClick=${() => open(NEW)}>New request</button>`}
+      ` : html`<button type="button" class="new-request" id=${`${fieldId(NEW)}/open`} onClick=${() => open(NEW)}>New request</button>`}
       ${pending.length ? html`<ol class="lines">${pending}</ol>` : null}
+      <div class="landed" role="status">${elsewhere.map((ws) => html`
+        <p key=${ws.id}>Sent: <a href=${`#${encodeURIComponent(ws.id)}`}>open ${ws.name}</a></p>
+      `)}</div>
     `;
   }
 
@@ -385,6 +404,9 @@ export function conversations({ desk, getView, draw, load, sent }) {
       ]);
       return [...wanted].filter(([id]) => !ids.has(id)).map(([id, name]) => ({ id, name: name || id }));
     },
+    /** The composers that hold a text which was not sent, by the id of their workstream. */
+    typed: () => [...composers].filter(([, own]) => own.text.trim()).map(([id]) => id),
+    goTo: open,
     late: (ws) => ws.conversation?.lines.find(isLate),
     stateText,
     flush,

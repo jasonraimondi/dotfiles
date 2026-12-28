@@ -2926,7 +2926,7 @@ test('messages sent again with their key are one message, and several reach the 
   assert.equal((await wait(dir)).code, 2);
 });
 
-test('a message is sent, then received, and acted on only once the EA writes about it or handles it', async () => {
+test('a message is sent, then received, and acted on only once the EA marks it handled', async () => {
   const dir = join(scratch, 'message-state');
   const url = await push(dir, workstream(), workstream({ id: 'other' }));
   const { send } = deskPages(url);
@@ -2940,13 +2940,33 @@ test('a message is sent, then received, and acted on only once the EA writes abo
   await wait(dir);
   await wait(dir);
   assert.deepEqual(await states(), ['received', 'received', 'sent']);
+  const next = async () => (await run('next', dir)).stdout;
+  assert.match(await next(), /^do act on submission 1, a message on api/m);
   await ok('reply', dir, 'api', replyFile('About one'), '--handled', '1');
   assert.deepEqual(await states(), ['acted', 'received', 'sent']);
+  assert.doesNotMatch(await next(), /submission 1\b/);
   await ok('progress', dir, 'api', 'On it');
-  assert.deepEqual(await states(), ['acted', 'acted', 'sent']);
+  await ok('reply', dir, 'api', replyFile('Still on one'));
+  assert.deepEqual(await states(), ['acted', 'received', 'sent']);
+  assert.match(await next(), /^do act on submission 2, a message on api \(mode auto\), claimed but not marked handled/m);
+  await ok('progress', dir, 'api', 'Two is done', '--handled', '2');
   await ok('brief', dir, join(scratch, 'brief.json'), '--handled', '3');
   assert.deepEqual(await states(), ['acted', 'acted', 'acted']);
-  assert.match((await run('next', dir)).stdout, /^do act on submission 2, a message on api \(mode auto\), claimed but not marked handled/m);
+});
+
+test('a message that a wait took while the EA was in the middle of a turn stays received, whatever the EA writes', async () => {
+  const dir = join(scratch, 'message-stop');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  await send({ workstream: 'api', text: 'STOP the build' });
+  await wait(dir);
+  // An older `wait` leaves the file empty.
+  writeFileSync(join(dir, 'submissions', '1.delivered'), '');
+  await ok('progress', dir, 'api', 'Tests pass');
+  const [stop] = (await view(url)).workstreams[0].conversation.lines;
+  assert.equal(stop.state, 'received');
+  assert.ok(Math.abs(Date.now() - stop.since) < 60_000, String(stop.since));
+  assert.match((await run('next', dir)).stdout, /^do act on submission 1, a message on api/m);
 });
 
 test('a request is a card of its own, and becomes the workstream of the brief that takes its id', async () => {
@@ -3018,7 +3038,9 @@ test('an idea saved for later is in a list without an EA, and starting it twice 
 test('a conversation with markup, a very long text or damaged files breaks neither its desk nor another tenant', async () => {
   const dir = join(scratch, 'message-damage');
   const url = await push(dir, workstream());
-  const other = await push(join(scratch, 'message-damage-other'), workstream());
+  const repo = makeRepo(join(scratch, 'message-damage-repo'));
+  const other = await pushIn(repo, join(scratch, 'message-damage-other'), workstream());
+  assert.notEqual(new URL('../..', other).href, new URL('../..', url).href);
   const { send } = deskPages(url);
   const markup = '<img src=x onerror=alert(1)> [x](javascript:alert(1))';
   await send({ workstream: 'api', text: markup });
@@ -3042,6 +3064,24 @@ test('a conversation with markup, a very long text or damaged files breaks neith
   assert.equal((await view(url)).lostLines, 1);
   assert.equal((await fetch(`${other}api/view`)).status, 200);
   rmSync(file);
+});
+
+test('a reply that the conversation has no room for is refused, and what was there still shows', async () => {
+  const dir = join(scratch, 'message-full');
+  const url = await push(dir, workstream());
+  const { send } = deskPages(url);
+  await send({ workstream: 'api', text: 'Hello' });
+  await ok('reply', dir, 'api', replyFile('The first reply'));
+  const file = join(dir, 'conversation.jsonl');
+  const size = 32 * 1024 * 1024 - 50;
+  writeFileSync(file, readFileSync(file, 'utf8').padEnd(size, '\n'));
+  const { code, stderr } = await run('reply', dir, 'api', replyFile('One too many'), '--handled', '1');
+  assert.equal(code, 1);
+  assert.match(stderr, /full, so nothing was saved/);
+  assert.equal(readFileSync(file).length, size);
+  const shown = await view(url);
+  assert.equal(shown.lostLines, undefined);
+  assert.deepEqual(shown.workstreams[0].conversation.lines.map((l: any) => [l.text, l.state]), [['Hello', 'sent'], ['The first reply', undefined]]);
 });
 
 test('a message takes only files uploaded to its desk, and only known workstreams, modes and keys', async () => {
@@ -3104,7 +3144,13 @@ test('a task in work shows since when, and when a brief last changed it, from th
   for (const [i, step] of steps.entries()) {
     url = await push(dir, step);
     const at = Date.parse('2026-01-01T00:00:00Z') / 1000 + i * 3600;
-    utimesSync(join(dir, 'briefs', `${i + 1}.json`), at, at);
+    const path = join(dir, 'briefs', `${i + 1}.json`);
+    const { pushedAt, ...brief } = JSON.parse(readFileSync(path, 'utf8'));
+    assert.ok(Math.abs(Date.now() - Date.parse(pushedAt)) < 60_000);
+    // The first four are from before `pushedAt`, and a copy gave the others the time of their files.
+    const isOld = i < 4;
+    writeFileSync(path, JSON.stringify(isOld ? brief : { ...brief, pushedAt: new Date(at * 1000).toISOString() }));
+    if (isOld) utimesSync(path, at, at);
   }
   // The server that is running has read some of the briefs before their time changed.
   await run('stop');
@@ -3120,4 +3166,10 @@ test('a task in work shows since when, and when a brief last changed it, from th
   assert.deepEqual((await view(again.href)).workstreams[0].tasks[0].inWork, shown.inWork);
   await push(dir, task('done'));
   assert.equal((await view(again.href)).workstreams[0].tasks[0].inWork, undefined);
+
+  // A desk that was deleted and made again starts anew.
+  rmSync(dir, { recursive: true });
+  const since = Date.now();
+  for (let i = 0; i < 9; i++) await push(dir, task('doing'));
+  assert.ok((await view(again.href)).workstreams[0].tasks[0].inWork.since >= since);
 });

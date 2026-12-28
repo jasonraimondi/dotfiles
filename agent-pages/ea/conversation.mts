@@ -12,14 +12,7 @@ export type Message = { workstream: string; isNew: boolean; mode: Mode; text: st
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
 
-type Written = {
-  at: string;
-  kind: 'message' | 'progress';
-  workstream: string;
-  text: string;
-  /** The messages it answers. Without them it answers all that the EA had received in the workstream. */
-  submissions?: number[];
-};
+type Written = { at: string; kind: 'message' | 'progress'; workstream: string; text: string };
 /** Says that the conversation of `workstream` goes on in `into`. */
 type Fold = { at: string; kind: 'fold'; workstream: string; into: string };
 export type Entry = Written | Fold;
@@ -43,8 +36,7 @@ const isEntry = (value: unknown): value is Entry =>
   isRecord(value) && typeof value.at === 'string' && !Number.isNaN(Date.parse(value.at)) && isId(value.workstream) &&
   (value.kind === 'fold'
     ? isId(value.into)
-    : (value.kind === 'message' || value.kind === 'progress') && typeof value.text === 'string' &&
-      (value.submissions === undefined || (Array.isArray(value.submissions) && value.submissions.every(Number.isInteger))));
+    : (value.kind === 'message' || value.kind === 'progress') && typeof value.text === 'string');
 
 const fileOf = (dir: string) => join(dir, 'conversation.jsonl');
 
@@ -71,8 +63,14 @@ export function readEntries(dir: string): { entries: Entry[]; unreadable: number
 }
 
 /** The line break comes first, so a line that was cut off spoils only itself. */
-export const appendEntry = (dir: string, entry: Entry) =>
-  appendFileSync(fileOf(dir), `\n${JSON.stringify(entry)}\n`);
+export function appendEntry(dir: string, entry: Entry): void {
+  const line = `\n${JSON.stringify(entry)}\n`;
+  const size = statSync(fileOf(dir), { throwIfNoEntry: false })?.size ?? 0;
+  if (size + Buffer.byteLength(line) > MAX_FILE_BYTES) {
+    throw new InputError('the conversations of this desk are full, so nothing was saved: tell the user on the brief, and go on with a new desk');
+  }
+  appendFileSync(fileOf(dir), line);
+}
 
 function parseText(value: unknown, limit: number): string {
   if (typeof value !== 'string' || value.trim() === '') throw new InputError('the text is empty');
@@ -98,9 +96,7 @@ export function parseEntry(
   if (kind !== 'message' && kind !== 'progress') throw new InputError('"kind" must be message, progress or fold');
   const text = parseText(body.text, kind === 'progress' ? MAX_LINE : MAX_TEXT);
   if (kind === 'progress' && /[\r\n]/.test(text.trim())) throw new InputError('a progress update is one line');
-  const { handled } = body;
-  const submissions = Array.isArray(handled) ? handled.filter((n): n is number => Number.isInteger(n)) : [];
-  return { at, kind, workstream, text: text.trim(), ...(submissions.length && { submissions }) };
+  return { at, kind, workstream, text: text.trim() };
 }
 
 /** Takes only files that an upload put in the folder of the desk. */
@@ -141,8 +137,8 @@ export function parseMessage(
 }
 
 /**
- * `sent` until a `wait` prints the message, `received` until the EA does something about it, then `acted`. A `wait`
- * runs beside the EA, so `received` does not say that the EA works.
+ * `sent` until a `wait` prints the message, `received` until the EA marks it handled, then `acted`. A `wait` runs
+ * beside the EA, so neither `received` nor a later line in the conversation says that the EA has read the message.
  */
 type State = 'sent' | 'received' | 'acted';
 export type Line = {
@@ -195,20 +191,14 @@ export function conversationsOf(
 
   const lines = new Map<string, Line[]>();
   const add = (id: string, line: Line) => lines.set(id, [...(lines.get(id) ?? []), line]);
-  const answered = new Set<number>();
-  const lastWritten = new Map<string, string>();
   for (const [i, entry] of entries.entries()) {
     if (entry.kind === 'fold') continue;
-    const { at, kind, text, submissions } = entry;
-    const id = resolve(entry.workstream);
-    add(id, { id: `e${i}`, at, from: 'ea', kind, text });
-    if (submissions) for (const n of submissions) answered.add(n);
-    else if (at > (lastWritten.get(id) ?? '')) lastWritten.set(id, at);
+    const { at, kind, text } = entry;
+    add(resolve(entry.workstream), { id: `e${i}`, at, from: 'ea', kind, text });
   }
   for (const { n, at, key, message, deliveredAt, handled } of messages) {
     const id = resolve(message.workstream);
-    const acted = handled || answered.has(n) || (deliveredAt !== null && (lastWritten.get(id) ?? '') >= deliveredAt);
-    const state = acted ? 'acted' : deliveredAt !== null ? 'received' : 'sent';
+    const state = handled ? 'acted' : deliveredAt !== null ? 'received' : 'sent';
     add(id, {
       id: `m${n}`, at, from: 'user', kind: 'message', text: message.text, mode: message.mode,
       ...(key && { key }), ...(message.attachments && { attachments: message.attachments }),

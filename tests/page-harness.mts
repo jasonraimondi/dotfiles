@@ -385,7 +385,7 @@ export type Browser = {
    * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
    * `before` runs in the page ahead of its scripts.
    */
-  page(t: TestContext, url: string, options?: { width?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
+  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -430,7 +430,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, context, waitForEventSource = true, before } = {}) {
+    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -464,7 +464,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, width, browserContextId, closeTarget, waitForEventSource,
+        errors, () => closing, url, { width, height }, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -477,7 +477,7 @@ async function openPage(
   errors: string[],
   isClosing: () => boolean,
   url: string,
-  width: number,
+  { width, height }: { width: number; height: number },
   contextId: string,
   close: () => Promise<void>,
   waitForEventSource: boolean,
@@ -536,7 +536,7 @@ async function openPage(
     send('Runtime.enable'),
     send('Network.enable'),
     send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }] }),
-    send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: width < 600 }),
+    send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),

@@ -585,7 +585,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const sent = 'Vetoed Drop the retry — It never fires. ✓ Sent. Your reason: it fires Change';
     for (const page of [mine, other]) await until(() => vetoes(page), [sent, 'Veto Call it shop']);
     assert.deepEqual(await mine.texts('.tally .nothing'), ['Nothing waits on you']);
-    assert.deepEqual(await mine.texts('#send .count'), ['Answer what you can and submit.']);
+    assert.deepEqual(await mine.texts('#send .count'), []);
+    assert.deepEqual((await other.texts('#send .count'))[0].match(/^Sent 2 answers at /)?.length, 1);
 
     await brief({ headline: 'Moved on.' });
     await until(() => mine.texts('.headline'), ['Moved on.']);
@@ -2395,7 +2396,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await page.click('[id="api/gate/notes"]');
     await page.type('wer');
     await failing.hit();
-    await page.click('.steer button', 'Steer');
+    await page.click('.steer button', 'Message');
     await page.type('How is it going?');
     await page.click('.composer button', 'Send');
     await until(() => messagesOf(page), ['How is it going?']);
@@ -2410,10 +2411,10 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const pages = await startPages(t);
     const url = await pages.brief('typing', workstream('api', decision));
     const [mine, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
-    await mine.click('.steer button', 'Steer');
+    await mine.click('.steer button', 'Message');
     await mine.type('ab');
     await mine.press('ArrowLeft');
-    await other.click('.steer button', 'Steer');
+    await other.click('.steer button', 'Message');
     await other.type('from the desk');
     await other.click('.composer button', 'Send');
     await until(() => messagesOf(mine), ['from the desk']);
@@ -2431,7 +2432,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
   test('a half-typed message stays in reach when a push drops its workstream, and after a reload', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('dropped', workstream('api', decision), workstream('web', decision)));
-    await page.click('.steer button', 'Steer');
+    await page.click('.steer button', 'Message');
     await page.type('half');
     await pages.brief('dropped', workstream('web', decision));
     await until(() => page.texts('.headline'), ['This workstream is no longer on the brief.']);
@@ -2448,7 +2449,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
   test('messages reach the server once and in order when a reply is lost and the next request fails', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('once', workstream('api', decision)));
-    await page.click('.steer button', 'Steer');
+    await page.click('.steer button', 'Message');
     const lost = page.fault('api/message', 'lost-reply');
     await page.type('one');
     await page.click('.composer button', 'Send');
@@ -2471,7 +2472,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const pages = await startPages(t);
     const url = await pages.brief('unsent', workstream('api', decision));
     const first = await browser.page(t, url);
-    await first.click('.steer button', 'Steer');
+    await first.click('.steer button', 'Message');
     const offline = first.fault('api/message', 'lost-request', Infinity);
     await first.type('kept');
     await first.click('.composer button', 'Send');
@@ -2553,7 +2554,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
   test('a message says that it was received, for how long nothing happened, and that the EA acted', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('state', workstream('api', decision)));
-    await page.click('.steer button', 'Steer');
+    await page.click('.steer button', 'Message');
     await page.type('hi');
     await page.click('.composer button', 'Send');
     await until(() => states(page), ['Sent']);
@@ -2562,9 +2563,170 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => states(page), ['Received 12 min ago, no action yet']);
     assert.deepEqual(await page.texts('#drawer [data-status=unread]'), ['Message: Received 12 min ago, no action yet']);
     await pages.write('state', { kind: 'progress', workstream: 'api', text: 'Reading `a.ts`' });
+    await until(() => page.texts('.lines .update span'), ['Reading a.ts']);
+    assert.deepEqual(await states(page), ['Received 12 min ago, no action yet']);
+    await pages.write('state', { kind: 'progress', workstream: 'api', text: 'Done', handled: [1] });
     await until(() => states(page), ['Acted on']);
-    assert.deepEqual(await page.texts('.lines .update span'), ['Reading a.ts']);
     assert.deepEqual(await page.texts('#drawer [data-status=unread]'), []);
+  });
+
+  test('a long reply leaves the message he types at its place, and the bar does not cover its Send button', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('small', workstream('api', decision));
+    const page = await browser.page(t, url, { width: 390, height: 480 });
+    const isSendInView = () => page.eval(() => {
+      const button = document.activeElement!.closest('.composer')!.querySelector('[type=submit]')!;
+      const { left, top, bottom } = button.getBoundingClientRect();
+      return [top, bottom - 1].every((y) => button.contains(document.elementFromPoint(left + 5, y)));
+    });
+    await page.click('button', 'New request');
+    await until(isSendInView, true);
+    await page.click('.composer button', 'Close');
+    await page.click('.steer button', 'Message');
+    await until(isSendInView, true);
+    await page.type('half');
+    const place = () => page.eval(() => Math.round(document.activeElement!.getBoundingClientRect().top));
+    const before = await place();
+    const paragraphs = Array.from({ length: 30 }, (_, i) => `Paragraph ${i} of a long reply that wraps on a phone.`);
+    await pages.write('small', { kind: 'message', workstream: 'api', text: paragraphs.join('\n\n') });
+    await until(() => page.eval(() => document.querySelectorAll('.lines .theirs p').length), 30);
+    assert.equal(await place(), before);
+    // Whatever the browser does to hold the page still comes with the next frames.
+    await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.equal(await place(), before);
+    await page.type(' typed');
+    assert.equal(await page.value(STEER), 'half typed');
+  });
+
+  test('Send comes above the keyboard when it opens, and above the bar when the message field has the focus', async (t) => {
+    const pages = await startPages(t);
+    const tasks = Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, text: `Task ${i}`, state: 'todo' }));
+    const page = await browser.page(t, await pages.brief('keys', workstream('api', { ...decision, tasks })), { width: 390 });
+    const sendEnd = () => page.eval(() => document.querySelector('.workstream .composer [type=submit]')!.getBoundingClientRect().bottom);
+    await page.click('.steer button', 'Message');
+    await page.eval(() => {
+      (document.activeElement as HTMLElement).blur();
+      const field = document.querySelector('.workstream .composer textarea')!;
+      scrollBy(0, field.getBoundingClientRect().bottom - document.getElementById('send')!.getBoundingClientRect().top + 4);
+    });
+    const bar = () => page.eval(() => document.getElementById('send')!.getBoundingClientRect().top);
+    assert.ok(await sendEnd() > await bar());
+    await page.click(STEER);
+    assert.ok(await sendEnd() <= await bar());
+    // A keyboard makes only the visual viewport smaller.
+    await page.eval(() => {
+      Object.defineProperty(visualViewport, 'height', { value: 400 });
+      visualViewport!.dispatchEvent(new Event('resize'));
+    });
+    assert.ok(await sendEnd() <= 400);
+  });
+
+  test('a request that arrives late, and an idea he starts, leave him where he is with a link to the card', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('landed', workstream('api', decision)), { width: 390 });
+    const shown = () => page.texts('#drawer-toggle .current');
+    page.fault('api/message', 'lost-request');
+    await page.click('button', 'New request');
+    await page.type('Dark icons');
+    await page.click('.composer button', 'Send');
+    await until(() => page.texts('.landed'), ['Sent: open Dark icons']);
+    assert.deepEqual(await shown(), ['api']);
+    await page.click('.landed a');
+    await until(shown, ['Dark icons']);
+    assert.deepEqual(await page.texts('.landed a'), []);
+
+    await page.click('button', 'New request');
+    await page.type('A widget');
+    await page.eval(() => {
+      const select = document.querySelector('.requests select') as HTMLSelectElement;
+      select.value = 'later';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.click('.requests .composer button', 'Send');
+    await until(() => page.texts('.saved-ideas .formatted'), ['A widget']);
+    assert.equal(await page.eval(focused), 'new-request/open');
+    await page.click('.saved-ideas button', 'Start');
+    await until(() => page.texts('.landed'), ['Sent: open A widget']);
+    assert.deepEqual(await shown(), ['Dark icons']);
+    assert.equal(await page.eval(() => document.activeElement!.closest('.landed') !== null), true);
+  });
+
+  test('a request that arrives while he does something else on the page does not move him', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('busy', workstream('api', decision), workstream('web')));
+    const slow = page.fault('api/message', 'hold');
+    await page.click('button', 'New request');
+    await page.type('Dark icons');
+    await page.click('.composer button', 'Send');
+    await slow.hit();
+    await page.click('#drawer [data-id=web]');
+    await until(() => page.texts('.workstream h2'), ['web']);
+    slow.end();
+    await until(() => page.texts('.landed'), ['Sent: open Dark icons']);
+    assert.deepEqual(await page.texts('.workstream h2'), ['web']);
+  });
+
+  test('a submit tells of a typed message that it does not send, and leads to it', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('left', workstream('api', decision), workstream('web'));
+    const page = await browser.page(t, `${url}#web`);
+    await page.click('.steer button', 'Message');
+    await page.type('not yet');
+    await page.click('#drawer [data-id=api]');
+    await page.click('[id="api/gate/Yes"]');
+    await page.click('button', 'New request');
+    await page.type('An idea');
+    assert.deepEqual(await page.texts('#send .left'), []);
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .left'), ['2 messages are typed but not sent: open the new request.']);
+    assert.equal(existsSync(join(pages.folder('left'), 'submissions', '2.json')), false);
+    await page.click('#send .left a');
+    assert.equal(await page.eval(focused), 'new-request');
+    await page.click('.requests .composer button', 'Send');
+    // Its line above the messages goes when it arrives, which moves what is below.
+    await until(() => page.texts('#drawer [data-id=request-2]'), ['An idea Not picked up yet']);
+    await until(() => page.texts('.requests .pending'), []);
+    await until(() => page.texts('#send .left'), ['1 message is typed but not sent: open web.']);
+    await page.click('#send .left a');
+    await until(() => page.eval(focused), 'web/steer');
+    await page.type('!');
+    assert.equal(await page.value('[id="web/steer"]'), 'not yet!');
+    await page.click('.workstream .composer button', 'Send');
+    await until(() => page.texts('#send .left'), []);
+  });
+
+  test('without anything to answer the note and Submit are away, but not what he entered', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('boxes', workstream('api')));
+    const boxes = () => page.eval(() => ['overall', 'send'].filter((id) => document.getElementById(id)!.checkVisibility()));
+    assert.deepEqual(await boxes(), []);
+    await pages.brief('boxes', workstream('api'), workstream('web', decision));
+    await until(boxes, ['overall', 'send']);
+    await page.click('#overall-notes');
+    await page.type('x');
+    await until(() => page.texts('#overall .saved'), ['Saved']);
+    await page.click('h1');
+    await pages.brief('boxes', workstream('api', { headline: 'Moved on.' }));
+    await until(() => page.texts('#drawer li a'), ['api Waiting on you']);
+    assert.deepEqual(await boxes(), ['overall', 'send']);
+    await page.click('#overall-notes');
+    await page.press('Backspace');
+    await until(() => JSON.parse(readFileSync(join(pages.folder('boxes'), 'desk.json'), 'utf8')).notes, '');
+    await pages.write('boxes', { kind: 'progress', workstream: 'api', text: 'Goes on' });
+    await until(() => page.texts('.lines .update span'), ['Goes on']);
+    assert.equal(await page.eval(focused), 'overall-notes');
+    await page.click('h1');
+    await until(boxes, []);
+  });
+
+  test('closing a message puts the focus on the button that opened it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('close', workstream('api', decision)));
+    for (const [button, id] of [['New request', 'new-request/open'], ['Message', 'api/steer/open']]) {
+      await page.click('button', button);
+      await page.click('.composer button', 'Close');
+      assert.equal(await page.eval(focused), id);
+    }
   });
 
   test('a reply tells the user of a workstream he does not see, and a progress update does not', async (t) => {
@@ -2588,8 +2750,8 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const pages = await startPages(t);
     const tasks = [{ id: 'build', text: 'Build it', state: 'doing' }];
     const page = await browser.page(t, await pages.brief('work', workstream('api', { tasks })));
-    assert.match((await page.texts('.tasks .after'))[0], /^In work for less than a minute, since .* No change in the brief since\.$/);
-    await page.click('.steer button', 'Steer');
+    assert.match((await page.texts('.tasks .after'))[0], /^In work for less than a minute, since .* No update since\.$/);
+    await page.click('.steer button', 'Message');
     await page.eval(() => {
       const files = new DataTransfer();
       files.items.add(new File([new Uint8Array([1, 2])], 'shot.png', { type: 'image/png' }));
