@@ -117,39 +117,24 @@ const deliveredPath = (dir: string, n: number) =>
 const isDelivered = (dir: string, round: Round) =>
   round.delivered !== false || existsSync(deliveredPath(dir, round.n));
 
-/**
- * The round `wait` reports on: the oldest one whose ending no `wait` has printed, else the latest
- * when it is still open or closed (never silently replaying an already-delivered round).
- * An abort tells the agent to stop, so it no longer counts once the user has submitted a later round.
- */
-export function roundToAwait(dir: string): Round | null {
-  const rounds = allRounds(dir);
-  const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
-  const unread = rounds.find((r) =>
-    !isDelivered(dir, r) &&
-    (r.status === 'submitted' || (r.status === 'aborted' && r.n > lastSubmitted))
-  );
-  if (unread) return unread;
-  const latest = rounds.at(-1) ?? null;
-  return latest && (latest.status === 'open' || latest.status === 'closed') ? latest : null;
-}
-
-export function markDelivered(dir: string, round: Round): void {
+function markDelivered(dir: string, round: Round): void {
   if (round.delivered === false) {
     writeJson(roundPath(dir, round.n), { ...round, delivered: true });
   }
 }
 
 /**
- * Atomically claims the oldest ended round no `wait` has printed (`submitted`, or `aborted` after
- * the last submitted round). Creating `<n>.delivered` with `wx` guarantees only one waiter wins.
+ * Atomically claims the oldest ended round no `wait` has printed (`submitted`, or `aborted` /
+ * `closed` after the last submitted round). Creating `<n>.delivered` with `wx` guarantees only one
+ * waiter wins each round.
  */
 export function claimRound(dir: string): Round | null {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
   for (const round of rounds) {
-    if (round.status !== 'submitted' && !(round.status === 'aborted' && round.n > lastSubmitted)) continue;
-    if (isDelivered(dir, round)) continue;
+    const claimable = round.status === 'submitted' ||
+      ((round.status === 'aborted' || round.status === 'closed') && round.n > lastSubmitted);
+    if (!claimable || isDelivered(dir, round)) continue;
     try {
       writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
     } catch (err) {

@@ -48,20 +48,23 @@ export function readJsonFile(file: string): unknown {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+export function parseTimeout(timeout: string | undefined): number {
+  if (timeout === undefined) return Infinity;
+  if (timeout.trim() === '') throw new UsageError('--timeout takes a non-negative number of seconds');
+  const seconds = Number(timeout);
+  if (!Number.isFinite(seconds) || seconds < 0) {
+    throw new UsageError('--timeout takes a non-negative number of seconds');
+  }
+  return seconds;
+}
+
 /** Calls `check` until it gives an exit code, or returns 2 once `--timeout` seconds pass. */
 export async function poll(
-  timeout: string | undefined,
+  timeout: number | string | undefined,
   pending: string | (() => string),
   check: () => number | undefined,
 ): Promise<number> {
-  let seconds = Infinity;
-  if (timeout !== undefined) {
-    if (timeout.trim() === '') throw new UsageError('--timeout takes a non-negative number of seconds');
-    seconds = Number(timeout);
-    if (!Number.isFinite(seconds) || seconds < 0) {
-      throw new UsageError('--timeout takes a non-negative number of seconds');
-    }
-  }
+  const seconds = typeof timeout === 'number' ? timeout : parseTimeout(timeout);
   const deadline = Date.now() + seconds * 1000;
   for (;;) {
     const code = check();

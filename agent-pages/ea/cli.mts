@@ -1,5 +1,5 @@
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import {
   announce,
   call,
@@ -7,6 +7,7 @@ import {
   flag,
   hasFlag,
   openPage,
+  parseTimeout,
   poll,
   positional,
   readJsonFile,
@@ -95,11 +96,12 @@ function realOrResolved(path: string): string {
 
 function isInsideDir(target: string, parent: string): boolean {
   const rel = relative(realOrResolved(parent), realOrResolved(target));
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 function resolveBriefTenant(repo: string | undefined): string {
   if (repo !== undefined) {
+    if (repo.trim() === '') throw new UsageError('--repo needs a directory');
     const repoDir = resolve(repo);
     if (!statSync(repoDir, { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error(`--repo: no directory ${repoDir}`);
@@ -165,7 +167,7 @@ async function brief(args: string[]): Promise<number> {
 
 async function wait(args: string[]): Promise<number> {
   const replace = hasFlag(args, '--replace');
-  const timeout = flag(args, '--timeout');
+  const timeout = parseTimeout(flag(args, '--timeout'));
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
   await acquireWaiter(dir, { replace, target: 'desk' });

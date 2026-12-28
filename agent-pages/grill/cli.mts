@@ -8,6 +8,7 @@ import {
   flag,
   hasFlag,
   openPage,
+  parseTimeout,
   poll,
   positional,
   readJsonFile,
@@ -105,7 +106,7 @@ async function round(args: string[]): Promise<number> {
 
 async function wait(args: string[]): Promise<number> {
   const replace = hasFlag(args, '--replace');
-  const timeout = flag(args, '--timeout');
+  const timeout = parseTimeout(flag(args, '--timeout'));
   const [dirArg] = positional(args, 1);
   const dir = resolve(dirArg);
   if (!latestRound(dir)) throw new Error(`no round in ${dir}`);
@@ -119,20 +120,17 @@ async function wait(args: string[]): Promise<number> {
   };
   return await poll(timeout, pending, () => {
     const claimed = claimRound(dir);
-    if (claimed) {
-      if (claimed.status === 'submitted') {
-        console.log(JSON.stringify(answersOf(claimed), null, 2));
-        return 0;
-      }
+    if (!claimed) return undefined;
+    if (claimed.status === 'submitted') {
+      console.log(JSON.stringify(answersOf(claimed), null, 2));
+      return 0;
+    }
+    if (claimed.status === 'aborted') {
       console.log(JSON.stringify({ round: claimed.n, aborted: true }));
       return 3;
     }
-    const latest = latestRound(dir);
-    if (latest?.status === 'closed') {
-      console.log(JSON.stringify({ round: latest.n, closed: true, note: latest.closeNote ?? '' }));
-      return 4;
-    }
-    return undefined;
+    console.log(JSON.stringify({ round: claimed.n, closed: true, note: claimed.closeNote ?? '' }));
+    return 4;
   });
 }
 

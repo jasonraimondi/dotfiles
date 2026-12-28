@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -419,11 +419,23 @@ test('close ends a running wait with its own exit code', async () => {
   assert.equal(ended.code, 4);
   assert.deepEqual(JSON.parse(ended.stdout), { round: 1, closed: true, note: 'answered in chat: yes' });
 
-  const again = await run('wait', dir, '--timeout', '1');
-  assert.equal(again.code, 4);
+  // Closed round was atomically claimed once; a repeat wait does not replay exit 4 forever.
+  const again = await run('wait', dir, '--timeout=0.2');
+  assert.equal(again.code, 2);
+  assert.match(again.stderr, /round 1 was already delivered; waiting for a new round/);
+
+  // Closing with no active waiter delivers exit 4 once to the first wait, then exit 2 after.
+  await run('round', dir, roundFile('c2.json', [question('b')]));
+  assert.equal((await run('close', dir, '--note', 'also in chat')).code, 0);
+  const firstCloseWait = await run('wait', dir, '--timeout=1');
+  assert.equal(firstCloseWait.code, 4);
+  assert.deepEqual(JSON.parse(firstCloseWait.stdout), { round: 2, closed: true, note: 'also in chat' });
+  const secondCloseWait = await run('wait', dir, '--timeout=0.2');
+  assert.equal(secondCloseWait.code, 2);
 
   const view = await (await call(`api/session?id=${await sessionFor('closed')}`)).json();
   assert.equal(view.rounds[0].status, 'closed');
+  assert.equal(view.rounds[1].status, 'closed');
 
   const twice = await run('close', dir);
   assert.equal(twice.code, 1);
@@ -1280,16 +1292,29 @@ test('grill-page wait claims atomically, never replays delivered rounds, and gua
   firstWait.stdout.on('data', (chunk) => firstOut.push(String(chunk)));
   const firstExited = new Promise<number | null>((resolve) => firstWait.once('exit', resolve));
 
-  // Wait until waiter record is active.
-  for (let i = 0; i < 100; i++) {
-    const dup = await run('wait', dir, '--timeout=0');
-    if (dup.code === 1 && /a wait already runs on this session: pid \d+ \(t-grill-1\)/.test(dup.stderr)) break;
-    assert.ok(i < 99, `duplicate wait was not refused: code=${dup.code} stderr=${dup.stderr}`);
-    await new Promise((r) => setTimeout(r, 30));
+  // Wait until the waiter record file exists on disk instead of racing duplicate CLI calls.
+  const waiters = join(env.AGENT_PAGES_HOME, 'waiters');
+  const hasWaiterFile = () =>
+    existsSync(waiters) &&
+    readdirSync(waiters, { recursive: true, encoding: 'utf8' }).some((f) => f.endsWith(`${firstWait.pid}.json`));
+  const deadline = Date.now() + 5_000;
+  while (!hasWaiterFile()) {
+    assert.ok(Date.now() < deadline, 'firstWait left no waiter record');
+    await new Promise((r) => setTimeout(r, 20));
   }
+  assert.equal(firstWait.exitCode, null);
+
+  const dup = await run('wait', dir, '--timeout=0');
+  assert.equal(dup.code, 1);
+  assert.match(dup.stderr, new RegExp(`a wait already runs on this session: pid ${firstWait.pid} \\(t-grill-1\\)`));
+
+  // Bad --timeout fails BEFORE --replace can kill the healthy live waiter.
+  const badReplace = await run('wait', dir, '--replace', '--timeout=bad');
+  assert.equal(badReplace.code, 64);
+  assert.equal(firstWait.exitCode, null);
 
   // --replace terminates firstWait and takes over to receive round 2.
-  const replaced = run('wait', dir, '--replace', '--timeout=5');
+  const replaced = run('wait', dir, '--replace', '--timeout=15');
   assert.notEqual(await firstExited, 0);
   assert.equal(firstOut.join(''), '');
 

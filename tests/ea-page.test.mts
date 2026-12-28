@@ -644,12 +644,24 @@ test('next knows a live wait with its pane, sweeps dead ones, and wait refuses d
   assert.equal(dupWithPane.code, 1);
   assert.match(dupWithPane.stderr, new RegExp(`pid ${replaced.pid} \\(t230\\)`));
 
+  // Invalid --timeout fails BEFORE --replace can kill the healthy live waiter.
+  const badTimeoutReplace = await run('wait', dir, '--replace', '--timeout=notanumber');
+  assert.equal(badTimeoutReplace.code, 64);
+  assert.equal(replaced.child.exitCode, null);
+  assert.equal(await next(dir), running(replaced.pid, 't230') + open);
+
   const noPs = join(scratch, 'no-ps');
   mkdirSync(noPs);
   writeFileSync(join(noPs, 'ps'), '#!/bin/sh\nexit 126\n');
   chmodSync(join(noPs, 'ps'), 0o755);
   const nextWithoutPs = async () => (await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'next', dir)).stdout;
   assert.equal(await nextWithoutPs(), running(replaced.pid, 't230') + open);
+
+  // When ps cannot verify the waiter's start time, --replace refuses to signal the PID and leaves it alive.
+  const unverifiedReplace = await runCli(cli, { PATH: `${noPs}:${env.PATH}` }, 'wait', dir, '--replace', '--timeout=0');
+  assert.equal(unverifiedReplace.code, 1);
+  assert.match(unverifiedReplace.stderr, new RegExp(`cannot verify start time of pid ${replaced.pid}`));
+  assert.equal(replaced.child.exitCode, null);
 
   // SIGKILL leaves the record behind; next() sweeps it automatically.
   const [recordRel] = records();
@@ -661,6 +673,11 @@ test('next knows a live wait with its pane, sweeps dead ones, and wait refuses d
 
   // This process is alive, and started after the wait that left the record under its pid -> swept too.
   writeFileSync(join(waiters, recordRel, '..', `${process.pid}.json`), '{"startedAt":"2020-01-01T00:00:00.000Z"}');
+  assert.equal(await next(dir), START_WAIT + open);
+  assert.equal(records().length, 0);
+
+  // Corrupt / unparseable startedAt is treated as dead and swept cleanly.
+  writeFileSync(join(waiters, recordRel, '..', `${process.pid}.json`), '{"startedAt":"not-a-date"}');
   assert.equal(await next(dir), START_WAIT + open);
   assert.equal(records().length, 0);
 
@@ -2647,6 +2664,26 @@ test('brief enforces cross-tenant guard, refuses $AI_NOTEBOOK_PATH cwd, and hono
   assert.equal(nbRefused.code, 1);
   assert.match(nbRefused.stderr, /\$AI_NOTEBOOK_PATH/);
   assert.equal(existsSync(nbDesk), false);
+
+  // A child folder inside $AI_NOTEBOOK_PATH whose name starts with ".." is still inside the notebook.
+  const dotdotChild = join(notebook, '..notes');
+  mkdirSync(dotdotChild, { recursive: true });
+  const dotdotRefused = await exec(cli, { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: dotdotChild }, ['brief', nbDesk, file]);
+  assert.equal(dotdotRefused.code, 1);
+  assert.match(dotdotRefused.stderr, /\$AI_NOTEBOOK_PATH/);
+  assert.equal(existsSync(nbDesk), false);
+
+  // Empty or whitespace --repo= is rejected as a usage error and cannot bypass $AI_NOTEBOOK_PATH.
+  for (const emptyRepo of ['--repo=', '--repo=   ']) {
+    const emptyRes = await exec(
+      cli,
+      { env: { ...env, AI_NOTEBOOK_PATH: notebook }, cwd: notebookSub },
+      ['brief', nbDesk, file, emptyRepo],
+    );
+    assert.equal(emptyRes.code, 64, emptyRepo);
+    assert.match(emptyRes.stderr, /--repo needs a directory/);
+    assert.equal(existsSync(nbDesk), false);
+  }
 
   // Passing --repo from inside $AI_NOTEBOOK_PATH succeeds under alpha's tenant.
   const nbWithRepo = await exec(
