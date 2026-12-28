@@ -21,6 +21,7 @@ node --test --test-concurrency=16 tests/*.test.mts  # Run all agent-pages test s
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
+node --test tests/ea-launch.test.mts  # Starting and closing an EA, with a fake Herdr
 node --test tests/agent-pages-tenant.test.mts  # Tenants of scratch repositories and worktrees
 node --test tests/agent-pages-tenant-order.test.mts  # Saved order of tenants and how it merges
 node --test tests/agent-pages-server.test.mts  # Shared scripts, tenant routes, and when a push opens a tab
@@ -52,6 +53,8 @@ nix flake update prezto          # Move another pinned dependency (prezto, dracu
 A change to focus, the caret, scrolling, or what a page does when a request fails, hangs or loses its reply gets a case in `tests/agent-pages-browser.test.mts`, in place of a harness of its own; `tests/page-harness.mts` has real keys and clicks, several devices, and those network faults. Give each case its own `startPages`, and wait for a state with `until` or `fault().hit()`.
 
 `attention.mts` keeps the list of blocked agents. It runs one `hc events --json` while a tab is open and for 20 seconds after, and `claude/hooks/agent-pages-attention.sh` adds the command that a Claude Code session asks about through `api/attention`, which takes a POST from this machine only. `attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
+
+`ea/launch.mts` starts an EA in Herdr when a message finds none open on its desk, and ends one that it started after 24 quiet hours. Three rules hold there. Nothing starts while the state is unknown, so an unclear answer of `hc` counts as "maybe open". The arguments of `hc run` hold only values that the server made, never text of the user. Trust in `~/.claude.json` is read and never written. Herdr's unique name `ea-<desk id>` is what keeps a second server from starting a second EA. `EA_QUIET_SECONDS` shortens the day for a trial. A tenant without a desk has the page `ea/new-<tenant key>/`, whose first message makes the desk.
 
 `settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first.
 

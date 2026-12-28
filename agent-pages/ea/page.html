@@ -183,6 +183,9 @@
   .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
   .requests:not(:has(*)) { display: none; }
   .requests .new-request { justify-self: start; }
+  .ea-state { min-height: var(--tap, 1.75rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
+  .ea-state .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); overflow-wrap: anywhere; }
+  .ea-state .status::before { line-height: var(--lh); }
   .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .saved-ideas { min-width: 0; font-size: var(--fs-note); }
   .saved-ideas > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
@@ -367,7 +370,16 @@ const RESPONSES = [
   { label: 'Talk it through', description: 'Discuss it before anything happens.' },
 ];
 
+// The status whose mark each state of the EA borrows.
+const EA_MARKS = {
+  waiting: 'on-track', working: 'in-progress', starting: 'in-progress', stuck: 'unread', failed: 'blocked', refused: 'blocked', unknown: 'unread',
+};
+
 let view = null;
+// Whether an EA is open for this desk, as the server last said.
+let ea = null;
+let startError = '';
+let askedEa = false;
 // When the view came, on the clock of the page.
 let viewAt = 0;
 let current = null;
@@ -1119,7 +1131,7 @@ function Brief() {
     cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
   ];
   const left = talk.typed().filter((id) => typedAtSubmit.some((typed) => (view.folded?.[typed] ?? typed) === id));
-  const hasNews = isTold || refused || view?.unread?.late.length > 0 || cleared > 0 || left.length > 0;
+  const hasNews = isTold || refused || (view?.unread?.late.length > 0 && ea?.state !== 'starting') || cleared > 0 || left.length > 0;
   function goToTyped(e) {
     e.preventDefault();
     if (left[0] !== NEW && left[0] !== current) {
@@ -1210,6 +1222,22 @@ function Brief() {
     document.getElementById('overall-notes')?.focus();
   }
 
+  function startEa() {
+    if (ea.state === 'starting') return;
+    startError = '';
+    const before = ea;
+    ea = { ...ea, state: 'starting', text: 'Starting your EA…' };
+    draw();
+    follow(view.links.start, {}).then((next) => {
+      ea = next;
+      askEaLater(ea.askAgainIn);
+    }, (err) => {
+      ea = before;
+      startError = lostConnection(err) ? 'No connection, so nothing started.' : err.message;
+      askEaLater(ea.askAgainIn);
+    }).finally(() => keepPlace(draw));
+  }
+
   const activeWs = view?.workstreams.find((ws) => ws.id === current) ?? null;
 
   return html`
@@ -1221,11 +1249,11 @@ function Brief() {
       ${view ? html`
         <h1>${rich(view.title)}</h1>
         <div class="meta">
-          <time datetime=${view.asOf}>
+          ${view.asOf ? html`<time datetime=${view.asOf}>
             ${'As of ' + new Date(view.asOf).toLocaleString(undefined, {
               weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
             })}
-          </time>
+          </time>` : null}
           ${view.links.focus && view.agentPane ? html`
             <span class="pane">${`Agent pane: ${view.agentPane.label}`}<${GoButton} link=${view.links.focus} label=${view.agentPane.label} /></span>
           ` : null}
@@ -1239,6 +1267,12 @@ function Brief() {
         </div>
         <div class="requests">
           <${talk.NewRequest} current=${current} />
+          ${view.links.ea ? html`
+            <div class="ea-state">
+              <span class="status" role="status" data-status=${EA_MARKS[ea?.state]}>${startError || ea?.text}</span>
+              ${ea?.canStart ? html`<button type="button" onClick=${startEa}>${ea.state === 'none' ? 'Start your EA' : 'Try again'}</button>` : null}
+            </div>
+          ` : null}
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>
       ` : null}
@@ -1264,7 +1298,7 @@ function Brief() {
       <${OverallConflict} />
     </section>
     <div id="send" class="send" hidden=${!toAnswer && !hasNews}>
-      <${UnreadLine} message=${view?.unread?.late.length ? view.unread.message : null} />
+      <${UnreadLine} message=${view?.unread?.late.length && ea?.state !== 'starting' ? view.unread.message : null} />
       <span class="count" aria-live="polite">
         ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
         ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
@@ -1277,6 +1311,8 @@ function Brief() {
 /** The button that opens the workstream list on a narrow screen. Its markup is in the page, for `drawer`. */
 function drawToggle() {
   const ws = view.workstreams.find((w) => w.id === current);
+  $('#drawer-toggle').hidden = !ws;
+  if (!ws) return;
   const own = answersOf(ws);
   const badges = [['ready', own.filter(ready).length], ['waiting', own.filter(waiting).length]].map(([name, n]) => {
     const badge = $(`#drawer-toggle .${name}`);
@@ -1342,8 +1378,8 @@ function select() {
   const goesOn = (id) => view.folded?.[id] ?? id;
   current = goesOn(current);
   const named = goesOn(decodeURIComponent(location.hash.slice(1)));
-  current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named);
-  if (decodeURIComponent(location.hash.slice(1)) !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
+  current = shownWorkstream(view.workstreams.map((ws) => ws.id), current, named) ?? null;
+  if (current && decodeURIComponent(location.hash.slice(1)) !== current) history.replaceState(history.state, '', `#${encodeURIComponent(current)}`);
   seenHash = location.hash;
 }
 
@@ -1506,6 +1542,15 @@ const askUnreadLater = askLater(async () => {
   askUnreadLater(unread?.askAgainIn);
 });
 
+const askEaLater = askLater(async () => {
+  if (!view?.links.ea) return;
+  const next = await request(view.links.ea.href);
+  if (next.state !== ea?.state) startError = '';
+  ea = next;
+  keepPlace(draw);
+  askEaLater(ea.askAgainIn);
+});
+
 function retryPending() {
   if (overallDraft.pending() && conflicts(overall).length === 0) overallDraft.save();
   for (const answer of answers.values()) {
@@ -1517,12 +1562,27 @@ function load({ resend = true } = {}) {
   loading = loading.then(async () => {
     try {
       const asked = ++clock;
-      show(await request('api/view' + talk.query()), asked);
+      const [next, first] = await Promise.all([
+        request('api/view' + talk.query()),
+        // The line about the EA comes with the brief, so that it does not move what he is about to tap. Herdr can be slow.
+        ea === null ? Promise.race([request('api/ea').catch(() => null), new Promise((done) => setTimeout(done, 1_000))]) : null,
+      ]);
+      ea ??= first ?? null;
+      if (next.moved) {
+        talk.moveTo(next.moved.match(/\/ea\/([^/]+)\/$/)[1]);
+        location.replace(next.moved);
+        return;
+      }
+      show(next, asked);
       offlineLoad = false;
       problem = null;
       askViewLater();
       // A save the server refused, or one made on the brief before this one.
       if (resend) retryPending();
+      if (!askedEa) {
+        askedEa = true;
+        askEaLater(ea?.askAgainIn ?? 0);
+      }
       askUnreadLater(view.unread?.askAgainIn);
     } catch (err) {
       if (lostConnection(err)) {
@@ -1675,6 +1735,7 @@ connectEvents({
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
   onMessage: ({ kind, page }) => {
+    if (kind === 'ea') return askEaLater(0);
     if (page !== PAGE) load({ resend: kind !== 'draft' && kind !== 'conversation' });
   },
   onWake: ({ online }) => { load({ resend: online }).then(talk.flush); refreshPages(); refreshAttention(); },

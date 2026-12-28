@@ -25,7 +25,7 @@ import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
-import { requireOwner, shows, tenantPath } from '../tenant.mts';
+import { nameOfKey, requireOwner, shows, tenantKey, tenantName, tenantPath } from '../tenant.mts';
 import { shellQuote, type Unread, unreadAnswers } from '../unread.mts';
 import {
   type Brief,
@@ -46,6 +46,7 @@ import {
   type SentMessage,
 } from './conversation.mts';
 import { historyOf } from './history.mts';
+import { Launcher, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -783,10 +784,14 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
   writeDesk(dir, desk);
 };
 
+const parseKey = ({ key }: Record<string, unknown>): string => {
+  if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw new HttpError(400, '"key" must name the message');
+  return key;
+};
+
 /** Stores one message as a submission. A page that did not get the answer sends the same `key` again. */
 const sendMessage = (dir: string, body: Record<string, unknown>) => {
-  const { key } = body;
-  if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw new HttpError(400, '"key" must name the message');
+  const key = parseKey(body);
   const messages = messagesIn(dir);
   const known = messages.find((m) => m.key === key);
   if (known) return { n: known.n, workstream: known.message.workstream };
@@ -807,6 +812,95 @@ const sendMessage = (dir: string, body: Record<string, unknown>) => {
   writeJson(join(folder, `${n}.json`), { brief: current.n, key, submission });
   return { n, workstream: message.workstream };
 };
+
+/** The tabs of the running server. A command that imports this file has none. */
+let openTabs: Tabs | undefined;
+
+const launcher = new Launcher({
+  desk: (id) => desks()[id],
+  ids: () => shownDesks(null).map(({ id }) => id),
+  isIdle(dir) {
+    const { unread, unhandled, tasks } = deskFacts(dir);
+    return unread.length + unhandled.length === 0 && !tasks.some((t) => t.state === 'doing');
+  },
+  onChange: (id) => openTabs?.send(id, { kind: 'ea' }),
+  ...(process.env.EA_QUIET_SECONDS && { quietMs: Number(process.env.EA_QUIET_SECONDS) * 1000 }),
+});
+const QUIET_CHECK_MS = 5 * 60_000;
+
+/** Only a page that this server served may start a program, so unlike for other writes a missing origin is refused too. The server has checked that it matches. */
+const fromPage = ({ headers }: Request['req']) => headers.origin !== undefined;
+
+/** Starts an EA for a message that has none. The message is stored whatever comes of it. */
+function startFor(id: string, req: Request['req']): void {
+  if (fromPage(req)) launcher.start(id).catch((err) => console.error(`ea: ${id}: ${(err as Error).message}`));
+}
+
+/** The page of a tenant without a brief has this in place of the id of a desk. */
+const NEW_DESK = 'new-';
+const canBegin = (tenant: string) => unfit(tenant) === null;
+
+/** Makes a desk for a tenant that has none, with a brief that only says so, because everything on a desk belongs to a brief. */
+function makeDesk(tenant: string): string {
+  const { AI_NOTEBOOK_PATH: notebook } = process.env;
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString();
+  const stamp = local.slice(0, 16).replace('T', '-').replace(':', '');
+  const name = join(realpathSync(notebook!), '_bulk', 'ea', `${stamp}-ea-page`);
+  let dir = name;
+  for (let i = 2; existsSync(dir); i += 1) dir = `${name}-${i}`;
+  const brief: Brief = {
+    title: tenantName(tenant), asOf: now.toISOString(), summary: 'Your EA has not written a brief here yet.', workstreams: [],
+  };
+  writeJson(join(dir, 'briefs', '1.json'), { ...brief, pushedAt: now.toISOString() });
+  writeJson(desksPath(), { ...desks(), [deskId(dir)]: { dir, tenant } });
+  return dir;
+}
+
+/** Answers for the page of a tenant that has no brief yet. Its first message makes the desk. */
+async function handleNewDesk({ req, res, site }: Request, id: string, path: string): Promise<void> {
+  const key = id.slice(NEW_DESK.length);
+  const tenant = site.tenants().find((t) => tenantKey(t) === key);
+  if (!tenant || !canBegin(tenant)) return sendText(res, 404, 'no such desk');
+  const at = `${site.root}${tenantPath(tenant)}${MOUNT}${id}/`;
+  const existing = shownDesks(key).at(-1);
+  const moved = existing && deskHref(site.root, existing.id, tenant);
+  switch (`${req.method} ${path}`) {
+    case 'GET ':
+      if (!moved) return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
+      res.writeHead(302, { location: moved, 'cache-control': 'no-store' });
+      res.end();
+      return;
+    case 'GET events':
+      return site.tabs.open(req, res, id);
+    case 'GET api/view':
+      return sendJson(res, moved ? { moved } : {
+        n: 0, title: nameOfKey(key), summary: 'There is no brief for this repository yet. Your first message makes one.',
+        workstreams: [], notes: '', drafts: {}, sent: {}, undone: {}, contexts: {}, offBrief: [], saved: [], folded: {},
+        maxMessage: MAX_TEXT, now: Date.now(), unread: null, related: {},
+        links: { message: { href: `${at}api/message`, method: 'POST' } } satisfies Links,
+      });
+    case 'POST api/message': {
+      const body = await readJsonBody(req);
+      parseKey(body);
+      const request = { ...body, workstream: undefined, attachments: undefined };
+      // Another device can have made the desk while the body arrived.
+      let dir = shownDesks(key).at(-1)?.dir;
+      if (!dir) {
+        parseMessage('/', request, { n: 1, known: new Set(), messages: [] });
+        dir = makeDesk(tenant);
+      }
+      const sent = sendMessage(dir, request);
+      site.tabs.send(id, { kind: 'conversation' });
+      site.tabs.send(deskId(dir), { kind: 'conversation' });
+      site.tabs.linksChanged();
+      startFor(deskId(dir), req);
+      return sendJson(res, sent);
+    }
+    default:
+      return sendText(res, 404, 'not found');
+  }
+}
 
 /** Stores what the EA writes in a conversation. */
 const writeEntry = async (tabs: Tabs, req: Request['req']) => {
@@ -1017,6 +1111,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
+    ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
   };
   const after = unfinishedNeeds(current.brief);
@@ -1094,14 +1189,22 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     await writeEntry(tabs, req);
     return sendJson(res, { ok: true });
   }
+  if (req.method === 'POST' && path === 'api/close') {
+    const { dir, terminal } = await readJsonBody(req);
+    const known = typeof dir === 'string' && existsSync(dir) ? deskId(dir) : '';
+    if (!desks()[known]) throw new HttpError(404, 'no such desk');
+    await launcher.close(known, terminal);
+    return sendJson(res, { ok: true });
+  }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
-    if (!newest) return sendText(res, 404, 'no brief yet');
-    res.writeHead(302, { location: `${base}${MOUNT}${newest.id}/`, 'cache-control': 'no-store' });
+    if (!newest && !tenant) return sendText(res, 404, 'no brief yet');
+    res.writeHead(302, { location: `${base}${MOUNT}${newest?.id ?? NEW_DESK + tenant}/`, 'cache-control': 'no-store' });
     res.end();
     return;
   }
   const [id, ...rest] = path.split('/');
+  if (id.startsWith(NEW_DESK) && rest.length) return handleNewDesk({ req, res, path, query, tenant, site }, id, rest.join('/'));
   const dir = desks()[id]?.dir;
   if (!dir || rest.length === 0) return sendText(res, 404, 'no such desk');
   switch (`${req.method} ${rest.join('/')}`) {
@@ -1142,8 +1245,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/message': {
       const sent = sendMessage(dir, await readJsonBody(req));
       tabs.send(id, { kind: 'conversation' });
+      startFor(id, req);
       return sendJson(res, sent);
     }
+    case 'GET api/ea':
+      return sendJson(res, await launcher.look(id));
+    case 'POST api/start':
+      if (!fromPage(req)) throw new HttpError(403, 'only the page may start an EA');
+      return sendJson(res, await launcher.start(id));
     case 'POST api/focus': {
       const pane = desks()[id]?.agentPane;
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');
@@ -1161,8 +1270,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const eaPage: Page = {
   name: 'Briefs',
   mount: MOUNT,
-  localOnly: ['api/push', 'api/entry'],
+  localOnly: ['api/push', 'api/entry', 'api/close'],
+  run(tabs) {
+    openTabs = tabs;
+    const quiet = Number(process.env.EA_QUIET_SECONDS ?? Infinity) * 1000;
+    setInterval(() => void launcher.askQuietOnes(), Math.min(QUIET_CHECK_MS, quiet / 4)).unref();
+  },
   waiting,
+  canBegin,
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   related,
   openItems,

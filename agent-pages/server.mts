@@ -142,6 +142,8 @@ export type Site = {
   base: string;
   /** What the other pages hold about the agent in a terminal. */
   related(terminal: string | undefined): ({ page: string } & Related)[];
+  /** The tenants that own something on any page. */
+  tenants(): string[];
 };
 
 export type Request = {
@@ -161,8 +163,12 @@ export type Page = {
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
+  /** Runs once, when the server starts. */
+  run?(tabs: Tabs): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
   waiting(tenant: string | null): number | null;
+  /** Whether the user can begin something here for a tenant that the page holds nothing of. */
+  canBegin?(tenant: string): boolean;
   /** The tenants that own something the page holds. */
   tenants(): string[];
   /** Each link starts at `root` and goes to the tenant of what it shows. */
@@ -205,6 +211,7 @@ export async function serve(pages: Page[]): Promise<void> {
   const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets, (open) => attention.tabsOpen(open));
   const prefix = `/${token}/`;
 
+  const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
   // A tenant opens on the first page that has something to show: its brief, else its grills.
   const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
   /**
@@ -258,10 +265,11 @@ export async function serve(pages: Page[]): Promise<void> {
     if (rest === 'api/ping') return sendJson(res, { version: ownVersion, pid: process.pid });
     if (rest === 'api/tabs') return sendJson(res, { open: await tabs.anyOpen() });
     if (rest === 'api/pages') {
+      const owner = allTenants().find((t) => tenantKey(t) === tenant);
       return sendJson(
         res,
-        pages.flatMap(({ name, mount, waiting }) => {
-          const n = waiting(tenant);
+        pages.flatMap(({ name, mount, waiting, canBegin }) => {
+          const n = waiting(tenant) ?? (owner && canBegin?.(owner) ? 0 : null);
           return n === null ? [] : [{ name, href: base + mount, waiting: n }];
         }),
       );
@@ -279,7 +287,7 @@ export async function serve(pages: Page[]): Promise<void> {
         const links = repo && shown.current ? repositoryLinks(repo) : undefined;
         return { key, shown: links ? { ...shown, links } : shown };
       };
-      const items = [...new Set(pages.flatMap((p) => p.tenants()))]
+      const items = allTenants()
         .map((t) => entry(tenantName(t), tenantKey(t), t));
       // The tenant of the URL stays in the list after its last session or brief is gone,
       // so the column of circles still shows where the user is.
@@ -315,7 +323,7 @@ export async function serve(pages: Page[]): Promise<void> {
       return sendJson(res, { ok: true, order });
     }
     if (rest === 'api/attention' && req.method === 'GET') {
-      const known = new Set(pages.flatMap((p) => p.tenants()));
+      const known = new Set(allTenants());
       return sendJson(res, readBlocked()(tenant).map(({ pane, tenant: owner, ...alert }) => ({
         ...alert,
         tenantName: owner && tenantName(owner),
@@ -379,7 +387,7 @@ export async function serve(pages: Page[]): Promise<void> {
       terminal === undefined ? [] : pages
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
-    const site = { tabs, root: prefix, base, related };
+    const site = { tabs, root: prefix, base, related, tenants: allTenants };
     rememberDevice(req, res, token);
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };
@@ -399,6 +407,7 @@ export async function serve(pages: Page[]): Promise<void> {
     });
   });
   const port = await listen(server, serverPort());
+  for (const page of pages) page.run?.(tabs);
   setInterval(() => tabs.keepAlive(), 25_000).unref();
   writeJson(serverInfoPath(), {
     port,

@@ -404,6 +404,16 @@ export function conversations({ desk, getView, draw, load, sent }) {
       ]);
       return [...wanted].filter(([id]) => !ids.has(id)).map(([id, name]) => ({ id, name: name || id }));
     },
+    /** Takes what was typed and not yet sent along to the desk that the first message made. */
+    moveTo(id) {
+      for (const kind of ['typed', 'outbox']) {
+        for (const [key, value] of saved(kind)) {
+          save(store(kind, key), null);
+          save(`ea-${kind}:${id}:${key}`, value);
+        }
+      }
+      outbox = [];
+    },
     /** The composers that hold a text which was not sent, by the id of their workstream. */
     typed: () => [...composers].filter(([, own]) => own.text.trim()).map(([id]) => id),
     goTo: open,

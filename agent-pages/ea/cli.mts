@@ -20,6 +20,7 @@ import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
+import { claimClose } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { nextLines } from './next.mts';
 import {
@@ -67,6 +68,11 @@ const USAGE = `usage:
       there is one (exit 0). A submission with "message" is what the user wrote
       in a conversation. Exit 2 if the timeout passes first. Refuses to
       start if another wait already runs on <dir>, unless --replace is given.
+      It can also print a "close" request, only in a session that the page
+      started, after a day without work.
+  ea-page close <dir>
+      Agree to a "close" request: the server checks that nothing is left to do,
+      then ends this terminal.
   ea-page log <dir>
       Print every submission as markdown: each item the user answered in the
       words of the brief he read, with his pick, notes, rejected options and
@@ -176,11 +182,18 @@ async function wait(args: string[]): Promise<number> {
   const dir = deskDir(dirArg);
   await acquireWaiter(dir, { replace, target: 'desk' });
   return await poll(timeout, 'nothing submitted yet', () => {
-    const submission = claimSubmission(dir);
+    const submission = claimSubmission(dir) ?? claimClose(dir);
     if (!submission) return undefined;
     console.log(JSON.stringify(submission, null, 2));
     return 0;
   });
+}
+
+async function close(args: string[]): Promise<number> {
+  const [dirArg] = positional(args, 1);
+  await call(await ensureServer(), 'ea/api/close', { dir: deskDir(dirArg), terminal: process.env.HC_TERMINAL_ID });
+  console.log('This terminal ends now.');
+  return 0;
 }
 
 function log(args: string[]): number {
@@ -219,4 +232,4 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, log, list, open });
+await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, close, log, list, open });

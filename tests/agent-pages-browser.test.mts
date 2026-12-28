@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2781,5 +2781,70 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => page.texts('.lines .chip a'), ['[Image #1]']);
     assert.equal(pages.submission('work').submission.message.text, '[Image #1] see');
     assert.equal(existsSync(pages.submission('work').submission.message.attachments[0].path), true);
+  });
+
+  test('a message that finds no EA tells how the start goes, until the EA waits for messages', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'start', workstream('api'));
+    const page = await browser.page(t, url, { width: 390 });
+    const state = () => page.texts('.ea-state');
+    await until(state, ['No EA is open. A new message starts one. Start your EA']);
+    await page.click('.steer button', 'Message');
+    await page.type('go on');
+    await page.click('.composer button', 'Send');
+    await until(state, ['Starting your EA…']);
+    await page.click('.composer textarea');
+    await page.type('and more');
+    await until(() => JSON.parse(readFileSync(join(pages.folder('start'), 'ea.json'), 'utf8')).terminal, 't9');
+    pages.herdr.started({ foreground: { name: 'claude' }, status: { state: 'blocked' } });
+    await until(state, ['Your EA in Herdr (t9) waits on a prompt. Answer it there.']);
+    const waiters = join(pages.folder('home'), 'waiters', dirId(pages.folder('start')));
+    mkdirSync(waiters, { recursive: true });
+    const pane = { host: 'herdr', id: 't9', label: 'Herdr t9', raise: [] };
+    writeFileSync(join(waiters, `${process.pid}.json`), JSON.stringify({ startedAt: new Date().toISOString(), agentPane: pane }));
+    pages.herdr.started({ foreground: { name: 'claude' }, status: { state: 'working' } });
+    await page.eval(() => document.dispatchEvent(new Event('visibilitychange')));
+    await until(state, ['Your EA is open and gets your messages.']);
+    assert.equal(await page.value('.composer textarea'), 'and more');
+    assert.equal(pages.herdr.runs().length, 1);
+  });
+
+  test('a start that fails says why, and its button tries again', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.refuseRuns('no room');
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'fail', workstream('api')));
+    const state = () => page.texts('.ea-state');
+    await page.click('.ea-state button', 'Start your EA');
+    await until(state, ['Your EA could not start: Herdr refused: no room. Try again']);
+    pages.herdr.refuseRuns(null);
+    const lost = page.fault('api/start', 'lost-request');
+    await page.click('.ea-state button', 'Try again');
+    await lost.hit();
+    await until(state, ['No connection, so nothing started. Try again']);
+    await page.click('.ea-state button', 'Try again');
+    await until(state, ['Starting your EA…']);
+    assert.equal(pages.herdr.runs().length, 2);
+  });
+
+  test('a repository without a brief takes a first request, and both devices go to the desk it makes', async (t) => {
+    const pages = await startPages(t);
+    const grill = await pages.round('first', questions('a'), pages.repository('shop'));
+    const url = `${grill.split('#')[0]}ea/`;
+    const [phone, other] = await Promise.all([browser.page(t, url, { width: 390 }), browser.page(t, url)]);
+    assert.deepEqual(await phone.texts('h1'), ['shop']);
+    await other.click('button', 'New request');
+    await other.type('half a thought');
+    await phone.click('button', 'New request');
+    await phone.type('Sort the shelves');
+    const lost = phone.fault('api/message', 'lost-reply');
+    await phone.click('.composer button', 'Send');
+    await lost.hit();
+    for (const page of [phone, other]) {
+      await page.until(() => /\/ea\/[0-9a-f]{12}\//.test(location.pathname), true);
+      await until(() => page.texts('.workstream h2'), ['Sort the shelves']);
+    }
+    await until(() => other.value('#new-request'), 'half a thought');
+    await until(() => phone.texts('.lines .mine .formatted'), ['Sort the shelves']);
+    await until(() => pages.herdr.runs().length, 1);
   });
 });
