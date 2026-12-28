@@ -6,7 +6,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 # A stub records what the hook would send, and `sleeps` makes the server hang.
-mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tmpdir"
+mkdir -p "$tmp/bin" "$tmp/home"
 cat > "$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$STUB_DIR/args"
@@ -16,7 +16,7 @@ body=$(cat)
 echo "$body" >> "$STUB_DIR/sent"
 STUB
 chmod +x "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH" STUB_DIR="$tmp" TMPDIR="$tmp/tmpdir" AGENT_PAGES_HOME="$tmp/home"
+export PATH="$tmp/bin:$PATH" STUB_DIR="$tmp" AGENT_PAGES_HOME="$tmp/home"
 export HC_TERMINAL_ID=t7 REX_BLOCK='' CLAUDE_CODE_ENTRYPOINT=cli
 
 fail() {
@@ -86,6 +86,15 @@ CLAUDE_CODE_ENTRYPOINT=sdk-cli run_hook set "$(call one)"
 sleep 0.3
 [[ "$(sent)" == 6 ]] || fail "reported a request of claude -p"
 echo "PASS: stays quiet in claude -p"
+
+rm "$tmp/sent"
+touch "$tmp/sleeps"
+run_hook set "$(call quick)"
+for _ in {1..100}; do compgen -G "$tmp/home/attention/*" >/dev/null && break; sleep 0.02; done
+rm "$tmp"/home/attention/* "$tmp/sleeps"
+wait_sent 2
+jq -se '.[0].action == "set" and .[1] == {id: .[0].id, action: "clear"}' "$tmp/sent" >/dev/null || fail "an early answer left the request"
+echo "PASS: an answer that comes while the request is on its way still clears it"
 
 touch "$tmp/sleeps"
 SECONDS=0

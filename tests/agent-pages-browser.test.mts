@@ -826,7 +826,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
     await brief([]);
     await until(async () => (await pastEntries(mine)).length, 31);
-    await until(top, before);
+    await until(async () => Math.abs(await top() - before) <= 1, true);
   });
 
   test('a brief draws from a server that is older than past answers and handoffs', async (t) => {
@@ -2216,6 +2216,36 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
         pages.herdr.status('t2', null);
         await steady(0);
         await page.close();
+      }
+    }
+  });
+
+  test('a banner does not move the text that the user reads, at the top of the page or further down', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const long = workstream('a', { questions: Array.from({ length: 12 }, (_, i) => ({ ...decision.questions[0], id: `q${i}` })) });
+    const urls = [
+      await pages.round('reading', questions(...Array.from({ length: 12 }, (_, i) => `q${i}`))), await pages.brief('reading-brief', long),
+    ];
+    for (const width of [1280, 390]) {
+      for (const url of urls) {
+        for (const from of [0, 700]) {
+          const page = await browser.page(t, url, { width });
+          // The first list of alerts, which is empty, has to be there before the banner comes.
+          await sleep(300);
+          await page.eval((y) => scrollTo(0, y), from);
+          await page.eval(() => { (window as any).__read = document.elementFromPoint(innerWidth / 2, innerHeight / 2); });
+          const top = () => page.eval(() => new Promise<number>((done) => requestAnimationFrame(() => requestAnimationFrame(() =>
+            done((window as any).__read.getBoundingClientRect().top)))));
+          const before = await top();
+          for (const [status, count] of [[blocked('one'), 1], [null, 0]] as const) {
+            if (status) block(pages, 't1', status);
+            else pages.herdr.status('t1', null);
+            await until(async () => (await rows(page)).length, count);
+            assert.ok(Math.abs(await top() - before) <= 1, `${width} ${from} ${count}: ${before} is now ${await top()}`);
+          }
+          await page.close();
+        }
       }
     }
   });

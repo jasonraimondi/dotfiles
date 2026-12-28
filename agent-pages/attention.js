@@ -18,6 +18,7 @@ const host = document.querySelector('#attention');
 let alerts = [];
 let announced = new Set();
 let asked = 0;
+let drawn = false;
 
 function waited(since) {
   const minutes = Math.floor((Date.now() - since) / 60_000);
@@ -45,12 +46,13 @@ function draw() {
 }
 
 /**
- * Keeps the field the user types in where it is while `change` alters the page above it, or else what a scrolled page
- * shows. A browser with scroll anchoring does the same, but not for a page at its very top.
+ * Keeps the field the user types in, or else the text he reads, where it is while `change` alters the page above it.
+ * A browser with scroll anchoring does the same, but not for a page at its very top. There the first draw may push the
+ * page down, because the user has not begun to read and the banner would cover the title.
  */
 function holdPlace(change) {
   const field = document.activeElement?.closest('textarea, input');
-  const seen = field ?? (scrollY > 0 ? document.elementFromPoint(innerWidth / 2, innerHeight / 2) : null);
+  const seen = field ?? (scrollY > 0 || drawn ? document.elementFromPoint(innerWidth / 2, innerHeight / 2) : null);
   const top = seen?.getBoundingClientRect().top;
   const anchored = scrollY > 0 && CSS.supports('overflow-anchor', 'auto');
   change();
@@ -86,9 +88,12 @@ export async function refreshAttention() {
   } catch {
     return;
   }
-  if (mine !== asked || (!next.length && !alerts.length)) return;
+  if (mine !== asked) return;
+  const nothing = !next.length && !alerts.length;
   alerts = next;
-  holdPlace(draw);
+  if (!nothing) holdPlace(draw);
+  drawn = true;
+  if (nothing) return;
   const fresh = alerts.filter((a) => !announced.has(a.id));
   announced = new Set(alerts.map((a) => a.id));
   if (fresh.length) announce(fresh.map((a) => `${headline(a)}: ${nameOf(a)}`).join('. '));

@@ -46,6 +46,7 @@ test('one hc runs while tabs are open, survives a reload, and ends after the las
   attention.tabsOpen(0);
   attention.tabsOpen(1);
   await sleep(120);
+  assert.deepEqual(shown(), [['t1', 'permission', 'rm build']]);
   assert.equal(herdr.starts().length, 1);
   assert.equal(herdr.starts()[0].args, 'events --json');
   attention.tabsOpen(0);
@@ -78,6 +79,41 @@ test('an hc that ends takes its terminals off the page, and its successor brings
   await until(() => shown().length, 1);
   assert.equal(attention.alerts()[0].id, id);
   assert.equal(changes(), 3);
+});
+
+test('a list that is stopped while hc is gone does not start hc again', async (t) => {
+  const { herdr, attention } = follow(t, { retryMs: 300 });
+  attention.tabsOpen(1);
+  await until(() => herdr.starts().length, 1);
+  process.kill(herdr.starts()[0].pid);
+  await until(() => alive(herdr.starts()[0].pid), false);
+  await sleep(50);
+  attention.stop();
+  await sleep(500);
+  assert.equal(herdr.starts().length, 1);
+});
+
+test('a request that outlasts its hook report and every tab is still the same incident', async (t) => {
+  const { herdr, attention, shown } = follow(t, { ttlMs: 100 });
+  attention.report(report());
+  const [{ id }] = attention.alerts();
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('Bash')));
+  attention.tabsOpen(1);
+  await until(() => attention.alerts()[0]?.tenant, tmpdir());
+  await until(() => herdr.starts().length, 1);
+  await sleep(150);
+  assert.equal(attention.alerts()[0].id, id);
+  attention.tabsOpen(0);
+  await until(shown, []);
+  attention.tabsOpen(1);
+  await until(() => shown().length, 1);
+  assert.equal(attention.alerts()[0].id, id);
+
+  herdr.status('t1', working);
+  await until(shown, []);
+  herdr.status('t1', blocked('Bash'));
+  await until(() => shown().length, 1);
+  assert.notEqual(attention.alerts()[0].id, id);
 });
 
 test('damaged and unknown lines change nothing, and the lines after them count', async (t) => {
@@ -171,6 +207,28 @@ test('what a hook said of an earlier request does not describe the next one', as
   herdr.snapshot(terminal('t1', tmpdir(), blocked('rm -r other'), Date.now() + 60_000));
   attention.tabsOpen(1);
   await until(shown, [['t1', 'permission', 'rm -r other']]);
+});
+
+test('a hook alert that Herdr never saw blocked ends once Herdr says that the agent went on later', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  herdr.snapshot(terminal('mark', tmpdir(), blocked('mark')));
+  attention.tabsOpen(1);
+  await until(() => shown().length, 1);
+  attention.report(report());
+  herdr.status('t1', working);
+  herdr.status('mark', working);
+  await until(shown, [['t1', 'permission', 'Bash: make deploy']]);
+  herdr.status('t1', working, Date.now() + 10_000);
+  await until(shown, []);
+});
+
+test('a question keeps its own words, and a terminal of another machine has no tenant here', async (t) => {
+  const { herdr, attention, shown } = follow(t);
+  attention.report(report());
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('Which?', 'question')), terminal('box/t1', tmpdir(), blocked('far')));
+  attention.tabsOpen(1);
+  await until(() => shown().sort(), [['box/t1', 'permission', 'far'], ['t1', 'question', 'Which?']]);
+  assert.equal(attention.alerts().find((a) => a.terminal === 'box/t1')!.tenant, null);
 });
 
 test('a hook alert ends with its clear, and by itself after its time', async (t) => {

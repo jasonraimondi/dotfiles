@@ -76,6 +76,8 @@ export class Attention {
 
   #blocks = new Map<string, Block>();
   #reports = new Map<string, Report>();
+  /** The last block of each terminal and the time of its status. It outlives `#blocks`, so that an incident keeps its id. */
+  #seen = new Map<string, { at: number; block: Block }>();
   #tenants = new Map<string, string>();
   #shown = '[]';
 
@@ -234,6 +236,7 @@ export class Attention {
         this.#status(terminal.address, terminal.status, terminal.status_ms, before.get(terminal.address));
         this.#place(terminal);
       }
+      for (const terminal of this.#seen.keys()) if (!this.#blocks.has(terminal)) this.#seen.delete(terminal);
       return this.#changed();
     }
     if (message.method !== 'event' || typeof params.terminal !== 'string' || seq <= this.#seq) return;
@@ -253,6 +256,7 @@ export class Attention {
     const pane = before?.pane ?? herdrPane(terminal);
     if (!isRecord(status) || status.state !== 'blocked') {
       this.#blocks.delete(terminal);
+      this.#seen.delete(terminal);
       // A hook can be a moment ahead of Herdr, so an old status does not end what it said.
       for (const [id, report] of this.#reports) {
         if (paneKey(report.pane) === paneKey(pane) && (before || Number(at) > report.since + SETTLE_MS)) this.#reports.delete(id);
@@ -262,10 +266,9 @@ export class Attention {
     const since = typeof at === 'number' ? at : Date.now();
     const kind = kindOf(status.kind);
     const summary = tidy(status.msg);
-    if (before?.kind === kind && before.summary === summary) {
-      this.#blocks.set(terminal, before);
-      return;
-    }
+    const seen = this.#seen.get(terminal);
+    const same = before ?? (seen?.at === since ? seen.block : undefined);
+    if (same?.kind === kind && same.summary === summary) return this.#block(same, since);
     const block: Block = {
       id: `${terminal}:${since}`,
       kind,
@@ -278,7 +281,12 @@ export class Attention {
     };
     const report = [...this.#reports.values()].findLast((r) => describes(r, block));
     if (report) block.id = report.id;
-    this.#blocks.set(terminal, block);
+    this.#block(block, since);
+  }
+
+  #block(block: Block, at: number): void {
+    this.#blocks.set(block.terminal, block);
+    this.#seen.set(block.terminal, { at, block });
   }
 
   /** The folder of a terminal can change without an event, so it is asked for when the terminal gets blocked. */

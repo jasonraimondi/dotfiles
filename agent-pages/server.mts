@@ -207,17 +207,29 @@ export async function serve(pages: Page[]): Promise<void> {
 
   // A tenant opens on the first page that has something to show: its brief, else its grills.
   const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
-  /** The agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists. */
-  const blockedIn = (key: string | null) => attention.alerts().filter(({ tenant, terminal }) =>
-    key === null || (tenant !== null && tenantKey(tenant) === key) ||
-    (terminal !== null && pages.some((p) =>
-      p.related(terminal, prefix).some((r) => r.href.startsWith(prefix + keyPath(key))))));
+  /**
+   * Gives the agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists.
+   * It is made for one request, because it keeps what it read of the briefs and grills.
+   */
+  const readBlocked = () => {
+    const alerts = attention.alerts();
+    const links = new Map<string, string[]>();
+    const linksOf = (terminal: string) => {
+      const known = links.get(terminal) ?? pages.flatMap((p) => p.related(terminal, prefix).map((r) => r.href));
+      links.set(terminal, known);
+      return known;
+    };
+    return (key: string | null) => alerts.filter(({ tenant, terminal }) =>
+      key === null || (tenant !== null && tenantKey(tenant) === key) ||
+      (terminal !== null && linksOf(terminal).some((href) => href.startsWith(prefix + keyPath(key)))));
+  };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
     if (!url?.pathname.startsWith(prefix)) {
       // The one path that the cookie opens. Every other path needs the token.
       if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
+        const blockedIn = readBlocked();
         return sendStartPage(res, pages, prefix, (key) => blockedIn(key).length);
       }
       return sendText(res, 404, 'not found');
@@ -255,6 +267,7 @@ export async function serve(pages: Page[]): Promise<void> {
       );
     }
     if (rest === 'api/tenants') {
+      const blockedIn = readBlocked();
       const entry = (name: string, key: string, repo?: string) => {
         const shown = {
           name,
@@ -303,7 +316,7 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (rest === 'api/attention' && req.method === 'GET') {
       const known = new Set(pages.flatMap((p) => p.tenants()));
-      return sendJson(res, blockedIn(tenant).map(({ pane, tenant: owner, ...alert }) => ({
+      return sendJson(res, readBlocked()(tenant).map(({ pane, tenant: owner, ...alert }) => ({
         ...alert,
         tenantName: owner && tenantName(owner),
         tenantHref: owner && known.has(owner) ? prefix + keyPath(tenantKey(owner)) + landing(tenantKey(owner)) : null,

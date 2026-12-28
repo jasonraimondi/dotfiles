@@ -250,8 +250,6 @@ cat "${folder}/hc.$2.json"
 export type Pages = {
   /** The Herdr that the server follows. */
   herdr: ReturnType<typeof fakeHerdr>;
-  /** Sends what the hook of an agent sends. */
-  attention(body: object): Promise<void>;
   /** Pushes a round to the grill `name` and returns the address of the grill. */
   round(name: string, round: object, tenant?: string): Promise<string>;
   /** Ends the grill `name`, as its agent does. */
@@ -309,7 +307,6 @@ export async function startPages(t: TestContext): Promise<Pages> {
   };
   return {
     herdr,
-    attention: (body) => post('api/attention', body),
     async round(name, round, tenant = defaultTenant) {
       await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
