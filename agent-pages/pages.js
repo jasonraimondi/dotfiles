@@ -462,14 +462,13 @@ const pageTab = ({ name, href, waiting }, current) => html`
 `;
 
 // What the header shows: the tenant and the pages that the server listed last.
-let shown = { tenant: { name: '' }, pages: [], multiTenant: false };
+let shown = { tenant: { name: '' }, pages: [] };
 
 /** Draws the header of the sidebar, on every page the same. */
 export function drawHeader() {
-  const { tenant, pages, current, multiTenant } = shown;
+  const { tenant, pages, current } = shown;
   const header = document.querySelector('#page-header');
   if (!header) return;
-  header.toggleAttribute('data-multi-tenant', Boolean(multiTenant));
   render(html`
     <p id="tenant" title=${tenant.name}>${tenant.name}</p>
     <div id="header-icons">${externalLinks(tenant.links ?? {})}${settingsLink}</div>
@@ -510,7 +509,6 @@ export async function refreshPages() {
     tenant: tenants.find((t) => t.current) ?? { name: '' },
     pages,
     current,
-    multiTenant: tenants.length > 1,
   };
   drawHeader();
 }

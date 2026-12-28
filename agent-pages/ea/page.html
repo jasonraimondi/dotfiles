@@ -8,6 +8,7 @@
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <link rel="stylesheet" href="../../base.css">
 <style>
+@layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
     scroll-padding-block-start: calc(var(--bar) + 1px);
@@ -19,15 +20,15 @@
   h2, h4 { font-size: var(--fs); font-weight: 600; }
   h3 { font-size: var(--fs-lead); font-weight: 600; }
 
-  nav li { border-block-end: 1px solid var(--line-soft); }
-  nav a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-  nav a[aria-current="page"] { position: relative; background: var(--selected); }
-  nav a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  nav a[aria-current="page"] .status { color: inherit; }
-  nav a:focus-visible { outline-offset: -2px; }
+  #drawer li { border-block-end: 1px solid var(--line-soft); }
+  #drawer a { display: block; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  #drawer a[aria-current="page"] { position: relative; background: var(--selected); }
+  #drawer a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  #drawer a[aria-current="page"] .status { color: inherit; }
+  #drawer a:focus-visible { outline-offset: -2px; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
-  nav .ready { margin-inline-start: auto; }
-  nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
+  #drawer .ready { margin-inline-start: auto; }
+  #drawer .waiting { float: inline-end; margin-inline-start: 0.4rem; }
   .status { --status: var(--muted); --mark: '○'; display: flex; align-items: center; gap: 0.35rem; font-size: var(--small); }
   .status::before { content: var(--mark) / ''; flex: none; width: 1em; font-weight: 700; line-height: 1; text-align: center; color: var(--status); }
   .status[data-status="waiting-on-you"] { --status: var(--accent); --mark: '●'; }
@@ -214,9 +215,13 @@
     .workstream > header { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); }
   }
 
+  @media (height < 28rem) and (pointer: coarse) {
+    :root { scroll-padding-block-start: 0; }
+  }
+
   @media (hover: hover) {
-    nav a:hover { background: var(--hover); }
-    nav a[aria-current="page"]:hover { background: var(--selected); }
+    #drawer a:hover { background: var(--hover); }
+    #drawer a[aria-current="page"]:hover { background: var(--selected); }
     summary:hover { background: var(--hover); }
     .tally button.waiting:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
   }
@@ -224,12 +229,13 @@
   @media (pointer: coarse) {
     .tools { gap: 0.25rem 0.35rem; }
     .tools button { padding-inline: 0.65rem; }
-    nav a { padding-block: 0.7rem; }
+    #drawer a { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
+}
 </style>
 </head>
 <body class="app-shell">
@@ -304,6 +310,7 @@ let lastSent = null;
 let problem = null;
 let refused = null;
 let sending = false;
+let uploading = 0;
 let connectionStatus = 'connecting';
 let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
@@ -548,9 +555,9 @@ function OverallConflict() {
   `;
 }
 
-function changed(answer, values, delay, target = 'notes') {
+function changed(answer, values, delay, target = 'notes', keepUploadError = false) {
   answer.savedTarget = target;
-  if (target !== 'edit') answer.uploadError = '';
+  if (target !== 'edit' && !keepUploadError) answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
   if (answer.badge === 'New' || answer.picked.length > 0 || answer.unclear) answer.badge = null;
@@ -602,6 +609,7 @@ function Item({ answer }) {
     const say = (text) => { answer.saved = text; draw(); };
     say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({ brief: String(view.n), key, name: file.name || 'pasted' });
+    uploading += 1;
     try {
       const attachment = await uploadAttachment(link, query, file);
       if (!answer.attachments.some((a) => a.marker === attachment.marker)) {
@@ -611,12 +619,12 @@ function Item({ answer }) {
       const nextNotes = textarea && !textarea.readOnly
         ? insertMarker(textarea, attachment.marker)
         : (answer.notes ? `${answer.notes} ${attachment.marker} ` : `${attachment.marker} `);
-      const keptError = answer.uploadError;
-      changed(answer, { notes: nextNotes }, 0);
-      answer.uploadError = keptError;
+      changed(answer, { notes: nextNotes }, 0, 'notes', true);
     } catch (err) {
       answer.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
       draw();
+    } finally {
+      uploading -= 1;
     }
   }
   function uploadBatch(files) {
@@ -1024,6 +1032,7 @@ function Brief() {
     const say = (text) => { overall.saved = text; draw(); };
     say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({ brief: String(view.n), overall: '1', name: file.name || 'pasted' });
+    uploading += 1;
     try {
       const attachment = await uploadAttachment(link, query, file);
       if (!overall.attachments.some((a) => a.marker === attachment.marker)) {
@@ -1040,6 +1049,8 @@ function Brief() {
     } catch (err) {
       overall.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
       draw();
+    } finally {
+      uploading -= 1;
     }
   }
   function uploadOverallBatch(files) {
@@ -1239,7 +1250,9 @@ function show(next, asked) {
     let wsFresh = 0;
     for (const { key, kind, item } of entriesOf(ws)) {
       keys.add(key);
-      const busy = activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
+      const existing = answers.get(key);
+      const canHold = !existing || !locked(existing);
+      const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
       if (updateAnswer(key, kind, item, asked, newBrief, busy)) wsFresh += 1;
     }
     if (wsFresh > 0) {
@@ -1421,6 +1434,18 @@ draw();
 
 addEventListener('hashchange', () => {
   if (!view) return;
+  const activeId = document.hasFocus() ? document.activeElement?.id : null;
+  for (const answer of answers.values()) {
+    if (!answer.held || Object.keys(answer.held).length === 0) continue;
+    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
+    releaseAnswer(answer);
+    answer.saved = '';
+    answer.editSaved = '';
+  }
+  if (Object.keys(overall.held).length > 0 && activeId !== 'overall-notes') {
+    releaseInput(overall);
+    overall.saved = '';
+  }
   current = null;
   select();
   draw();
@@ -1446,7 +1471,7 @@ addEventListener('pagehide', () => {
 const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved(),
+  isDirty: () => anyConflict() || anyUnsaved() || sending || uploading > 0,
   onOpen: () => { load({ resend: true }); refreshPages(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); },

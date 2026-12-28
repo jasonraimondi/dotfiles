@@ -109,11 +109,12 @@ export const shownWorkstream = (ids, current, named) => [current, named].find((i
 /** Takes what the user entered: values for any of the fields. */
 export function enter(answer, values) {
   if (locked(answer)) answer.reopened = answer.mode;
-  Object.assign(answer, values, { mode: 'open' });
   for (const field of Object.keys(values)) {
-    answer.base[field] ??= [answer.known[field]];
+    const seen = answer.held && field in answer.held ? fieldValue(answer, field) : answer.known[field];
+    answer.base[field] ??= [seen];
     if (answer.held) delete answer.held[field];
   }
+  Object.assign(answer, values, { mode: 'open' });
 }
 
 /**
@@ -249,13 +250,13 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const remote = draft ?? sent;
 
   let notes = own('notes') ? old.notes : remote?.notes ?? '';
-  if (!own('notes') && busy.includes('notes') && old.item !== null && !same(notes, old.notes)) {
+  if (!own('notes') && !locked(old) && busy.includes('notes') && old.item !== null && !same(notes, old.notes)) {
     held.notes = notes;
     notes = old.notes;
   }
 
   let edit = mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit'));
-  if (!isUnsaved('edit') && busy.includes('edit') && old.item !== null) {
+  if (!isUnsaved('edit') && !locked(old) && busy.includes('edit') && old.item !== null) {
     const oldText = edited(old) ? old.edit.text : null;
     const nextText = edit && isEdit(item.message, edit.text) ? edit.text : null;
     if (!same(nextText, oldText)) {
@@ -338,11 +339,12 @@ export const actualInput = (card) => ({ ...card.input, ...card.held });
 export const changedInput = (card) => Object.keys(card.base);
 
 export function enterInput(card, values) {
-  Object.assign(card.input, values);
   for (const field of Object.keys(values)) {
-    card.base[field] ??= [card.known[field]];
+    const seen = field in card.held ? card.input[field] : card.known[field];
+    card.base[field] ??= [seen];
     delete card.held[field];
   }
+  Object.assign(card.input, values);
 }
 
 /** Whether input made on the values in `base` may replace what the server has now. */

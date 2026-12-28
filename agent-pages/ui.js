@@ -412,10 +412,12 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   let unloading = false;
   let es = null;
   let releaseLock = null;
+  let lockRequested = false;
   let heartbeat = null;
   let leaderSeenAt = 0;
   let electionTimer = null;
   let syncFallback = null;
+  let staleCheck = null;
 
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(bcName) : null;
 
@@ -450,6 +452,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
 
   function openSource() {
     if (es || unloading) return;
+    clearTimeout(syncFallback);
     const source = new EventSource(streamUrl);
     es = source;
     source.addEventListener('open', () => {
@@ -487,22 +490,32 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     });
   }
 
-  function closeSource() {
+  function stepDown() {
     if (es) {
       es.close();
       es = null;
     }
     clearInterval(heartbeat);
     heartbeat = null;
-    if (isLeader) {
-      isLeader = false;
-      bc?.postMessage({ type: 'bye', from: tabId });
-    }
+    isLeader = false;
+  }
+
+  function closeSource() {
+    const wasLeader = isLeader;
+    stepDown();
+    if (wasLeader) bc?.postMessage({ type: 'bye', from: tabId });
     if (releaseLock) {
       const done = releaseLock;
       releaseLock = null;
       done();
     }
+  }
+
+  function startStaleCheck() {
+    if (!bc || navigator.locks?.request || staleCheck) return;
+    staleCheck = setInterval(() => {
+      if (!unloading && !isLeader && Date.now() - leaderSeenAt > 6_000) startElection();
+    }, 3_000);
   }
 
   function startElection() {
@@ -513,34 +526,40 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       return;
     }
     if (navigator.locks?.request) {
-      navigator.locks.request(lockName, () => new Promise((resolve) => {
-        if (unloading) return resolve();
-        releaseLock = resolve;
-        isLeader = true;
-        openSource();
-      })).catch(() => {
-        if (!unloading && !es) {
+      if (!lockRequested) {
+        lockRequested = true;
+        navigator.locks.request(lockName, () => new Promise((resolve) => {
+          if (unloading) return resolve();
+          releaseLock = resolve;
           isLeader = true;
           openSource();
-        }
-      });
+        })).catch(() => {
+          if (!unloading && !es) {
+            isLeader = true;
+            openSource();
+          }
+        }).finally(() => {
+          lockRequested = false;
+        });
+      }
       bc.postMessage({ type: 'sync', from: tabId });
-      syncFallback = setTimeout(() => { if (!openedOnce && !unloading) emitOpen(); }, 150);
+      syncFallback = setTimeout(() => { if (!isLeader && !openedOnce && !unloading) emitOpen(); }, 150);
       return;
     }
-    // Plain HTTP fallback without Web Locks: probe briefly, then claim leadership if no leader responds.
+    // Plain HTTP fallback without Web Locks: probe with jitter, then claim leadership if no leader responds.
     bc.postMessage({ type: 'sync', from: tabId });
     clearTimeout(electionTimer);
+    const delay = 160 + Math.floor(Math.random() * 200);
     electionTimer = setTimeout(() => {
       if (unloading || isLeader) return;
-      if (Date.now() - leaderSeenAt > 150) {
+      if (Date.now() - leaderSeenAt > delay - 10) {
         isLeader = true;
         openSource();
         heartbeat = setInterval(() => {
           if (isLeader) bc.postMessage({ type: 'ping', from: tabId, status, assets: latestAssets });
         }, 2_000);
       }
-    }, 160);
+    }, delay);
   }
 
   if (bc) {
@@ -549,6 +568,15 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       if (data.type === 'sync') {
         if (isLeader) bc.postMessage({ type: 'sync-reply', from: tabId, status, assets: latestAssets });
         return;
+      }
+      // Deterministic tie-breaker for plain-HTTP split-brain: higher tabId yields to lower tabId without broadcasting bye.
+      if (
+        !navigator.locks?.request &&
+        isLeader &&
+        (data.type === 'ping' || data.type === 'sync-reply' || data.type === 'open') &&
+        data.from < tabId
+      ) {
+        stepDown();
       }
       if (data.type === 'sync-reply' || data.type === 'ping') {
         leaderSeenAt = Date.now();
@@ -592,11 +620,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   }
 
   // Fallback takeover if a plain-HTTP leader crashes without firing pagehide.
-  const staleCheck = bc && !navigator.locks?.request
-    ? setInterval(() => {
-        if (!unloading && !isLeader && Date.now() - leaderSeenAt > 6_000) startElection();
-      }, 3_000)
-    : null;
+  startStaleCheck();
 
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !unloading) onWake?.({ online: false });
@@ -604,6 +628,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   addEventListener('pageshow', (e) => {
     if (e.persisted) {
       unloading = false;
+      startStaleCheck();
       startElection();
       onWake?.({ online: false });
     }
@@ -626,7 +651,8 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     unloading = true;
     clearTimeout(electionTimer);
     clearTimeout(syncFallback);
-    if (staleCheck) clearInterval(staleCheck);
+    clearInterval(staleCheck);
+    staleCheck = null;
     closeSource();
   });
 
@@ -639,7 +665,8 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       unloading = true;
       clearTimeout(electionTimer);
       clearTimeout(syncFallback);
-      if (staleCheck) clearInterval(staleCheck);
+      clearInterval(staleCheck);
+      staleCheck = null;
       closeSource();
       bc?.close();
     },

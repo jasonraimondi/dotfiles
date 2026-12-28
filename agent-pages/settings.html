@@ -8,6 +8,7 @@
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <link rel="stylesheet" href="./base.css">
 <style>
+@layer page {
   h1, h2, p { margin: 0; }
   header { height: var(--bar); padding-inline: calc(var(--gutter) - 0.5rem); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #back { display: inline-flex; align-items: center; gap: 0.4rem; height: 100%; padding-inline: 0.5rem; font-weight: 500; color: var(--text); text-decoration: none; }
@@ -49,6 +50,7 @@
     #notifications:checked { background: Highlight; }
     #notifications:checked::before { background: HighlightText; }
   }
+}
 </style>
 </head>
 <body>

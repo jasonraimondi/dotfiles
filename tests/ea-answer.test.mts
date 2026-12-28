@@ -9,7 +9,7 @@ import { guardScratch } from './page-harness.mts';
 import {
   actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseInput, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
+  nextWaiting, ready, releaseAnswer, releaseInput, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -590,6 +590,7 @@ test('a workstream does not say twice that it waits on the user', () => {
 test('text typed over a change that the page showed replaces it', () => {
   const card = inputCard(grillInput());
   followInput(card, grillInput({ notes: 'theirs' }), 1, ['notes']);
+  releaseInput(card);
   enterInput(card, { notes: 'mine' });
   assert.deepEqual(conflicts(card), []);
   assert.deepEqual(inputToSave(card).base.notes, ['theirs', 'mine']);
@@ -839,4 +840,58 @@ test('takeTheirs after offline Change prunes unchanged fields and re-locks a sub
   assert.deepEqual(changedInput(withPick), ['picked']);
   assert.deepEqual(withPick.picked, ['No']);
   assert.equal(withPick.notes, 'theirs');
+});
+
+test('typing over a held field bases the edit on what the user saw and raises a conflict instead of overwriting remote edits', () => {
+  // Brief item notes held while focused.
+  const answer = Object.assign(shown({ item: action('One'), draft: { picked: [], notes: 'abcd' } }), { kind: 'question' });
+  Object.assign(answer, merge(answer, { item: action('One'), draft: { picked: [], notes: 'abcdef' } }, 2, ['notes']));
+  assert.equal(answer.notes, 'abcd');
+  assert.equal(answer.known.notes, 'abcdef');
+  assert.deepEqual(answer.held, { notes: 'abcdef' });
+
+  enter(answer, { notes: 'abcdx' });
+  assert.deepEqual(answer.held, {});
+  assert.deepEqual(answer.base.notes, ['abcd']);
+  assert.deepEqual(conflicts(answer), ['notes']);
+  assert.equal(newerAnswer(answer), 'abcdef');
+
+  // Brief item message edit held while focused.
+  const msg = Object.assign(shown({ item: action('One'), draft: { picked: [], notes: '', edit: edit('Mine') } }), { kind: 'action' });
+  msg.editing = true;
+  Object.assign(msg, merge(msg, { item: action('One'), draft: { picked: [], notes: '', edit: edit('Theirs') } }, 2, ['edit']));
+  assert.equal(messageText(msg), 'Mine');
+  assert.equal(msg.known.edit, 'Theirs');
+  enter(msg, { edit: edit('Mine2') });
+  assert.deepEqual(msg.base.edit, ['Mine']);
+  assert.deepEqual(conflicts(msg), ['edit']);
+  assert.equal(newerAnswer(msg), 'Theirs');
+
+  // Grill card / Brief overall inputCard held while focused.
+  const card = inputCard({ notes: 'abcd' });
+  followInput(card, { notes: 'abcdef' }, 2, ['notes']);
+  assert.equal(card.input.notes, 'abcd');
+  assert.equal(card.known.notes, 'abcdef');
+  assert.deepEqual(card.held, { notes: 'abcdef' });
+
+  enterInput(card, { notes: 'abcdx' });
+  assert.deepEqual(card.held, {});
+  assert.deepEqual(card.base, { notes: ['abcd'] });
+  assert.deepEqual(conflicts(card), ['notes']);
+  assert.equal(newerAnswer(card), 'abcdef');
+});
+
+test('merge does not hold or unlock a locked submitted answer even when its readOnly field is in busy', () => {
+  const sent1 = { picked: ['Yes'], notes: 'first', at: '10:00' };
+  const sent2 = { picked: ['Yes'], notes: 'second', at: '10:05' };
+  const answer = Object.assign(shown({ item: action('One'), sent: sent1 }), { kind: 'question' });
+  assert.equal(locked(answer), true);
+
+  Object.assign(answer, merge(answer, { item: action('One'), sent: sent2 }, 2, ['notes']));
+  assert.equal(locked(answer), true);
+  assert.equal(answer.mode, '10:05');
+  assert.equal(answer.notes, 'second');
+  assert.deepEqual(answer.held, {});
+  releaseAnswer(answer);
+  assert.equal(locked(answer), true);
 });

@@ -1824,7 +1824,7 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     });
     const [page, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
 
-    // Semantic structure: topic <h1>, #page-header/#drawer-toggle outside <nav>, skip link, real settled <h3>, veto aria-label.
+    // Semantic structure: topic <h1>, #page-header/#drawer-toggle outside <nav>, skip link, real settled <h3>, veto aria-label, and intact #tenants styles.
     assert.deepEqual(await page.texts('main h1'), ['retry-design']);
     assert.deepEqual(await page.eval(() => [
       document.querySelector('a.skip-link')?.getAttribute('href'),
@@ -1834,6 +1834,19 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       document.querySelector('.veto-reason')?.getAttribute('aria-label'),
       Boolean(document.querySelector('.veto-reason')?.getAttribute('aria-describedby')),
     ]), ['#main', null, null, 'H3', 'Why veto it?', true]);
+    await until(() => page.eval(() => document.querySelector('#tenants a') !== null), true);
+    const grillTenantStyle = await page.eval(() => {
+      const a = document.querySelector('#tenants a')!;
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--editor)';
+      document.body.append(probe);
+      const editorColor = getComputedStyle(probe).color;
+      probe.remove();
+      const cs = getComputedStyle(a);
+      return { display: cs.display, color: cs.color, editorColor };
+    });
+    assert.equal(grillTenantStyle.display, 'grid');
+    assert.equal(grillTenantStyle.color, grillTenantStyle.editorColor);
 
     // Attach button is visible on desktop, and AttachmentChips supports clickable link + remove x.
     assert.equal(await page.eval(() => document.querySelector('.question .attach')!.checkVisibility()), true);
@@ -1901,9 +1914,22 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
       browser.page(t, shop),
     ]);
 
-    // Mobile shows the active tenant name visibly and keeps touch-action: auto on tenant circles.
+    // Mobile shows the active tenant name visibly, keeps tenant rail styles intact (not beaten by drawer rules), and keeps touch-action: auto.
     await until(() => phone.texts('#tenant'), ['shop']);
     assert.equal(await phone.eval(() => document.querySelector('#tenant')!.checkVisibility()), true);
+    const tenantRailStyle = await desktop.eval(() => {
+      const a = document.querySelector('#tenants a[data-tenant]')!;
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--editor)';
+      document.body.append(probe);
+      const editorColor = getComputedStyle(probe).color;
+      probe.remove();
+      const cs = getComputedStyle(a);
+      return { display: cs.display, color: cs.color, editorColor, touchAction: cs.touchAction };
+    });
+    assert.equal(tenantRailStyle.display, 'grid');
+    assert.equal(tenantRailStyle.color, tenantRailStyle.editorColor);
+    assert.equal(tenantRailStyle.touchAction, 'auto');
     assert.equal(
       await phone.eval(() => getComputedStyle(document.querySelector('#tenants a[data-tenant]')!).touchAction),
       'auto',
@@ -2004,7 +2030,10 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     const url = `${root}${tenantPath('/projects/shop')}ea/${dirId(deskDir)}/`;
 
     const [clean, dirty] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const cleanFollower = await browser.page(t, url, { context: clean, waitForEventSource: false });
+    assert.equal(cleanFollower.eventSourceCount(), 0, 'clean follower shares leader EventSource');
     await clean.eval(() => { (window as any).__beforeReload = true; });
+    await cleanFollower.eval(() => { (window as any).__beforeReload = true; });
     await dirty.eval(() => { (window as any).__beforeReload = true; });
 
     // Hold a save on `dirty` so it has unsaved input when the new server comes up.
@@ -2022,8 +2051,9 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     appendFileSync(join(copy, 'base.css'), '\n/* wave3-reload-test */\n');
     srv = startCopyServer();
 
-    // Clean tab auto-reloads (marker resets), dirty tab keeps its unsaved input and shows the sticky update banner.
+    // Clean leader and its same-context follower both auto-reload; dirty tab keeps unsaved input and shows sticky update banner.
     await clean.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+    await cleanFollower.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
     await until(() => dirty.texts('.conn-banner'), []);
     await until(() => dirty.texts('.update-banner span'), ['Update available']);
     assert.equal(await dirty.eval(() => (window as any).__beforeReload), true);
@@ -2034,5 +2064,78 @@ describe('pages in a browser', { concurrency: 4, skip: !chrome && !process.env.C
     await until(() => dirty.texts('.item .saved'), ['Saved']);
     await dirty.click('.update-banner button', 'Reload');
     await dirty.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+  });
+
+  test('typing over a held field raises a conflict instead of overwriting remote edits, and focusing a readOnly submitted textarea does not unlock it', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('held-guard', workstream('a', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const notes = '[id="a/gate/notes"]';
+
+    // Focus notes on mine, save remote text on other -> mine holds remote text.
+    await mine.click(notes);
+    await other.click(notes);
+    await other.type('remote text');
+    await until(() => other.texts('.item .saved'), ['Saved']);
+    await until(() => mine.texts('.item .saved'), ['Changed on another page. Leave this field to see the change.']);
+
+    // Typing on mine over the held field must raise a conflict and NEVER overwrite other's remote text!
+    await mine.type('local text');
+    await until(() => conflict(mine), ['Newer: remote text']);
+    assert.equal(await other.value(notes), 'remote text');
+    assert.equal((await (await fetch(`${url}api/view`)).json()).drafts['a/gate']?.notes, 'remote text');
+
+    // Resolve with Take theirs and submit, then test readOnly submitted textarea focus on remote update.
+    await mine.click('.conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    await mine.click('#send .primary');
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: remote text']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: remote text']);
+
+    // Expand submitted item and focus its readOnly textarea on mine.
+    await mine.click('[id="a/gate/summary"]');
+    await mine.eval((sel) => document.querySelector<HTMLTextAreaElement>(sel)!.focus(), notes);
+    assert.equal(await mine.eval((sel) => document.querySelector<HTMLTextAreaElement>(sel)!.readOnly, notes), true);
+
+    // Other changes and resubmits while mine's view is held so mine transitions straight from sent v1 -> sent v2 while focused.
+    const pauseView = mine.fault('api/view', 'hold', Infinity);
+    await other.click('[id="a/gate/summary"]');
+    await other.click('button', 'Change');
+    await other.click(notes);
+    await other.type(' v2');
+    await other.click('#send .primary');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: remote text v2']);
+    pauseView.end();
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: remote text v2']);
+    assert.equal(await mine.eval((sel) => document.querySelector<HTMLTextAreaElement>(sel)!.readOnly, notes), true);
+  });
+
+  test('same-context tabs share a single SSE stream, relay cross-tab updates and reloads, and fail over on leader close', async (t) => {
+    const pages = await startPages(t);
+    const briefUrl = await pages.brief('shared-sse', workstream('a', decision));
+    const grillUrl = await pages.round('shared-grill', questions('a'));
+
+    // Open leader (Brief) and two followers (Brief + Grill) inside the SAME browser context.
+    const leader = await browser.page(t, briefUrl);
+    assert.equal(leader.eventSourceCount(), 1, 'leader tab opens one EventSource');
+    const followerBrief = await browser.page(t, briefUrl, { context: leader, waitForEventSource: false });
+    const followerGrill = await browser.page(t, grillUrl, { context: leader, waitForEventSource: false });
+
+    assert.equal(followerBrief.eventSourceCount(), 0, 'same-context Brief follower opens no EventSource');
+    assert.equal(followerGrill.eventSourceCount(), 0, 'same-context Grill follower opens no EventSource');
+
+    // Cross-page server pushes reach both follower tabs via BroadcastChannel relay from leader.
+    await pages.brief('shared-sse', workstream('a', { ...decision, headline: 'Relayed to follower.' }));
+    await until(() => followerBrief.texts('.headline'), ['Relayed to follower.']);
+    await pages.round('shared-grill', questions('b'));
+    await followerGrill.until(() => document.querySelector('#q-1-b') !== null, true);
+
+    // Closing the leader releases the Web Lock; one follower takes over and receives subsequent pushes.
+    await leader.close();
+    await until(() => followerBrief.eventSourceCount() + followerGrill.eventSourceCount(), 1);
+    await pages.brief('shared-sse', workstream('a', { ...decision, headline: 'After leader failover.' }));
+    await until(() => followerBrief.texts('.headline'), ['After leader failover.']);
+    await pages.round('shared-grill', questions('c'));
+    await followerGrill.until(() => document.querySelector('#q-1-c') !== null, true);
   });
 });

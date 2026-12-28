@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -41,7 +42,13 @@ export function assetVersion(): string {
     (f.endsWith('.html') || f.endsWith('.js') || f.endsWith('.mjs') || f.endsWith('.css')) &&
     !f.startsWith('vendor/') && !f.startsWith('vendor\\');
   for (const file of files.filter(isAsset).sort()) {
-    hash.update(file).update(readFileSync(join(import.meta.dirname, file)));
+    const full = join(import.meta.dirname, file);
+    try {
+      if (!statSync(full).isFile()) continue;
+      hash.update(file).update(readFileSync(full));
+    } catch {
+      continue;
+    }
   }
   return hash.digest('hex').slice(0, 12);
 }

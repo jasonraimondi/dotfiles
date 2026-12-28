@@ -8,27 +8,28 @@
 <script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
 <link rel="stylesheet" href="./base.css">
 <style>
+@layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
     scroll-padding-block-start: calc(var(--bar) + 1px);
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
 
-  nav ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
+  #drawer ul { list-style: none; margin: 0; padding: 0; overflow: auto; }
   [data-group="active"] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  nav .dragging { opacity: 0.5; }
-  nav .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
+  #drawer .dragging { opacity: 0.5; }
+  #drawer .drop-target { outline: 2px dashed var(--accent); outline-offset: -2px; }
   #shelves { flex: none; margin-block-start: auto; }
-  nav li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
-  nav li:has([aria-current="page"]) { position: relative; background: var(--selected); }
-  nav li:has([aria-current="page"])::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
-  nav a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
-  nav a:focus-visible { outline-offset: -2px; }
-  nav .where { color: var(--muted); font-size: var(--small); }
-  nav .not-read { font-size: var(--small); font-weight: 600; }
-  nav .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
-  nav [aria-current="page"] .where { color: inherit; }
-  nav .waiting { float: inline-end; margin-inline-start: 0.4rem; }
+  #drawer li { display: flex; align-items: start; border-block-end: 1px solid var(--line-soft); }
+  #drawer li:has([aria-current="page"]) { position: relative; background: var(--selected); }
+  #drawer li:has([aria-current="page"])::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
+  #drawer a { display: block; padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  #drawer a:focus-visible { outline-offset: -2px; }
+  #drawer .where { color: var(--muted); font-size: var(--small); }
+  #drawer .not-read { font-size: var(--small); font-weight: 600; }
+  #drawer .not-read::before { content: '▲' / ''; margin-inline-end: 0.35rem; color: var(--warn); }
+  #drawer [aria-current="page"] .where { color: inherit; }
+  #drawer .waiting { float: inline-end; margin-inline-start: 0.4rem; }
   #drawer-toggle .waiting { flex: none; }
 
   main { overflow-wrap: break-word; }
@@ -104,11 +105,11 @@
   .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
   .question-tools .notes { flex: 1 1 100%; }
   .round-note { margin-block: 0 1rem; }
-  nav .entry { flex: 1; min-width: 0; }
+  #drawer .entry { flex: 1; min-width: 0; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
   @media (pointer: fine) {
-    nav li:not(:hover, :focus-within) .row-actions:not(:has(.go)) { padding: 0; min-height: 0; }
-    nav li:not(:hover, :focus-within) .move { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    #drawer li:not(:hover, :focus-within) .row-actions:not(:has(.go)) { padding: 0; min-height: 0; }
+    #drawer li:not(:hover, :focus-within) .move { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
   }
   .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
@@ -167,9 +168,13 @@
     #new-below { left: calc(50% + 10rem); }
   }
 
+  @media (height < 28rem) and (pointer: coarse) {
+    :root { scroll-padding-block-start: 0; }
+  }
+
   @media (hover: hover) {
-    nav li:hover { background: var(--hover); }
-    nav li:has([aria-current="page"]):hover { background: var(--selected); }
+    #drawer li:hover { background: var(--hover); }
+    #drawer li:has([aria-current="page"]):hover { background: var(--selected); }
     .question > summary:hover, .round > header:has(.fold):hover { background: var(--hover); }
     .round .fold:enabled:hover { background: none; }
     button.dismiss:hover { color: var(--text); background: var(--line); }
@@ -182,13 +187,14 @@
   }
 
   @media (pointer: coarse) {
-    nav a { padding-block: 0.7rem; }
+    #drawer a { padding-block: 0.7rem; }
     .question > summary { padding-block: 0.65rem; }
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     .stays { display: revert; }
     .done-banner a { display: inline-block; padding-block: 0.65rem; }
   }
+}
 </style>
 </head>
 <body class="app-shell">
@@ -247,6 +253,8 @@ let shown = null;
 let empty = 'No session yet.';
 let connectionStatus = 'connecting';
 let updateAvailable = false;
+let uploading = 0;
+let submittingCount = 0;
 // What this browser holds for each question, settled row and round note of that session, keyed
 // "round/kind/id". A card is made once, so whatever the user is typing survives updates.
 const cards = new Map();
@@ -342,9 +350,9 @@ let endedHere = null;
 let endedAt = 0;
 const SCROLLED_PX = 24;
 
-function changed(card, input, delay) {
+function changed(card, input, delay, keepUploadError = false) {
   refused = null;
-  card.uploadError = '';
+  if (!keepUploadError) card.uploadError = '';
   enterInput(card, input);
   if (card.isNew && answered(card.input)) card.isNew = false;
   card.draft.changed(delay);
@@ -462,7 +470,7 @@ function DismissButton({ s, dismiss }) {
     clearTimeout(timer.current);
     if (confirming) {
       setConfirming(false);
-      follow(dismiss, { session: s.id });
+      follow(dismiss, { session: s.id }).catch(refresh);
       return;
     }
     setConfirming(true);
@@ -615,6 +623,7 @@ function Question({ round, q, number }) {
     const query = new URLSearchParams({
       session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
     });
+    uploading += 1;
     try {
       const attachment = await uploadAttachment(card.attach, query, file);
       if (!card.attachments.some((a) => a.marker === attachment.marker)) {
@@ -625,12 +634,12 @@ function Question({ round, q, number }) {
       const nextNotes = live && !live.readOnly
         ? insertMarker(live, attachment.marker)
         : (card.input.notes ? `${card.input.notes} ${attachment.marker} ` : `${attachment.marker} `);
-      const keptError = card.uploadError;
-      changed(card, { notes: nextNotes }, 0);
-      card.uploadError = keptError;
+      changed(card, { notes: nextNotes }, 0, true);
     } catch (err) {
       card.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
       draw();
+    } finally {
+      uploading -= 1;
     }
   }
   function uploadBatch(files) {
@@ -783,11 +792,14 @@ function Actions({ round, answered, blankHint, hint }) {
   async function end(link, clickedAt) {
     endedHere = submitKey(round);
     endedAt = clickedAt;
+    submittingCount += 1;
     try {
       await follow(link, body);
     } catch (err) {
       endedHere = null;
       throw err;
+    } finally {
+      submittingCount -= 1;
     }
   }
   async function abort() {
@@ -804,6 +816,7 @@ function Actions({ round, answered, blankHint, hint }) {
     const clickedAt = scrollY;
     const key = submitKey(round);
     setSubmitting(true);
+    submittingCount += 1;
     refused = null;
     const drafts = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card.draft);
     try {
@@ -821,6 +834,8 @@ function Actions({ round, answered, blankHint, hint }) {
       draw();
       const { activeElement } = document;
       if (activeElement === button || activeElement === document.body) goToChoice(nextChoice(round));
+    } finally {
+      submittingCount -= 1;
     }
   }
   return html`
@@ -1135,7 +1150,7 @@ const tenantKey = location.pathname.match(/\/t\/([^/]+)\//)?.[1];
 const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
 connectEvents({
   channel: grillChannel,
-  isDirty: () => anyConflict() || anyUnsaved(),
+  isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || uploading > 0,
   onOpen: () => { refresh(); refreshPages(); },
   onLinks: () => { refresh(); refreshPages(); },
   onMessage: async (message) => {
