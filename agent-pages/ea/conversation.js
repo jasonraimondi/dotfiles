@@ -357,7 +357,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
               ${idea.answer ? html`<p class="notes">${rich(idea.answer)}</p>` : null}
               ${own?.refused || own?.failed ? html`<p class="delivery late" role="status">${`Not started: ${own.refused ?? own.failed}`}</p>` : null}
               <div class="composer-tools">
-                <span class=${isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${stateText(idea)}`}</span>
+                <span class=${idea.state !== 'sent' && isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${idea.state === 'sent' ? 'Saved' : stateText(idea)}`}</span>
                 <button type="button" aria-disabled=${Boolean(starting)} onClick=${() => post({
                   // Two devices that start the same idea make one message.
                   key: `start-${idea.workstream}`, workstream: idea.workstream, mode: 'auto', text: idea.text, attachments: idea.attachments ?? [],

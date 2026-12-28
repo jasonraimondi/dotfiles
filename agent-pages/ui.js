@@ -212,13 +212,14 @@ Check any state it mentions, such as branches and PRs, before acting on it. If i
   `;
 }
 
-/** Says that no agent has read an answer yet. `message` is what the user gives an agent, or nothing while there is nothing to say. */
-export function UnreadLine({ message }) {
+/** Says that no agent has read an answer yet. `message` is what the user gives an agent, or nothing while there is nothing to say. `children` come after it. */
+export function UnreadLine({ message, children }) {
   // The empty region stays on the page, because a screen reader announces only what arrives in one it knows.
   return html`
     <div class="unread">
       <span role="status">${message ? 'No agent has read this yet' : ''}</span>
       ${message ? html`<${CopyButton} label="Copy message for an agent" text=${message} />` : null}
+      ${children}
     </div>
   `;
 }

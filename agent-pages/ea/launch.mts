@@ -7,7 +7,7 @@ import { dirname, join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type AgentPane, which } from '../hosts.mts';
 import { HttpError, isRecord } from '../http.mts';
-import { readJson, writeJson } from '../store.mts';
+import { dirId, home, readJson, writeJson } from '../store.mts';
 import { tenantName, tenantOf } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
 import { liveWaiters } from '../waiter.mts';
@@ -23,6 +23,12 @@ const SLOW_START_MS = 2 * 60_000;
 const AGREE_MS = 60 * 60_000;
 const KILL_MS = 15_000;
 const NOT_FOUND = 3;
+/** How long the tabs of a desk share one look, so that many open tabs do not run many `hc`. */
+const FRESH_MS = 2_000;
+/** How long a terminal outside Herdr, whose end nobody can see, may still hold an EA. */
+const OUTSIDE_MS = 24 * 60 * 60_000;
+/** The states of a record of work that is over. */
+const OVER = new Set(['idle', 'done', 'error']);
 const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'nu', 'dash', 'ksh', 'login']);
 
 export const execHerdr: Exec = (bin, args) =>
@@ -54,14 +60,48 @@ export type EaState = {
   askAgainIn: number;
 };
 
-type Terminal = { address: string; status: string | null; program: string | null; labels: Record<string, unknown>; busy: number };
+type Terminal = {
+  address: string;
+  status: string | null;
+  program: string | null;
+  labels: Record<string, unknown>;
+  /** Whether something in it still runs, as far as Herdr says so in a way that this file knows. */
+  busy: boolean;
+};
 
 const launchPath = (dir: string) => join(dir, 'ea.json');
 const askPath = (dir: string) => join(dir, 'close.json');
 const toldPath = (dir: string) => join(dir, 'close.told.json');
 const OWN_FILES = new Set(['ea.json', 'close.json', 'close.told.json']);
 
-const readLaunch = (dir: string) => readJson(launchPath(dir)) as Launch | null;
+/** What `ea.json` holds, or null when it is missing or damaged. */
+function readLaunch(dir: string): Launch | null {
+  const saved = readJson(launchPath(dir));
+  return isRecord(saved) && typeof saved.at === 'string' && Number.isFinite(Date.parse(saved.at)) ? saved as Launch : null;
+}
+
+const panesOf = (dir: string) => join(home(), 'panes', dirId(dir));
+
+/** Remembers that an agent in `pane` worked on a desk. An EA can take over a desk without a push of a brief. */
+export function recordPane(dir: string, pane: AgentPane | null | undefined): void {
+  if (pane) writeJson(join(panesOf(dir), `${encodeURIComponent(`${pane.host}:${pane.id}`)}.json`), pane);
+}
+
+type SeenPane = { pane: AgentPane; at: number; forget(): void };
+
+/** The terminals whose agents worked on a desk, the last one first. */
+function seenPanes({ dir, agentPane }: LaunchDesk): SeenPane[] {
+  const folder = panesOf(dir);
+  const seen = !existsSync(folder) ? [] : readdirSync(folder).filter((f) => f.endsWith('.json')).flatMap((f): SeenPane[] => {
+    const path = join(folder, f);
+    const pane = readJson(path) as AgentPane | null;
+    const at = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    return pane && at !== undefined ? [{ pane, at, forget: () => rmSync(path, { force: true }) }] : [];
+  }).sort((a, b) => b.at - a.at);
+  // A desk from an older version has only the terminal of the last push.
+  if (agentPane && !seen.some(({ pane }) => pane.id === agentPane.id)) seen.push({ pane: agentPane, at: 0, forget: () => {} });
+  return seen;
+}
 
 function realOrNull(path: string): string | null {
   try {
@@ -127,7 +167,7 @@ function lastChange(dir: string): number {
 export function claimClose(dir: string, terminal = process.env.HC_TERMINAL_ID): Record<string, unknown> | null {
   const asked = readJson(askPath(dir)) as { at: string; terminal: string; quietMs: number } | null;
   if (!asked || !terminal || asked.terminal !== terminal) return null;
-  if (lastChange(dir) > Date.parse(asked.at)) {
+  if (!(lastChange(dir) <= Date.parse(asked.at))) {
     rmSync(askPath(dir), { force: true });
     return null;
   }
@@ -140,7 +180,7 @@ export function claimClose(dir: string, terminal = process.env.HC_TERMINAL_ID): 
   const limit = asked.quietMs < 60 * 60_000 ? `${asked.quietMs / 1000} seconds` : `${asked.quietMs / (60 * 60_000)} hours`;
   return {
     close: { askedAt: asked.at },
-    howToAnswer: `The Briefs page started this session, and nothing has happened on its desk for ${limit}, the limit set on this server, so it asks to end the session. This is no message of the user. End it only when all of this holds: no subagent, background command or terminal that you started still runs, and the user typed nothing in this session in that time. Then save what the next session needs to the notebook, change nothing on the desk, and run: ea-page close ${desk}. That ends this terminal, so make it your last step. In every other case, or when you are unsure, keep the session and run ea-page wait ${desk} in the background again.`,
+    howToAnswer: `The Briefs page started this session, and nothing has happened on its desk for ${limit}, the limit set on this server, so it asks to end the session. This is no message of the user. End it only when all of this holds: no subagent, background command or terminal that you started still runs, and the user typed nothing in this session in that time. Then save what the next session needs to the \`ea\` topic page of the notebook, change nothing on the desk, and run this in the foreground, as your last step: ea-page close ${desk}. When it ends this terminal, the command is cut off: that is the end you agreed to. When it fails, the session stays: do what it says. In every other case, or when you are unsure, keep the session and run ea-page wait ${desk} in the background again.`,
   };
 }
 
@@ -169,9 +209,14 @@ type Options = {
   ids(): string[];
   /** Whether nothing on a desk is left to do for its EA. */
   isIdle(dir: string): boolean;
+  /** Whether the user sent something for his EA that no agent has read. */
+  hasUnread(dir: string): boolean;
   /** Called when the state of the EA of a desk can have changed. */
   onChange(id: string): void;
   quietMs?: number;
+  freshMs?: number;
+  /** How long the end of a terminal may take. */
+  killMs?: number;
   exec?: Exec;
   find?: (name: string) => string | undefined;
 };
@@ -180,9 +225,10 @@ export class Launcher {
   #options: Required<Options>;
   #queue = new Map<string, Promise<unknown>>();
   #starting = new Set<string>();
+  #looks = new Map<string, { state: Promise<EaState>; until: number }>();
 
   constructor(options: Options) {
-    this.#options = { quietMs: 24 * 60 * 60_000, exec: execHerdr, find: which, ...options };
+    this.#options = { quietMs: 24 * 60 * 60_000, freshMs: FRESH_MS, killMs: KILL_MS, exec: execHerdr, find: which, ...options };
   }
 
   /** Runs one thing at a time for each desk. */
@@ -207,13 +253,14 @@ export class Launcher {
       const found: unknown = code === 0 && JSON.parse(stdout);
       if (!isRecord(found) || typeof found.address !== 'string') return undefined;
       if (found.state !== 'live') return found.state === 'finished' ? null : undefined;
-      const records = isRecord(found.records) ? Object.values(found.records) : [];
+      // Herdr leaves the records out when there are none.
+      const { records = {} } = found;
       return {
         address: found.address,
         status: isRecord(found.status) ? String(found.status.state) : null,
         program: isRecord(found.foreground) && typeof found.foreground.name === 'string' ? found.foreground.name : null,
         labels: isRecord(found.labels) ? found.labels : {},
-        busy: records.filter((r) => isRecord(r) && (r.state === 'working' || r.state === 'blocked')).length,
+        busy: !isRecord(records) || Object.values(records).some((r) => !isRecord(r) || !OVER.has(String(r.state))),
       };
     } catch {
       return undefined;
@@ -237,13 +284,31 @@ export class Launcher {
   /** Whether an EA is open for a desk, and what to tell the user of it. */
   async look(id: string): Promise<EaState> {
     if (this.#starting.has(id)) return say('starting', 'Starting your EA…');
-    return this.#look(id);
+    const shared = this.#looks.get(id);
+    if (shared && Date.now() < shared.until) {
+      const state = await shared.state;
+      return { ...state, askAgainIn: Math.min(state.askAgainIn, Math.max(250, shared.until - Date.now())) };
+    }
+    const own = { state: this.#look(id), until: Infinity };
+    this.#looks.set(id, own);
+    try {
+      return await own.state;
+    } finally {
+      own.until = Date.now() + this.#options.freshMs;
+    }
+  }
+
+  /** Drops what the tabs share, and tells them to ask again. */
+  #changed(id: string): void {
+    this.#looks.delete(id);
+    this.#options.onChange(id);
   }
 
   async #look(id: string): Promise<EaState> {
     const desk = this.#options.desk(id);
     if (!desk) throw new HttpError(404, 'no such desk');
-    const { dir, tenant, agentPane } = desk;
+    const { dir, tenant } = desk;
+    const panes = seenPanes(desk);
     const waiters = liveWaiters(dir);
     const own = await this.#labelled(id);
     let launch = readLaunch(dir);
@@ -253,41 +318,58 @@ export class Launcher {
       launch = { ...rest, terminal: own.address };
       writeJson(launchPath(dir), launch);
     }
+    if (!launch && isOwn(own, id)) {
+      launch = { at: new Date().toISOString(), terminal: own.address };
+      writeJson(launchPath(dir), launch);
+    }
     const isUp = Boolean(launch?.upAt) || (launch?.terminal !== undefined &&
-      [agentPane, ...waiters.map((w) => w.agentPane)].some((pane) => pane?.id === launch.terminal));
+      [...panes.map(({ pane }) => pane), ...waiters.map((w) => w.agentPane)].some((pane) => pane?.id === launch.terminal));
     if (launch && isUp && !launch.upAt) writeJson(launchPath(dir), { ...launch, upAt: new Date().toISOString() });
-    if (own?.status === 'blocked') return stuck(own, 'waits on a prompt. Answer it there.');
-    if (waiters.length) return say('waiting', 'Your EA is open and gets your messages.');
+    if (own?.status === 'blocked') return describe(own);
+    if (waiters.length) return say('waiting', 'Your EA is open and gets what you send.');
     if (own === undefined) return unknown('Herdr did not answer, so this page cannot tell whether your EA is open.');
     if (own) {
       const age = launch ? Date.now() - Date.parse(launch.at) : 0;
       const isShell = own.status === null && SHELLS.has(own.program ?? '');
       if (isShell && age > SHELL_MS) {
-        return stuck(own, 'no longer runs, but its terminal is still open. Close that tab, then start your EA again.');
+        return say('stuck', `Your EA no longer runs, but its terminal is still open. Close that tab ${where(own)}, then start your EA again.`);
       }
       if (isUp || own.status === 'error') return describe(own);
       return age < SLOW_START_MS
         ? say('starting', 'Starting your EA…')
-        : stuck(own, `has not begun to read messages ${Math.floor(age / 60_000)} minutes after its start. Look at it there.`);
+        : say('stuck', `Your EA has not begun to read messages ${Math.floor(age / 60_000)} minutes after its start. Look at it ${where(own)}.`);
     }
-    if (agentPane && agentPane.id !== launch?.terminal) {
-      if (agentPane.host !== 'herdr') {
-        return unknown(`Your EA last ran outside Herdr (${agentPane.label}), so this page cannot tell whether it is still open.`);
-      }
-      const pane = await this.#terminal(agentPane.id);
-      if (pane === undefined || (pane && pane.status === null && pane.program === null)) {
-        return unknown('Herdr did not answer, so this page cannot tell whether your EA is open.');
-      }
-      if (pane && (pane.status !== null || !SHELLS.has(pane.program!))) return describe(pane);
-    }
+    const elsewhere = await this.#openPane(panes);
+    if (elsewhere) return elsewhere;
     const refusal = this.#refusal(tenant);
     if (refusal) return { ...say('refused', `No EA is open, and this page cannot start one: ${refusal}`), canStart: false };
     if (launch && !launch.closedAt && !isUp) {
       return say('failed', `Your EA could not start: ${launch.error ?? (launch.terminal ? 'Claude Code ended before it was ready.' : 'the start was interrupted.')}`);
     }
-    return say('none', launch?.closedAt
-      ? 'Your EA closed after a day with nothing to do. A new message starts one.'
-      : 'No EA is open. A new message starts one.');
+    if (this.#options.hasUnread(dir)) return say('none', 'No EA is open, so nobody has read what you sent.');
+    return say('none', launch?.closedAt ? 'Your EA closed after a quiet day.' : 'No EA is open. A message or your answers start one.');
+  }
+
+  /**
+   * What the terminals say in which agents worked on the desk, or null when none of them can still hold an EA.
+   * All of them count, because a helper that wrote last from its own terminal can end before the EA does.
+   */
+  async #openPane(panes: SeenPane[]): Promise<EaState | null> {
+    const inHerdr = panes.filter(({ pane }) => pane.host === 'herdr');
+    const found = await Promise.all(inHerdr.map(async ({ pane, forget }) => {
+      const terminal = await this.#terminal(pane.id);
+      if (terminal === null) forget();
+      return terminal;
+    }));
+    const open = found.filter((t) => t != null && (t.status !== null || (t.program !== null && !SHELLS.has(t.program)))) as Terminal[];
+    if (open.length) return describe(open.find((t) => t.status === 'working') ?? open[0]);
+    if (found.some((t) => t === undefined || (t && t.status === null && t.program === null))) {
+      return unknown('Herdr did not answer, so this page cannot tell whether your EA is open.');
+    }
+    const outside = panes.find(({ pane, at }, i) => pane.host !== 'herdr' && (i === 0 || Date.now() - at < OUTSIDE_MS));
+    return outside
+      ? unknown(`Your EA last ran outside Herdr (${outside.pane.label}), so this page cannot tell whether it is still open.`)
+      : null;
   }
 
   #refusal(tenant: string | undefined): string | null {
@@ -295,21 +377,25 @@ export class Launcher {
     const why = unfit(tenant);
     if (why) return why;
     if (isTrusted(realpathSync(tenant))) return null;
-    return `Claude Code does not trust ${shown(tenant)} yet. Open Claude Code there once and accept its question, then start your EA here.`;
+    return `Claude Code does not trust ${shown(tenant)} yet. Open Claude Code in that folder on your Mac once and accept its question, then start your EA here.`;
   }
 
   /** Starts an EA for a desk unless one is open, or can be. */
   start(id: string): Promise<EaState> {
     return this.#inTurn(id, async () => {
       const before = await this.#look(id);
-      if (!before.canStart || before.state === 'unknown') return before;
+      if (!before.canStart || before.state === 'unknown') {
+        this.#changed(id);
+        this.#looks.set(id, { state: Promise.resolve(before), until: Date.now() + this.#options.freshMs });
+        return before;
+      }
       this.#starting.add(id);
-      this.#options.onChange(id);
+      this.#changed(id);
       try {
         await this.#launch(id, this.#options.desk(id)!);
       } finally {
         this.#starting.delete(id);
-        this.#options.onChange(id);
+        this.#changed(id);
       }
       return this.#look(id);
     });
@@ -330,7 +416,7 @@ export class Launcher {
       '--label', `ea.desk=${id}`, '--label', 'ea.by=page', '--label', `herdr.space=${space}`,
       '--cwd', tenant!, '--',
       '/bin/zsh', '-lc', 'exec "$0" "$1"', claude,
-      `/ea The Briefs page started you for the desk ${shellQuote(dir)}. The user wrote there, so begin with ea-page next on it.`,
+      `/ea The Briefs page started you for the desk ${shellQuote(dir)}. Begin with ea-page next on it.`,
     );
     const answer = parseAnswer(code === 0 ? stdout : stderr);
     if (code === 0 && typeof answer?.address === 'string') {
@@ -338,7 +424,7 @@ export class Launcher {
     }
     const error = isRecord(answer?.error) ? answer.error : {};
     // When the name is that of this desk's own EA, the look after this start finds it by its label.
-    if (error.kind === 'name_taken') return fail(`another terminal in Herdr has the name ea-${id}. Close it, then try again.`);
+    if (error.kind === 'name_taken') return fail(`another terminal in Herdr has the name ea-${id}. Close it in Herdr on your Mac, then try again.`);
     fail(code === null ? 'Herdr did not answer in time.' : `Herdr refused: ${String(error.message ?? 'it gave no reason')}.`);
   }
 
@@ -355,7 +441,7 @@ export class Launcher {
     if (!desk || !launch?.terminal || launch.closedAt) return;
     const { dir } = desk;
     const last = Math.max(lastChange(dir), Date.parse(launch.at), Date.parse(launch.askedAt ?? launch.at));
-    if (Date.now() - last < this.#options.quietMs || !this.#options.isIdle(dir)) return;
+    if (!(Date.now() - last >= this.#options.quietMs) || !this.#options.isIdle(dir)) return;
     if (!liveWaiters(dir).some((w) => w.agentPane?.id === launch.terminal)) return;
     if (!isOwn(await this.#terminal(launch.terminal), id)) return;
     const at = new Date().toISOString();
@@ -364,46 +450,44 @@ export class Launcher {
     writeJson(askPath(dir), { at, terminal: launch.terminal, quietMs: this.#options.quietMs });
   }
 
-  /** Ends the terminal of an EA that says it is done. It throws when anything speaks against it, and gives the end of the work. */
-  close(id: string, terminal: unknown): Promise<{ ended: Promise<void> }> {
-    const answer = Promise.withResolvers<{ ended: Promise<void> }>();
-    const ended = this.#inTurn(id, async () => {
-      const check = async () => {
-        const desk = this.#options.desk(id);
-        const told = desk && readJson(toldPath(desk.dir)) as { at: string; terminal: string } | null;
-        const refuse = (why: string) => new HttpError(409, `the session stays open: ${why}. Run ea-page wait again.`);
-        if (!told || told.terminal !== terminal || Date.now() - Date.parse(told.at) > AGREE_MS) throw refuse('the page did not ask this terminal to end');
-        const own = await this.#terminal(told.terminal);
-        if (!isOwn(own, id)) throw refuse('Herdr does not show this terminal as one that the page started');
-        if (own.busy > 0) throw refuse('Herdr shows that something still runs in it');
-        if (lastChange(desk!.dir) > Date.parse(told.at) || !this.#options.isIdle(desk!.dir)) throw refuse('something changed on the desk');
-        return { dir: desk!.dir, address: told.terminal };
-      };
-      try {
-        await check();
-      } catch (err) {
-        answer.reject(err);
-        return;
-      }
-      answer.resolve({ ended });
-      // The command that agreed runs in the terminal, and gets its answer first.
-      await sleep(1_000);
-      const { dir, address } = await check();
+  /** The live terminals that a terminal started, which end with it, or undefined when Herdr does not say. */
+  async #childrenOf(address: string): Promise<string[] | undefined> {
+    const { code, stdout } = await this.#hc('ls', '--json');
+    const { terminals } = (code === 0 && parseAnswer(stdout)) || {};
+    if (!Array.isArray(terminals)) return undefined;
+    return terminals.filter(isRecord).filter((t) => t.parent === address).map((t) => String(t.address));
+  }
+
+  /** Ends the terminal of an EA that says it is done. It throws, and the terminal stays, when anything speaks against it. */
+  close(id: string, terminal: unknown): Promise<void> {
+    return this.#inTurn(id, async () => {
+      const refuse = (why: string) => new HttpError(409, why);
+      const desk = this.#options.desk(id);
+      const told = desk && readJson(toldPath(desk.dir)) as { at: string; terminal: string } | null;
+      if (!told || told.terminal !== terminal || !(Date.now() - Date.parse(told.at) <= AGREE_MS)) throw refuse('the page did not ask this terminal to end');
+      const { dir } = desk!;
+      const address = told.terminal;
+      const children = await this.#childrenOf(address);
+      if (!children) throw refuse('Herdr does not say whether a terminal that it started still runs');
+      if (children.length) throw refuse(`terminals that it started still run: ${children.join(', ')}`);
+      const own = await this.#terminal(address);
+      if (!isOwn(own, id)) throw refuse('Herdr does not show this terminal as one that the page started');
+      if (own.busy) throw refuse('Herdr shows that something still runs in it');
+      if (!(lastChange(dir) <= Date.parse(told.at)) || !this.#options.isIdle(dir)) throw refuse('something changed on the desk');
       await this.#hc('kill', address, '--json');
-      const deadline = Date.now() + KILL_MS;
+      const deadline = Date.now() + this.#options.killMs;
       let left = await this.#terminal(address);
       while (left !== null && Date.now() < deadline) {
         await sleep(250);
         left = await this.#terminal(address);
       }
-      if (left !== null) throw new Error(`the terminal ${address} did not end`);
+      if (left !== null) throw refuse(`the terminal ${address} did not end`);
       await this.#hc('rm', address, '--json');
       rmSync(toldPath(dir), { force: true });
-      writeJson(launchPath(dir), { ...readLaunch(dir)!, closedAt: new Date().toISOString() });
-      this.#options.onChange(id);
+      const closedAt = new Date().toISOString();
+      writeJson(launchPath(dir), { at: closedAt, terminal: address, ...readLaunch(dir), closedAt });
+      this.#changed(id);
     });
-    ended.catch((err: unknown) => console.error(`ea: ${id}: ${(err as Error).message}`));
-    return answer.promise;
   }
 }
 
@@ -424,15 +508,15 @@ function say(state: State, text: string): EaState {
 }
 
 const unknown = (why: string): EaState => ({
-  ...say('unknown', `${why} It started none. What you send is kept.`), canStart: true,
+  ...say('unknown', `${why} No EA was started. What you sent is saved; try again later.`), canStart: true,
 });
-const stuck = ({ address }: Terminal, what: string) => say('stuck', `Your EA in Herdr (${address}) ${what}`);
+const where = ({ address }: Terminal) => `in Herdr on your Mac (${address})`;
 
 function describe(terminal: Terminal): EaState {
   switch (terminal.status) {
-    case 'blocked': return stuck(terminal, 'waits on a prompt. Answer it there.');
-    case 'error': return stuck(terminal, 'stopped on an error. Look at it there.');
-    case 'working': return say('working', 'Your EA is open and busy. It reads your message after what it does now.');
-    default: return stuck(terminal, 'is open but does not wait for messages. Tell it there to go on.');
+    case 'blocked': return say('stuck', `Your EA waits on a prompt. Answer it ${where(terminal)}.`);
+    case 'error': return say('stuck', `Your EA stopped on an error. Look at it ${where(terminal)}.`);
+    case 'working': return say('working', 'Your EA is open and busy. It reads what you send after what it does now.');
+    default: return say('stuck', `Your EA is open but does not wait for messages. Tell it to go on ${where(terminal)}.`);
   }
 }

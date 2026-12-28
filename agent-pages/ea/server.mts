@@ -46,7 +46,7 @@ import {
   type SentMessage,
 } from './conversation.mts';
 import { historyOf } from './history.mts';
-import { Launcher, unfit } from './launch.mts';
+import { Launcher, recordPane, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import type { DeskFacts } from './next.mts';
 
@@ -337,6 +337,9 @@ export function markHandled(dir: string, n: number): void {
   writeFileSync(join(folder, `${n}.handled`), '');
 }
 
+/** An idea saved for later waits for no agent: the page lists it, and the next EA puts it in the backlog. */
+const needsReading = ({ message }: { message?: { mode: string } }) => message?.mode !== 'later';
+
 export function deskFacts(dir: string): DeskFacts {
   const folder = join(dir, 'submissions');
   const marker = (n: number, kind: 'delivered' | 'handled') => join(folder, `${n}.${kind}`);
@@ -385,7 +388,9 @@ function unreadIn(dir: string): (Unread & { workstreams: string[] }) | null {
     for (const n of numbered(folder)) {
       if (existsSync(join(folder, `${n}.delivered`))) continue;
       try {
-        valid.set(n, readSubmission(dir, n).submission);
+        const { submission } = readSubmission(dir, n);
+        if (!needsReading(submission)) continue;
+        valid.set(n, submission);
         files.push({ n, path: path(n) });
       } catch {
         // Skip damaged submissions so healthy ones still surface without alerting on unreadable files.
@@ -670,6 +675,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     ...others,
     [id]: { dir, ...(tenant && { tenant }), ...(agentPane && { agentPane }) },
   });
+  recordPane(dir, agentPane);
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
@@ -816,6 +822,7 @@ const sendMessage = (dir: string, body: Record<string, unknown>) => {
 /** The tabs of the running server. A command that imports this file has none. */
 let openTabs: Tabs | undefined;
 
+const quietSeconds = Number(process.env.EA_QUIET_SECONDS);
 const launcher = new Launcher({
   desk: (id) => desks()[id],
   ids: () => shownDesks(null).map(({ id }) => id),
@@ -823,17 +830,18 @@ const launcher = new Launcher({
     const { unread, unhandled, tasks } = deskFacts(dir);
     return unread.length + unhandled.length === 0 && !tasks.some((t) => t.state === 'doing');
   },
+  hasUnread: (dir) => deskFacts(dir).unread.some(needsReading),
   onChange: (id) => openTabs?.send(id, { kind: 'ea' }),
-  ...(process.env.EA_QUIET_SECONDS && { quietMs: Number(process.env.EA_QUIET_SECONDS) * 1000 }),
+  ...(quietSeconds > 0 && { quietMs: quietSeconds * 1000 }),
 });
 const QUIET_CHECK_MS = 5 * 60_000;
 
 /** Only a page that this server served may start a program, so unlike for other writes a missing origin is refused too. The server has checked that it matches. */
 const fromPage = ({ headers }: Request['req']) => headers.origin !== undefined;
 
-/** Starts an EA for a message that has none. The message is stored whatever comes of it. */
-function startFor(id: string, req: Request['req']): void {
-  if (fromPage(req)) launcher.start(id).catch((err) => console.error(`ea: ${id}: ${(err as Error).message}`));
+/** Starts an EA for a message or answers that have none, but not for an idea to save. What he sent is stored whatever comes of it. */
+function startFor(id: string, req: Request['req'], { mode }: Record<string, unknown> = {}): void {
+  if (fromPage(req) && mode !== 'later') launcher.start(id).catch((err) => console.error(`ea: ${id}: ${(err as Error).message}`));
 }
 
 /** The page of a tenant without a brief has this in place of the id of a desk. */
@@ -894,7 +902,7 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
       site.tabs.send(id, { kind: 'conversation' });
       site.tabs.send(deskId(dir), { kind: 'conversation' });
       site.tabs.linksChanged();
-      startFor(deskId(dir), req);
+      startFor(deskId(dir), req, body);
       return sendJson(res, sent);
     }
     default:
@@ -913,11 +921,13 @@ const writeEntry = async (tabs: Tabs, req: Request['req']) => {
   const current = dir && currentBrief(dir);
   if (!dir || !current) throw new HttpError(404, 'no such desk: push a brief first');
   const handled = parseHandled(dir, body.handled);
+  const agentPane = parseAgentPane(body.agentPane);
   const { ids } = conversationsIn(dir, current.brief);
   appendEntry(dir, parseEntry(body, {
     known: (ws) => ids.has(ws),
     onBrief: (ws) => current.brief.workstreams.some((w) => w.id === ws),
   }));
+  recordPane(dir, agentPane);
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'conversation' });
 };
@@ -1243,9 +1253,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, { ok: true });
     }
     case 'POST api/message': {
-      const sent = sendMessage(dir, await readJsonBody(req));
+      const body = await readJsonBody(req);
+      const sent = sendMessage(dir, body);
       tabs.send(id, { kind: 'conversation' });
-      startFor(id, req);
+      startFor(id, req, body);
       return sendJson(res, sent);
     }
     case 'GET api/ea':
@@ -1261,6 +1272,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/submit':
       submit(dir, await readJsonBody(req));
       tabs.send(id, { kind: 'submitted' });
+      startFor(id, req);
       return sendJson(res, { ok: true });
     default:
       return sendText(res, 404, 'not found');
@@ -1273,8 +1285,7 @@ export const eaPage: Page = {
   localOnly: ['api/push', 'api/entry', 'api/close'],
   run(tabs) {
     openTabs = tabs;
-    const quiet = Number(process.env.EA_QUIET_SECONDS ?? Infinity) * 1000;
-    setInterval(() => void launcher.askQuietOnes(), Math.min(QUIET_CHECK_MS, quiet / 4)).unref();
+    setInterval(() => void launcher.askQuietOnes(), quietSeconds > 0 ? Math.min(QUIET_CHECK_MS, quietSeconds * 250) : QUIET_CHECK_MS).unref();
   },
   waiting,
   canBegin,

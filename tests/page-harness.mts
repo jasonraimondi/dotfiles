@@ -230,18 +230,26 @@ export function fakeHerdr(folder: string) {
 if [ "$1" = events ]; then echo "$$ $*" >> '${starts}'; exec tail -n +1 -f '${events}'; fi
 cd '${folder}'
 if [ -f hc.down ]; then exit 1; fi
+if [ "$1 $2" = "ls --json" ]; then
+  if [ -f hc.children ]; then cat hc.children; else echo '{"terminals":[]}'; fi
+  exit
+fi
 if [ "$1" = ls ]; then
   if [ -f "hc.$3" ]; then echo '{"terminals":[{"address":"t9"}]}'; else echo '{"terminals":[]}'; fi
   exit
 fi
 if [ "$1" = run ]; then
+  # The call counts once the terminal is there, so that a test can then change what it says.
+  if [ ! -f hc.refusal ]; then
+    for arg; do case "$arg" in ea.desk=*) touch "hc.$arg";; esac; done
+    echo '{"address":"t9","state":"live","status":null,"foreground":{"name":"zsh"}}' > hc.t9.json
+  fi
   { printf '%s\\037' "$@"; echo; } >> hc.runs
   if [ -f hc.refusal ]; then cat hc.refusal >&2; exit 1; fi
-  for arg; do case "$arg" in ea.desk=*) touch "hc.$arg";; esac; done
-  echo '{"address":"t9","state":"live","status":null,"foreground":{"name":"zsh"}}' > hc.t9.json
   cat hc.t9.json
   exit
 fi
+if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
 if [ ! -f "hc.$2.json" ]; then exit 3; fi
 cat "hc.$2.json"
 `, { mode: 0o755 });
@@ -259,7 +267,7 @@ cat "hc.$2.json"
       event('status', address, { status, status_ms: statusMs }),
     /** What `hc get` answers for a terminal. */
     place: (address: string, cwd: string) =>
-      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify(terminal(address, cwd, null))),
+      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify({ state: 'live', ...terminal(address, cwd, null) })),
     /** The process id and the arguments of each `hc events` so far. */
     starts: () => lines(starts).map((line) => ({ pid: Number(line.split(' ')[0]), args: line.split(' ').slice(1).join(' ') })),
     focused: () => lines(focused),
@@ -273,6 +281,8 @@ cat "hc.$2.json"
       message === null
         ? rmSync(join(folder, 'hc.refusal'))
         : writeFileSync(join(folder, 'hc.refusal'), JSON.stringify({ error: { kind: 'spawn_failed', message } })),
+    /** Makes these the live terminals of `hc ls`. */
+    listed: (...terminals: object[]) => writeFileSync(join(folder, 'hc.children'), JSON.stringify({ terminals })),
     /** Makes every `hc` but `hc events` fail. */
     down: () => writeFileSync(join(folder, 'hc.down'), ''),
   };

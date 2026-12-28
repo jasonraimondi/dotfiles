@@ -20,7 +20,7 @@ import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
-import { claimClose } from './launch.mts';
+import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { nextLines } from './next.mts';
 import {
@@ -33,6 +33,7 @@ import {
   newestDesk,
   requireSubmission,
 } from './server.mts';
+import { shellQuote } from '../unread.mts';
 import { acquireWaiter, liveWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
@@ -72,7 +73,7 @@ const USAGE = `usage:
       started, after a day without work.
   ea-page close <dir>
       Agree to a "close" request: the server checks that nothing is left to do,
-      then ends this terminal.
+      then ends this terminal. Exit 1 when the session stays open.
   ea-page log <dir>
       Print every submission as markdown: each item the user answered in the
       words of the brief he read, with his pick, notes, rejected options and
@@ -153,7 +154,7 @@ async function brief(args: string[]): Promise<number> {
 
 /** Sends what the EA writes to the server, which stores it and tells the open pages. */
 async function write(dir: string, entry: Record<string, unknown>): Promise<number> {
-  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), ...entry });
+  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), agentPane: detectPane(process.env), ...entry });
   console.log('Saved, and open pages show it.');
   return 0;
 }
@@ -181,6 +182,7 @@ async function wait(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
   await acquireWaiter(dir, { replace, target: 'desk' });
+  recordPane(dir, detectPane(process.env));
   return await poll(timeout, 'nothing submitted yet', () => {
     const submission = claimSubmission(dir) ?? claimClose(dir);
     if (!submission) return undefined;
@@ -191,9 +193,20 @@ async function wait(args: string[]): Promise<number> {
 
 async function close(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
-  await call(await ensureServer(), 'ea/api/close', { dir: deskDir(dirArg), terminal: process.env.HC_TERMINAL_ID });
-  console.log('This terminal ends now.');
-  return 0;
+  const dir = deskDir(dirArg);
+  const info = await ensureServer();
+  const isEnding = () => {
+    console.log('This terminal ends now, as agreed. Nothing is left to do.');
+    process.exit(0);
+  };
+  // The end of the terminal reaches this command before its answer does.
+  for (const signal of ['SIGHUP', 'SIGTERM'] as const) process.once(signal, isEnding);
+  try {
+    await call(info, 'ea/api/close', { dir, terminal: process.env.HC_TERMINAL_ID });
+  } catch (err) {
+    throw new Error(`this session stays open: ${(err as Error).message}. Run ea-page wait again: ea-page wait ${shellQuote(dir)}`);
+  }
+  return isEnding();
 }
 
 function log(args: string[]): number {

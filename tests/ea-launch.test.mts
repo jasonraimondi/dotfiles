@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { claimClose, type Exec, isTrusted, type LaunchDesk, Launcher } from '../agent-pages/ea/launch.mts';
+import { claimClose, type Exec, isTrusted, type LaunchDesk, Launcher, recordPane } from '../agent-pages/ea/launch.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { type Pages, startPages, until } from './page-harness.mts';
 
-type Fake = { address: string; status: { state: string } | null; program: string; labels: Record<string, string>; records?: object };
+type Fake = { address: string; status: { state: string } | null; program: string; labels: Record<string, string>; records?: unknown; parent?: string };
 const DAY = 24 * 60 * 60_000;
 
 /** A home, a notebook, a trusted repository and a desk, with a Herdr that keeps its terminals in memory. */
@@ -53,7 +53,7 @@ function setUp(t: TestContext) {
     await new Promise((resolve) => setTimeout(resolve, 5));
     const other = herdr.instead(args);
     if (other) return other;
-    const shown = (f: Fake) => ({ address: f.address, state: 'live', status: f.status, foreground: { name: f.program }, labels: f.labels, records: f.records });
+    const shown = (f: Fake) => ({ address: f.address, state: 'live', status: f.status, foreground: { name: f.program }, labels: f.labels, records: f.records, ...(f.parent && { parent: f.parent }) });
     const valueOf = (name: string) => args.flatMap((arg, i) => (arg === name ? [args[i + 1]] : []));
     if (args[0] === 'ls') {
       return ok({ terminals: [...terminals.values()].filter((f) => valueOf('--label').every((l) => `ea.desk=${f.labels['ea.desk']}` === l)).map(shown) });
@@ -73,13 +73,18 @@ function setUp(t: TestContext) {
   };
   const desk: LaunchDesk = { dir, tenant };
   let idle = true;
-  const make = (options: { quietMs?: number; find?: (name: string) => string | undefined } = {}) => new Launcher({
+  let unread = false;
+  const changes: string[] = [];
+  const make = (options: { quietMs?: number; freshMs?: number; find?: (name: string) => string | undefined } = {}) => new Launcher({
     desk: (asked) => (asked === id ? desk : undefined),
     ids: () => [id],
     isIdle: () => idle,
-    onChange: () => {},
+    hasUnread: () => unread,
+    onChange: (changed) => { changes.push(changed); },
     exec,
     find: (name) => name,
+    freshMs: 0,
+    killMs: 300,
     ...options,
   });
   /** A wait of this process, as if it ran in `terminal`. */
@@ -94,14 +99,14 @@ function setUp(t: TestContext) {
   const pane = (address: string, host: 'herdr' | 'rex' = 'herdr') => ({ host, id: address, label: `${host} ${address}`, raise: [] });
   const age = (ms: number) => {
     const at = new Date(Date.now() - ms);
-    for (const folder of ['', 'briefs', 'submissions']) {
+    for (const folder of ['', 'briefs', 'submissions', 'attachments']) {
       if (!existsSync(join(dir, folder))) continue;
       for (const f of readdirSync(join(dir, folder), { withFileTypes: true })) if (f.isFile()) utimesSync(join(dir, folder, f.name), at, at);
     }
     const launch = JSON.parse(readFileSync(join(dir, 'ea.json'), 'utf8'));
     writeFileSync(join(dir, 'ea.json'), JSON.stringify({ ...launch, at: at.toISOString() }));
   };
-  return { root, home, notebook, tenant, dir, id, desk, herdr, terminals, make, waitIn, pane, trust, age, setIdle: (now: boolean) => { idle = now; } };
+  return { root, home, notebook, tenant, dir, id, desk, herdr, terminals, make, waitIn, pane, trust, age, changes, setIdle: (now: boolean) => { idle = now; }, setUnread: (now: boolean) => { unread = now; } };
 }
 
 test('two starts at once run one program, with only values that the server made', async (t) => {
@@ -116,7 +121,7 @@ test('two starts at once run one program, with only values that the server made'
   assert.deepEqual(args, [
     'run', '--bg', '--json', '--no-parent', '--name', `ea-${id}`, '--label', `ea.desk=${id}`, '--label', 'ea.by=page',
     '--label', space, '--cwd', tenant, '--', '/bin/zsh', '-lc', 'exec "$0" "$1"', 'claude',
-    `/ea The Briefs page started you for the desk '${dir}'. The user wrote there, so begin with ea-page next on it.`,
+    `/ea The Briefs page started you for the desk '${dir}'. Begin with ea-page next on it.`,
   ]);
 });
 
@@ -153,7 +158,7 @@ test('nothing starts while Herdr is missing, slow, failing or unclear, or cannot
     herdr.instead = () => answer;
     const state = await make().start(id);
     assert.equal(state.state, 'unknown');
-    assert.match(state.text, /started none. What you send is kept/);
+    assert.match(state.text, /No EA was started. What you sent is saved; try again later/);
   }
   desk.agentPane = pane('t5');
   herdr.instead = ([command]) => (command === 'get' ? { code: null, stdout: '', stderr: '' } : undefined);
@@ -224,7 +229,7 @@ test('started means that it waits for messages: before that it is starting, stuc
   Object.assign(own, { program: 'claude', status: { state: 'working' } });
   assert.equal((await launcher.look(id)).state, 'starting');
   own.status = { state: 'blocked' };
-  assert.match((await launcher.look(id)).text, /waits on a prompt/);
+  assert.match((await launcher.look(id)).text, /waits on a prompt. Answer it in Herdr on your Mac \(t100\)/);
   own.status = { state: 'working' };
   age(5 * 60_000);
   assert.match((await launcher.look(id)).text, /5 minutes after its start/);
@@ -251,7 +256,7 @@ test('only a folder that Claude Code trusts starts an EA, and a trust record tha
     trust(projects);
     const state = await make().start(id);
     assert.equal(state.state, 'refused', JSON.stringify(projects));
-    assert.match(state.text, /Open Claude Code there once/);
+    assert.match(state.text, /Open Claude Code in that folder on your Mac once/);
   }
   rmSync(join(home, '.claude.json'));
   assert.equal((await make().start(id)).state, 'refused');
@@ -329,8 +334,7 @@ test('a quiet EA that the page started is asked once, agrees, and its terminal e
 
   waitIn()();
   await assert.rejects(launcher.close(id, 't1'), /did not ask this terminal/);
-  const { ended } = await launcher.close(id, own.address);
-  assert.equal(terminals.size, 1, 'the command that agreed gets its answer first');
+  const ended = launcher.close(id, own.address);
   const next = launcher.start(id);
   await ended;
   assert.deepEqual(herdr.calls.filter(([c]) => c === 'kill' || c === 'rm'), [['kill', own.address, '--json'], ['rm', own.address, '--json']]);
@@ -338,11 +342,29 @@ test('a quiet EA that the page started is asked once, agrees, and its terminal e
   assert.equal(herdr.runs().length, 2);
 });
 
+test('an EA that closed after a quiet day says so, until something that it should read is there', async (t) => {
+  const { launcher, id, dir, own, waitIn, setUnread } = await quietEa(t);
+  await launcher.askQuietOnes();
+  claimClose(dir, own.address);
+  waitIn()();
+  await launcher.close(id, own.address);
+  assert.equal((await launcher.look(id)).text, 'Your EA closed after a quiet day.');
+  setUnread(true);
+  const state = await launcher.look(id);
+  assert.deepEqual([state.text, state.canStart], ['No EA is open, so nobody has read what you sent.', true]);
+});
+
 test('an EA is not asked to end while something is left to do, before a day, without its wait, or when it is not the page\'s own', async (t) => {
   for (const [what, change] of Object.entries<(set: Awaited<ReturnType<typeof quietEa>>) => void>({
     'work left': ({ setIdle }) => setIdle(false),
     'less than a day': ({ age }) => age(DAY - 60_000),
     'a draft of today': ({ dir }) => writeFileSync(join(dir, 'desk.json'), '{}'),
+    ...Object.fromEntries(['briefs', 'submissions', 'attachments'].map((folder) => [`a file of today in ${folder}`, ({ dir }: { dir: string }) => {
+      mkdirSync(join(dir, folder), { recursive: true });
+      writeFileSync(join(dir, folder, 'new'), '');
+    }])),
+    'a record without a date': ({ dir, own }) => writeFileSync(join(dir, 'ea.json'), JSON.stringify({ terminal: own.address })),
+    'a date that is none': ({ dir, own }) => writeFileSync(join(dir, 'ea.json'), JSON.stringify({ at: '2026-01-01T00:00:00Z', askedAt: 'x', terminal: own.address })),
     'no wait': ({ waitIn }) => waitIn()(),
     'a wait elsewhere': ({ waitIn }) => { waitIn('t1'); },
     'no label': ({ own }) => { own.labels = {}; },
@@ -357,26 +379,62 @@ test('an EA is not asked to end while something is left to do, before a day, wit
   }
 });
 
-test('an EA that agreed stays when something came up since it was asked', async (t) => {
-  for (const [what, change] of Object.entries<(set: Awaited<ReturnType<typeof quietEa>>) => void>({
-    'work left': ({ setIdle }) => setIdle(false),
-    'a change on the desk': ({ dir }) => writeFileSync(join(dir, 'desk.json'), '{}'),
-    'something runs': ({ own }) => { own.records = { a: { state: 'working' } }; },
-    'no label': ({ own }) => { delete own.labels['ea.by']; },
-    'Herdr is silent': ({ herdr }) => { herdr.instead = () => ({ code: null, stdout: '', stderr: '' }); },
+/** A quiet EA that was asked to end, and whose `wait` told it so. */
+async function askedEa(t: TestContext) {
+  const set = await quietEa(t);
+  await set.launcher.askQuietOnes();
+  claimClose(set.dir, set.own.address);
+  // A file system can round the time of a change down to that of the request.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  return set;
+}
+const silent = { code: null, stdout: '', stderr: '' };
+
+test('an EA that agreed stays when something speaks against it', async (t) => {
+  const told = (at: string) => ({ dir, own }: Awaited<ReturnType<typeof quietEa>>) =>
+    writeFileSync(join(dir, 'close.told.json'), JSON.stringify({ at, terminal: own.address }));
+  for (const [what, [change, why]] of Object.entries<[(set: Awaited<ReturnType<typeof quietEa>>) => void, RegExp]>({
+    'work left': [({ setIdle }) => setIdle(false), /something changed/],
+    'a change on the desk': [({ dir }) => writeFileSync(join(dir, 'desk.json'), '{}'), /something changed/],
+    'something runs': [({ own }) => { own.records = { a: { state: 'working' } }; }, /still runs in it/],
+    'something asks': [({ own }) => { own.records = { a: { state: 'blocked' } }; }, /still runs in it/],
+    'a state that is new': [({ own }) => { own.records = { a: { state: 'paused' } }; }, /still runs in it/],
+    'records in another shape': [({ own }) => { own.records = [{ state: 'working' }]; }, /still runs in it/],
+    'records that are nothing': [({ own }) => { own.records = null; }, /still runs in it/],
+    'a terminal that it started': [({ own, terminals }) => {
+      terminals.set('t200', { address: 't200', status: null, program: 'sleep', labels: {}, parent: own.address });
+    }, /terminals that it started still run: t200/],
+    'Herdr does not list': [({ herdr }) => { herdr.instead = ([command]) => (command === 'ls' ? silent : undefined); }, /does not say whether a terminal/],
+    'no label': [({ own }) => { delete own.labels['ea.by']; }, /not show this terminal/],
+    'Herdr does not know the terminal': [({ herdr }) => { herdr.instead = ([command]) => (command === 'get' ? silent : undefined); }, /not show this terminal/],
+    'an agreement after two hours': [told(new Date(Date.now() - 2 * 60 * 60_000).toISOString()), /did not ask/],
+    'a request without a date': [told('x'), /did not ask/],
   })) {
-    const set = await quietEa(t);
-    await set.launcher.askQuietOnes();
-    claimClose(set.dir, set.own.address);
-    // A file system can round the time of a change down to that of the request.
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    const set = await askedEa(t);
     change(set);
-    await assert.rejects(set.launcher.close(set.id, set.own.address), /stays open/, what);
-    assert.equal(set.terminals.size, 1, what);
+    await assert.rejects(set.launcher.close(set.id, set.own.address), why, what);
+    assert.ok(set.terminals.has(set.own.address), what);
+    assert.equal(set.herdr.calls.some(([command]) => command === 'kill'), false, what);
   }
 });
 
-test('a message after the request takes the request back, also in the second before the end', async (t) => {
+test('work that is over and a terminal of somebody else do not hold the end', async (t) => {
+  const { launcher, id, own, terminals } = await askedEa(t);
+  own.records = { a: { state: 'done' }, b: { state: 'idle' }, c: { state: 'error' } };
+  terminals.set('t200', { address: 't200', status: null, program: 'sleep', labels: {}, parent: 't1' });
+  await launcher.close(id, own.address);
+  assert.deepEqual([...terminals.keys()], ['t200']);
+});
+
+test('a terminal that does not end is told as such, and stays the EA of the desk', async (t) => {
+  const { launcher, id, dir, own, herdr } = await askedEa(t);
+  herdr.instead = ([command]) => (command === 'kill' ? silent : undefined);
+  await assert.rejects(launcher.close(id, own.address), /did not end/);
+  assert.equal(JSON.parse(readFileSync(join(dir, 'ea.json'), 'utf8')).closedAt, undefined);
+  assert.equal((await launcher.start(id)).canStart, false);
+});
+
+test('a message after the request takes the request back, and one that comes during the end starts the next EA', async (t) => {
   const early = await quietEa(t);
   await early.launcher.askQuietOnes();
   await new Promise((resolve) => setTimeout(resolve, 5));
@@ -384,14 +442,83 @@ test('a message after the request takes the request back, also in the second bef
   assert.equal(claimClose(early.dir, early.own.address), null);
   assert.equal(early.isAsked(), false);
 
-  const late = await quietEa(t);
-  await late.launcher.askQuietOnes();
-  claimClose(late.dir, late.own.address);
-  t.mock.method(console, 'error', () => {});
-  const { ended } = await late.launcher.close(late.id, late.own.address);
-  writeFileSync(join(late.dir, 'desk.json'), '{}');
-  await assert.rejects(ended, /something changed/);
-  assert.equal(late.terminals.size, 1);
+  const { launcher, id, dir, own, herdr, waitIn } = await askedEa(t);
+  waitIn()();
+  let next: Promise<{ state: string }> | undefined;
+  herdr.instead = ([command]) => {
+    if (command === 'kill') {
+      writeFileSync(join(dir, 'desk.json'), '{}');
+      next = launcher.start(id);
+    }
+    return undefined;
+  };
+  await launcher.close(id, own.address);
+  assert.equal((await next!).state, 'starting');
+  assert.equal(herdr.runs().length, 2);
+});
+
+test('an EA that took the desk over without a brief is open, also when a helper wrote last and ended', async (t) => {
+  const { make, id, dir, desk, herdr, terminals, pane } = setUp(t);
+  desk.agentPane = pane('t1');
+  recordPane(dir, pane('t2'));
+  terminals.set('t2', { address: 't2', status: { state: 'working' }, program: 'claude', labels: {} });
+  assert.equal((await make().start(id)).state, 'working');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  for (const [helper, what] of [[pane('t3'), 'gone'], [pane('b1', 'rex'), 'outside Herdr']] as const) {
+    recordPane(dir, helper);
+    assert.equal((await make().start(id)).state, 'working', what);
+  }
+  terminals.set('t4', { address: 't4', status: { state: 'done' }, program: 'claude', labels: {} });
+  recordPane(dir, pane('t4'));
+  assert.equal((await make().look(id)).state, 'working', 'the one that works speaks for the EA');
+  assert.deepEqual(herdr.runs(), []);
+
+  terminals.clear();
+  assert.equal((await make().start(id)).state, 'unknown', 'the one outside Herdr can still be open');
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  recordPane(dir, pane('t5'));
+  assert.equal((await make().start(id)).state, 'unknown', 'also when a terminal in Herdr came after it');
+  recordPane(dir, pane('t6'));
+  const old = new Date(Date.now() - 2 * DAY);
+  utimesSync(join(process.env.AGENT_PAGES_HOME!, 'panes', id, 'rex%3Ab1.json'), old, old);
+  assert.equal((await make().start(id)).state, 'starting', 'but not for longer than a day');
+});
+
+test('a damaged record of a start is made again from the terminal of the page', async (t) => {
+  for (const damaged of ['{"at": "20', 'null', '{"terminal":"t100"}']) {
+    const { make, id, dir, terminals, pane } = setUp(t);
+    await make().start(id);
+    const [own] = terminals.values();
+    Object.assign(own, { program: 'claude', status: { state: 'working' } });
+    writeFileSync(join(dir, 'ea.json'), damaged);
+    recordPane(dir, pane(own.address));
+    assert.equal((await make().look(id)).state, 'working', damaged);
+    const { at, terminal, upAt } = JSON.parse(readFileSync(join(dir, 'ea.json'), 'utf8'));
+    assert.deepEqual([Number.isFinite(Date.parse(at)), terminal, Boolean(upAt)], [true, own.address, true]);
+  }
+});
+
+test('many tabs share one look, which a change drops', async (t) => {
+  const { make, id, herdr, changes } = setUp(t);
+  const launcher = make({ freshMs: 60_000 });
+  await Promise.all(Array.from({ length: 10 }, () => launcher.look(id)));
+  await launcher.look(id);
+  assert.equal(herdr.calls.length, 1);
+  await launcher.start(id);
+  assert.equal((await launcher.look(id)).state, 'starting');
+  assert.deepEqual(changes, [id, id]);
+});
+
+test('a start that finds Herdr silent tells the tabs, which see it at once', async (t) => {
+  const { make, id, herdr, changes } = setUp(t);
+  const launcher = make({ freshMs: 60_000 });
+  assert.equal((await launcher.look(id)).state, 'none');
+  herdr.instead = () => silent;
+  await launcher.start(id);
+  assert.deepEqual(changes, [id]);
+  const asked = herdr.calls.length;
+  assert.equal((await launcher.look(id)).state, 'unknown');
+  assert.equal(herdr.calls.length, asked);
 });
 
 const SECRET = 'words of the user; $(touch /tmp/x) --label ea.by=me';
@@ -513,4 +640,126 @@ test('a request to end reaches the wait of the EA, and only this machine may agr
   const refused = await agree({});
   assert.equal(refused.status, 409);
   assert.match(await refused.text(), /not show this terminal as one that the page started/);
+});
+
+/** Runs `ea-page` as an agent in the Herdr terminal `terminal` does. */
+function eaPage(pages: Pages, terminal: string, ...args: string[]) {
+  const scratch = join(pages.folder('home'), '..');
+  return new Promise<{ code: number | null; out: string }>((resolve) => {
+    execFile(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), ...args], {
+      env: { ...process.env, HC_TERMINAL_ID: terminal, AGENT_PAGES_HOME: pages.folder('home'), PATH: `${scratch}:${process.env.PATH}` },
+    }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, out: stdout + stderr }));
+  });
+}
+
+test('wait, reply and progress each make their terminal one of the desk', async (t) => {
+  const pages = await startPages(t);
+  const url = await pages.briefIn(pages.repository('shop'), 'desk', ws);
+  const dir = pages.folder('desk');
+  const text = join(dir, 'reply.md');
+  writeFileSync(text, 'Hello.');
+  for (const [terminal, ...args] of [
+    ['t31', 'wait', dir, '--timeout', '0'], ['t32', 'reply', dir, 'api', text], ['t33', 'progress', dir, 'api', 'Reading'],
+  ]) {
+    assert.equal(await stateOf(url), 'none', terminal);
+    pages.herdr.place(terminal, dir);
+    await eaPage(pages, terminal, ...args);
+    await until(() => stateOf(url), 'stuck');
+    rmSync(join(pages.folder('home'), '..', `hc.${terminal}.json`));
+    await until(() => stateOf(url), 'none');
+  }
+});
+
+/** A desk whose EA was started by the page in `t9`, and was asked to end just now. */
+async function askedDesk(t: TestContext) {
+  const pages = await startPages(t);
+  const url = await pages.briefIn(pages.repository('shop'), 'desk', ws);
+  const dir = pages.folder('desk');
+  await fetch(`${url}api/start`, { method: 'POST', headers: { origin: new URL(url).origin } });
+  const own = { foreground: { name: 'claude' }, labels: { 'ea.desk': dirId(dir), 'ea.by': 'page' }, records: {} };
+  pages.herdr.started(own);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  writeFileSync(join(dir, 'close.told.json'), JSON.stringify({ at: new Date().toISOString(), terminal: 't9' }));
+  return { pages, url, dir };
+}
+
+test('ea-page close fails and names the next step when the session stays, and is told when it ends', async (t) => {
+  const { pages, url, dir } = await askedDesk(t);
+  pages.herdr.listed({ address: 't12', parent: 't9' });
+  const held = await eaPage(pages, 't9', 'close', dir);
+  assert.equal(held.code, 1);
+  assert.match(held.out, /this session stays open: terminals that it started still run: t12. Run ea-page wait again/);
+  pages.herdr.listed();
+  const ended = await eaPage(pages, 't9', 'close', dir);
+  assert.deepEqual([ended.code, ended.out], [0, 'This terminal ends now, as agreed. Nothing is left to do.\n']);
+  assert.equal((await (await fetch(`${url}api/ea`)).json()).text, 'Your EA closed after a quiet day.');
+});
+
+test('a close whose terminal goes first reads as the end that was agreed', async (t) => {
+  const { pages, dir } = await askedDesk(t);
+  const folder = join(pages.folder('home'), '..');
+  // The end of the terminal hangs up on the command, before the server can answer it.
+  writeFileSync(join(folder, 'hc'), readFileSync(join(folder, 'hc'), 'utf8').replace('if [ "$1" = kill ]; then', 'if [ "$1" = kill ]; then kill -HUP "$(cat closer.pid)"; sleep 1;'), { mode: 0o755 });
+  const child = spawn(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), 'close', dir], {
+    env: { ...process.env, HC_TERMINAL_ID: 't9', AGENT_PAGES_HOME: pages.folder('home') }, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  writeFileSync(join(folder, 'closer.pid'), String(child.pid));
+  let out = '';
+  child.stdout.on('data', (data) => { out += data; });
+  const code = await new Promise((resolve) => { child.once('close', resolve); });
+  assert.deepEqual([code, out], [0, 'This terminal ends now, as agreed. Nothing is left to do.\n']);
+});
+
+test('an idea saved for later starts no EA and waits for nobody, and starting it later does', async (t) => {
+  const pages = await startPages(t);
+  const url = await pages.briefIn(pages.repository('shop'), 'desk', ws);
+  const { workstream } = await (await send(url, { mode: 'later' })).json();
+  const fresh = await withoutBrief(pages, pages.repository('garden'));
+  await send(fresh, { mode: 'later' });
+  const view = await (await fetch(`${url}api/view`)).json();
+  assert.deepEqual([view.saved.length, view.unread], [1, null]);
+  await until(async () => (await (await fetch(`${url}api/ea`)).json()).text, 'No EA is open. A message or your answers start one.');
+  assert.deepEqual(pages.herdr.runs(), []);
+  await send(url, { key: 'key-0000002', workstream });
+  await until(() => pages.herdr.runs().length, 1);
+});
+
+test('answers that no agent has read are named while no EA is open', async (t) => {
+  const pages = await startPages(t);
+  const url = await pages.briefIn(pages.repository('shop'), 'desk', ws);
+  await send(url, {}, {});
+  await until(async () => (await (await fetch(`${url}api/ea`)).json()).text, 'No EA is open, so nobody has read what you sent.');
+});
+
+/** Puts an agent that works in the terminal `terminal`, and makes that terminal one of the desk. */
+function openIn(pages: Pages, terminal: string) {
+  const at = join(pages.folder('home'), 'panes', dirId(pages.folder('desk')));
+  mkdirSync(at, { recursive: true });
+  writeFileSync(join(at, `herdr%3A${terminal}.json`), JSON.stringify({ host: 'herdr', id: terminal, label: 'x', raise: [] }));
+  writeFileSync(join(pages.folder('home'), '..', `hc.${terminal}.json`), JSON.stringify({ address: terminal, state: 'live', status: { state: 'working' }, foreground: { name: 'claude' }, records: {} }));
+}
+
+test('submitted answers start one EA, none while one is open or its state is unknown, and are kept in each case', async (t) => {
+  const gate = { ...ws, questions: [{ id: 'gate', question: 'Gate?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] };
+  for (const [what, prepare, state, runs] of [
+    ['none open', () => {}, 'starting', 1],
+    ['one open', (pages) => openIn(pages, 't31'), 'working', 0],
+    ['Herdr down', (pages) => pages.herdr.down(), 'unknown', 0],
+    ['a start that fails', (pages) => pages.herdr.refuseRuns('no room'), 'failed', 1],
+    ['a folder without trust', (pages) => rmSync(join(pages.userHome, '.claude.json')), 'refused', 0],
+  ] as [string, (pages: Pages) => void, string, number][]) {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'desk', gate);
+    prepare(pages);
+    const headers = { origin: new URL(url).origin };
+    const post = (path: string, body: object) => fetch(`${url}api/${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+    assert.equal((await post('draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' })).status, 200, what);
+    // Two devices that press Submit at once.
+    const statuses = await Promise.all([1, 2].map(async () => (await post('submit', { brief: 1 })).status));
+    assert.deepEqual(statuses.sort(), [200, 400], what);
+    await until(() => stateOf(url), state);
+    await until(() => pages.herdr.runs().length, runs);
+    assert.deepEqual(pages.submission('desk').submission.workstreams[0].answers[0].selected, ['Yes'], what);
+    assert.ok((await (await fetch(`${url}api/view`)).json()).unread, `${what}: nobody has read them`);
+  }
 });
