@@ -612,6 +612,8 @@ test('a slow server gets time to start, a crash fails at once, and only a server
   };
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
   symlinkSync('/usr/bin/false', join(scratch, 'hc'));
+  mkdirSync(join(scratch, 'rounds'));
+  writeFileSync(join(scratch, 'rounds', '1.json'), '{}');
   const impatient = join(scratch, 'impatient');
   cpSync(currentPages, impatient, { recursive: true });
   const client = readFileSync(join(impatient, 'client.mts'), 'utf8');

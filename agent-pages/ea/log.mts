@@ -1,6 +1,7 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
 import { pictureLines } from '../pictures.mts';
 import type { Question } from '../question.mts';
+import { attachmentLines, written } from '../written.mts';
 import {
   type Action, type Brief, type Concern, type Decision, decisionsOf, figuresOf, itemsOf, settledKey, type Workstream,
 } from './brief.mts';
@@ -10,13 +11,6 @@ import type { SentWorkstream, Submission } from './server.mts';
 export type Answered = { n: number; submission: Submission; briefNumber: number; brief: Brief };
 
 const UNDECIDED = 'none, still undecided';
-
-/** A bullet with what the user wrote. Several lines go in a quote inside it, or a heading in them would end the bullet. */
-function written(label: string, text = ''): string[] {
-  const lines = text.trim().split('\n');
-  if (lines.length > 1) return [`- ${label}:`, '', ...lines.map((line) => `  > ${line}`.trimEnd())];
-  return lines[0] ? [`- ${label}: ${lines[0]}`] : [];
-}
 
 /** What the user sent for one item or decision, with the item in the words of the brief he read, under the key of the desk. */
 type Reply = { ws: Workstream; key: string } & (
@@ -108,9 +102,6 @@ export function pastAnswers(answered: Answered, workstream: string, isPast: (key
     .filter(({ ws, key }) => ws.id === workstream && isPast(key))
     .map((reply) => ({ key: `${n}/${reply.key}`, at: submittedAt, ...pastAnswer(reply) }));
 }
-
-const attachmentLines = (attachments?: readonly Attachment[]) =>
-  (attachments ?? []).map((a) => `- Attachment: ${a.marker} (\`${a.path}\`)`);
 
 /** What `log` prints for one submission: each item he answered and decision he vetoed, in the words of the brief he read. */
 export function submissionLog(answered: Answered): string {

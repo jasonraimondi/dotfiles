@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
@@ -20,7 +20,8 @@ import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { requireOwner, shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
-import { type Unread, unreadAnswers } from '../unread.mts';
+import { shellQuote, type Unread, unreadAnswers } from '../unread.mts';
+import { attachmentLines, oneLine, written } from '../written.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 
 export { sessionId };
@@ -100,6 +101,9 @@ export function adoptSessions(): void {
   writeSessions(sessions.map((s) => (orphan(s) ? { ...s, tenant: tenantOf(s.cwd) } : s)));
 }
 
+/** Whether a folder holds a grill. */
+export const hasRound = (dir: string) => existsSync(roundPath(dir, 1));
+
 export function latestRound(dir: string): Round | null {
   const roundsDir = join(dir, 'rounds');
   if (!existsSync(roundsDir)) return null;
@@ -129,16 +133,17 @@ function markDelivered(dir: string, round: Round): void {
 }
 
 /**
- * Atomically claims the oldest ended round no `wait` has printed (`submitted`, or `aborted` /
- * `closed` after the last submitted round). Creating `<n>.delivered` with `wx` guarantees only one
- * waiter wins each round.
+ * Atomically claims the oldest ended round no `wait` has printed: `submitted`, `aborted` after the last submitted
+ * round, or `closed` when it is the newest, because the agent that closed it knows how it ended. Creating
+ * `<n>.delivered` with `wx` guarantees only one waiter wins each round.
  */
 export function claimRound(dir: string): Round | null {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
   for (const round of rounds) {
     const claimable = round.status === 'submitted' ||
-      ((round.status === 'aborted' || round.status === 'closed') && round.n > lastSubmitted);
+      (round.status === 'aborted' && round.n > lastSubmitted) ||
+      (round.status === 'closed' && round === rounds.at(-1));
     if (!claimable || isDelivered(dir, round)) continue;
     try {
       writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
@@ -174,48 +179,64 @@ export function answersOf(round: Round) {
   };
 }
 
-/** What `log` prints for one submitted or closed round. */
+/** What the user entered on the page in a round that ended in chat, if anything. He never pressed Submit. */
+export function notSubmittedIn(round: Round) {
+  const { roundNotes, vetoes, answers } = answersOf(round);
+  const entered = answers.filter((a) => !a.skipped);
+  if (!roundNotes.trim() && !vetoes.length && !entered.length) return {};
+  return { notSubmitted: { roundNotes, vetoes, answers: entered } };
+}
+
+const NOT_SUBMITTED = 'entered on the page, not submitted';
+
+/**
+ * What `log` prints for one submitted or closed round. Each bullet that the user did not submit says so, for an agent
+ * that copies only that one.
+ */
 export function roundLog(round: Round): string {
-  const out = [`## Round ${round.n}: ${round.title}`, ''];
-  if (round.status === 'closed') {
-    out.push(`Answered in chat${round.closeNote ? `: ${round.closeNote}` : '.'}`, '');
+  const isClosed = round.status === 'closed';
+  const entered = (label: string) => (isClosed ? `${label} (${NOT_SUBMITTED})` : label);
+  const out = [`## Round ${round.n}: ${oneLine(round.title)}`, ''];
+  if (isClosed) {
+    out.push(...(round.closeNote?.trim() ? written('Answered in chat', round.closeNote) : ['- Answered in chat']), '');
   }
-  if (round.notes.trim()) out.push(round.notes.trim(), '');
+  if (round.notes.trim()) out.push(...written(entered('Note'), round.notes), '');
   for (const q of round.questions) {
-    out.push(`### ${q.header || q.id}`, '', q.question, '');
+    out.push(`### ${oneLine(q.header || q.id)}`, '', q.question, '');
     const accepted = acceptedBlank(round, q);
     const undecided = q.draft.unclear || (skipped(q) && accepted === null);
     const choice = q.draft.unclear
       ? 'unclear, so ask again'
-      : skipped(q) && round.status === 'closed'
+      : skipped(q) && isClosed
       ? 'answered in chat'
       : skipped(q) && accepted === null
       ? 'skipped, still undecided, so ask again'
       : skipped(q)
       ? `skipped, so the recommendation: ${accepted}`
       : q.draft.selected.join(', ') || 'none';
-    out.push(...pictureLines(q.context), `- Choice: ${choice}`);
-    if (q.draft.notes.trim()) out.push(`- Notes: ${q.draft.notes.trim()}`);
-    for (const a of usedAttachments(q.draft.attachments, q.draft.notes)) {
-      out.push(`- Attachment: ${a.marker} (\`${a.path}\`)`);
-    }
+    out.push(
+      ...pictureLines(q.context),
+      `- ${skipped(q) ? 'Choice' : entered('Choice')}: ${oneLine(choice)}`,
+      ...written(entered('Notes'), q.draft.notes),
+      ...attachmentLines(usedAttachments(q.draft.attachments, q.draft.notes), entered('Attachment')),
+    );
     const rejected = q.options
       .filter((o) => !q.draft.selected.includes(o.label))
       .filter((o) => !(skipped(q) && o.recommended))
       .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
-    if (rejected.length && !undecided) {
-      out.push(`- Rejected: ${rejected.join(', ')}`);
+    if (rejected.length && !undecided && !isClosed) {
+      out.push(`- Rejected: ${oneLine(rejected.join(', '))}`);
     }
     out.push('');
   }
   if (round.settled.length) {
     out.push('### Settled', '');
+    const vetoed = isClosed ? `vetoed: ${NOT_SUBMITTED}` : 'vetoed';
+    const unvetoed = isClosed ? 'not vetoed on the page' : 'kept';
     for (const s of round.settled) {
       const why = s.reason ? ` — ${s.reason}` : '';
-      const veto = s.veto.vetoed
-        ? `vetoed${s.veto.reason ? `: ${s.veto.reason}` : ''}`
-        : 'kept';
-      out.push(`- ${s.id}: ${s.decision}${why} (${veto})`);
+      out.push(oneLine(`- ${s.id}: ${s.decision}${why} (${s.veto.vetoed ? vetoed : unvetoed})`));
+      if (s.veto.vetoed) out.push(...written(entered(oneLine(`Reason for the veto of ${s.id}`)), s.veto.reason));
     }
     out.push('');
   }
@@ -224,8 +245,14 @@ export function roundLog(round: Round): string {
 
 /** Fills fields that rounds written by older versions lack. */
 export function readRound(dir: string, n: number): Round {
-  const round = JSON.parse(readFileSync(roundPath(dir, n), 'utf8')) as Round;
-  if (!isRecord(round) || !Array.isArray(round.questions)) throw new Error(`round ${n} is damaged`);
+  const path = roundPath(dir, n);
+  let round: Round;
+  try {
+    round = JSON.parse(readFileSync(path, 'utf8')) as Round;
+    if (!isRecord(round) || !Array.isArray(round.questions)) throw new Error('it holds no round');
+  } catch (err) {
+    throw new Error(`cannot read ${path}: ${(err as Error).message}`);
+  }
   round.notes ??= '';
   for (const q of round.questions) q.draft.unclear ??= false;
   return round;
@@ -324,6 +351,8 @@ const summaries = (tenant: string | null) =>
 
 type Summary = ReturnType<typeof summaries>[number];
 
+const unreadRounds = (dir: string) => allRounds(dir).filter((r) => r.status === 'submitted' && !isDelivered(dir, r));
+
 /**
  * The submitted rounds of a grill no `wait` has printed. A finished grill needs no agent to read them.
  * A round that cannot be read must not take the list of every other grill with it.
@@ -331,12 +360,23 @@ type Summary = ReturnType<typeof summaries>[number];
 function unreadIn({ dir, done, group }: Summary): Unread | null {
   if (done || group === 'done') return null;
   try {
-    const files = allRounds(dir)
-      .filter((r) => r.status === 'submitted' && !isDelivered(dir, r))
-      .map(({ n }) => ({ n, path: roundPath(dir, n) }));
+    const files = unreadRounds(dir).map(({ n }) => ({ n, path: roundPath(dir, n) }));
     return unreadAnswers(files, { where: 'the grill page', command: 'grill-page wait', dir });
   } catch {
     return null;
+  }
+}
+
+/** Refuses to let an agent end a grill that holds answers no agent has read, or may hold them. */
+function requireRead(dir: string): void {
+  let unread: Round[];
+  try {
+    unread = unreadRounds(dir);
+  } catch (err) {
+    throw new HttpError(409, `${(err as Error).message}. Repair that file, or ask the user to move the grill to Done on the page.`);
+  }
+  if (unread.length) {
+    throw new HttpError(409, `no agent has read round ${unread[0].n}. Read it first: grill-page wait ${shellQuote(dir)}`);
   }
 }
 
@@ -679,12 +719,13 @@ const finish = async (tabs: Tabs, req: Request['req']) => {
   if (latest?.status === 'open') {
     throw new HttpError(409, `round ${latest.n} is still open`);
   }
+  requireRead(session.dir);
   let handoff: string | null = null;
   if (body.handoff !== undefined) {
     if (typeof body.handoff !== 'string' || !isAbsolute(body.handoff)) {
       throw new HttpError(400, '"handoff" must be an absolute path');
     }
-    if (!existsSync(body.handoff)) throw new HttpError(400, `no file ${body.handoff}`);
+    if (!statSync(body.handoff, { throwIfNoEntry: false })?.isFile()) throw new HttpError(400, `no file ${body.handoff}`);
     handoff = body.handoff;
   }
   const at = Date.now();

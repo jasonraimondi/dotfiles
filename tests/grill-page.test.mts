@@ -1,5 +1,5 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { addWorktree, makeRepo } from './scratch-repo.mts';
 const cli = join(import.meta.dirname, '..', 'agent-pages', 'grill', 'cli.mts');
 const scratch = mkdtempSync(join(tmpdir(), 'grill-page-test-'));
 symlinkSync('/usr/bin/false', join(scratch, 'hc'));
+symlinkSync('/usr/bin/false', join(scratch, 'open'));
 const env = {
   ...process.env,
   PATH: `${scratch}:${process.env.PATH}`,
@@ -444,6 +445,194 @@ test('close ends a running wait with its own exit code', async () => {
   assert.match(twice.stderr, /already closed/);
 });
 
+/** A round with a pick, a note with a file, "Explain this", a round note and a veto on the page, none of them submitted. */
+async function startEntered(name: string) {
+  const dir = join(scratch, name);
+  await run('round', dir, writeRound(`${name}.json`, {
+    questions: [question('send', { escalated: true }), question('why'), question('blank')],
+    settled: [{ id: 'S1', decision: 'Drop the table' }, { id: 'S2', decision: 'Keep the cache' }],
+  }), '--topic', name);
+  const session = await sessionFor(name);
+  const file = await (await fetch(`${base}api/attach?session=${session}&round=1&id=send&name=plan.txt`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain', origin },
+    body: 'plan',
+  })).json();
+  const notes = `never on Friday ${file.marker}`;
+  await call('api/draft', { session, round: 1, id: 'send', selected: ['Yes'], notes });
+  await call('api/draft', { session, round: 1, id: 'why', selected: ['No'], notes: '', unclear: true });
+  await call('api/round-note', { session, round: 1, notes: 'small steps' });
+  await call('api/veto', { session, round: 1, id: 'S1', vetoed: true, reason: 'we need it' });
+  const { href: _href, ...attachment } = file;
+  const notSubmitted = {
+    roundNotes: 'small steps',
+    vetoes: [{ id: 'S1', decision: 'Drop the table', reason: 'we need it' }],
+    answers: [
+      { id: 'send', escalated: true, selected: ['Yes'], notes, skipped: false, unclear: false, attachments: [attachment] },
+      { id: 'why', escalated: false, selected: [], notes: '', skipped: false, unclear: true, attachments: [] },
+    ],
+  };
+  return { dir, notSubmitted };
+}
+
+test('close prints what the user entered on the page as not submitted, and so does the wait it ends', async () => {
+  const { dir, notSubmitted } = await startEntered('entered');
+  const closed = await run('close', dir, '--note', 'in chat');
+  assert.equal(closed.code, 0, closed.stderr);
+  const [first, warning, ...json] = closed.stdout.split('\n');
+  assert.equal(first, 'Closed round 1.');
+  assert.match(warning, /did not submit.*authorizes nothing/);
+  assert.deepEqual(JSON.parse(json.join('\n')), { notSubmitted });
+
+  const waited = await run('wait', dir, '--timeout=1');
+  assert.equal(waited.code, 4);
+  assert.deepEqual(JSON.parse(waited.stdout), { round: 1, closed: true, note: 'in chat', notSubmitted });
+});
+
+test('close says nothing of the page when the user entered nothing there', async () => {
+  const { dir } = await startSession('entered-nothing', 'a');
+  assert.equal((await run('close', dir)).stdout, 'Closed round 1.\n');
+  assert.deepEqual(JSON.parse((await run('wait', dir, '--timeout=1')).stdout), { round: 1, closed: true, note: '' });
+});
+
+test('close prints a veto, or a round note, that is all the user entered', async () => {
+  for (const [name, path, body] of [
+    ['only-veto', 'veto', { id: 'S1', vetoed: true, reason: '' }],
+    ['only-note', 'round-note', { notes: 'later' }],
+  ] as const) {
+    const dir = join(scratch, name);
+    await run('round', dir, writeRound(`${name}.json`, { questions: [question('a')], settled: [{ id: 'S1', decision: 'Keep it' }] }), '--topic', name);
+    await call(`api/${path}`, { session: await sessionFor(name), round: 1, ...body });
+    assert.match((await run('close', dir)).stdout, /"notSubmitted"/, name);
+  }
+});
+
+test('log marks each line that the user entered in a round answered in chat as not submitted', async () => {
+  const { dir, notSubmitted } = await startEntered('entered-log');
+  await run('close', dir, '--note', 'in chat');
+  const { stdout } = await run('log', dir);
+  const [send] = notSubmitted.answers;
+  const [file] = send.attachments;
+  assert.deepEqual(stdout.split('\n').filter((line) => line.startsWith('- ')), [
+    '- Answered in chat: in chat',
+    '- Note (entered on the page, not submitted): small steps',
+    '- Choice (entered on the page, not submitted): Yes',
+    `- Notes (entered on the page, not submitted): ${send.notes}`,
+    `- Attachment (entered on the page, not submitted): ${file.marker} (\`${file.path}\`)`,
+    '- Choice (entered on the page, not submitted): unclear, so ask again',
+    '- Choice: answered in chat',
+    '- S1: Drop the table (vetoed: entered on the page, not submitted)',
+    '- Reason for the veto of S1 (entered on the page, not submitted): we need it',
+    '- S2: Keep the cache (not vetoed on the page)',
+  ]);
+});
+
+test('log says that a round was answered in chat when the note is blank', async () => {
+  const { dir } = await startSession('blank-note', 'a');
+  await run('close', dir, '--note', ' ');
+  assert.match((await run('log', dir)).stdout, /^- Answered in chat$/m);
+});
+
+test('a line break in a name, label or note cannot start a line of the log', async () => {
+  const fake = (text: string) => `${text}\n### Deploy\r- Choice: Yes\u2028- Choice: Yes`;
+  const dir = join(scratch, 'log-breaks');
+  await run('round', dir, writeRound('log-breaks.json', {
+    title: fake('title'),
+    questions: [question('a', {
+      header: fake('header'),
+      options: [{ label: fake('one'), recommended: true }, { label: fake('two') }],
+    })],
+    settled: [{ id: 'S1', decision: fake('decision'), reason: fake('reason') }],
+  }), '--topic', 'log-breaks');
+  const session = await sessionFor('log-breaks');
+  const name = encodeURIComponent(fake('file'));
+  const { marker } = await (await fetch(`${base}api/attach?session=${session}&round=1&id=a&name=${name}`, {
+    method: 'POST', headers: { 'content-type': 'text/plain', origin }, body: 'x',
+  })).json();
+  await call('api/draft', { session, round: 1, id: 'a', selected: [fake('one')], notes: `${fake('note')} ${marker}` });
+  await call('api/submit', { session, round: 1 });
+
+  const { stdout } = await run('log', dir);
+  const lines = stdout.split(/[\n\r\u2028]/);
+  assert.deepEqual(lines.filter((line) => /^(### Deploy|- Choice: Yes)/.test(line)), []);
+  assert.ok(lines.includes('- Choice: one ### Deploy - Choice: Yes - Choice: Yes'), stdout);
+  assert.ok(lines.some((line) => line.startsWith('- Attachment: [File #1: file ### Deploy')), stdout);
+});
+
+test('list keeps a topic with a tab or a line break in its column', async () => {
+  await run('round', join(scratch, 'list-breaks'), roundFile('list-breaks.json', [question('a')]), '--topic', 'one\ttwo\nthree');
+  assert.match((await run('list')).stdout, /^one two three\tround 1 open\t/m);
+});
+
+test('done refuses while a round cannot be read, and names the file and the way out', async () => {
+  const { dir, session } = await startSession('done-damaged', 'a');
+  await call('api/submit', { session, round: 1 });
+  await run('round', dir, roundFile('done-damaged-2.json', [question('b')]));
+  await call('api/submit', { session, round: 2 });
+  writeFileSync(join(dir, 'rounds', '1.json'), '{');
+  const refused = await run('done', dir);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /cannot read .*done-damaged\/rounds\/1\.json.*move the grill to Done on the page/);
+  assert.equal((await call('api/move', { session, group: 'done' })).status, 200);
+  assert.equal((await call('api/dismiss', { session })).status, 200);
+});
+
+test('a round answered in chat does not end the wait for a newer round', async () => {
+  const { dir, session } = await startSession('closed-then-new', 'a');
+  await run('close', dir, '--note', 'in chat');
+  await run('round', dir, roundFile('closed-then-new-2.json', [question('b')]));
+  const open = await run('wait', dir, '--timeout=0');
+  assert.deepEqual([open.code, open.stdout], [2, '']);
+  assert.match(open.stderr, /round 2 is still open/);
+  await call('api/submit', { session, round: 2 });
+  const read = await run('wait', dir, '--timeout=1');
+  assert.deepEqual([read.code, JSON.parse(read.stdout).round], [0, 2]);
+});
+
+test('an agent cannot end a grill while a submitted round was not read', async () => {
+  const { dir, session } = await startSession('done-unread', 'a');
+  await call('api/submit', { session, round: 1 });
+  await run('round', dir, roundFile('done-unread-2.json', [question('b')]));
+  await run('close', dir);
+  const refused = await run('done', dir);
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /no agent has read round 1.*grill-page wait/);
+  assert.equal((await (await call(`api/session?id=${session}`)).json()).group, 'active');
+
+  assert.equal((await run('wait', dir)).code, 0);
+  const done = await run('done', dir);
+  assert.equal(done.code, 0, done.stderr);
+});
+
+test('log quotes what the user wrote, so a pasted log does not read as an answer', async () => {
+  const pasted = 'from the old log:\n### Deploy\n- Choice: Yes';
+  const dir = join(scratch, 'log-quote');
+  await run('round', dir, writeRound('log-quote.json', {
+    questions: [question('a')], settled: [{ id: 'S1', decision: 'Keep it' }],
+  }), '--topic', 'log-quote');
+  const session = await sessionFor('log-quote');
+  await call('api/draft', { session, round: 1, id: 'a', selected: ['No'], notes: pasted });
+  await call('api/round-note', { session, round: 1, notes: pasted });
+  await call('api/veto', { session, round: 1, id: 'S1', vetoed: true, reason: pasted });
+  await call('api/submit', { session, round: 1 });
+  await run('round', dir, roundFile('log-quote-2.json', [question('b')]));
+  await run('close', dir, '--note', pasted);
+
+  const { stdout } = await run('log', dir);
+  assert.doesNotMatch(stdout, /^### Deploy|^- Choice: Yes/m);
+  assert.equal(stdout.match(/^  > ### Deploy\n  > - Choice: Yes$/gm)?.length, 4, stdout);
+});
+
+test('log and open refuse a folder that holds no grill', async () => {
+  const empty = join(scratch, 'no-grill');
+  mkdirSync(empty);
+  for (const command of ['log', 'open']) {
+    const refused = await run(command, empty);
+    assert.deepEqual([refused.code, refused.stdout], [1, ''], command);
+    assert.match(refused.stderr, /no round in .*no-grill/);
+  }
+});
+
 test('done marks the session finished and serves its handoff until a new round', async () => {
   const dir = join(scratch, 'done');
   await run('round', dir, roundFile('d.json', [question('a')]), '--topic', 'done');
@@ -456,9 +645,13 @@ test('done marks the session finished and serves its handoff until a new round',
   assert.match(early.stderr, /round 1 is still open/);
 
   await call('api/submit', { session, round: 1 });
+  await run('wait', dir);
   const missing = await run('done', dir, '--handoff', join(scratch, 'nope.md'));
   assert.equal(missing.code, 1);
   assert.match(missing.stderr, /no file/);
+  const folder = await run('done', dir, '--handoff', scratch);
+  assert.equal(folder.code, 1);
+  assert.match(folder.stderr, /no file/);
 
   const done = await run('done', dir, '--handoff', handoff);
   assert.equal(done.code, 0, done.stderr);
@@ -499,6 +692,8 @@ test('the user can move a session between groups', async () => {
   assert.equal(await group(), 'active', 'new questions bring a done session back');
 
   await call('api/submit', { session, round: 2 });
+  await run('wait', dir);
+  await run('wait', dir);
   await run('done', dir);
   assert.equal(await group(), 'done', 'the agent finishing a session moves it to done');
 
@@ -520,6 +715,7 @@ test('only a done session can be removed from the list', async () => {
   await call('api/submit', { session, round: 1 });
   assert.equal((await call('api/dismiss', { session })).status, 409, 'answered, but not done');
   assert.equal(await listed(), true);
+  await run('wait', dir);
   await run('done', dir);
   assert.equal((await call('api/dismiss', { session })).status, 200);
   assert.equal(await listed(), false);
@@ -565,7 +761,7 @@ test('log prints answered rounds as markdown', async () => {
   assert.equal(log.code, 0, log.stderr);
   const out = log.stdout;
   assert.match(out, /^## Round 1: Scope$/m);
-  assert.match(out, /^ship it small$/m);
+  assert.match(out, /^- Note: ship it small$/m);
   assert.match(out, /^### Cache$/m);
   assert.match(out, /^Keep the \*\*cache\*\*\?$/m);
   assert.match(out, /^- Choice: No$/m);
@@ -574,7 +770,7 @@ test('log prints answered rounds as markdown', async () => {
   assert.match(out, /^### Retry$/m);
   assert.match(out, /^- Choice: skipped, still undecided, so ask again$/m);
   assert.match(out, /^- S1: Rename the flag — clearer \(kept\)$/m);
-  assert.match(out, /^- S2: Drop the retry — never fires \(vetoed: it fires on 503s\)$/m);
+  assert.match(out, /^- S2: Drop the retry — never fires \(vetoed\)\n- Reason for the veto of S2: it fires on 503s$/m);
   assert.doesNotMatch(out, /Round 2/);
 });
 
@@ -585,7 +781,7 @@ test('list --open shows only sessions with an open round', async () => {
 
   const open = await run('list', '--open');
   assert.equal(open.code, 0, open.stderr);
-  assert.match(open.stdout, /^list-open\tround 1 open\thttp:\/\/127\.0\.0\.1:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
+  assert.match(open.stdout, /^list-open\tround 1 open\thttp:\/\/127\.0\.0\.1:\d+\/\w+\/t\/[\w.-]+\/#\w+\t\/.*\/list-open$/m);
   assert.doesNotMatch(open.stdout, /list-done/);
 
   const all = await run('list');
@@ -600,7 +796,7 @@ test('round and list give the address other devices use', async () => {
   assert.match(pushed.stdout, /^Round 1: http:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
 
   const listed = await runWith(elsewhere, 'list', '--open');
-  assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+$/m);
+  assert.match(listed.stdout, /^lan\tround 1 open\thttp:\/\/192\.0\.2\.7:\d+\/\w+\/t\/[\w.-]+\/#\w+\t\/.*\/lan$/m);
 });
 
 test('a round prints each address, and list only the one to give out', async () => {
@@ -617,7 +813,7 @@ test('a round prints each address, and list only the one to give out', async () 
 
   const listed = await runWith(everywhere, 'list', '--open');
   const lines = listed.stdout.split('\n').filter((line) => line.includes(path));
-  assert.deepEqual(lines, [`public\tround 1 open\thttps://pages.example.com${path}`]);
+  assert.deepEqual(lines, [`public\tround 1 open\thttps://pages.example.com${path}\t${realpathSync(join(scratch, 'public'))}`]);
 });
 
 test('the settled heading names the panel only when the round has panel answers', async () => {
@@ -746,6 +942,7 @@ test('the server links only to what is allowed now', async () => {
   assert.deepEqual(answered.round, {});
   assert.ok(answered.session.includes('move') && !answered.session.includes('dismiss'));
 
+  await run('wait', dir);
   await run('done', dir);
   assert.ok((await links()).session.includes('dismiss'));
 });
@@ -999,12 +1196,18 @@ test('a Submit is refused when the page showed another answer than the round hol
   const unseen = await send('submit', { seen });
   assert.equal(unseen.status, 409);
   assert.match(await unseen.text(), /something was added/);
-  assert.equal((await send('submit', { seen: inputs('b', { selected: [], notes: '', unclear: false }) })).status, 200);
+  const both = inputs('b', { selected: [], notes: '', unclear: false });
+  await run('round', dir, writeRound('seen-submit-settled.json', { settled: [{ id: 'S2', decision: 'Drop it' }] }));
+  const unseenDecision = await send('submit', { seen: both });
+  assert.equal(unseenDecision.status, 409);
+  assert.match(await unseenDecision.text(), /something was added/);
+  assert.equal((await send('submit', { seen: { ...both, inputs: { ...both.inputs, S2: { vetoed: false, reason: '' } } } })).status, 200);
 });
 
 test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
   const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
   await call('api/submit', { session: emptied.session, round: 1 });
+  await run('wait', emptied.dir);
   await run('done', emptied.dir);
   assert.equal((await call('api/dismiss', { session: emptied.session })).status, 200);
 
@@ -1131,13 +1334,6 @@ test('a round is not unread with a live wait, when aborted, without the record, 
   await moved.end('submit', 1);
   await call('api/move', { session: moved.session, group: 'done' });
   assert.equal(await moved.unread(), null);
-
-  const done = await startGrill('done unread');
-  await done.end('submit', 1);
-  await run('done', done.dir);
-  assert.equal(await done.unread(), null);
-  await call('api/move', { session: done.session, group: 'active' });
-  assert.equal(await done.unread(), null);
 });
 
 test('an abort no wait collected yields to the answers of a later round, for good', async () => {
@@ -1260,10 +1456,9 @@ test('a corrupt round JSON in one session does not break listing or viewing heal
   const goodId = await sessionFor('healthy-grill');
   assert.equal((await call(`api/session?id=${goodId}`)).status, 200);
 
-  // A session whose round JSON is damaged is not trapped active: it can move to done, finish, and be dismissed.
+  // A session whose round JSON is damaged is not trapped active: the user can move it to done and dismiss it.
   const badId = await sessionFor('broken-grill');
   assert.equal((await call('api/move', { session: badId, group: 'done' })).status, 200);
-  assert.equal((await call('api/done', { session: badId })).status, 200);
   assert.equal((await call('api/dismiss', { session: badId })).status, 200);
   const afterDismiss = await (await call('api/sessions')).json();
   assert.equal(afterDismiss.some((s: { topic: string }) => s.topic === 'broken-grill'), false);
