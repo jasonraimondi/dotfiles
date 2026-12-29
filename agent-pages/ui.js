@@ -421,6 +421,8 @@ export const OUTDATED = 'an answer changed on another page. Check it, then submi
 export const SLOW_MS = 500;
 export const WAITS_FOR_SAVE = 'Waiting for your answers to save…';
 export const WAITS_FOR_SUBMIT = 'Waiting for the server to take your answers…';
+/** What "Explain this" does with an answer that is not sent yet. */
+export const WILL_EXPLAIN = 'The agent will explain and ask again. Your note is sent; no option is.';
 
 /** Inserts an attachment marker at the textarea's selection and returns the updated text. */
 export function insertMarker(textarea, marker) {

@@ -10,6 +10,8 @@ import { png } from './picture-files.mts';
 
 let browser: Browser;
 
+const TO_EXPLAIN = 'The agent will explain and ask again. Your note is sent; no option is.';
+
 describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
   before(async () => { browser = await startBrowser(); });
   after(() => browser?.stop());
@@ -168,7 +170,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.deepEqual(await states(), ['sent', 'ready']);
     assert.equal(await page.value('[id="a/other/notes"]'), 'half typed');
     assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
-    assert.deepEqual(await page.texts('.state.fresh'), []);
+    assert.deepEqual(await page.texts('.state .fresh'), []);
     offline.end();
   });
 
@@ -219,7 +221,11 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     );
     assert.deepEqual(
       await other.texts('.item:has([id="a/risk/notes"]) .option .desc'),
-      ['Agree with the proposal as a plan.', 'Take no action.', 'Discuss it before anything happens.'],
+      [
+        'The plan is right. This does not approve sending, merging or changing anything.',
+        'Do nothing about this concern.',
+        'Discuss it before anything happens.',
+      ],
     );
     const pressed = (page: Page) => page.eval(() =>
       [...document.querySelectorAll('[aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
@@ -228,6 +234,8 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await mine.type('what gate?');
     await mine.click('button', 'Explain this');
     assert.deepEqual(await pressed(mine), ['true']);
+    assert.deepEqual(await mine.texts('.item:has([id="a/gate/notes"]) .state'), ['To explain']);
+    assert.deepEqual(await mine.texts('.unsent'), [TO_EXPLAIN]);
     await until(() => pressed(other), ['true']);
     assert.deepEqual(await label(other), ['Submit 1 answer']);
     await other.click('[id="a/gate/No"]');
@@ -365,15 +373,109 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     }
   });
 
-  test('a pick does not wrap the row above the notes on a narrow phone', async (t) => {
+  test('the buttons above the notes stand in one row on a narrow phone, before and after a pick', async (t) => {
     const pages = await startPages(t);
-    const page = await browser.page(t, await pages.brief('narrow', workstream('a', decision)), { width: 320 });
-    const height = () => page.eval(() => document.querySelector('.tools')!.getBoundingClientRect().height);
-    const before = await height();
-    await page.click('[id="a/gate/Yes"]');
-    await page.click('button', 'Explain this');
-    assert.deepEqual(await page.texts('.item .tools button'), ['Clear', 'Explain this', 'Attach']);
-    assert.equal(await height(), before);
+    const [grill, brief] = await Promise.all([
+      pages.round('narrow', questions('a')).then((url) => browser.page(t, url, { width: 320, touch: true })),
+      pages.brief('narrow-desk', workstream('a', decision)).then((url) => browser.page(t, url, { width: 320, touch: true })),
+    ]);
+    for (const [page, tools] of [[grill, '.question-tools'], [brief, '.item .tools']] as const) {
+      const row = () => page.eval((s) => {
+        const tops = [...document.querySelectorAll(`${s} button:not([hidden])`)].map((e) => e.getBoundingClientRect().top);
+        return { height: document.querySelector(s)!.getBoundingClientRect().height, rows: new Set(tops).size };
+      }, tools);
+      const before = await row();
+      assert.equal(before.rows, 1);
+      await page.click('input[value=Yes]');
+      await page.click('button', 'Explain this');
+      assert.deepEqual(await page.texts(`${tools} button`), ['Clear', 'Explain this', 'Attach']);
+      assert.deepEqual(await row(), before);
+    }
+  });
+
+  test('a pick and "Explain this" move no heading, option or button, at any width and for any title', async (t) => {
+    const pages = await startPages(t);
+    // Titles of many lengths, so that at each width some of them just fill their line.
+    const asked = Array.from({ length: 12 }, (_, i) => ({ ...questions(`q${i}`).questions[0], header: 'Points on the order '.repeat(3).slice(0, 14 + 3 * i) }));
+    // The place of each part in the list of questions, or in its own item.
+    const places = (item: string, own: boolean) => {
+      const start = own ? null : document.querySelector(item)!.getBoundingClientRect().top;
+      return [...document.querySelectorAll(item)].map((e) => {
+        const from = start ?? e.getBoundingClientRect().top;
+        return [...e.querySelectorAll('summary > *, .option, [aria-pressed], .attach, textarea')].flatMap((part) => {
+          const { top, right } = part.getBoundingClientRect();
+          return part.matches('.state') ? [top - from] : [top - from, right];
+        });
+      });
+    };
+    for (const [width, touch] of [[320, true], [360, true], [375, true], [390, true], [390, false], [800, true], [1280, false]] as const) {
+      const [grill, brief] = await Promise.all([
+        pages.round(`still-${width}-${touch}`, { questions: asked }).then((url) => browser.page(t, url, { width, touch })),
+        pages.brief(`still-desk-${width}-${touch}`, workstream('a', { questions: asked })).then((url) => browser.page(t, url, { width, touch })),
+      ]);
+      for (const [page, item, own] of [[grill, '.question', false], [brief, '.item', true]] as const) {
+        const [before, inItem] = [await page.eval(places, item, own), await page.eval(places, item, true)];
+        await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} input[value=Yes]`)) e.click(); }, item);
+        await until(() => page.texts(`${item} .state`), asked.map(() => '✓ Ready'));
+        assert.deepEqual(await page.eval(places, item, own), before, `${item} after a pick at ${width}px${touch ? ' with touch' : ''}`);
+        await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} [aria-pressed]`)) e.click(); }, item);
+        await until(() => page.texts(`${item} .state`), asked.map(() => 'To explain'));
+        // The line that says what "Explain this" does stands below the parts of an item, and so moves only the next ones.
+        assert.deepEqual(await page.eval(places, item, true), inItem, `${item} after "Explain this" at ${width}px${touch ? ' with touch' : ''}`);
+      }
+    }
+  });
+
+  test('"Clear" keeps its place while there is no pick, but nobody can reach it', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      pages.round('clear', questions('a')).then((url) => browser.page(t, url, { width: 390, touch: true })),
+      pages.brief('clear-desk', workstream('a', decision)).then((url) => browser.page(t, url, { width: 390, touch: true })),
+    ]);
+    // Only an element with a box that is not visible keeps its place without the keyboard and a screen reader finding it.
+    const clear = () => {
+      const button = document.querySelector<HTMLElement>('[aria-label="Clear selection"]')!;
+      const old = document.activeElement as HTMLElement;
+      button.focus();
+      const takesFocus = document.activeElement === button;
+      old.focus();
+      return { width: button.offsetWidth > 0, visibility: getComputedStyle(button).visibility, takesFocus };
+    };
+    for (const page of [grill, brief]) {
+      assert.deepEqual(await page.eval(clear), { width: true, visibility: 'hidden', takesFocus: false });
+      await page.click('input[value=Yes]');
+      assert.deepEqual(await page.eval(clear), { width: true, visibility: 'visible', takesFocus: true });
+      await page.click('button', 'Clear selection');
+      assert.equal(await page.eval(() => (document.activeElement as HTMLInputElement).value), 'Yes');
+      assert.deepEqual(await page.eval(clear), { width: true, visibility: 'hidden', takesFocus: false });
+      await page.click('input[value=Yes]');
+      await page.click('.primary');
+    }
+    await grill.until(focused, 'fold');
+    await grill.click('.fold');
+    await until(() => brief.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    for (const page of [grill, brief]) assert.deepEqual((await page.eval(clear)).width, false, 'a sent answer');
+  });
+
+  test('Veto is as high as a finger needs on a phone, and the text of the decision is no part of it', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      pages.round('target', { ...questions('a'), settled }).then((url) => browser.page(t, url, { width: 390, touch: true })),
+      pages.brief('target-desk', workstream('a', { settled })).then((url) => browser.page(t, url, { width: 390, touch: true })),
+    ]);
+    for (const page of [grill, brief]) {
+      const heights = await page.eval(() => [...document.querySelectorAll('label.veto')].map((e) => e.getBoundingClientRect().height));
+      assert.equal(heights.length, 2);
+      assert.ok(heights.every((height) => height >= 44), String(heights));
+      await page.click('.settled .decision');
+      assert.equal(await page.eval(() => document.querySelectorAll('.settled :checked').length), 0);
+      // The edge of the target, well outside the box itself.
+      await page.eval(() => {
+        const { left, top, width } = document.querySelector('label.veto')!.getBoundingClientRect();
+        (document.elementFromPoint(left + width - 2, top + 2) as HTMLElement).click();
+      });
+      assert.equal(await page.eval(() => document.querySelectorAll('.settled :checked').length), 1);
+    }
   });
 
   test('a veto that did not save stays on the page, and Submit does not send without it', async (t) => {
@@ -403,7 +505,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.match((await vetoes(page))[0], /Your sent veto stays\./);
   });
 
-  test('a question that is unclear and has a pick says that the pick is not sent, and moves nothing above that line', async (t) => {
+  test('a question that is unclear says that no pick is sent, and moves nothing above that line', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('unsent', workstream('a', decision)), { width: 390 });
     const tops = () => page.eval(() => ['.option', '.tools', '.item textarea'].map((s) => document.querySelector(s)!.getBoundingClientRect().top));
@@ -414,12 +516,14 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     const before = await tops();
     assert.deepEqual(await hint(), []);
     await page.click('button', 'Explain this');
-    assert.deepEqual(await hint(), ['Marked as unclear, so Submit does not send your pick.']);
+    assert.deepEqual(await hint(), [TO_EXPLAIN]);
     assert.deepEqual(await tops(), before);
     await page.click('button', 'Clear selection');
+    assert.deepEqual(await hint(), [TO_EXPLAIN]);
+    await page.click('button', 'Explain this');
     assert.deepEqual(await hint(), []);
+    await page.click('button', 'Explain this');
     await page.click('[id="a/gate/No"]');
-    assert.equal((await hint()).length, 1);
     await page.click('#send .primary');
     await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain']);
     assert.deepEqual(await hint(), []);
@@ -694,10 +798,12 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     for (const page of [mine, other]) {
       await until(() => page.value(NOTES), 'what is a?');
       assert.equal(await picked(page), 'No');
-      assert.deepEqual(await page.texts('.unsent'), ['Marked as unclear, so Submit does not send your pick.']);
+      assert.deepEqual(await page.texts('.unsent'), [TO_EXPLAIN]);
+      assert.deepEqual(await page.texts('.question > summary .state'), ['To explain', 'To answer']);
     }
     await other.click(EXPLAIN);
     await until(() => mine.texts('.unsent'), []);
+    assert.deepEqual(await mine.texts('.question > summary .state'), ['✓ Ready', 'To answer']);
     assert.equal(await picked(mine), 'No');
   });
 

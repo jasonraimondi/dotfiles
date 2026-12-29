@@ -480,9 +480,10 @@ export type Page = {
 export type Browser = {
   /**
    * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
-   * `before` runs in the page ahead of its scripts. Pages move nothing unless `motion` is set.
+   * `before` runs in the page ahead of its scripts. Pages move nothing unless `motion` is set. With `touch` the
+   * page takes the sizes that it has for a finger; the clicks stay those of a mouse.
    */
-  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; motion?: boolean; before?: () => void }): Promise<Page>;
+  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; motion?: boolean; touch?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -527,7 +528,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, before } = {}) {
+    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, touch = false, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -561,7 +562,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, { width, height, motion }, browserContextId, closeTarget, waitForEventSource,
+        errors, () => closing, url, { width, height, motion, touch }, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -574,7 +575,7 @@ async function openPage(
   errors: string[],
   isClosing: () => boolean,
   url: string,
-  { width, height, motion }: { width: number; height: number; motion: boolean },
+  { width, height, motion, touch }: { width: number; height: number; motion: boolean; touch: boolean },
   contextId: string,
   close: () => Promise<void>,
   waitForEventSource: boolean,
@@ -636,6 +637,7 @@ async function openPage(
     send('Network.enable'),
     send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: '*/stream' }] }),
     send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
+    send('Emulation.setTouchEmulationEnabled', { enabled: touch }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),
     send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' }] }),
@@ -645,7 +647,7 @@ async function openPage(
   /** The centre of the element, or null while it is missing, covered or moving. */
   async function target(selector: string, text?: string) {
     const element = [...document.querySelectorAll(selector)].find((e) =>
-      e.checkVisibility() && (text === undefined || e.textContent!.replace(/\s+/g, ' ').trim() === text));
+      e.checkVisibility({ visibilityProperty: true }) && (text === undefined || e.textContent!.replace(/\s+/g, ' ').trim() === text));
     if (!element) return null;
     const centre = () => {
       const { x, y, width, height } = element.getBoundingClientRect();
@@ -673,7 +675,7 @@ async function openPage(
     },
     until: (fn, expected, ...args) => until(() => page.eval(fn, ...args), expected),
     texts: (selector) => page.eval((s) =>
-      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility()).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
+      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
     value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
     async click(selector, ...text) {
       let at: Awaited<ReturnType<typeof target>> = null;

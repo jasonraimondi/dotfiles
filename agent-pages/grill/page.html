@@ -62,19 +62,20 @@
   .question[open] > summary::before { content: '▾'; }
   .question:not([open]) { padding-block-end: 0; }
   .question:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
-  .question h3 { flex: 1 1 60%; margin: 0; font-size: var(--fs); font-weight: 600; }
+  .question h3 { flex: 1 1 50%; margin: 0; font-size: var(--fs); font-weight: 600; }
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
-  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; }
+  /* Each state has the same width, so a pick cannot wrap the title or the heading in another way. */
+  .state { flex: none; min-width: 5.5em; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; }
   .question:is([data-state="new"], [data-state="unanswered"]) { border-inline-start: 3px solid var(--accent); }
   .question[data-state="conflict"] { border-inline-start: 3px solid var(--error); }
   .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
-  [data-state="new"] .state { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
+  .state .fresh { display: inline-block; padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
   [data-state="unanswered"] .state { color: var(--accent); }
   [data-state="conflict"] .state { color: var(--error); }
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
-  .closed .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .closed .state { flex: 1 1 100%; min-width: 0; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   fieldset { margin: 0.75rem 0; }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
@@ -96,7 +97,7 @@
   .settled { list-style: none; margin: 0; padding: 0; }
   .settled li { display: grid; grid-template-columns: auto 1fr; gap: 0 0.75rem; padding: 0.35rem 1rem; border-block-start: 1px solid var(--line-soft); }
   .settled .vetoed .decision { text-decoration: line-through; }
-  .veto { font-size: var(--small); color: var(--muted); display: flex; gap: 0.3rem; align-items: center; align-self: start; min-height: 1.5rem; white-space: nowrap; }
+  .veto { font-size: var(--small); color: var(--muted); display: flex; gap: 0.3rem; align-items: center; align-self: start; white-space: nowrap; }
   span.veto { min-width: 4em; }
   .vetoed span.veto { font-weight: 600; color: var(--text); }
   .veto-reason { grid-column: 2; min-width: 0; margin-block-start: 0.3rem; padding: 0.2rem 0.5rem; }
@@ -104,6 +105,7 @@
   .escalated { display: inline-block; font-size: var(--fs-pill); line-height: 1.4; padding: 0 0.35rem; border: 1px solid currentColor; margin-inline-start: 0.5rem; font-weight: 600; border-radius: 999px; }
   .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
   .question-tools .notes { flex: 1 1 100%; }
+  .question-tools .wide { display: none; }
   .round-note { margin-block: 0 1rem; }
   #drawer .entry { flex: 1; min-width: 0; }
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0 0 0.5rem 0.75rem; }
@@ -145,6 +147,7 @@
     .ln[data-n]::before { margin-inline-end: 2ch; }
     .question-tools { flex-wrap: nowrap; justify-content: space-between; gap: 0.75rem; }
     .question-tools .notes { flex: 0 1 auto; margin-inline-end: auto; }
+    .question-tools .wide { display: inline; }
   }
 
   /* A narrow bar has room for the question that Abort asks only if the count gives way, and the buttons must not move under the finger. */
@@ -189,6 +192,8 @@
   @media (pointer: coarse) {
     #drawer a { padding-block: 0.7rem; }
     .question > summary { padding-block: 0.65rem; }
+    .question-tools { gap: 0.25rem 0.35rem; }
+    .question-tools button { padding-inline: 0.65rem; }
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     .stays { display: revert; }
@@ -236,7 +241,7 @@ import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
   GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
   requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, WILL_EXPLAIN,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -606,7 +611,7 @@ function Question({ round, q, number }) {
   const { attachments } = showInput ? card : q.draft;
   const [state, label] = !open ? ['past', showInput ? 'Not saved' : finalAnswer(round, q)]
     : conflicts(card).length ? ['conflict', 'Not saved']
-    : answers(card) ? ['answered', '✓ Answered']
+    : answers(card) ? ['answered', unclear ? 'To explain' : '✓ Ready']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
   const picker = useRef(null);
@@ -690,7 +695,7 @@ function Question({ round, q, number }) {
       <summary>
         <span class="n">${`Q${number}`}</span>
         <h3>${rich(q.header || q.question)}${q.escalated ? html`<span class="escalated">Your call</span>` : null}</h3>
-        <span class="state" title=${open ? '' : label}>${label}</span>
+        <span class="state" title=${open ? '' : label}>${state === 'new' ? html`<span class="fresh">${label}</span>` : label}</span>
       </summary>
       <p class="text">${rich(q.question)}</p>
       <${Figures} contexts=${card.context} />
@@ -716,7 +721,7 @@ function Question({ round, q, number }) {
         <label class="notes" for=${`${id}-notes`}>
           Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
-        <button type="button" class="clear" hidden=${!open || selected.length === 0} onClick=${clear}>Clear selection</button>
+        <button type="button" class=${selected.length ? null : 'reserved'} hidden=${!open} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
           title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
           onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
@@ -729,7 +734,8 @@ function Question({ round, q, number }) {
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${attachments} notes=${notes} onRemove=${open ? removeAttachment : null} />
-      ${unclear && selected.length ? html`<div class="unsent">Marked as unclear, so ${open ? 'Submit does not send your pick' : 'your pick was not sent'}.</div>` : null}
+      ${unclear && open ? html`<div class="unsent">${WILL_EXPLAIN}</div>` : null}
+      ${unclear && !open && selected.length ? html`<div class="unsent">Marked as unclear, so your pick was not sent.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>
