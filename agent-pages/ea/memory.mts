@@ -31,12 +31,27 @@ const READ_BYTES = 1024 * 1024;
 const NEWLINE = 0x0a;
 const eaPath = (dir: string) => join(home(), 'eas', `${dirId(dir)}.json`);
 
-/** Remembers the calling agent, and its terminal, as the EA of a desk. The process goes by its number, because the session in it can change. */
-export function recordEa(dir: string, env: Record<string, string | undefined> = process.env): void {
+type Env = Record<string, string | undefined>;
+
+/** The process of the calling Claude Code, or undefined for another agent. */
+export function claudePid(env: Env = process.env): number | undefined {
   // An agent that was started from Claude Code has its variables too.
   const isClaude = env.AI_AGENT?.startsWith('claude-code') && !env.ANTIGRAVITY_CONVERSATION_ID && !env.CODEX_THREAD_ID;
   const pid = isClaude ? Number(env.CLAUDE_PID) : 0;
-  writeJson(eaPath(dir), { at: new Date().toISOString(), terminal: env.HC_TERMINAL_ID || env.REX_BLOCK, ...(pid > 0 && { pid }) });
+  return pid > 0 ? pid : undefined;
+}
+
+export const terminalId = (env: Env = process.env) => env.HC_TERMINAL_ID || env.REX_BLOCK || undefined;
+
+/** Remembers the calling agent, and its terminal, as the EA of a desk. The process goes by its number, because the session in it can change. */
+export function recordEa(dir: string, env: Env = process.env): void {
+  writeJson(eaPath(dir), { at: new Date().toISOString(), terminal: terminalId(env), pid: claudePid(env) });
+}
+
+/** The agent that last waited on a desk. */
+export function eaOf(dir: string): { at: string; terminal?: string; pid?: number } | null {
+  const ea = readJson(eaPath(dir));
+  return isRecord(ea) && typeof ea.at === 'string' ? ea as { at: string } : null;
 }
 
 /**
@@ -45,9 +60,9 @@ export function recordEa(dir: string, env: Record<string, string | undefined> = 
  * the one of the last wait, and also the last one from which an agent worked on the desk.
  */
 export async function readMemory(dir: string, terminal: string | undefined): Promise<Memory | null | undefined> {
-  const ea = readJson(eaPath(dir));
-  if (!terminal || !isRecord(ea) || ea.terminal !== terminal || lastTerminal(dir) !== terminal) return null;
-  if (typeof ea.pid !== 'number' || typeof ea.at !== 'string') return null;
+  const ea = eaOf(dir);
+  if (!terminal || ea?.terminal !== terminal || lastTerminal(dir) !== terminal) return null;
+  if (typeof ea.pid !== 'number') return null;
   const runs = matchesWaiter(ea.pid, ea.at);
   if (!runs) return runs === false ? undefined : null;
   const session = readJson(join(homedir(), '.claude', 'sessions', `${ea.pid}.json`));

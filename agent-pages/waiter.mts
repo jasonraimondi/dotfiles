@@ -207,6 +207,11 @@ async function terminateWaiters(folder: string, waiters: LiveWaiter[]): Promise<
   }
 }
 
+/** Stops the waits on a desk that run in a terminal. */
+export async function stopWaiters(dir: string, terminal: string): Promise<void> {
+  await terminateWaiters(waitersOf(dir), liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
+}
+
 /**
  * Registers this process as the waiter on `dir`, refusing when another wait is already running
  * unless `replace` is true (in which case the old waiter process(es) are terminated first).
