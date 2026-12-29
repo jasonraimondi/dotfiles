@@ -427,6 +427,7 @@ test('a brief and a grill link to each other through the session, until the gril
 
   await post(root, 'submit', { session: id, round: 1 });
   assert.equal((await view(url)).related['t-grill'][0].status, 'Round 1 answered');
+  await runCli(grillCli, {}, 'wait', grillDir);
   await runCli(grillCli, {}, 'done', grillDir);
   assert.deepEqual((await view(url)).related['t-grill'], []);
 });

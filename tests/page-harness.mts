@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { claimRound } from '../agent-pages/grill/server.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 
@@ -390,7 +391,10 @@ export async function startPages(t: TestContext): Promise<Pages> {
       await post('api/push', { dir: dir(name), topic: name, tenant, ...extra, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
     },
-    done: (name) => post('api/done', { session: dirId(dir(name)) }),
+    done(name) {
+      claimRound(dir(name));
+      return post('api/done', { session: dirId(dir(name)) });
+    },
     brief: (name, ...workstreams) => pushBrief(defaultTenant, name, workstreams),
     briefWith: (name, extra, ...workstreams) => pushBrief(defaultTenant, name, workstreams, extra),
     briefIn: (tenant, name, ...workstreams) => pushBrief(tenant, name, workstreams),

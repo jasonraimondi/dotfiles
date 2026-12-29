@@ -6,6 +6,7 @@ import type { ServerResponse } from 'node:http';
 import { extname, isAbsolute, join } from 'node:path';
 import { record, text } from './fields.mts';
 import { IMAGE_TYPES, InputError, sendFileIn } from './http.mts';
+import { oneLine } from './written.mts';
 
 type Size = { width: number; height: number };
 /** `image` is the file the agent names, and after `keepPictures` the name of its copy. The label is also the alt text. */
@@ -136,4 +137,4 @@ export const sendPicture = (res: ServerResponse, dir: string, name: string | nul
   sendFileIn(res, folderOf(dir), join(folderOf(dir), name ?? ''));
 
 /** The lines of a log that name the pictures the user saw. */
-export const pictureLines = (entries: object[]) => entries.filter(isPicture).map((p) => `- Picture: ${p.label}`);
+export const pictureLines = (entries: object[]) => entries.filter(isPicture).map((p) => `- Picture: ${oneLine(p.label)}`);

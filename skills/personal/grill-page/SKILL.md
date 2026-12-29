@@ -15,15 +15,15 @@ Put every question only Jason can answer on `grill-page` instead of in chat, eve
 4. **Wait** with `grill-page wait <dir> [--replace] [--timeout <sec>]`:
    - **Claude Code / Antigravity (`agy`)** (reactive wakeup): run `grill-page wait <dir>` in the background while continuing independent work.
    - **Pi** (foreground wait): finish any independent cleanup or setup *first*, send `N waiting on you: <url>` as a progress message, then run `grill-page wait <dir>` in the foreground without a timeout.
-   - One live waiter per open round, gates included (`wait` refuses duplicates without `--replace`, which stops the old waiter cleanly). A new round needs a new `wait`; an append does not. Each submitted, aborted or closed round is claimed atomically once (`.delivered`), so a repeat `wait` waits for the next round rather than replaying.
-   - End chat messages with `N waiting on you: <url>`. Exit 2 means timeout — wait again before ending the turn. If Jason says the page is gone, run `grill-page open <dir>` without re-pushing. If he answers in chat instead, run `grill-page close <dir> --note "<brief answer>"` (the waiter prints the note and exits 4; act on the chat answer).
+   - One live waiter per open round, gates included (`wait` refuses duplicates without `--replace`, which stops the old waiter cleanly). A new round needs a new `wait`; an append does not. Each submitted, aborted or closed round is claimed atomically at most once (`.delivered`), so a repeat `wait` waits for the next round rather than replaying. An abort that no `wait` has printed still ends the next `wait` with exit 3 when a newer round is open, until a later round is submitted.
+   - End chat messages with `N waiting on you: <url>`. Exit 2 means timeout — wait again before ending the turn. If Jason says the page is gone, run `grill-page open <dir>` without re-pushing. If he answers in chat instead, run `grill-page close <dir> --note "<brief answer>"` (the waiter prints the note and exits 4, but only while no newer round exists; act on the chat answer). `close` and that waiter also print `notSubmitted` when he had entered something on the page: his drafts, in the shape of step 5. A `notSubmitted` pick authorizes nothing, even on an escalated question; raise its notes and vetoes with him in chat before you act on what they touch.
 5. **Read the answers** `wait` prints: `{ round, roundNotes, vetoes: [{ id, decision, reason }], answers: [{ id, escalated, selected, notes, skipped, unclear, attachments }] }`.
    - Check `round`: an unclaimed older submitted round arrives before a newer one; act on it, then run `wait` again.
    - Read `roundNotes`, `notes` (which can refine or override `selected`) and every `attachments[].path` before acting.
    - A question stays undecided when `skipped: true`, `unclear: true` ("Explain this" — `selected` is always stripped to `[]`) or its note is only a question. Act on nothing that depends on it (your recommendation included), keep it out of `settled`, and ask again next round with the explanation Jason asked for.
    - Each `vetoes` entry reopens that `settled` decision; follow the calling skill.
 6. **Exit 3 means aborted:** stop the grill and say so in one line, without waiting or pushing another round.
-7. **Mark the session done** once nothing waits on Jason (start gate and check rounds included): `grill-page done <dir> [--handoff <absolute path>]`.
+7. **Mark the session done** once nothing waits on Jason (start gate and check rounds included): `grill-page done <dir> [--handoff <absolute path>]`. It refuses while a submitted round is unread; run `wait` first.
 
 ## Round envelope
 
