@@ -59,8 +59,7 @@ jobs:
 
   # A job of its own keeps the busy Chrome away from it, and nobody waits for the installation.
   webkit-tests:
-    # The build of WebKit in the cache is for this version of Ubuntu.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -69,13 +68,7 @@ jobs:
         with:
           node-version: 24
 
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: webkit-ubuntu-24.04-${{ hashFiles('package-lock.json') }}
-
       - name: Install WebKit
-        # It skips a browser that the cache holds. The system packages are not in the cache.
         run: |
           npm ci
           npx playwright install --with-deps webkit
