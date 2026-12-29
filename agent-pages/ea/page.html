@@ -187,6 +187,7 @@
   .ea-state .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); overflow-wrap: anywhere; }
   .ea-state .status::before { line-height: var(--lh); }
   .ea-state .status:not([data-status]) { color: var(--muted); }
+  .meter { font-size: var(--fs-note); color: var(--muted); overflow-wrap: anywhere; }
   .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .saved-ideas { min-width: 0; font-size: var(--fs-note); }
   .saved-ideas > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
@@ -1032,6 +1033,26 @@ function inWork({ since, changed }) {
   return changed > since ? `${start} The brief last changed it ${clockTime(changed)}.` : `${start} No update since.`;
 }
 
+/** How full the memory of the EA is. It names no share, because Claude Code records the size at which it cuts only once it has. */
+function memoryLine({ tokens, cuts, cutFrom }) {
+  const about = (n) => (Math.round(n / 1000) * 1000).toLocaleString();
+  const times = cuts === 1 ? 'once' : `${cuts} times`;
+  if (tokens === null) return `EA memory: cut down ${times}, new size not known yet.`;
+  const last = cutFrom ? `, ${cuts === 1 ? 'at' : 'last at'} ${about(cutFrom)}` : '';
+  return `EA memory: about ${about(tokens)} tokens, ${cuts ? `cut down ${times}${last}` : 'never cut down'}.`;
+}
+
+/** Whether the EA has too much on its hands. */
+function meter() {
+  const doing = view.workstreams.flatMap((ws) => ws.tasks).filter((t) => t.state === 'doing').length;
+  return [
+    ea?.memory ? memoryLine(ea.memory) : ea?.memory === null ? 'EA memory: not known.' : null,
+    doing ? `${plural(doing, 'task', 'tasks')} in progress.` : 'No tasks in progress.',
+    view.oldest ? `Your oldest open message or answer has waited ${duration(view.now + performance.now() - viewAt - Date.parse(view.oldest))}.`
+      : view.oldest === null ? 'No message or answer of yours is open.' : null,
+  ].filter(Boolean).join(' ');
+}
+
 function Tasks({ ws, tasks }) {
   const finished = tasks.filter((t) => t.state === 'done' || t.state === 'dropped');
   const left = tasks.filter((t) => !finished.includes(t));
@@ -1406,6 +1427,7 @@ function Brief() {
               <span class="status" role="status" data-status=${startError ? 'blocked' : ea?.state === 'none' && isUnread ? 'unread' : EA_MARKS[ea?.state]}>${startError || ea?.text}</span>
               ${startButton('top')}
             </div>
+            <p class="meter">${meter()}</p>
           ` : null}
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>

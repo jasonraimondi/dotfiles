@@ -22,6 +22,7 @@ import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
+import { recordEa } from './memory.mts';
 import { nextLines } from './next.mts';
 import {
   allSubmissions,
@@ -188,6 +189,7 @@ async function wait(args: string[]): Promise<number> {
   const dir = deskDir(dirArg);
   await acquireWaiter(dir, { replace, target: 'desk' });
   recordPane(dir, detectPane(process.env));
+  recordEa(dir);
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
       const submission = claimSubmission(dir) ?? claimClose(dir);
