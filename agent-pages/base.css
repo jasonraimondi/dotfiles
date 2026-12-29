@@ -160,8 +160,33 @@
     font-size: 12px;
     font-weight: 600;
     line-height: 1;
-    background: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0)));
+    --disc: light-dark(oklch(0.46 var(--chroma-hue, 0 0)), oklch(0.8 var(--chroma-hue, 0 0)));
+    background: var(--disc);
   }
+  /* The ring takes the edge of the circle, so it stays clear of the marks for the focus and the current tenant. */
+  #tenants [data-work] .circle {
+    position: relative;
+    padding: 4px;
+    border: 0;
+    font-size: 10px;
+    background-clip: content-box;
+  }
+  #tenants [data-work] .circle::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border: 2px dashed var(--disc);
+    border-radius: 50%;
+  }
+  /* A mask cuts the gap, because forced colours would paint a transparent border. */
+  #tenants [data-work="working"] .circle::after {
+    border-style: solid;
+    mask: conic-gradient(#0000 25%, #000 0);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    #tenants [data-work="working"] .circle::after { animation: tenant-work 2.4s linear infinite; }
+  }
+  @keyframes tenant-work { to { transform: rotate(1turn); } }
   #tenants .n {
     position: absolute;
     inset-block-start: 0;

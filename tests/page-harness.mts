@@ -224,8 +224,8 @@ export const terminal = (address: string, cwd: string, status: object | null, st
  * from the start, and does not end by itself.
  */
 export function fakeHerdr(folder: string) {
-  const [events, starts, focused, runs] = ['hc.events', 'hc.starts', 'herdr-app.calls', 'hc.runs'].map((name) => join(folder, name));
-  for (const file of [events, starts, focused, runs]) writeFileSync(file, '');
+  const [events, starts, focused, runs, gets] = ['hc.events', 'hc.starts', 'herdr-app.calls', 'hc.runs', 'hc.gets'].map((name) => join(folder, name));
+  for (const file of [events, starts, focused, runs, gets]) writeFileSync(file, '');
   writeFileSync(join(folder, 'hc'), `#!/bin/sh
 if [ "$1" = events ]; then echo "$$ $*" >> '${starts}'; exec tail -n +1 -f '${events}'; fi
 cd '${folder}'
@@ -250,6 +250,11 @@ if [ "$1" = run ]; then
   exit
 fi
 if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
+if [ "$1" = get ]; then
+  # The answer is what holds now, however late it comes.
+  if [ -f "hc.$2.slow" ]; then rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep 2; echo "$json"; touch hc.late; exit; fi
+  echo "$2" >> hc.gets
+fi
 if [ ! -f "hc.$2.json" ]; then exit 3; fi
 cat "hc.$2.json"
 `, { mode: 0o755 });
@@ -271,6 +276,14 @@ cat "hc.$2.json"
     /** The process id and the arguments of each `hc events` so far. */
     starts: () => lines(starts).map((line) => ({ pid: Number(line.split(' ')[0]), args: line.split(' ').slice(1).join(' ') })),
     focused: () => lines(focused),
+    /** The terminal of each `hc get` so far. */
+    gets: () => lines(gets),
+    /** Makes the next `hc get` of a terminal answer 2 seconds late, with what holds when it is asked. */
+    slowGet: (address: string) => writeFileSync(join(folder, `hc.${address}.slow`), ''),
+    /** Whether a late answer has gone out. */
+    lateGet: () => existsSync(join(folder, 'hc.late')),
+    /** Makes `hc get` of a terminal fail. */
+    unplace: (address: string) => rmSync(join(folder, `hc.${address}.json`)),
     /** The arguments of each `hc run` so far. The terminal it starts is `t9`. */
     runs: () => lines(runs).map((line) => line.split('\x1f').slice(0, -1)),
     /** What `hc get` says of the terminal that `hc run` started. */
@@ -441,9 +454,9 @@ export type Page = {
 export type Browser = {
   /**
    * Opens a page in its own context (or inside `context`'s shared browser context) and closes it after the test.
-   * `before` runs in the page ahead of its scripts.
+   * `before` runs in the page ahead of its scripts. Pages move nothing unless `motion` is set.
    */
-  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; before?: () => void }): Promise<Page>;
+  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; motion?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -488,7 +501,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, before } = {}) {
+    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -522,7 +535,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, { width, height }, browserContextId, closeTarget, waitForEventSource,
+        errors, () => closing, url, { width, height, motion }, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -535,7 +548,7 @@ async function openPage(
   errors: string[],
   isClosing: () => boolean,
   url: string,
-  { width, height }: { width: number; height: number },
+  { width, height, motion }: { width: number; height: number; motion: boolean },
   contextId: string,
   close: () => Promise<void>,
   waitForEventSource: boolean,
@@ -597,7 +610,7 @@ async function openPage(
     send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),
-    send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] }),
+    send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' }] }),
   ]);
   await send('Page.navigate', { url });
 

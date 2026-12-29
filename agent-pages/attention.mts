@@ -58,21 +58,30 @@ function reportedPane(value: unknown): AgentPane | null {
 }
 
 type Options = {
-  /** Called when `alerts()` gives something else than before. */
+  /** Called when `alerts()` or `working()` gives something else than before. */
   onChange(): void;
+  /** Whether a page shows this tenant. Work in any other one is not told. */
+  lists?: (tenant: string) => boolean;
   hc?: () => string | undefined;
   graceMs?: number;
   retryMs?: number;
   ttlMs?: number;
+  /** How long an agent that ends a turn still counts as working, and how far apart changes of work are told. */
+  pauseMs?: number;
+  /** How long a Herdr that sent a heartbeat may say nothing. It sends one every 15 seconds. */
+  silentMs?: number;
 };
 
-/** Which agents wait on the user now: what Herdr tells while a page is open, and what the hooks of agents send. */
+/** Which agents work, and which wait on the user now: what Herdr tells while a page is open, and what the hooks of agents send. */
 export class Attention {
   #onChange: () => void;
   #hc: () => string | undefined;
   #graceMs: number;
   #retryMs: number;
   #ttlMs: number;
+  #lists: (tenant: string) => boolean;
+  #pauseMs: number;
+  #silentMs: number;
 
   #blocks = new Map<string, Block>();
   #reports = new Map<string, Report>();
@@ -80,21 +89,49 @@ export class Attention {
   #seen = new Map<string, { at: number; block: Block }>();
   #tenants = new Map<string, string>();
   #shown = '[]';
+  /** The terminals of working agents, and until when each counts. */
+  #workers = new Map<string, number>();
+  /** The folder of each terminal that has an agent. */
+  #folders = new Map<string, string>();
+  /** The last question to `hc` about each terminal. An answer to an earlier one can come after it, and is old. */
+  #asked = new Map<string, symbol>();
+  #shownWork = new Map<string, number>();
+  #toldAt = 0;
+  #later: NodeJS.Timeout | undefined;
 
   #following = false;
   #child: ChildProcess | undefined;
+  #beats = false;
   #seq = 0;
   #delay: number;
   #grace: NodeJS.Timeout | undefined;
   #retry: NodeJS.Timeout | undefined;
 
-  constructor({ onChange, hc = () => which('hc'), graceMs = 20_000, retryMs = 1_000, ttlMs = 10 * 60_000 }: Options) {
+  constructor({
+    onChange, lists = () => true, hc = () => which('hc'),
+    graceMs = 20_000, retryMs = 1_000, ttlMs = 10 * 60_000, pauseMs = 3_000, silentMs = 45_000,
+  }: Options) {
     this.#onChange = onChange;
     this.#hc = hc;
     this.#graceMs = graceMs;
     this.#retryMs = retryMs;
     this.#delay = retryMs;
     this.#ttlMs = ttlMs;
+    this.#lists = lists;
+    this.#pauseMs = pauseMs;
+    this.#silentMs = silentMs;
+  }
+
+  /** How many agents work in each tenant. */
+  working(): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const [terminal, until] of this.#workers) {
+      const folder = this.#folders.get(terminal);
+      if (folder === undefined || until <= Date.now()) continue;
+      const tenant = this.#tenant(folder);
+      counts.set(tenant, (counts.get(tenant) ?? 0) + 1);
+    }
+    return counts;
   }
 
   /** The longest wait comes first. A terminal shows once, with the words of its hook where it has one. */
@@ -136,7 +173,14 @@ export class Attention {
     const child = this.#child;
     this.#child = undefined;
     child?.kill();
+    this.#forget();
+  }
+
+  /** Nobody would say now that a terminal goes on or stops, so none of them may stay on the page. */
+  #forget(): void {
     this.#blocks.clear();
+    this.#workers.clear();
+    this.#toldAt = 0;
     this.#changed();
   }
 
@@ -180,8 +224,26 @@ export class Attention {
       if (report.expires <= Date.now() && !blocked.has(paneKey(report.pane))) this.#reports.delete(id);
     }
     const now = JSON.stringify(this.alerts());
-    if (now === this.#shown) return;
+    const work = this.working();
+    if (now === this.#shown) {
+      const moved = [...new Set([...work.keys(), ...this.#shownWork.keys()])].filter((t) => work.get(t) !== this.#shownWork.get(t));
+      if (!moved.length) return;
+      const early = this.#toldAt + this.#pauseMs - Date.now();
+      if (early > 0) {
+        this.#later ??= setTimeout(() => {
+          this.#later = undefined;
+          this.#changed();
+        }, early).unref();
+        return;
+      }
+      if (!moved.some(this.#lists)) {
+        this.#shownWork = work;
+        return;
+      }
+    }
     this.#shown = now;
+    this.#shownWork = work;
+    this.#toldAt = Date.now();
     this.#onChange();
   }
 
@@ -200,15 +262,23 @@ export class Attention {
     const child = spawn(bin, ['events', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
     this.#child = child;
     this.#seq = 0;
+    this.#beats = false;
+    let silence: NodeJS.Timeout | undefined;
     createInterface({ input: child.stdout }).on('line', (line) => {
-      if (this.#child === child) this.#read(line);
+      if (this.#child !== child) return;
+      this.#read(line);
+      if (!this.#beats) return;
+      clearTimeout(silence);
+      silence = setTimeout(() => {
+        ended();
+        child.kill();
+      }, this.#silentMs).unref();
     });
     const ended = () => {
+      clearTimeout(silence);
       if (this.#child !== child) return;
       this.#child = undefined;
-      // Nobody would say now that a terminal goes on, so none of them may stay on the page.
-      this.#blocks.clear();
-      this.#changed();
+      this.#forget();
       if (Date.now() - started > MAX_RETRY_MS) this.#delay = this.#retryMs;
       this.#retry = setTimeout(() => this.#follow(), this.#delay).unref();
       this.#delay = Math.min(2 * this.#delay, MAX_RETRY_MS);
@@ -225,34 +295,59 @@ export class Attention {
       return;
     }
     if (!isRecord(message)) return;
+    if (message.method === 'heartbeat') this.#beats = true;
     const params = isRecord(message.params) ? message.params : message;
     const seq = typeof params.seq === 'number' ? params.seq : Infinity;
     if (Array.isArray(params.terminals)) {
       if (Number.isFinite(seq)) this.#seq = seq;
       const before = this.#blocks;
       this.#blocks = new Map();
+      this.#folders.clear();
+      this.#asked.clear();
       for (const terminal of params.terminals) {
         if (!isRecord(terminal) || typeof terminal.address !== 'string') continue;
         this.#status(terminal.address, terminal.status, terminal.status_ms, before.get(terminal.address));
         this.#place(terminal);
       }
       for (const terminal of this.#seen.keys()) if (!this.#blocks.has(terminal)) this.#seen.delete(terminal);
+      for (const terminal of this.#workers.keys()) if (!this.#folders.has(terminal)) this.#workers.delete(terminal);
       return this.#changed();
     }
     if (message.method !== 'event' || typeof params.terminal !== 'string' || seq <= this.#seq) return;
     const { terminal, type } = params;
     if (type === 'status' && isRecord(params.data)) {
       const before = this.#blocks.get(terminal);
+      const worked = this.#works(terminal);
       this.#status(terminal, params.data.status, params.data.status_ms, before);
-      if (this.#blocks.has(terminal) && !before) this.#locate(terminal);
+      if ((this.#works(terminal) && !worked) || (this.#blocks.has(terminal) && !before)) this.#locate(terminal);
     } else if (type === 'finished' || type === 'removed' || type === 'lost') {
       this.#status(terminal, null, Date.now(), this.#blocks.get(terminal));
     }
     this.#changed();
   }
 
+  #works = (terminal: string) => this.#workers.get(terminal) === Infinity;
+
+  #work(terminal: string, status: unknown): void {
+    const state = isRecord(status) ? status.state : null;
+    // The next agent in this terminal can start in another folder.
+    if (state === null) {
+      this.#folders.delete(terminal);
+      this.#asked.delete(terminal);
+    }
+    if (state === 'working') {
+      this.#workers.set(terminal, Infinity);
+    } else if (state === null || state === 'blocked') {
+      this.#workers.delete(terminal);
+    } else if (this.#works(terminal)) {
+      this.#workers.set(terminal, Date.now() + this.#pauseMs);
+      setTimeout(() => this.#changed(), this.#pauseMs + 1).unref();
+    }
+  }
+
   #status(terminal: string, status: unknown, at: unknown, before: Block | undefined): void {
     if (!TERMINAL.test(terminal)) return;
+    this.#work(terminal, status);
     const pane = before?.pane ?? herdrPane(terminal);
     if (!isRecord(status) || status.state !== 'blocked') {
       this.#blocks.delete(terminal);
@@ -289,12 +384,14 @@ export class Attention {
     this.#seen.set(block.terminal, { at, block });
   }
 
-  /** The folder of a terminal can change without an event, so it is asked for when the terminal gets blocked. */
+  /** The folder of a terminal can change without an event, so it is asked for when an agent starts a turn or gets blocked. */
   #locate(terminal: string): void {
     const bin = this.#hc();
     if (!bin) return;
+    const question = Symbol();
+    this.#asked.set(terminal, question);
     execFile(bin, ['get', terminal, '--json'], { timeout: 5_000 }, (err, stdout) => {
-      if (err) return;
+      if (err || this.#asked.get(terminal) !== question) return;
       try {
         this.#place(JSON.parse(stdout));
       } catch {
@@ -306,11 +403,14 @@ export class Attention {
 
   #place(terminal: unknown): void {
     if (!isRecord(terminal)) return;
-    const block = this.#blocks.get(String(terminal.address));
-    if (!block) return;
+    const address = String(terminal.address);
+    const block = this.#blocks.get(address);
+    if (!block && !this.#workers.has(address) && !isRecord(terminal.status)) return;
     const cwd = isRecord(terminal.foreground) ? terminal.foreground.cwd : terminal.cwd;
     // `machine/t7` runs on another machine, where a path says nothing about the folders of this one.
-    if (typeof cwd === 'string' && !block.terminal.includes('/')) block.tenant = this.#tenant(cwd);
+    if (typeof cwd !== 'string' || address.includes('/')) return;
+    this.#folders.set(address, cwd);
+    if (block) block.tenant = this.#tenant(cwd);
   }
 }
 

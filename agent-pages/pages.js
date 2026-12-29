@@ -96,20 +96,25 @@ function createGhost(tenant, x, y) {
 
 /** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
 function tenantCircle(tenant, index, { canReorder, draggedKey }) {
-  const { name, href, waiting, blocked, current } = tenant;
+  const { name, href, waiting, blocked, working, doing, current } = tenant;
   // The key ends in a hash of the tenant's folder, so its colour stays, and two names with the same letters differ.
   const key = tenantKeyOf(tenant);
   const hue = key && (parseInt(key.slice(-6), 16) % 360 || 0);
   const draggable = Boolean(canReorder && key);
+  const work = [
+    working > 0 && `${working} ${working === 1 ? 'agent' : 'agents'} working`,
+    doing > 0 && `${doing} ${doing === 1 ? 'task' : 'tasks'} in progress`,
+  ];
   return html`<a
     key=${key ?? ''}
     href=${href}
-    title=${name}
+    title=${[name, ...work].filter(Boolean).join(', ')}
     data-tenant=${key ?? null}
+    data-work=${working > 0 ? 'working' : doing > 0 ? 'doing' : null}
     draggable=${draggable ? 'false' : null}
     class=${draggedKey && draggedKey === key ? 'drag-slot' : null}
     aria-current=${current ? 'true' : null}
-    aria-label=${[name, waiting && `${waiting} waiting on you`, blocked && `${blocked} blocked`].filter(Boolean).join(', ')}
+    aria-label=${[name, waiting && `${waiting} waiting on you`, blocked && `${blocked} blocked`, ...work].filter(Boolean).join(', ')}
     aria-keyshortcuts=${draggable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null}
   >
     <span class="circle" style=${key && { '--chroma-hue': `0.12 ${hue}` }}>${index ? [...name].slice(0, 2).join('').toUpperCase() : 'All'}</span>

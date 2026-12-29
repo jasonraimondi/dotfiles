@@ -9,8 +9,8 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Tabs } from '../agent-pages/server.mts';
-import { assertOutcome, guard, guardScratch } from './page-harness.mts';
-import { makeRepo } from './scratch-repo.mts';
+import { assertOutcome, guard, guardScratch, startPages, terminal, until, workstream } from './page-harness.mts';
+import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
@@ -793,4 +793,40 @@ test('SSE stream emits hello with asset version and relays channel updates', asy
   assert.equal(update.channel, 'grill');
   assert.equal(update.message.kind, 'round');
   abort.abort();
+});
+
+test('the list of tenants counts working agents and tasks in progress, tells of each change, and / shows neither', async (t) => {
+  const pages = await startPages(t);
+  const [shop, blog, quiet] = ['shop', 'blog', 'quiet'].map((name) => makeRepo(pages.repository(name)));
+  const tree = join(pages.userHome, 'tree');
+  addWorktree(shop, tree);
+  const tasks = (...states: string[]) => workstream('api', { status: 'on-track', tasks: states.map((state, i) => ({ id: `t${i}`, text: `Task ${i}`, state })) });
+  await pages.briefIn(blog, 'old-desk', tasks('doing', 'doing', 'doing'));
+  await pages.briefIn(blog, 'blog-desk', tasks('doing'), { ...tasks(), id: 'web', tasks: [{ id: 'other', text: 'Other', state: 'doing' }, { id: 'last', text: 'Last', state: 'todo' }] });
+  await pages.briefIn(quiet, 'quiet-desk', tasks('todo', 'done', 'dropped'));
+  const desk = await pages.briefIn(shop, 'shop-desk', tasks('doing'));
+  const root = new URL('../../../../', desk).href;
+  const counts = async () => (await (await fetch(`${root}api/tenants`)).json())
+    .map(({ name, working, doing }: { name: string; working: number; doing: number }) => [name, working, doing]);
+  assert.deepEqual(await counts(), [['All tenants', 0, 3], ['blog', 0, 2], ['quiet', 0, 0], ['shop', 0, 1]]);
+
+  const tab = new AbortController();
+  t.after(() => tab.abort());
+  const stream = await fetch(`${root}stream`, { signal: tab.signal });
+  let told = 0;
+  void (async () => {
+    for await (const chunk of stream.body!.pipeThrough(new TextDecoderStream())) told += chunk.split('event: links').length - 1;
+  })().catch(() => {});
+  pages.herdr.snapshot(terminal('t1', tree, { app: 'agy', state: 'working' }), terminal('t2', tmpdir(), { app: 'agy', state: 'working' }));
+  await until(() => told, 1);
+  assert.deepEqual(await counts(), [['All tenants', 1, 3], ['blog', 0, 2], ['quiet', 0, 0], ['shop', 1, 1]]);
+
+  const cookie = (await fetch(desk, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0];
+  const start = await (await fetch(new URL('/', root), { headers: { cookie } })).text();
+  assert.match(start, /shop-desk/);
+  assert.doesNotMatch(start, /working|in progress/);
+
+  await pages.briefIn(blog, 'blog-desk', tasks('done'));
+  await until(() => told, 2);
+  assert.deepEqual((await counts())[1], ['blog', 0, 0]);
 });
