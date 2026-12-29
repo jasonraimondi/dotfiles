@@ -31,7 +31,7 @@ export async function until<T>(read: () => T | Promise<T>, expected: T): Promise
 }
 
 /** Fails with the name of what did not happen in time. */
-async function within<T>(promise: Promise<T>, what: string): Promise<T> {
+export async function within<T>(promise: Promise<T>, what: string): Promise<T> {
   let timer: NodeJS.Timeout;
   const late = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`never happened: ${what}`)), TIMEOUT_MS);
@@ -42,7 +42,7 @@ async function within<T>(promise: Promise<T>, what: string): Promise<T> {
 const cleanups = new WeakMap<TestContext, (() => Promise<void>)[]>();
 
 /** Runs `clean` after the test, the last one first, so a page closes before the server that it talks to. */
-function cleanUp(t: TestContext, clean: () => Promise<void>): void {
+export function cleanUp(t: TestContext, clean: () => Promise<void>): void {
   const all = cleanups.get(t) ?? [];
   all.unshift(clean);
   if (cleanups.has(t)) return;

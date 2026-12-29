@@ -51,8 +51,34 @@ jobs:
           sudo ip address add 10.255.255.1/32 dev lo
           # These files mostly wait, so all of them run at once, also on a runner with few cores.
           shopt -s extglob
-          node --test --test-concurrency=16 tests/!(agent-pages-browser*).test.mts
+          node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts
 
       - name: Browser tests
         # A file with a busy Chrome beside it misses its deadlines.
         run: node --test --test-concurrency=1 tests/agent-pages-browser*.test.mts
+
+  # A job of its own keeps the busy Chrome away from it, and nobody waits for the installation.
+  webkit-tests:
+    # The build of WebKit in the cache is for this version of Ubuntu.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: webkit-ubuntu-24.04-${{ hashFiles('package-lock.json') }}
+
+      - name: Install WebKit
+        # It skips a browser that the cache holds. The system packages are not in the cache.
+        run: |
+          npm ci
+          npx playwright install --with-deps webkit
+
+      - name: WebKit tests
+        run: node --test tests/agent-pages-webkit.test.mts

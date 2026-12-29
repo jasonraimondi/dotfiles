@@ -17,7 +17,7 @@ bash setup-home.sh -D            # Delete all symlinks
 bash setup-home.sh -b            # Move a file in the way to FILE.hm-backup, then link
 bash setup-home.sh -p server     # Headless profile: core dotfiles, no desktop links, packages or work skills
 bash tests/setup-home.test.sh    # Activate into throwaway homes and check the links
-bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*).test.mts'  # Run all agent-pages test suites but the browser ones in parallel
+bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts'  # Run all agent-pages test suites but the browser ones in parallel
 node --test tests/grill-page.test.mts  # Drive the grill-page server through its HTTP API
 node --test tests/grill-page-hosts.test.mts  # Agent pane detection and focus, with a fake runner
 node --test tests/ea-page.test.mts  # Drive the ea-page CLI and its HTTP API
@@ -33,6 +33,8 @@ node --test tests/agent-pages-browser-saves.test.mts  # Failed and lost saves, r
 node --test tests/agent-pages-browser-brief.test.mts  # What a brief shows: workstreams, pictures, past answers, notifications
 node --test tests/agent-pages-browser-shell.test.mts  # Tenants, blocked agents, settings, the start page and a server that restarts
 node --test tests/agent-pages-browser-conversation.test.mts  # Messages to an EA, requests, and starting one
+npm ci && npx playwright install webkit  # Install the WebKit that the next command drives; repeat after a Playwright update
+node --test tests/agent-pages-webkit.test.mts  # Lost and held requests and typing during a push, in the engine of Safari on a phone size; skipped where there is no WebKit
 node --test tests/agent-pages-start.test.mts  # The start page at / and the cookie that opens it
 node --test tests/agent-pages-pictures.test.mts  # Which pictures a push takes, and how it copies them
 node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
@@ -132,7 +134,7 @@ Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and
 
 prezto and the vim dracula theme are flake inputs, pinned by commit in `flake.lock`.
 
-The root `package.json` holds development packages only, at exact versions: the type checker, and the Preact and htm that `agent-pages/vendor/` copies. The pages have to run in a checkout where nobody ran `npm ci`, so code under `agent-pages/` imports only Node built-ins and its own files. `.npmrc` turns install scripts off and skips versions younger than a week.
+The root `package.json` holds development packages only, at exact versions: the type checker, the Preact and htm that `agent-pages/vendor/` copies, and the Playwright that runs the WebKit tests. The pages have to run in a checkout where nobody ran `npm ci`, so code under `agent-pages/` imports only Node built-ins and its own files. `.npmrc` turns install scripts off and skips versions younger than a week.
 
 ## Conventions
 
