@@ -12,7 +12,7 @@ import { addWorktree, makeRepo } from './scratch-repo.mts';
 const blocked = (msg: string, kind = 'permission') => ({ app: 'agy', state: 'blocked', kind, msg });
 const working = { app: 'agy', state: 'working' };
 
-function follow(t: TestContext, options: { graceMs?: number; retryMs?: number; ttlMs?: number; hc?: () => string | undefined } = {}) {
+function follow(t: TestContext, options: Partial<ConstructorParameters<typeof Attention>[0]> = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'attention-test-')));
   const herdr = fakeHerdr(folder);
   let changes = 0;
@@ -262,6 +262,153 @@ test('a hook cannot name a command, a path to one, or an option', (t) => {
   for (const bad of [{ id: '' }, { action: 'run' }, { kind: 'other' }, { cwd: '../x' }]) {
     assert.throws(() => attention.report(report(bad)), { status: 400 });
   }
+});
+
+const done = { app: 'agy', state: 'done' };
+const workingIn = (attention: Attention) => [...attention.working()].sort();
+
+test('working agents count for the repository they are in, and hc is asked once for each turn', async (t) => {
+  const { folder, herdr, attention, shown } = follow(t);
+  const [shop, blog] = ['shop', 'blog'].map((name) => makeRepo(join(folder, name)));
+  const tree = join(folder, 'tree');
+  addWorktree(shop, tree);
+  herdr.snapshot(
+    terminal('t1', tree, working), terminal('t2', shop, working), terminal('t3', shop, done),
+    terminal('t4', shop, blocked('rm build')), terminal('box/t5', shop, working), terminal('t6', shop, null),
+  );
+  attention.tabsOpen(1);
+  await until(() => workingIn(attention), [[shop, 2]]);
+  assert.deepEqual(shown(), [['t4', 'permission', 'rm build']]);
+  herdr.status('t3', working);
+  await until(() => workingIn(attention), [[shop, 3]]);
+  await until(() => herdr.gets(), ['t3']);
+
+  herdr.place('t6', blog);
+  for (const msg of ['one', 'two', 'three']) herdr.status('t6', { ...working, msg });
+  await until(() => workingIn(attention), [[blog, 1], [shop, 3]]);
+  assert.deepEqual(herdr.gets(), ['t3', 't6']);
+  herdr.status('t6', null);
+  herdr.place('t6', shop);
+  herdr.status('t6', working);
+  await until(() => workingIn(attention), [[shop, 4]]);
+  assert.deepEqual(herdr.gets(), ['t3', 't6', 't6']);
+
+  herdr.status('t2', blocked('Which?', 'question'));
+  herdr.event('finished', 't3');
+  await until(() => workingIn(attention), [[shop, 2]]);
+  assert.deepEqual(shown().map(([id]) => id).sort(), ['t2', 't4']);
+});
+
+test('an agent that moved counts for its new repository from its next turn, and a failed hc get changes nothing', async (t) => {
+  const { folder, herdr, attention } = follow(t);
+  const [shop, blog] = ['shop', 'blog'].map((name) => makeRepo(join(folder, name)));
+  herdr.snapshot(terminal('t1', shop, working));
+  attention.tabsOpen(1);
+  await until(() => workingIn(attention), [[shop, 1]]);
+  herdr.place('t1', blog);
+  herdr.status('t1', done);
+  herdr.status('t1', working);
+  await until(() => workingIn(attention), [[blog, 1]]);
+
+  herdr.unplace('t1');
+  herdr.status('t1', done);
+  herdr.status('t1', working);
+  await until(() => herdr.gets().length, 2);
+  await sleep(300);
+  assert.deepEqual(workingIn(attention), [[blog, 1]]);
+});
+
+test('a late answer of hc get about an earlier turn does not replace the answer about the last one', async (t) => {
+  const { folder, herdr, attention } = follow(t);
+  const [shop, blog] = ['shop', 'blog'].map((name) => makeRepo(join(folder, name)));
+  herdr.snapshot(terminal('t1', shop, done));
+  herdr.place('t1', shop);
+  herdr.slowGet('t1');
+  attention.tabsOpen(1);
+  herdr.status('t1', working);
+  await until(() => herdr.gets().length, 1);
+  assert.deepEqual(workingIn(attention), [[shop, 1]], 'the known folder holds until the answer comes');
+  herdr.place('t1', blog);
+  for (let turn = 0; turn < 3; turn += 1) {
+    herdr.status('t1', done);
+    herdr.status('t1', working);
+  }
+  await until(() => workingIn(attention), [[blog, 1]]);
+  assert.equal(herdr.lateGet(), false);
+  await until(() => herdr.lateGet(), true);
+  await sleep(300);
+  assert.deepEqual(workingIn(attention), [[blog, 1]]);
+});
+
+test('a burst of agents that start is told once or twice, and nothing is told of tenants that no page lists', async (t) => {
+  const folder = tmpdir();
+  const { herdr, attention, changes } = follow(t, { pauseMs: 1_000, lists: (tenant) => tenant === folder });
+  const agents = Array.from({ length: 20 }, (_, i) => `t${i}`);
+  herdr.snapshot(terminal('far', '/', done), ...agents.map((id) => terminal(id, folder, done)));
+  attention.tabsOpen(1);
+  herdr.status('far', working);
+  await until(() => workingIn(attention), [['/', 1]]);
+  await sleep(1_100);
+  assert.equal(changes(), 0);
+  for (const id of agents) herdr.status(id, working);
+  await until(() => workingIn(attention), [['/', 1], [folder, 20]]);
+  await until(() => changes() >= 2, true);
+  await sleep(1_100);
+  assert.ok(changes() <= 3, `told ${changes()} times`);
+  const before = changes();
+  for (const id of agents) herdr.status(id, { ...working, msg: 'next step' });
+  herdr.status('mark', blocked('mark'));
+  await until(() => changes(), before + 1);
+});
+
+test('a short pause between two turns is not told, and a longer one is', async (t) => {
+  const { herdr, attention, changes } = follow(t, { pauseMs: 1_000 });
+  herdr.snapshot(terminal('t1', tmpdir(), working));
+  attention.tabsOpen(1);
+  await until(() => changes(), 1);
+  await sleep(1_100);
+  herdr.status('t1', done);
+  herdr.status('t1', working);
+  await sleep(1_500);
+  assert.equal(changes(), 1);
+  assert.deepEqual(workingIn(attention), [[tmpdir(), 1]]);
+  herdr.status('t1', done);
+  await until(() => changes(), 2);
+  assert.deepEqual(workingIn(attention), []);
+});
+
+test('no agent counts as working once hc ends', async (t) => {
+  const { herdr, attention, changes } = follow(t, { pauseMs: 60_000, retryMs: 60_000 });
+  herdr.snapshot(terminal('t1', tmpdir(), working));
+  attention.tabsOpen(1);
+  await until(() => workingIn(attention), [[tmpdir(), 1]]);
+  process.kill(herdr.starts()[0].pid);
+  await until(() => changes(), 2);
+  assert.deepEqual(workingIn(attention), []);
+});
+
+test('an hc that says nothing for long is started again, and one that only beats is not', async (t) => {
+  const { herdr, attention } = follow(t, { silentMs: 1_500, retryMs: 60_000 });
+  herdr.snapshot(terminal('t1', tmpdir(), working));
+  attention.tabsOpen(1);
+  await until(() => workingIn(attention), [[tmpdir(), 1]]);
+  for (let beat = 0; beat < 20; beat += 1) {
+    herdr.say({ method: 'heartbeat', params: { seq: 1 } });
+    await sleep(100);
+  }
+  assert.deepEqual(workingIn(attention), [[tmpdir(), 1]]);
+  await until(() => workingIn(attention), []);
+  await until(() => alive(herdr.starts()[0].pid), false);
+});
+
+test('an hc that never sends a heartbeat may stay silent', async (t) => {
+  const { herdr, attention } = follow(t, { silentMs: 300 });
+  herdr.snapshot(terminal('t1', tmpdir(), working));
+  attention.tabsOpen(1);
+  await until(() => workingIn(attention), [[tmpdir(), 1]]);
+  await sleep(1_500);
+  assert.deepEqual(workingIn(attention), [[tmpdir(), 1]]);
+  assert.equal(herdr.starts().length, 1);
 });
 
 /** Asks with headers and addresses that `fetch` does not let a test choose. */

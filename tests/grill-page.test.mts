@@ -1035,11 +1035,11 @@ test('the list of tenants names each one, counts what waits there and marks the 
   const fromOne = await tenants(inOne.page);
   assert.deepEqual(
     { ...fromOne[0], waiting: 0 },
-    { name: 'All tenants', href: base, waiting: 0, blocked: 0, current: false },
+    { name: 'All tenants', href: base, waiting: 0, blocked: 0, working: 0, doing: 0, current: false },
   );
   assert.deepEqual(
     fromOne.find((t) => t.name === 'menu-one'),
-    { name: 'menu-one', href: inOne.page, waiting: 1, blocked: 0, current: true },
+    { name: 'menu-one', href: inOne.page, waiting: 1, blocked: 0, working: 0, doing: 0, current: true },
   );
   assert.equal(fromOne.find((t) => t.name === 'menu-two')!.current, false);
 

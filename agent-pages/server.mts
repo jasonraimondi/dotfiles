@@ -167,6 +167,8 @@ export type Page = {
   run?(tabs: Tabs): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
   waiting(tenant: string | null): number | null;
+  /** How many tasks of a tenant are in progress. */
+  doing?(tenant: string): number;
   /** Whether the user can begin something here for a tenant that the page holds nothing of. */
   canBegin?(tenant: string): boolean;
   /** The tenants that own something the page holds. */
@@ -207,7 +209,7 @@ export async function serve(pages: Page[]): Promise<void> {
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
   const ownAssets = assetVersion();
-  const attention = new Attention({ onChange: () => tabs.linksChanged() });
+  const attention = new Attention({ onChange: () => tabs.linksChanged(), lists: (tenant) => allTenants().includes(tenant) });
   const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets, (open) => attention.tabsOpen(open));
   const prefix = `/${token}/`;
 
@@ -276,12 +278,15 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (rest === 'api/tenants') {
       const blockedIn = readBlocked();
+      const working = attention.working();
       const entry = (name: string, key: string, repo?: string) => {
         const shown = {
           name,
           href: prefix + keyPath(key) + landing(key),
           waiting: pages.reduce((sum, p) => sum + (p.waiting(key) ?? 0), 0),
           blocked: blockedIn(key).length,
+          working: working.get(repo ?? '') ?? 0,
+          doing: pages.reduce((sum, p) => sum + (p.doing?.(key) ?? 0), 0),
           current: key === tenant,
         };
         const links = repo && shown.current ? repositoryLinks(repo) : undefined;
@@ -308,6 +313,8 @@ export async function serve(pages: Page[]): Promise<void> {
             waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
             // Not a sum: a blocked agent can work outside every tenant, or show in two of them.
             blocked: blockedIn(null).length,
+            working: owners.reduce((sum, o) => sum + o.working, 0),
+            doing: owners.reduce((sum, o) => sum + o.doing, 0),
             current: tenant === null,
           },
           ...owners,

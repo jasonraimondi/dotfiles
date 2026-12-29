@@ -334,6 +334,68 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await rows(page), []);
   });
 
+  test('a circle has a moving ring while an agent works, and a still one while only a task is in progress', async (t) => {
+    const pages = await startPages(t);
+    const doing = { status: 'on-track', tasks: [{ id: 'one', text: 'One', state: 'doing' }, { id: 'two', text: 'Two', state: 'doing' }] };
+    await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('maps', { status: 'on-track' }));
+    await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', doing));
+    const shop = await pages.briefIn('/projects/shop', 'shop-desk', workstream('api', decision));
+    const [moving, still] = await Promise.all([browser.page(t, shop, { motion: true }), browser.page(t, shop, { width: 390 })]);
+    const circles = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLElement>('#tenants a')].map((a) => {
+      const ring = getComputedStyle(a.querySelector('.circle')!, '::after');
+      return [a.getAttribute('aria-label'), a.title, ring.content === 'none' ? 'no ring' : ring.borderTopStyle];
+    }));
+    const turning = (page: Page) => page.eval(() => document.getAnimations()
+      .filter((a) => (a.effect as KeyframeEffect).target!.matches('#tenants *') && a.playState === 'running').length);
+    const places = (page: Page) => page.eval(() => [...document.querySelectorAll('#tenants a, #tenants .circle')].map((e) => JSON.stringify(e.getBoundingClientRect())));
+    const quiet = [
+      ['All tenants, 1 waiting on you, 2 tasks in progress', 'All tenants, 2 tasks in progress', 'dashed'],
+      ['atlas', 'atlas', 'no ring'],
+      ['blog, 2 tasks in progress', 'blog, 2 tasks in progress', 'dashed'],
+      ['shop, 1 waiting on you', 'shop', 'no ring'],
+    ];
+    for (const page of [moving, still]) {
+      await until(() => circles(page), quiet);
+      assert.equal(await turning(page), 0);
+    }
+    const before = await Promise.all([moving, still].map(places));
+
+    pages.herdr.snapshot(terminal('t1', '/projects/shop', { app: 'agy', state: 'working' }));
+    for (const page of [moving, still]) {
+      await until(() => circles(page), [
+        ['All tenants, 1 waiting on you, 1 agent working, 2 tasks in progress', 'All tenants, 1 agent working, 2 tasks in progress', 'solid'],
+        ...quiet.slice(1, 3),
+        ['shop, 1 waiting on you, 1 agent working', 'shop, 1 agent working', 'solid'],
+      ]);
+    }
+    assert.deepEqual([await turning(moving), await turning(still)], [2, 0]);
+    assert.deepEqual(await Promise.all([moving, still].map(places)), before);
+    assert.equal(await moving.eval(() => document.querySelector('#tenants-live')?.textContent ?? ''), '');
+
+    pages.herdr.event('finished', 't1');
+    for (const page of [moving, still]) await until(() => circles(page), quiet);
+    assert.equal(await turning(moving), 0);
+  });
+
+  test('two wide letters fit in the smaller disc of a circle with a ring', async (t) => {
+    const pages = await startPages(t);
+    const doing = { status: 'on-track', tasks: [{ id: 'one', text: 'One', state: 'doing' }] };
+    const page = await browser.page(t, await pages.briefIn('/projects/wwise', 'wide-desk', workstream('api', doing)));
+    await page.until(() => document.querySelector('#tenants [data-tenant] .circle')?.textContent, 'WW');
+    const { reach, radius } = await page.eval(() => {
+      const circle = document.querySelector('#tenants [data-tenant] .circle')!;
+      const letters = document.createRange();
+      letters.selectNodeContents(circle);
+      const { fontSize, paddingLeft } = getComputedStyle(circle);
+      const capHeight = 0.72 * parseFloat(fontSize);
+      return {
+        reach: Math.hypot(letters.getBoundingClientRect().width, capHeight) / 2,
+        radius: circle.getBoundingClientRect().width / 2 - parseFloat(paddingLeft),
+      };
+    });
+    assert.ok(reach < radius, `the letters reach ${reach}px from the centre of a disc of ${radius}px`);
+  });
+
   test('a banner that comes, grows and goes leaves the field, the caret and the scroll place alone', async (t) => {
     const pages = await startPages(t);
     pages.herdr.snapshot();

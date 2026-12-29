@@ -596,6 +596,12 @@ function waiting(tenant: string | null): number | null {
   return newest ? waitingOn(newest.dir) : null;
 }
 
+function doing(tenant: string): number {
+  const newest = shownDesks(tenant).at(-1);
+  const brief = newest && safeCurrentBrief(newest.dir)?.brief;
+  return (brief?.workstreams ?? []).flatMap((ws) => ws.tasks).filter((t) => t.state === 'doing').length;
+}
+
 /** The workstreams that list the agent session in a terminal. */
 function related(terminal: string, root: string): Related[] {
   return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
@@ -1315,6 +1321,7 @@ export const eaPage: Page = {
     setInterval(() => void launcher.askQuietOnes(), quietSeconds > 0 ? Math.min(QUIET_CHECK_MS, quietSeconds * 250) : QUIET_CHECK_MS).unref();
   },
   waiting,
+  doing,
   canBegin,
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   related,
