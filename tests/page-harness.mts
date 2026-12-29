@@ -410,10 +410,10 @@ export async function startPages(t: TestContext): Promise<Pages> {
 
 /**
  * What happens to a request: the server never sees it (`lost-request`), the server takes it but the page gets no
- * answer (`lost-reply`), it waits until `end()` (`hold`), or the page gets this HTTP status.
+ * answer (`lost-reply`), it waits until `end()` (`hold`), its answer does (`hold-reply`), or the page gets this HTTP status.
  */
-export type Outcome = 'lost-request' | 'lost-reply' | 'hold' | number;
-const NAMED_OUTCOMES = new Set(['lost-request', 'lost-reply', 'hold']);
+export type Outcome = 'lost-request' | 'lost-reply' | 'hold' | 'hold-reply' | number;
+const NAMED_OUTCOMES = new Set(['lost-request', 'lost-reply', 'hold', 'hold-reply']);
 
 /** Rejects typos like `'hang'` up front instead of letting CDP fail silently on the first request. */
 export function assertOutcome(outcome: unknown): asserts outcome is Outcome {
@@ -577,14 +577,16 @@ async function openPage(
     });
     const fail = () => act('failRequest', { errorReason: 'ConnectionReset' });
     if (responseStatusCode !== undefined) {
-      fail();
-      return losing.get(requestId)?.hit();
+      const rule = losing.get(requestId);
+      if (rule?.outcome === 'hold-reply') rule.held.push(() => act('continueResponse'));
+      else fail();
+      return rule?.hit();
     }
     const path = request.url.replace(/^.*?\/(?=api\/|stream$)/, '');
     const rule = rules.find((r) => r.left > 0 && path.startsWith(r.path));
     if (!rule) return act('continueRequest');
     rule.left -= 1;
-    if (rule.outcome === 'lost-reply') {
+    if (rule.outcome === 'lost-reply' || rule.outcome === 'hold-reply') {
       losing.set(requestId, rule);
       return act('continueRequest', { interceptResponse: true });
     }

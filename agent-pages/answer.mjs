@@ -6,6 +6,7 @@ import { isEdit } from './message.mjs';
 const FIELDS = ['picked', 'notes', 'edit', 'unclear'];
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isBlank = (value) => !value || String(value).trim() === '';
 
 const withoutFiles = (entries) => entries?.map((e) => (e.image ? { picture: e.label } : e));
 const wordsOf = (item) =>
@@ -55,6 +56,7 @@ const serverValues = (draft, sent) => {
  * `savedAt` says for each field when the server last confirmed a save of it.
  * `known` holds what the server last had for each field; `base` holds the values unsaved local input may replace.
  * `reopened` is the time of the sent answer that the user opened again to change it.
+ * `triedBlank` says that a save on its way or without a reply was blank, so the server may have no draft any more.
  * `sent` is the answer the agent holds, or null.
  * `agentText` is the edited message the agent holds, or null. It stays when the user undoes a sent edit.
  * @returns {{
@@ -75,6 +77,7 @@ const serverValues = (draft, sent) => {
  *   base: Record<string, unknown[]>;
  *   held: Record<string, any>;
  *   hasServerDraft: boolean;
+ *   triedBlank: boolean;
  *   serverEditNewer: boolean;
  *   unsure: boolean;
  * }}
@@ -83,7 +86,7 @@ export const emptyAnswer = () =>
   ({
     item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
     agentText: null, savedAt: {}, attachments: [],
-    known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, held: {}, hasServerDraft: false, serverEditNewer: false, unsure: false,
+    known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, held: {}, hasServerDraft: false, triedBlank: false, serverEditNewer: false, unsure: false,
   });
 
 export const locked = (answer) => answer.mode !== 'open';
@@ -142,6 +145,7 @@ export function enter(answer, values) {
  * server takes a mark that is left out from the sent answer, so a save always names one that was taken back.
  */
 export function toSave(answer) {
+  answer.triedBlank ||= FIELDS.every((field) => isBlank(fieldValue(answer, field)));
   const changed = Object.keys(answer.base);
   /** @type {Record<string, unknown[]>} */
   const base = {};
@@ -180,7 +184,9 @@ export function confirmSaved(answer, sent, now) {
   for (const field of fields) {
     nextKnown[field] = field === 'edit' ? (sent.edit?.text ?? null) : sent[field];
   }
-  const emptyDraft = nextKnown.picked.length === 0 && nextKnown.notes.trim() === '' && nextKnown.edit === null && !nextKnown.unclear;
+  // A push that came before this reply may have put the sent answer in `known`.
+  const savedBlank = answer.triedBlank && [sent.picked, sent.notes, sent.edit, sent.unclear].every(isBlank);
+  const emptyDraft = (!answer.hasServerDraft && savedBlank) || FIELDS.every((field) => isBlank(nextKnown[field]));
   let remainingSent = answer.sent;
   if (fields.includes('edit') && sent.edit === null && remainingSent?.edit && remainingSent.at === sent.reopened) {
     remainingSent = remainingSent.picked.length === 0 && remainingSent.notes.trim() === ''
@@ -212,6 +218,7 @@ export function confirmSaved(answer, sent, now) {
     }
   }
   answer.hasServerDraft = !emptyDraft;
+  answer.triedBlank = false;
 }
 
 function mergeAttachments(saved = [], local = []) {
@@ -257,6 +264,11 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     delete base.unclear;
   }
 
+  // A blank save deletes the draft, so the server shows the sent answer again, maybe before the page has the reply.
+  if (!draft && sent && old.reopened === sent.at && old.triedBlank) {
+    for (const field of Object.keys(base)) base[field] = [...base[field], server[field]];
+  }
+
   for (const field of FIELDS) {
     if ((old.savedAt[field] ?? 0) > asked) {
       unsure ||= !same(server[field], known[field]);
@@ -264,6 +276,9 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     }
     known[field] = server[field];
   }
+
+  // A newer answer has replaced the blank one, so a draft that goes missing later is the work of another page.
+  const triedBlank = old.triedBlank && sent?.at === old.sent?.at && conflicts({ base, known }).length === 0;
 
   const isUnsaved = (field) => field in base || (old.savedAt[field] ?? 0) > asked;
   // A view asked for before the last save cannot tell whether that save left a draft.
@@ -296,7 +311,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
       editing: false, reopened: undefined, sent, agentText, attachments: sent.attachments ?? [],
-      known, base, held, hasServerDraft, serverEditNewer, unsure,
+      known, base, held, hasServerDraft, triedBlank, serverEditNewer, unsure,
     };
   }
   return {
@@ -319,6 +334,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     base,
     held,
     hasServerDraft,
+    triedBlank,
     serverEditNewer,
     unsure,
   };

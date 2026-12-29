@@ -756,7 +756,7 @@ test('guard kills the child process group including stubborn helpers and removes
 });
 
 test('assertOutcome accepts valid fault outcomes and rejects typos or out-of-range statuses', () => {
-  for (const ok of ['lost-request', 'lost-reply', 'hold', 200, 500, 503]) {
+  for (const ok of ['lost-request', 'lost-reply', 'hold', 'hold-reply', 200, 500, 503]) {
     assert.doesNotThrow(() => assertOutcome(ok), String(ok));
   }
   for (const bad of ['hang', '', 0, 99, 600, 500.5, Number.NaN, null, undefined]) {
