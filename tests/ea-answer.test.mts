@@ -102,6 +102,39 @@ test('a letter typed while a save runs stays unsaved', () => {
   assert.deepEqual(toSave(answer).edit, { text: 'Mine!', newer: false });
 });
 
+test('a view from before a save does not change whether the server has a draft, and one that may be newer is asked for again', () => {
+  const item = action('One');
+  const made = shown({ item });
+  enter(made, { picked: ['Done'] });
+  save(made, 3);
+  arrive(made, { item }, 2);
+  assert.deepEqual([made.hasServerDraft, made.unsure], [true, true]);
+  arrive(made, { item, draft: { picked: ['Done'], notes: '' } }, 4);
+  assert.deepEqual([made.hasServerDraft, made.unsure], [true, false]);
+
+  const cleared = shown({ item, draft: { picked: ['Done'], notes: '' } });
+  enter(cleared, { picked: [] });
+  save(cleared, 3);
+  arrive(cleared, { item, draft: { picked: ['Done'], notes: '' } }, 2);
+  assert.deepEqual([cleared.hasServerDraft, cleared.unsure], [false, true]);
+
+  const sent = { picked: ['Done'], notes: '', at: '10:00' };
+  const reopened = shown({ item, sent });
+  enter(reopened, { picked: ['Done'], notes: 'more' });
+  save(reopened, 3);
+  arrive(reopened, { item, sent }, 2);
+  assert.deepEqual([reopened.hasServerDraft, locked(reopened)], [true, false]);
+
+  // Another device submitted what this page saved. The view holds the same values, but no draft.
+  const submitted = shown({ item });
+  enter(submitted, { picked: ['Done'] });
+  save(submitted, 3);
+  arrive(submitted, { item, sent }, 2);
+  assert.equal(submitted.unsure, true);
+  arrive(submitted, { item, sent }, 4);
+  assert.deepEqual([submitted.hasServerDraft, locked(submitted), submitted.unsure], [false, true, false]);
+});
+
 test('an edit that was undone and not saved does not come back', () => {
   const answer = shown({ item: action('One'), sent: { picked: [], notes: '', edit: edit('Mine'), at: '10:00' } });
   enter(answer, { picked: [], notes: '', edit: edit('Mine') });

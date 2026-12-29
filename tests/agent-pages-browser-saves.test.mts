@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, questions,
+  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions,
   startBrowser, startPages, until, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
@@ -600,5 +603,474 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.type('!');
     await until(() => conflict(mine), ['Newer: one two']);
     assert.equal(pages.draft('held', 'a').notes, 'one two');
+  });
+
+  /** Makes the limit of 15 seconds one second. Any other limit stays as it is, so a test that needs this one then fails. */
+  const hurry = () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => timeout(ms === 15_000 ? 1_000 : ms);
+  };
+
+  /** Keeps each request that changes something, so that a test can deliver one that was cut off. */
+  const keepRequests = () => {
+    const real = window.fetch;
+    const kept: { href: string; body: unknown }[] = (window as any).__requests = [];
+    window.fetch = (href, init) => {
+      if (init?.method === 'POST') kept.push({ href: new URL(String(href), location.href).href, body: init.body });
+      return real(href, init);
+    };
+  };
+  async function deliverFirst(page: Page) {
+    const { href, body } = await page.eval(() => (window as any).__requests[0]);
+    await fetch(href, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+  }
+  const sentLine = async (page: Page) => (await page.texts('#send .count')).join().replace(/ at .*/, '');
+  const deskOf = (pages: Pages, name: string) => JSON.parse(readFileSync(join(pages.folder(name), 'desk.json'), 'utf8'));
+
+  /** The same open question on each page, with what the tests below read there. */
+  const PAGES = {
+    grill: {
+      open: (pages: Pages) => pages.round('both', questions('a')),
+      two: (pages: Pages) => pages.round('both', questions('a', 'b')), no: '#q-1-a input[value=No]', second: '#q-1-b input[value=No]', load: 'api/session?',
+      field: NOTES, pick: '#q-1-a input', submit: '.actions .primary', bar: '.actions [role=status]', saved: '#q-1-a .saved',
+      notes: (pages: Pages) => pages.draft('both', 'a').notes,
+      picked: (pages: Pages) => pages.draft('both', 'a').selected,
+      isSent: (pages: Pages) => JSON.parse(readFileSync(join(pages.folder('both'), 'rounds', '1.json'), 'utf8')).status === 'submitted',
+    },
+    brief: {
+      open: (pages: Pages) => pages.brief('both', workstream('a', decision)),
+      two: (pages: Pages) => pages.brief('both', workstream('a', questions('gate', 'b'))), no: '[id="a/gate/No"]', second: '[id="a/b/No"]', load: 'api/view',
+      field: '[id="a/gate/notes"]', pick: '.option input', submit: '#send .primary', bar: '#send .count', saved: '.item .saved',
+      notes: (pages: Pages) => {
+        const desk = join(pages.folder('both'), 'desk.json');
+        return existsSync(desk) ? JSON.parse(readFileSync(desk, 'utf8')).drafts['a/gate']?.notes ?? '' : '';
+      },
+      picked: (pages: Pages) => deskOf(pages, 'both').drafts['a/gate']?.picked ?? [],
+      isSent: (pages: Pages) => existsSync(join(pages.folder('both'), 'submissions', '1.json')),
+    },
+  };
+
+  for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent }] of Object.entries(PAGES)) {
+    test(`Submit on a ${name} says that it waits for a save without an answer, and then goes`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { before: hurry });
+      const hung = page.fault('api/draft', 'hold');
+      await page.click(pick);
+      await hung.hit();
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Waiting for your answers to save…']);
+      await until(() => isSent(pages), true);
+    });
+
+    test(`a save on a ${name} that is tried again after no answer does not replace a newer one of another device`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url, { before: hurry }), browser.page(t, url)]);
+      const hung = mine.fault('api/draft', 'hold');
+      await mine.click(field);
+      await mine.type('old');
+      await hung.hit();
+      await other.click(field);
+      await other.type('new');
+      await until(() => notes(pages), 'new');
+      await until(() => conflict(mine), ['Newer: new']);
+      await until(() => mine.texts(saved), ['Not saved: another page has a newer answer.']);
+      await mine.eval(() => new Promise((done) => setTimeout(done, 2_500)));
+      assert.equal(notes(pages), 'new');
+    });
+
+    test(`text on a ${name} whose save is on its way when the user leaves the page is sent once more`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      const slow = page.fault('api/draft', 'hold');
+      await page.click(field);
+      await page.type('typed');
+      await slow.hit();
+      // A real navigation can end the save first, and then the page knows that it failed.
+      await page.eval(() => { dispatchEvent(new Event('pagehide')); });
+      await until(() => notes(pages), 'typed');
+    });
+
+    test(`a save on a ${name} that was cut off and arrives late does not bring back a pick`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { before: hurry });
+      await page.eval(keepRequests);
+      const hung = page.fault('api/draft', 'hold');
+      await page.click(pick);
+      await hung.hit();
+      await until(() => page.texts(saved), ['Saved']);
+      await page.click(pick);
+      await until(() => picked(pages), []);
+      await until(() => page.texts(saved), ['Saved']);
+      await deliverFirst(page);
+      assert.deepEqual(picked(pages), []);
+    });
+
+    test(`a pick on a ${name} that another device took back does not return with a retry or when the page closes`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const lost = mine.fault('api/draft', 'lost-reply');
+      const offline = mine.fault('api/draft', 'lost-request', Infinity);
+      await mine.click(pick);
+      await lost.hit();
+      const isPicked = (page: Page) => page.eval((selector) => document.querySelector<HTMLInputElement>(selector)!.checked, pick);
+      await until(() => isPicked(other), true);
+      await other.click(pick);
+      await until(() => picked(pages), []);
+      await mine.eval(() => { dispatchEvent(new Event('pagehide')); });
+      await offline.hit();
+      offline.end();
+      await until(() => isPicked(mine), false);
+      assert.deepEqual(picked(pages), []);
+      await until(() => isPicked(other), false);
+    });
+
+    const isChecked = (page: Page, selector: string) =>
+      page.eval((s) => document.querySelector<HTMLInputElement>(s)!.checked, selector);
+
+    test(`Submit on a ${name} asks for a choice when a save was taken, its reply was lost and another device answered since`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const lost = mine.fault('api/draft', 'lost-reply');
+      const offline = mine.fault('api/draft', 'lost-request', Infinity);
+      await mine.click(pick);
+      await lost.hit();
+      await until(() => isChecked(other, pick), true);
+      await other.click(no);
+      await until(() => conflict(mine), ['Newer: No']);
+      offline.end();
+      await mine.click(submit);
+      await until(async () => /^Not submitted: choose an answer for /.test((await mine.texts(bar)).join()), true);
+      // Longer than the wait before a retry.
+      await sleep(1_500);
+      assert.deepEqual(await conflict(mine), ['Newer: No']);
+      assert.equal(isSent(pages), false);
+      await mine.click('.conflict button', 'Keep mine');
+      await until(() => picked(pages), ['Yes']);
+      await mine.click(submit);
+      await until(() => isSent(pages), true);
+    });
+
+    test(`an answer on a ${name} that did not save is saved once another device takes back its newer one`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const offline = mine.fault('api/draft', 'lost-request', Infinity);
+      await mine.click(pick);
+      await offline.hit();
+      await other.click(no);
+      await until(() => conflict(mine), ['Newer: No']);
+      offline.end();
+      await sleep(1_500);
+      await other.click(no);
+      await until(() => picked(pages), ['Yes']);
+      await until(() => mine.texts(saved), ['Saved']);
+      assert.deepEqual(await conflict(mine), []);
+    });
+
+    test(`Submit on a ${name} asks for a choice when another device answers while it waits for a slow reply`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      await mine.eval(() => {
+        const real = window.fetch;
+        window.fetch = async (...args) => {
+          const res = await real(...args);
+          if (String(args[0]).includes('api/draft') && !(window as any).__pass) {
+            await new Promise<void>((pass) => { (window as any).__pass = pass; });
+          }
+          return res;
+        };
+      });
+      await mine.click(pick);
+      await until(() => isChecked(other, pick), true);
+      await mine.click(submit);
+      await other.click(no);
+      await until(() => conflict(mine), ['Newer: No']);
+      await mine.eval(() => { (window as any).__pass(); });
+      await until(async () => /^Not submitted: choose an answer for /.test((await mine.texts(bar)).join()), true);
+      assert.deepEqual(await conflict(mine), ['Newer: No']);
+      assert.equal(isSent(pages), false);
+    });
+
+    test(`Submit on a ${name} does not send an answer of another device that this page could not load`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const lost = mine.fault('api/draft', 'lost-reply');
+      const offline = [mine.fault('api/draft', 'lost-request', Infinity), mine.fault(load, 'lost-request', Infinity)];
+      await mine.click(pick);
+      await lost.hit();
+      await until(() => isChecked(other, pick), true);
+      await other.click(no);
+      await until(() => picked(pages), ['No']);
+      offline[0].end();
+      await mine.click(submit);
+      await until(async () => /changed on another page\. Check it, then submit again\.$/.test((await mine.texts(bar)).join()), true);
+      assert.equal(isSent(pages), false);
+      offline[1].end();
+      await until(() => isChecked(mine, no), true);
+    });
+
+    test(`Submit on a ${name} stops when another device changes an answer while it waits for a save`, async (t) => {
+      const pages = await startPages(t);
+      const url = await two(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const slow = mine.fault('api/draft', 'hold');
+      await mine.click(pick);
+      await slow.hit();
+      await mine.click(submit);
+      await other.click(second);
+      await until(() => isChecked(mine, second), true);
+      slow.end();
+      await until(() => mine.texts(bar), ['Not submitted: an answer changed on another page. Check it, then submit again.']);
+      assert.equal(isSent(pages), false);
+      await mine.click(submit);
+      await until(() => isSent(pages), true);
+    });
+
+    test(`Submit on a ${name} says that it waits when the server does not answer it`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      const hung = page.fault('api/submit', 'hold');
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Waiting for the server to take your answers…']);
+      hung.end();
+      await until(() => isSent(pages), true);
+    });
+
+    test(`steady typing on a ${name} is saved, and "Saved" never stands beside newer text`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(field);
+      await page.type('-');
+      await until(() => page.texts(saved), ['Saved']);
+      await page.eval((selector) => {
+        const line = document.querySelector(selector)!;
+        const lines: string[] = (window as any).__lines = [];
+        new MutationObserver(() => lines.push(line.textContent!)).observe(line, { childList: true, characterData: true, subtree: true });
+      }, saved);
+      let last = Date.now();
+      let longestPause = 0;
+      const deadline = Date.now() + 4_500;
+      while (notes(pages) === '-' && Date.now() < deadline) {
+        await page.type('x');
+        longestPause = Math.max(longestPause, Date.now() - last);
+        last = Date.now();
+        const text = await page.value(field);
+        const [line] = await page.texts(saved);
+        if (line === 'Saved') assert.equal(notes(pages), text);
+        await sleep(100);
+      }
+      assert.notEqual(notes(pages), '-');
+      // A screen reader reads each new line, so a save in the middle of typing is quiet. A slow machine can make a pause.
+      if (longestPause < 500) assert.deepEqual(await page.eval(() => (window as any).__lines.filter(Boolean)), []);
+      const text = await page.value(field);
+      await until(() => page.texts(saved), ['Saved']);
+      assert.equal(notes(pages), text);
+    });
+
+    test(`a save on a ${name} that a proxy refuses without a word still says why`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.eval(() => { window.fetch = async () => new Response('', { status: 502 }); });
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Not saved: the server answered 502']);
+    });
+  }
+
+  test('a push shows although a request for the view before it gets no answer, on both pages', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      browser.page(t, await PAGES.grill.open(pages), { before: hurry }), browser.page(t, await pages.brief('desk', workstream('a')), { before: hurry }),
+    ]);
+    const hung = [grill.fault('api/session?', 'hold'), brief.fault('api/view', 'hold')];
+    await Promise.all([pages.round('both', questions('b')), pages.brief('desk', workstream('a', { headline: 'Pushed.' }))]);
+    await Promise.all(hung.map((fault) => fault.hit()));
+    await grill.until(() => document.querySelector('#q-1-b, #q-2-b') !== null, true);
+    await until(() => brief.texts('.headline'), ['Pushed.']);
+  });
+
+  test('a brief says that its answers were sent when only the reply to Submit was lost', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await page.click('.option input');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    page.fault('api/submit', 'lost-reply');
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+  });
+
+  test('a brief corrects "Not submitted" once it can load again, also for a note alone', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await page.click('#overall-notes');
+    await page.type('whole');
+    await until(() => page.texts('#overall .saved'), ['Saved']);
+    const offline = page.fault('api/view', 'lost-request', Infinity);
+    page.fault('api/submit', 'lost-reply');
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    offline.end();
+    await until(() => sentLine(page), 'Sent your note');
+  });
+
+  test('a save of an answer or a note that was cut off and arrives after Submit does not open it again', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [answers, note] = await Promise.all([
+      browser.page(t, url, { before: hurry }), browser.page(t, await pages.brief('note', workstream('a', decision)), { before: hurry }),
+    ]);
+    await Promise.all([answers.eval(keepRequests), note.eval(keepRequests)]);
+    const hung = [answers.fault('api/draft', 'hold'), note.fault('api/note', 'hold')];
+    await answers.click('.option input');
+    await note.click('#overall-notes');
+    await note.type('whole');
+    await Promise.all(hung.map((fault) => fault.hit()));
+    await Promise.all([answers.click('#send .primary'), note.click('#send .primary')]);
+    await until(() => sentLine(answers), 'Sent 1 answer');
+    await until(() => sentLine(note), 'Sent your note');
+    await Promise.all([deliverFirst(answers), deliverFirst(note)]);
+    assert.deepEqual(deskOf(pages, 'both').drafts, {});
+    assert.equal(deskOf(pages, 'note').notes, '');
+  });
+
+  test('a brief that closes with a save on its way does not open an answer that another device sent', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    // The server takes the save, and its reply does not come.
+    await mine.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        return String(args[0]).includes('api/draft') ? new Promise(() => {}) : res;
+      };
+    });
+    await mine.click('.option input');
+    await until(() => other.texts('#send .primary'), ['Submit 1 answer']);
+    await other.click('#send .primary');
+    await until(() => sentLine(other), 'Sent 1 answer');
+    await mine.eval(() => { dispatchEvent(new Event('pagehide')); });
+    await other.eval(() => new Promise((done) => setTimeout(done, 500)));
+    assert.deepEqual(deskOf(pages, 'both').drafts, {});
+  });
+
+  test('a brief does not say "Sent" when Submit never arrived and the user then takes his input back', async (t) => {
+    const pages = await startPages(t);
+    const [note, answer] = await Promise.all([
+      browser.page(t, await pages.brief('note', workstream('a', decision))), browser.page(t, await pages.brief('both', workstream('a', decision))),
+    ]);
+    await note.click('#overall-notes');
+    await note.type('w');
+    await until(() => note.texts('#overall .saved'), ['Saved']);
+    await answer.click('[id="a/gate/Yes"]');
+    await answer.click('#send .primary');
+    await until(() => sentLine(answer), 'Sent 1 answer');
+    await answer.click('.item summary');
+    await answer.click('.item button', 'Change');
+    await answer.click('[id="a/gate/No"]');
+    await until(() => answer.texts('.item .saved'), ['Saved']);
+    for (const page of [note, answer]) {
+      page.fault('api/submit', 'lost-request');
+      await page.click('#send .primary');
+      await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    }
+    await note.click('#overall-notes');
+    await note.press('Backspace');
+    await until(() => deskOf(pages, 'note').notes, '');
+    await answer.click('[id="a/gate/No"]');
+    await until(() => deskOf(pages, 'both').drafts, {});
+    await Promise.all(['note', 'both'].map((name) => pages.brief(name, workstream('a', { ...decision, headline: 'Pushed.' }))));
+    for (const page of [note, answer]) {
+      await until(() => page.texts('.headline'), ['Pushed.']);
+      assert.doesNotMatch(await sentLine(page), /^Sent/);
+    }
+  });
+
+  test('a brief does not say "Sent" when Submit never arrived and another device sends another answer', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await mine.click('[id="a/gate/Yes"]');
+    await until(() => mine.texts('.item .saved'), ['Saved']);
+    mine.fault('api/submit', 'lost-request');
+    await mine.click('#send .primary');
+    await until(() => mine.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    await until(() => other.texts('#send .primary'), ['Submit 1 answer']);
+    await other.click('[id="a/gate/No"]');
+    await until(() => PAGES.brief.picked(pages), ['No']);
+    await until(() => other.texts('.item .saved'), ['Saved']);
+    await other.click('#send .primary');
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    assert.doesNotMatch(await sentLine(mine), /^Sent/);
+  });
+
+  test('Submit pressed again after its reply was lost says "Sent" and sends nothing twice', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await page.click('.option input');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const offline = page.fault('api/view', 'lost-request', Infinity);
+    page.fault('api/submit', 'lost-reply');
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    const again = page.fault('api/submit', 'hold');
+    await page.click('#send .primary');
+    await again.hit();
+    again.end();
+    offline.end();
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.equal(await sentLine(page), 'Sent 1 answer');
+    assert.equal(existsSync(join(pages.folder('both'), 'submissions', '2.json')), false);
+  });
+
+  test('Submit pressed again with another answer goes, although a view shows meanwhile that the first one arrived', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await page.click('[id="a/gate/Yes"]');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const offline = page.fault('api/view', 'lost-request', Infinity);
+    page.fault('api/submit', 'lost-reply');
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    const slow = page.fault('api/draft', 'hold');
+    await page.click('[id="a/gate/No"]');
+    await slow.hit();
+    await page.click('#send .primary');
+    offline.end();
+    await page.until(() => document.querySelector('#send .count')!.textContent!.includes('Waiting for your answers'), true);
+    await pages.brief('both', workstream('a', { ...decision, headline: 'Pushed.' }));
+    await until(() => page.texts('.headline'), ['Pushed.']);
+    assert.deepEqual(await page.texts('#send .count'), ['Waiting for your answers to save…']);
+    slow.end();
+    await until(() => existsSync(join(pages.folder('both'), 'submissions', '2.json')), true);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: No']);
+  });
+
+  test('an Abort that fails says why', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.grill.open(pages), { width: 390 });
+    page.fault('api/abort', 502);
+    await page.click('.actions .danger');
+    await page.click('.actions .danger', 'Click again to abort the grill');
+    await until(() => refusal(page), ['Not aborted: refused']);
+  });
+
+  test('"Saving…" goes from a message whose edit was saved, when the save of a pick is answered after editing starts', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('line', workstream('api', action('One'))));
+    const slow = page.fault('api/draft', 'hold');
+    await page.click('[id="api/send/Done"]');
+    await slow.hit();
+    await page.click('button', 'Edit');
+    await page.type(' more');
+    slow.end();
+    await until(async () => (await page.texts('.item .saved')).filter(Boolean), ['Saved']);
   });
 });

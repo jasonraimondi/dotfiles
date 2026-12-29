@@ -16,6 +16,7 @@ import {
 } from '../http.mts';
 import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
 import { lenient, parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
+import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
 import { requireOwner, shows, tenantKey, tenantOf, tenantPath } from '../tenant.mts';
@@ -50,6 +51,10 @@ export type Round = {
   delivered?: boolean;
   /** Set by Submit. A round submitted without it took the recommendation for each blank question that was not escalated. */
   blanksStayOpen?: true;
+  /** Set by Submit, so that a page that did not get the reply can send the same one again. */
+  submitKey?: string;
+  /** Only while the round is open. */
+  saves?: Saves;
   settled: Settled[];
   questions: Question[];
 };
@@ -444,13 +449,37 @@ const touch = (session: Session) => {
   );
 };
 
+/** Refuses a Submit from a page that showed another answer than the round holds. An older page sends no `seen`. */
+const requireSeenSubmit = (round: Round, seen: unknown) => {
+  if (!isRecord(seen) || !isRecord(seen.inputs)) return;
+  const { notes, inputs } = seen;
+  if (![...round.questions, ...round.settled].every(({ id }) => isRecord(inputs[id]))) {
+    throw new HttpError(409, 'something was added to the round. Check it, then submit again.');
+  }
+  const isSeen = (now: object, input: unknown) =>
+    isRecord(input) && Object.entries(input).every(([field, value]) => mayReplace([value], (now as Record<string, unknown>)[field]));
+  if (
+    notes !== round.notes || !round.questions.every((q) => isSeen(q.draft, inputs[q.id])) ||
+    !round.settled.every((s) => isSeen(s.veto, inputs[s.id]))
+  ) {
+    throw new HttpError(409, 'an answer changed on another page. Check it, then submit again.');
+  }
+};
+
+const isSubmittedBy = ({ dir }: Session, n: unknown, key: string) =>
+  typeof n === 'number' && existsSync(roundPath(dir, n)) && readRound(dir, n).submitKey === key;
+
 const close = (tabs: Tabs, body: Record<string, unknown>, status: Status) => {
   const session = sessionById(body.session);
-  const round = openRound(session, body.round);
+  if (status === 'submitted' && typeof body.key === 'string' && isSubmittedBy(session, body.round, body.key)) return;
+  const { saves: _over, ...round } = openRound(session, body.round);
+  if (status === 'submitted') requireSeenSubmit(round, body.seen);
   const closeNote = status === 'closed' && typeof body.note === 'string'
     ? { closeNote: body.note }
     : {};
-  const blankRule = status === 'submitted' ? { blanksStayOpen: true } : {};
+  const blankRule = status === 'submitted'
+    ? { blanksStayOpen: true, ...(typeof body.key === 'string' && { submitKey: body.key }) }
+    : {};
   writeJson(roundPath(session.dir, round.n), { ...round, status, ...closeNote, ...blankRule });
   touch(session);
   announce(tabs, session, { kind: status });
@@ -549,7 +578,8 @@ const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
   for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
 };
 
-const saveDraft = async (tabs: Tabs, req: Request['req']) => {
+/** Returns what the reply says besides `ok`: a page whose save was `late` may show what is no longer so. */
+const saveDraft = async (tabs: Tabs, req: Request['req']): Promise<{ late?: true }> => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
   const round = openRound(session, body.round);
@@ -570,6 +600,7 @@ const saveDraft = async (tabs: Tabs, req: Request['req']) => {
   if (body.unclear !== undefined && typeof body.unclear !== 'boolean') {
     throw new HttpError(400, '"unclear" must be a boolean');
   }
+  if (isLate(round.saves, question.id, body)) return { late: true };
   requireSeen(body, question.draft);
   const wasSkipped = skipped(question);
   question.draft = {
@@ -578,24 +609,27 @@ const saveDraft = async (tabs: Tabs, req: Request['req']) => {
     ...(sets(body, 'notes') && { notes: body.notes }),
     ...(sets(body, 'unclear') && { unclear: body.unclear ?? question.draft.unclear }),
   };
-  writeJson(roundPath(session.dir, round.n), round);
+  writeJson(roundPath(session.dir, round.n), { ...round, ...withSave(round.saves, question.id, body) });
   announceDraft(tabs, session, body.page);
   if (skipped(question) !== wasSkipped) tabs.linksChanged();
+  return {};
 };
 
-const saveRoundNote = async (tabs: Tabs, req: Request['req']) => {
+const saveRoundNote = async (tabs: Tabs, req: Request['req']): Promise<{ late?: true }> => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
   const round = openRound(session, body.round);
   if (typeof body.notes !== 'string') {
     throw new HttpError(400, '"notes" must be a string');
   }
+  if (isLate(round.saves, '', body)) return { late: true };
   requireSeen(body, { notes: round.notes });
-  writeJson(roundPath(session.dir, round.n), { ...round, notes: body.notes });
+  writeJson(roundPath(session.dir, round.n), { ...round, notes: body.notes, ...withSave(round.saves, '', body) });
   announceDraft(tabs, session, body.page);
+  return {};
 };
 
-const saveVeto = async (tabs: Tabs, req: Request['req']) => {
+const saveVeto = async (tabs: Tabs, req: Request['req']): Promise<{ late?: true }> => {
   const body = await readJsonBody(req);
   const session = sessionById(body.session);
   const round = openRound(session, body.round);
@@ -604,13 +638,15 @@ const saveVeto = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.vetoed !== 'boolean' || typeof body.reason !== 'string') {
     throw new HttpError(400, '"vetoed" must be a boolean and "reason" a string');
   }
+  if (isLate(round.saves, settled.id, body)) return { late: true };
   requireSeen(body, settled.veto);
   settled.veto = {
     vetoed: sets(body, 'vetoed') ? body.vetoed : settled.veto.vetoed,
     reason: sets(body, 'reason') ? body.reason : settled.veto.reason,
   };
-  writeJson(roundPath(session.dir, round.n), round);
+  writeJson(roundPath(session.dir, round.n), { ...round, ...withSave(round.saves, settled.id, body) });
   announceDraft(tabs, session, body.page);
+  return {};
 };
 
 const attach = async (req: Request['req'], q: URLSearchParams, base: string) => {
@@ -676,7 +712,7 @@ const sessionView = (id: string | null, { base, related }: Site) => {
   const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
   const pictureHref = (name: string) => `${base}api/picture?${new URLSearchParams({ session: session.id, name })}`;
-  const rounds = allRounds(session.dir).map((round) => ({
+  const rounds = allRounds(session.dir).map(({ saves: _saves, submitKey: _key, ...round }) => ({
     ...round,
     links: roundLinks(round, base),
     settledHeading: round.questions.some((q) => q.panel.length > 0)
@@ -723,14 +759,11 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/push':
       return sendJson(res, await push(tabs, req));
     case 'POST api/draft':
-      await saveDraft(tabs, req);
-      return sendJson(res, { ok: true });
+      return sendJson(res, { ok: true, ...await saveDraft(tabs, req) });
     case 'POST api/round-note':
-      await saveRoundNote(tabs, req);
-      return sendJson(res, { ok: true });
+      return sendJson(res, { ok: true, ...await saveRoundNote(tabs, req) });
     case 'POST api/veto':
-      await saveVeto(tabs, req);
-      return sendJson(res, { ok: true });
+      return sendJson(res, { ok: true, ...await saveVeto(tabs, req) });
     case 'POST api/attach':
       return sendJson(res, await attach(req, query, base));
     case 'POST api/submit':

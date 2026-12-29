@@ -243,7 +243,10 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   }
 
   const isUnsaved = (field) => field in base || (old.savedAt[field] ?? 0) > asked;
-  const hasServerDraft = Boolean(draft);
+  // A view asked for before the last save cannot tell whether that save left a draft.
+  const isLate = FIELDS.some((field) => (old.savedAt[field] ?? 0) > asked);
+  const hasServerDraft = isLate ? old.hasServerDraft : Boolean(draft);
+  unsure ||= hasServerDraft !== Boolean(draft);
   const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
   const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
   const own = (field) => isUnsaved(field) || sameReopened;

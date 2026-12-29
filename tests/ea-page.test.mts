@@ -153,6 +153,84 @@ test('a submission holds only the answered items and reaches exactly one wait', 
   assert.equal(stored.submission.notes, 'first');
 });
 
+test('a save that is not newer than the last one of its page changes nothing, also after Submit, a push and a restart', async () => {
+  const dir = join(scratch, 'late-saves');
+  let url = await push(dir, workstream());
+  const save = (path: string, body: Record<string, unknown>) => post(url, path, { brief: 1, ...body });
+  const gate = (picked: string[], by: Record<string, unknown> = {}) =>
+    save('draft', { key: 'api/gate', picked, notes: '', changed: ['picked'], base: { picked: [[], ['Yes'], ['No']] }, ...by });
+  const note = (notes: string, by: Record<string, unknown> = {}) =>
+    save('note', { notes, changed: ['notes'], base: { notes: ['', 'first', 'second'] }, ...by });
+  const saved = async () => {
+    const { drafts, notes } = await view(url);
+    return { picked: drafts['api/gate']?.picked ?? [], notes };
+  };
+
+  await gate(['Yes'], { page: 'one', save: 2 });
+  await note('second', { page: 'one', save: 4 });
+  assert.equal(await gate(['No'], { page: 'one', save: 1 }), 200);
+  assert.equal(await gate(['No'], { page: 'one', save: 2 }), 200);
+  assert.equal(await note('first', { page: 'one', save: 3 }), 200);
+  assert.deepEqual(await saved(), { picked: ['Yes'], notes: 'second' });
+  // The numbers of one page or item say nothing about another.
+  await gate(['No'], { page: 'two', save: 1 });
+  await save('draft', { key: 'api/risk', picked: ['Leave it'], notes: '', page: 'one', save: 1 });
+  assert.deepEqual(await saved(), { picked: ['No'], notes: 'second' });
+  assert.deepEqual((await view(url)).drafts['api/risk'].picked, ['Leave it']);
+  // A refused save was not taken, so the page may send it again.
+  assert.equal(await gate(['Yes'], { page: 'one', save: 5, base: { picked: [[]] } }), 409);
+  assert.equal(await gate(['Yes'], { page: 'one', save: 5 }), 200);
+  assert.deepEqual((await saved()).picked, ['Yes']);
+
+  assert.equal(await save('submit', {}), 200);
+  await gate(['Yes'], { page: 'one', save: 5 });
+  await note('second', { page: 'one', save: 4 });
+  assert.deepEqual(await saved(), { picked: [], notes: '' });
+  await push(dir, workstream({ headline: 'Pushed.' }));
+  await run('stop');
+  url = await push(dir, workstream({ headline: 'Restarted.' }));
+  await gate(['Yes'], { brief: 3, page: 'one', save: 5 });
+  await note('second', { page: 'one', save: 4 });
+  assert.deepEqual(await saved(), { picked: [], notes: '' });
+
+  // A page from before the numbers saves as it did.
+  await gate(['Yes'], { brief: 3 });
+  await gate(['No'], { brief: 3 });
+  await note('first');
+  await note('second');
+  assert.deepEqual(await saved(), { picked: ['No'], notes: 'second' });
+});
+
+test('a Submit sent again with its key makes no second submission, and agents do not see the key', async () => {
+  const dir = join(scratch, 'submit-key');
+  const url = await push(dir, workstream());
+  const key = 'submit-key-1';
+  const submit = (body: Record<string, unknown> = {}) => fetch(`${url}api/submit`, { method: 'POST', body: JSON.stringify({ brief: 1, ...body }) });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: '' });
+  assert.deepEqual((await view(url)).submitKeys, []);
+  const first = await submit({ key });
+  assert.equal(first.status, 200);
+  await push(dir, workstream({ headline: 'Pushed.' }));
+  const again = await submit({ key });
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), await first.json());
+  assert.deepEqual(readdirSync(join(dir, 'submissions')).filter((f) => f.endsWith('.json')), ['1.json']);
+  assert.deepEqual((await view(url)).submitKeys, [key]);
+  assert.equal((await submit({ brief: 2, key: 'submit-key-2' })).status, 400);
+  assert.equal((await submit({ brief: 2, key: 'no' })).status, 400);
+
+  // An older page sends no key.
+  await post(url, 'draft', { brief: 2, key: 'api/risk', picked: ['Leave it'], notes: '', page: 'secret-page', save: 1 });
+  assert.equal((await submit({ brief: 2 })).status, 200);
+  assert.equal((await submit({ brief: 2 })).status, 400);
+  assert.deepEqual((await view(url)).submitKeys, [key]);
+
+  for (const { stdout } of [await run('next', dir), await wait(dir), await run('log', dir), await run('next', dir)]) {
+    assert.notEqual(stdout, '');
+    assert.doesNotMatch(stdout, /submit-key-1|secret-page/);
+  }
+});
+
 test('a new brief keeps notes, clears picks on reworded items and reopens reworded sent items', async () => {
   const dir = join(scratch, 'replace');
   const url = await push(dir, workstream());

@@ -59,6 +59,20 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await until(() => texts(mine, '.message .formatted'), ['One mine and theirs']);
   });
 
+  test('a hung upload can be cancelled on a phone, and the page says so', async (t) => {
+    const pages = await startPages(t);
+    const mine = await openPage(t, browser, await pages.brief('files', workstream('api', decision)), 'phone');
+    await mine.locator('.option input').first().tap();
+    const hung = await fault(mine, 'api/attach', 'hold');
+    await mine.locator('.item input[type=file]').setInputFiles({ name: 'shot.png', mimeType: 'image/png', buffer: Buffer.from('bytes') });
+    await hung.hit();
+    await mine.locator('#send .primary').tap();
+    await until(() => texts(mine, '#send .count'), ['Not submitted: shot.png is still uploading']);
+    await button(mine, 'Cancel upload').tap();
+    await until(() => texts(mine, '#send .count'), ['Not submitted: shot.png did not upload']);
+    assert.deepEqual(await texts(mine, '.item .saved'), ['Upload failed (shot.png): you cancelled it']);
+  });
+
   test('a push that arrives while the user types a note on a phone takes neither the focus, the caret nor the text', async (t) => {
     const pages = await startPages(t);
     const url = await pages.brief('typing', workstream('api', decision));

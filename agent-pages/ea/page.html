@@ -322,9 +322,10 @@ import {
 import { submitLabel } from '../../blank.mjs';
 import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
 import {
-  askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements, Figures,
-  follow, GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
-  scrollBehavior, sendNotification, UnreadLine, uploadAttachment,
+  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
+  Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
+  requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -393,7 +394,12 @@ let typedAtSubmit = [];
 let problem = null;
 let refused = null;
 let sending = false;
-let uploading = 0;
+let isSlow = false;
+let waitsFor = '';
+// The last Submit that the user has not been told of as sent. A view that shows its key says that the server took it.
+let submitted = null;
+// Whether a view has changed what Submit sends since the user pressed it.
+let isOutdated = false;
 let connectionStatus = 'connecting';
 let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
@@ -404,11 +410,11 @@ const openFolds = new Set();
 let made = 0;
 // Counts views asked for and saves confirmed, to tell which came first.
 let clock = 0;
-const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', uploadError: '', unsure: false };
+const overall = { ...inputCard({ notes: '' }), attachments: [], saved: '', uploadError: '', uploads: new Set(), failed: [], unsure: false };
 // The past answers that were loaded, by workstream. The server sends them only when the user opens their fold.
 const past = new Map();
 // Tells this page's own saves from those of another page.
-const PAGE = Math.random().toString(36).slice(2);
+const PAGE = newKey();
 
 const deskChannel = location.pathname.match(/\/ea\/([^/]+)\//)?.[1] ?? '';
 const talk = conversations({
@@ -440,8 +446,7 @@ const savedLine = (target, field = 'notes') => {
   }
   if (conflicts(target).length) return 'Not saved: another page has a newer answer.';
   if (field === 'edit') return target.editSaved ?? '';
-  if (target.uploadError) return target.uploadError;
-  return target.saved;
+  return target.uploadError || uploadingLine(target.uploads) || target.saved;
 };
 const leaveField = (target, draft = target.draft, release = releaseAnswer) => () => {
   if (conflicts(target).length === 0) draft.save();
@@ -561,7 +566,7 @@ const PARTS = {
 };
 
 function makeAnswer(key, kind) {
-  const answer = { ...emptyAnswer(), key, kind, saved: '', editSaved: '', uploadError: '', savedTarget: 'notes' };
+  const answer = { ...emptyAnswer(), key, kind, saved: '', editSaved: '', uploadError: '', uploads: new Set(), failed: [], savedTarget: 'notes' };
   let sentAtStart;
   let draftAtStart = false;
   answer.draft = autosave({
@@ -572,10 +577,11 @@ function makeAnswer(key, kind) {
       draftAtStart = answer.hasServerDraft;
       return { brief: view.n, key, ...toSave(answer), page: PAGE };
     },
-    confirmed(sent) {
+    confirmed(sent, { late }) {
       confirmSaved(answer, sent, ++clock);
-      if (answer.unsure) load({ resend: false });
+      if (answer.unsure || late) load({ resend: false });
     },
+    blocked: () => conflicts(answer).length > 0,
     failed(err) {
       if (err.status !== 409) return;
       const beforeSent = sentAtStart;
@@ -590,21 +596,30 @@ function makeAnswer(key, kind) {
       });
     },
     show(text) {
-      if (answer.editing && answer.savedTarget === 'edit') answer.editSaved = text;
-      else answer.saved = text;
+      // The two lines tell of one save, so the other must not keep what it said before.
+      const isEdit = answer.editing && answer.savedTarget === 'edit';
+      answer.editSaved = isEdit ? text : '';
+      answer.saved = isEdit ? '' : text;
       draw();
     },
   });
   return answer;
 }
 
+/** What Submit sends of an answer, to compare. */
+const toSend = (answer) =>
+  !locked(answer) && answered(answer) ? JSON.stringify([answer.picked, answer.notes, edited(answer) && answer.edit.text, answer.unclear]) : '';
+
 /** Brings the answer of one item up to the view just loaded, which was asked for at time `asked`. */
 function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
+  const shownBefore = toSend(answer);
+  const hadConflict = conflicts(answer).length > 0;
   Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy));
   answers.set(key, answer);
+  if (old && !locked(answer) && toSend(answer) !== shownBefore) isOutdated = true;
   const reworded = old && !sameWords(before, item);
   if (!old || reworded || mode !== answer.mode) {
     // The new number gives the item new elements on the page.
@@ -620,6 +635,7 @@ function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
   else if (conflicts(answer).length) answer.draft.pause();
   // The server refuses a save made on the brief before this one.
   else if (newBrief && unsaved(answer)) answer.draft.changed(0);
+  else if (hadConflict && answer.draft.pending()) answer.draft.save();
   return newBrief && (!old || Boolean(reworded)) && waiting(answer);
 }
 
@@ -712,12 +728,11 @@ function Item({ answer }) {
   async function upload(file) {
     const link = view.links.attach;
     if (!link) return;
-    const say = (text) => { answer.saved = text; draw(); };
-    say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({ brief: String(view.n), key, name: file.name || 'pasted' });
-    uploading += 1;
     try {
-      const attachment = await uploadAttachment(link, query, file);
+      const upload = uploadAttachment(link, query, file, answer.uploads);
+      draw();
+      const attachment = await upload;
       if (!answer.attachments.some((a) => a.marker === attachment.marker)) {
         answer.attachments = [...answer.attachments, attachment];
       }
@@ -728,13 +743,13 @@ function Item({ answer }) {
       changed(answer, { notes: nextNotes }, 0, 'notes', true);
     } catch (err) {
       answer.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      uploadFailed(answer, file, err, refused);
       draw();
-    } finally {
-      uploading -= 1;
     }
   }
   function uploadBatch(files) {
     answer.uploadError = '';
+    answer.failed = [];
     files.forEach(upload);
   }
   function paste(e) {
@@ -1114,10 +1129,11 @@ function Brief() {
   const open = all.filter(waiting);
   const done = all.filter(ready).length;
   const hasConflict = conflicts(overall).length > 0 || all.some((a) => conflicts(a).length > 0);
+  const uploads = allUploads();
   const from = view?.workstreams.filter((ws) => answersOf(ws).some(ready)) ?? [];
   const noted = overall.input.notes.trim() !== '' && conflicts(overall).length === 0;
   // The note goes with a submission, so without anything to submit it would only wait. It stays while it holds something.
-  const toAnswer = view !== null && (open.length > 0 || done > 0 || hasConflict || anyUnsaved() || uploading > 0 ||
+  const toAnswer = view !== null && (open.length > 0 || done > 0 || hasConflict || anyUnsaved() || uploads.length > 0 ||
     overall.input.notes.trim() !== '' || overall.attachments.length > 0 || overall.uploadError !== '' ||
     document.activeElement?.id === 'overall-notes');
   const isTold = sending || (lastSent !== null && sentOn === view?.n);
@@ -1165,12 +1181,11 @@ function Brief() {
   async function uploadOverall(file) {
     const link = view?.links.attach;
     if (!link) return;
-    const say = (text) => { overall.saved = text; draw(); };
-    say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({ brief: String(view.n), overall: '1', name: file.name || 'pasted' });
-    uploading += 1;
     try {
-      const attachment = await uploadAttachment(link, query, file);
+      const upload = uploadAttachment(link, query, file, overall.uploads);
+      draw();
+      const attachment = await upload;
       if (!overall.attachments.some((a) => a.marker === attachment.marker)) {
         overall.attachments = [...overall.attachments, attachment];
       }
@@ -1184,13 +1199,13 @@ function Brief() {
       draw();
     } catch (err) {
       overall.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      uploadFailed(overall, file, err, refused);
       draw();
-    } finally {
-      uploading -= 1;
     }
   }
   function uploadOverallBatch(files) {
     overall.uploadError = '';
+    overall.failed = [];
     files.forEach(uploadOverall);
   }
   function pasteOverall(e) {
@@ -1308,9 +1323,10 @@ function Brief() {
         ${(isUnread && !isStarting) || startedAt === 'bar' ? startButton('bar') : null}
       <//>
       <span class="count" aria-live="polite">
-        ${refused ? 'Not submitted: ' + refused : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
+        ${sending && isSlow ? waitsFor : refused ? 'Not submitted: ' + refused.why : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
         ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
+      ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
       <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
@@ -1419,10 +1435,11 @@ const overallDraft = autosave({
   retry: true,
   link: () => view.links.note,
   body: () => ({ ...inputToSave(overall), page: PAGE }),
-  confirmed(sent) {
+  confirmed(sent, { late }) {
     confirmInput(overall, sent, ++clock);
-    if (overall.unsure) load({ resend: false });
+    if (overall.unsure || late) load({ resend: false });
   },
+  blocked: () => conflicts(overall).length > 0,
   failed(err) {
     if (err.status === 409) load({ resend: false });
   },
@@ -1496,15 +1513,22 @@ function show(next, asked) {
     answers.delete(key);
   }
   const beforeOverall = overall.input.notes;
+  const hadConflict = conflicts(overall).length > 0;
   overall.unsure = followInput(overall, { notes: view.notes }, asked, activeId === 'overall-notes' ? ['notes'] : []);
-  if (overall.input.notes !== beforeOverall) overall.saved = '';
+  if (overall.input.notes !== beforeOverall) {
+    overall.saved = '';
+    // A Submit on another page takes the note.
+    if (overall.input.notes.trim()) isOutdated = true;
+  }
   if (conflicts(overall).length) overallDraft.pause();
+  else if (hadConflict && overallDraft.pending()) overallDraft.save();
   if (!overallDraft.unsaved() && conflicts(overall).length === 0) {
     overall.attachments = view.attachments ?? [];
   } else if (view.attachments?.length) {
     const known = new Set(overall.attachments.map((a) => a.marker));
     overall.attachments = [...overall.attachments, ...view.attachments.filter((a) => !known.has(a.marker))];
   }
+  if (view.submitKeys?.includes(submitted?.key)) tellSent();
   loaded = true;
   select();
   holdStill(draw);
@@ -1658,22 +1682,42 @@ function seenSnapshot() {
 const anyConflict = () => conflicts(overall).length > 0 || [...answers.values()].some((a) => conflicts(a).length > 0);
 const anyUnsaved = () => overallDraft.unsaved() || [...answers.values()].some((a) => a.draft.unsaved());
 const anyFailing = () => overallDraft.failing() || [...answers.values()].some((a) => a.draft.failing());
+const uploadTargets = () => [overall, ...answers.values()];
+const allUploads = () => uploadTargets().flatMap((a) => [...a.uploads]);
+
+/** Says what went to the agent, once a reply or a view shows that the server took it. */
+function tellSent() {
+  const { at, keys } = submitted;
+  const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  sentOn = view.n;
+  typedAtSubmit = talk.typed();
+  lastSent = `Sent ${keys.length ? plural(keys.length, 'answer', 'answers') : 'your note'} at ${time}.`;
+  submitted = null;
+  // A Submit that still waits for its saves goes on.
+  if (waitsFor === WAITS_FOR_SUBMIT) sending = false;
+  refused = null;
+}
 
 async function submit(e) {
   if (sending) return;
   const button = e.currentTarget;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
+  const told = refused?.failures;
+  let mine = null;
   sending = true;
   refused = null;
-  overall.uploadError = '';
-  for (const a of answers.values()) a.uploadError = '';
+  isOutdated = false;
+  isSlow = false;
+  waitsFor = WAITS_FOR_SAVE;
+  const slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
   draw();
   const drafts = [
     ...(conflicts(overall).length ? [] : [overallDraft]),
     ...[...answers.values()].filter((a) => conflicts(a).length === 0).map((a) => a.draft),
   ];
   try {
+    requireUploaded(uploadTargets(), told);
     if (anyConflict()) {
       const choice = findConflict();
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'resolve conflicts first');
@@ -1684,21 +1728,37 @@ async function submit(e) {
       const choice = findConflict();
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
     }
-    const count = [...answers.values()].filter(ready).length;
-    await follow(view.links.submit, { brief: view.n, edits, seen: seenSnapshot() });
-    const time = new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-    sentOn = view.n;
-    typedAtSubmit = talk.typed();
-    lastSent = `Sent ${count ? plural(count, 'answer', 'answers') : 'your note'} at ${time}.`;
-    sending = false;
+    requireUploaded(uploadTargets());
+    if (isOutdated) throw new Error(OUTDATED);
+    const keys = [...answers].filter(([, a]) => ready(a)).map(([key]) => key);
+    // A view that came in the meantime has shown that the server took the Submit he repeats.
+    if (!submitted && keys.length === 0 && !overall.input.notes.trim()) {
+      sending = false;
+      draw();
+      return;
+    }
+    for (const target of uploadTargets()) target.uploadError = '';
+    const body = { brief: view.n, edits, seen: seenSnapshot() };
+    // The same answers without a save since are the same Submit, which the server must not take twice.
+    const content = JSON.stringify([body, uploadTargets().map((a) => a.savedAt ?? a.confirmedAt)]);
+    const key = submitted?.content === content ? submitted.key : newKey();
+    mine = submitted = { key, content, at: new Date(), keys };
+    waitsFor = WAITS_FOR_SUBMIT;
+    draw();
+    await follow(view.links.submit, { ...body, key });
+    if (submitted === mine) tellSent();
     await load({ resend: false });
   } catch (err) {
-    if (!anyConflict()) await load({ resend: false });
+    if (mine && !anyConflict()) await load({ resend: false });
+    // A view has shown in the meantime that the server took it.
+    if (mine && mine !== submitted) return;
     sending = false;
-    refused = err.message;
+    refused = { why: err.message };
     draw();
     const { activeElement } = document;
     if (activeElement === button || activeElement === document.body) goToChoice(findConflict());
+  } finally {
+    clearTimeout(slow);
   }
 }
 
@@ -1750,7 +1810,7 @@ addEventListener('pagehide', () => {
 
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || sending || uploading > 0 || talk.busy(),
+  isDirty: () => anyConflict() || anyUnsaved() || sending || allUploads().length > 0 || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },

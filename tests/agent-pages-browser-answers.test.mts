@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page,
+  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages,
   questions, settled, startBrowser, startPages, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
@@ -757,5 +758,247 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await page.click('#q-1-b input[value=Yes]');
       assert.equal(await page.eval(() => document.querySelector<HTMLInputElement>('#q-1-b input[value=Yes]')!.checked), true, `at ${width}px`);
     }
+  });
+
+  const pasteFile = (page: Page, field: string) => page.eval((selector) => {
+    const files = new DataTransfer();
+    files.items.add(new File(['bytes'], 'shot.png', { type: 'image/png' }));
+    document.querySelector(selector)!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+  }, field);
+
+  /** The same open question on each page, with what the tests of Submit read there. */
+  const PAGES = {
+    grill: {
+      open: (pages: Pages) => pages.round('files', questions('a', 'b')),
+      field: NOTES, other: '#q-1-b input', submit: '.actions .primary', bar: '.actions [role=status]', saved: '#q-1-a .saved',
+      sent: (pages: Pages) => {
+        const { status, questions: [a] } = JSON.parse(readFileSync(join(pages.folder('files'), 'rounds', '1.json'), 'utf8'));
+        return status === 'submitted' ? a.draft.notes : null;
+      },
+    },
+    brief: {
+      open: (pages: Pages) => pages.brief('files', workstream('a', { ...decision, actions: [{ id: 'send', text: 'Send it.' }] })),
+      field: '[id="a/gate/notes"]', other: '[id="a/send/Done"]', submit: '#send .primary', bar: '#send .count', saved: '.item:has([id="a/gate/notes"]) .saved',
+      sent: (pages: Pages) => existsSync(join(pages.folder('files'), 'submissions', '1.json'))
+        ? pages.submission('files').submission.workstreams[0].answers[0]?.notes ?? '' : null,
+    },
+  };
+
+  for (const [name, { open, field, other, submit, bar, saved, sent }] of Object.entries(PAGES)) {
+    test(`Submit on a ${name} waits for a file that is still uploading, and then sends it`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      await page.click(other);
+      const slow = page.fault('api/attach', 'hold');
+      await page.click(field);
+      await pasteFile(page, field);
+      await slow.hit();
+      await page.type('see');
+      await until(() => page.texts(saved), ['Uploading shot.png…']);
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png is still uploading']);
+      assert.equal(sent(pages), null);
+      slow.end();
+      await until(() => page.value(field), 'see [Image #1] ');
+      await page.click(submit);
+      await until(() => sent(pages), 'see [Image #1] ');
+    });
+
+    test(`a file added on a ${name} while Submit waits for a save is not left behind`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      const save = page.fault('api/draft', 'hold');
+      const upload = page.fault('api/attach', 'hold');
+      await page.click(other);
+      await save.hit();
+      await page.click(submit);
+      await pasteFile(page, field);
+      await upload.hit();
+      save.end();
+      await until(() => page.texts(bar), ['Not submitted: shot.png is still uploading']);
+      assert.equal(sent(pages), null);
+    });
+
+    test(`an upload that hangs on a ${name} can be cancelled, and the page says that the file is not there`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      await page.click(other);
+      const hung = page.fault('api/attach', 'hold', Infinity);
+      await pasteFile(page, field);
+      await hung.hit();
+      await page.click(submit);
+      await page.click('button', 'Cancel upload');
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      assert.deepEqual(await page.texts(saved), ['Upload failed (shot.png): you cancelled it']);
+      assert.equal(await page.eval((s) => document.activeElement === document.querySelector(s), submit), true);
+      assert.equal(sent(pages), null);
+      await page.click(submit);
+      await until(() => sent(pages), '');
+    });
+
+    test(`an upload on a ${name} can be cancelled before Submit, which then goes at once`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      const hung = page.fault('api/attach', 'hold', Infinity);
+      await pasteFile(page, field);
+      await hung.hit();
+      await page.click('button', 'Cancel upload');
+      await until(() => page.texts(saved), ['Upload failed (shot.png): you cancelled it']);
+      assert.equal(await page.eval(() => document.activeElement === document.body), false);
+      await page.click(other);
+      await page.click(submit);
+      await until(() => sent(pages), '');
+    });
+
+    test(`Submit on a ${name} goes when its bar has already said which file did not upload`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      await page.eval(() => {
+        const real = window.fetch;
+        window.fetch = (...args) => !String(args[0]).includes('api/attach') ? real(...args)
+          : new Promise((_, fail) => { (window as any).__fail = () => fail(new Error('gone')); });
+      });
+      await page.click(other);
+      await pasteFile(page, field);
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png is still uploading']);
+      await page.eval(() => { (window as any).__fail(); });
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      await page.click(submit);
+      await until(() => sent(pages), '');
+    });
+
+    test(`a file that fails on a ${name} after Submit was refused is told again when another file clears the message`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      await page.eval(() => {
+        const real = window.fetch;
+        const ends: (() => void)[] = (window as any).__ends = [];
+        window.fetch = (...args) => !String(args[0]).includes('api/attach') ? real(...args) : new Promise((pass, fail) => {
+          const isFirst = ends.length === 0;
+          ends.push(() => (isFirst ? fail(new Error('gone')) : pass(real(...args))));
+        });
+      });
+      const end = (n: number) => page.eval((i) => { (window as any).__ends[i](); }, n);
+      await page.click(other);
+      await pasteFile(page, field);
+      await pasteFile(page, field);
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png, shot.png are still uploading']);
+      await end(0);
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      await end(1);
+      await until(() => page.value(field), '[Image #1] ');
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      assert.equal(sent(pages), null);
+      await page.click(submit);
+      await until(() => sent(pages), '[Image #1] ');
+    });
+
+    test(`Submit on a ${name} tells once of a file that did not upload, also after more typing, and then goes without it`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      const failed = page.fault('api/attach', 502);
+      await pasteFile(page, field);
+      await failed.hit();
+      await until(() => page.texts(saved), ['Upload failed (shot.png): refused']);
+      await page.click(field);
+      await page.type('see');
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      assert.equal(sent(pages), null);
+      await page.click(submit);
+      await until(() => sent(pages), 'see');
+    });
+  }
+
+  test('a file that did not upload in one grill is told there, and not in the bar of another', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.grill.open(pages);
+    const elsewhere = await pages.round('elsewhere', questions('z'));
+    const page = await browser.page(t, url, { width: 390 });
+    const goTo = (href: string) => page.eval((hash) => { location.hash = hash; }, new URL(href).hash);
+    const slow = page.fault('api/attach', 'hold');
+    await pasteFile(page, NOTES);
+    await slow.hit();
+    await goTo(elsewhere);
+    await page.until(() => document.querySelector('#q-1-z') !== null, true);
+    page.fault('api/submit', 502);
+    await page.click('.actions .primary');
+    await until(() => page.texts(PAGES.grill.bar), ['Not submitted: refused']);
+    // The upload that was held goes on to the server, which now refuses it.
+    writeFileSync(join(pages.folder('files'), 'attachments'), 'no folder');
+    slow.end();
+    await goTo(url);
+    await until(() => page.texts(PAGES.grill.saved).then(([line]) => /^Upload failed \(shot\.png\)/.test(line)), true);
+    await goTo(elsewhere);
+    await until(() => page.texts('#q-1-z .question-title, #q-1-z summary').then((found) => found.length > 0), true);
+    assert.deepEqual(await page.texts(PAGES.grill.bar), ['Not submitted: refused']);
+    rmSync(join(pages.folder('files'), 'attachments'));
+    await goTo(url);
+    await page.click(PAGES.grill.submit);
+    await until(() => page.texts(PAGES.grill.bar), ['Not submitted: shot.png did not upload']);
+    const other = page.fault('api/attach', 'hold');
+    await pasteFile(page, NOTES);
+    await other.hit();
+    await goTo(elsewhere);
+    await page.until(() => document.querySelector('#q-1-z') !== null, true);
+    page.fault('api/submit', 502);
+    await page.click(PAGES.grill.submit);
+    await until(() => page.texts(PAGES.grill.bar), ['Not submitted: refused']);
+    other.end();
+    await until(() => pages.draft('files', 'a').notes, '[Image #1] ');
+    assert.deepEqual(await page.texts(PAGES.grill.bar), ['Not submitted: refused']);
+    await goTo(url);
+    await page.until((field) => document.querySelector<HTMLTextAreaElement>(field)?.value, '[Image #1] ', NOTES);
+    await page.click(PAGES.grill.submit);
+    await until(() => PAGES.grill.sent(pages), '[Image #1] ');
+  });
+
+  test('Submit on a brief goes when a view from before the last save arrives after it', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('late', workstream('a', questions('gate', 'b')));
+    const [page, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    // The harness holds requests, and here the server must have answered before the save.
+    await page.eval(() => {
+      const real = window.fetch;
+      const replies: (() => void)[] = (window as any).__replies = [];
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (String(args[0]).includes('api/view')) await new Promise<void>((pass) => replies.push(pass));
+        return res;
+      };
+    });
+    const held = () => page.eval(() => (window as any).__replies.length);
+    const pass = (n: number) => page.eval((i) => (window as any).__replies[i](), n);
+    await other.click('[id="a/b/No"]');
+    await until(held, 1);
+    await page.click('[id="a/gate/Yes"]');
+    await until(() => page.texts('.item:has([id="a/gate/notes"]) .saved'), ['Saved']);
+    await pass(0);
+    await until(held, 2);
+    await page.click('#send .primary');
+    await until(() => existsSync(join(pages.folder('late'), 'submissions', '1.json')), true);
+    await pass(1);
+    await until(held, 3);
+    await pass(2);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes', 'Sent: No']);
+  });
+
+  test('Submit on a brief names a file that did not upload in another workstream, and then goes without it', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('files', workstream('a', decision), workstream('b', decision)), { width: 390 });
+    page.fault('api/attach', 502);
+    await pasteFile(page, PAGES.brief.field);
+    await until(() => page.texts('.item .saved'), ['Upload failed (shot.png): refused']);
+    await page.eval(() => { location.hash = 'b'; });
+    await page.click('[id="b/gate/Yes"]');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: shot.png did not upload']);
+    assert.equal(PAGES.brief.sent(pages), null);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
   });
 });

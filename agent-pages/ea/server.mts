@@ -23,6 +23,7 @@ import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { HttpError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
+import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
 import { nameOfKey, requireOwner, shows, tenantKey, tenantName, tenantPath } from '../tenant.mts';
@@ -68,6 +69,7 @@ type Desk = {
   nextAttachment?: number;
   /** Files uploaded to this desk, keyed by item key or "" for the whole-submission note. */
   uploads?: Record<string, Attachment[]>;
+  saves?: Saves;
 };
 export type SentWorkstream = {
   id: string;
@@ -453,6 +455,7 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
     sent: {},
     undone: {},
     ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
+    ...(desk.saves && { saves: desk.saves }),
   };
   for (const [key, item] of answerable(after)) {
     if (desk.uploads?.[key]?.length) uploads[key] = desk.uploads[key];
@@ -714,7 +717,8 @@ function parseUnclear(value: unknown, item: Item | Decision): true | undefined {
 const sets = (body: Record<string, unknown>, field: string) =>
   !Array.isArray(body.changed) || body.changed.includes(field);
 
-const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
+/** Returns what the reply says besides `ok`: a page whose save was `late` may show what is no longer so. */
+const saveDraft = (dir: string, body: Record<string, unknown>, at: string): { late?: true } => {
   const { key } = body;
   const item = typeof key === 'string' ? answerable(briefFor(dir, body)).get(key) : undefined;
   if (typeof key !== 'string' || !item) throw new HttpError(404, `no item ${String(key)}`);
@@ -729,6 +733,7 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
     throw new HttpError(400, '"notes" must be a string');
   }
   const desk = readDesk(dir);
+  if (isLate(desk.saves, key, body)) return { late: true };
   const saved: Answer | undefined = desk.drafts[key] ?? desk.sent[key];
   const currentValues = {
     picked: normalizeConcernPicked(item.kind, saved?.picked ?? []),
@@ -787,11 +792,12 @@ const saveDraft = (dir: string, body: Record<string, unknown>, at: string) => {
       ...(attachments.length && { attachments }),
     };
   }
-  writeDesk(dir, desk);
+  writeDesk(dir, { ...desk, ...withSave(desk.saves, key, body) });
+  return {};
 };
 
 const parseKey = ({ key }: Record<string, unknown>): string => {
-  if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw new HttpError(400, '"key" must name the message');
+  if (typeof key !== 'string' || !/^[\w-]{8,80}$/.test(key)) throw new HttpError(400, '"key" must name the message or the Submit');
   return key;
 };
 
@@ -969,9 +975,10 @@ const attach = async (dir: string, req: Request['req'], q: URLSearchParams, at: 
   return attachmentView(attachment, at);
 };
 
-const saveNote = (dir: string, body: Record<string, unknown>, at: string) => {
+const saveNote = (dir: string, body: Record<string, unknown>, at: string): { late?: true } => {
   if (typeof body.notes !== 'string') throw new HttpError(400, '"notes" must be a string');
   const desk = readDesk(dir);
+  if (isLate(desk.saves, '', body)) return { late: true };
   if (isRecord(body.base) && sets(body, 'notes') && Array.isArray(body.base.notes) && !mayReplace(body.base.notes, desk.notes)) {
     const attachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
     throw new HttpError(409, 'another page has saved a newer answer', {
@@ -982,7 +989,8 @@ const saveNote = (dir: string, body: Record<string, unknown>, at: string) => {
       },
     });
   }
-  writeDesk(dir, { ...desk, notes: body.notes });
+  writeDesk(dir, { ...desk, notes: body.notes, ...withSave(desk.saves, '', body) });
+  return {};
 };
 
 /** Tells the open pages of the desk what Submit now sends. `page` lets the one that saved it skip that. */
@@ -1042,7 +1050,24 @@ const requireSeenSubmit = (brief: Brief, desk: Desk, seen: unknown) => {
   }
 };
 
+const RECENT_SUBMISSIONS = 20;
+
+/** The keys of the last Submits, which tell a page that did not get the reply that its own arrived. */
+const submitKeys = (dir: string): string[] =>
+  submissionsOf(dir).slice(-RECENT_SUBMISSIONS).flatMap((n) => {
+    try {
+      const { key, submission } = readSubmission(dir, n);
+      return key && !submission.message ? [key] : [];
+    } catch {
+      return [];
+    }
+  });
+
+/** Stores what the user answered as a submission. A page that did not get the reply sends the same `key` again. */
 const submit = (dir: string, body: Record<string, unknown>) => {
+  // An older page sends none.
+  const key = body.key === undefined ? undefined : parseKey(body);
+  if (key && submitKeys(dir).includes(key)) return;
   const brief = briefFor(dir, body);
   const desk = readDesk(dir);
   requireShown(brief, desk, body.edits);
@@ -1054,7 +1079,7 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   }
   const folder = join(dir, 'submissions');
   const n = (numbered(folder).at(-1) ?? 0) + 1;
-  writeJson(join(folder, `${n}.json`), { brief: body.brief, submission });
+  writeJson(join(folder, `${n}.json`), { brief: body.brief, ...(key && { key }), submission });
   const sent = { ...desk.sent };
   const undone = { ...desk.undone };
   const drafts: Desk['drafts'] = {};
@@ -1078,6 +1103,7 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     sent,
     undone,
     ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
+    ...(desk.saves && { saves: desk.saves }),
     ...(uploads && Object.keys(uploads).length > 0 && { uploads }),
   });
 };
@@ -1138,6 +1164,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
     drafts,
     sent,
     undone: desk.undone,
+    submitKeys: submitKeys(dir),
     ...(agentPane && { agentPane }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
@@ -1241,16 +1268,16 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/draft': {
       const body = await readJsonBody(req);
       const before = waitingOn(dir);
-      saveDraft(dir, body, `${base}${MOUNT}${id}/api/`);
+      const reply = saveDraft(dir, body, `${base}${MOUNT}${id}/api/`);
       announceDraft(tabs, id, body);
       if (waitingOn(dir) !== before) tabs.linksChanged();
-      return sendJson(res, { ok: true });
+      return sendJson(res, { ok: true, ...reply });
     }
     case 'POST api/note': {
       const body = await readJsonBody(req);
-      saveNote(dir, body, `${base}${MOUNT}${id}/api/`);
+      const reply = saveNote(dir, body, `${base}${MOUNT}${id}/api/`);
       announceDraft(tabs, id, body);
-      return sendJson(res, { ok: true });
+      return sendJson(res, { ok: true, ...reply });
     }
     case 'POST api/message': {
       const body = await readJsonBody(req);

@@ -2,7 +2,7 @@
 import { useRef, useState } from 'preact/hooks';
 import { lostConnection } from '../answer.mjs';
 import { blocks } from '../message.mjs';
-import { AttachmentChips, elements, follow, html, insertMarker, removeMarker, rich, uploadAttachment } from '../ui.js';
+import { AttachmentChips, elements, follow, html, insertMarker, newKey, removeMarker, rich, uploadAttachment } from '../ui.js';
 
 const MODES = {
   auto: { label: 'Auto', hint: 'Your EA does what your words ask, and no more.' },
@@ -31,9 +31,6 @@ export function clockTime(at) {
   const today = date.toDateString() === new Date().toDateString();
   return date.toLocaleString(undefined, { ...(today ? {} : { month: 'short', day: 'numeric' }), hour: 'numeric', minute: '2-digit' });
 }
-
-/** Names a message for the server. `crypto.randomUUID` is missing on plain HTTP, which a phone uses. */
-const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(36)).join('-');
 
 /**
  * `desk` names the desk in the storage of the browser. `getView` gives the last view, `draw` draws the page, `load` asks
