@@ -445,7 +445,7 @@ export type Page = {
   reload(): Promise<void>;
   /** Types into whatever has the focus, one key at a time. */
   type(text: string): Promise<void>;
-  /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`. */
+  /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`, or for `stream`. */
   fault(path: string, outcome: Outcome, times?: number): Fault;
   /** Number of EventSource connections opened by this tab so far. */
   eventSourceCount(): number;
@@ -580,7 +580,7 @@ async function openPage(
       fail();
       return losing.get(requestId)?.hit();
     }
-    const path = request.url.slice(request.url.indexOf('/api/') + 1);
+    const path = request.url.replace(/^.*?\/(?=api\/|stream$)/, '');
     const rule = rules.find((r) => r.left > 0 && path.startsWith(r.path));
     if (!rule) return act('continueRequest');
     rule.left -= 1;
@@ -610,7 +610,7 @@ async function openPage(
     send('Page.enable'),
     send('Runtime.enable'),
     send('Network.enable'),
-    send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }] }),
+    send('Fetch.enable', { patterns: [{ urlPattern: '*/api/*' }, { urlPattern: '*/stream' }] }),
     send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),

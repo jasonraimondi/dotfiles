@@ -566,7 +566,6 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
 
   function openSource() {
     if (es || unloading) return;
-    clearTimeout(syncFallback);
     const source = new EventSource(streamUrl);
     es = source;
     source.addEventListener('open', () => {
@@ -634,6 +633,8 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
 
   function startElection() {
     if (unloading) return;
+    // A stream can take many seconds to open. It calls onOpen again then, which gets what changed in between.
+    syncFallback = setTimeout(() => { if (!openedOnce && !unloading) emitOpen(); }, 150);
     if (!bc) {
       isLeader = true;
       openSource();
@@ -657,7 +658,6 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
         });
       }
       bc.postMessage({ type: 'sync', from: tabId });
-      syncFallback = setTimeout(() => { if (!isLeader && !openedOnce && !unloading) emitOpen(); }, 150);
       return;
     }
     // Plain HTTP fallback without Web Locks: probe with jitter, then claim leadership if no leader responds.

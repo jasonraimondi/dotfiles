@@ -289,6 +289,59 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await followerGrill.until(() => document.querySelector('#q-1-c') !== null, true);
   });
 
+  for (const [name, withoutLocks] of [
+    ['', () => {}],
+    // A page over plain HTTP, as on the network address, has no Web Locks.
+    [' without Web Locks', () => Object.defineProperty(navigator, 'locks', { value: undefined })],
+  ] as const) {
+    test(`pages${name} whose event stream is late show their content, and catch up when it opens`, async (t) => {
+      const pages = await startPages(t);
+      const urls = [await pages.brief('late', workstream('a', decision)), await pages.round('late-grill', questions('a'))];
+      const [brief, grill] = await Promise.all(urls.map((url) => browser.page(t, url, { before: withoutLocks })));
+      const held = [brief, grill].map((page) => page.fault('stream', 'hold'));
+      await Promise.all([brief, grill].map((page) => page.eval(() => {
+        (window as any).__beforeReload = true;
+        location.reload();
+      })));
+      await Promise.all(held.map((fault) => fault.hit()));
+
+      const isDrawn = (selector: string) => (window as any).__beforeReload === undefined && document.querySelector(selector) !== null;
+      await brief.until(isDrawn, true, '.workstream .headline');
+      await grill.until(isDrawn, true, '#q-1-a');
+      assert.deepEqual(await Promise.all([brief, grill].map((page) => page.texts('.conn-banner'))), [[], []]);
+
+      await pages.brief('late', workstream('a', { ...decision, headline: 'Pushed before the stream.' }));
+      await pages.round('late-grill', questions('b'));
+      assert.deepEqual(await brief.texts('.headline'), ['It waits.'], 'the stream is still held');
+      for (const fault of held) fault.end();
+      await until(() => brief.texts('.headline'), ['Pushed before the stream.']);
+      await grill.until(isDrawn, true, '#q-1-b');
+    });
+  }
+
+  test('two tabs without Web Locks that open together both show the brief when the stream of the leading one fails', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('together', workstream('a', decision));
+    // The random number sets how long a tab waits before it leads: here 162 ms and 358 ms.
+    const first = await browser.page(t, url, { before: () => {
+      Object.defineProperty(navigator, 'locks', { value: undefined });
+      Math.random = () => 0.01;
+    } });
+    const second = await browser.page(t, url, { context: first, waitForEventSource: false, before: () => {
+      Object.defineProperty(navigator, 'locks', { value: undefined });
+      Math.random = () => 0.99;
+    } });
+    const failed = first.fault('stream', 502, Infinity);
+    await Promise.all([first, second].map((page) => page.eval(() => {
+      (window as any).__beforeReload = true;
+      location.reload();
+    })));
+    await failed.hit();
+    for (const page of [first, second]) {
+      await page.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream .headline') !== null, true);
+    }
+  });
+
   const blocked = (msg: string, kind = 'permission') => ({ app: 'agy', state: 'blocked', kind, msg });
   function block(pages: Awaited<ReturnType<typeof startPages>>, address: string, status: object, since?: number) {
     pages.herdr.place(address, '/projects/shop');
