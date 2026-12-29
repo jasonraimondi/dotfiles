@@ -811,6 +811,154 @@ test('clearing a reopened sent answer field by field updates known for all field
   assert.deepEqual(withEdit.known.picked, ['Done']);
 });
 
+test('the sent answer that shows again after a blank save is no newer answer, and what another page did still is', () => {
+  const item = action('One');
+  const sent = { picked: ['Yes'], notes: '', at: '10:00' };
+  const drafted = (draft: object) => Object.assign(shown({ item, draft, sent }), { kind: 'question' });
+  const cleared = () => {
+    const answer = drafted({ picked: ['No'], notes: '' });
+    enter(answer, { picked: [] });
+    toSave(answer);
+    return answer;
+  };
+
+  const waits = cleared();
+  arrive(waits, { item, sent }, 2);
+  assert.deepEqual([conflicts(waits), waits.picked, locked(waits)], [[], [], false]);
+
+  const pickedAgain = cleared();
+  enter(pickedAgain, { picked: ['Maybe'] });
+  arrive(pickedAgain, { item, sent }, 2);
+  assert.deepEqual([conflicts(pickedAgain), pickedAgain.picked], [[], ['Maybe']]);
+
+  const savedAgain = cleared();
+  enter(savedAgain, { picked: ['Maybe'] });
+  toSave(savedAgain);
+  arrive(savedAgain, { item, sent }, 2);
+  assert.deepEqual(conflicts(savedAgain), []);
+  confirmSaved(savedAgain, toSave(savedAgain), 3);
+  assert.equal(savedAgain.hasServerDraft, true);
+
+  const note = drafted({ picked: [], notes: 'mine' });
+  enter(note, { notes: ' ' });
+  toSave(note);
+  arrive(note, { item, sent: { ...sent, notes: 'sent' } }, 2);
+  assert.deepEqual(conflicts(note), []);
+
+  const otherDraft = cleared();
+  arrive(otherDraft, { item, draft: { picked: ['Maybe'], notes: '' }, sent }, 2);
+  assert.deepEqual(conflicts(otherDraft), ['picked']);
+
+  const otherSent = cleared();
+  for (const asked of [2, 3]) {
+    arrive(otherSent, { item, sent: { ...sent, picked: ['Maybe'], at: '10:05' } }, asked);
+    assert.deepEqual(conflicts(otherSent), ['picked']);
+  }
+
+  // This page never saved a blank answer, so another page took the draft back.
+  const otherCleared = drafted({ picked: ['No'], notes: '' });
+  enter(otherCleared, { picked: ['Maybe'] });
+  toSave(otherCleared);
+  arrive(otherCleared, { item, sent }, 2);
+  assert.deepEqual(conflicts(otherCleared), ['picked']);
+
+  const reason = Object.assign(drafted({ picked: ['Veto'], notes: 'first' }), { kind: 'decision' });
+  enter(reason, { picked: [], notes: 'second' });
+  toSave(reason);
+  arrive(reason, { item, sent: { ...sent, picked: ['Veto'], notes: 'sent' } }, 2);
+  assert.deepEqual(conflicts(reason), ['notes']);
+});
+
+test('another page that clears the draft is a conflict unless this page tried to save a blank answer', () => {
+  const item = action('One');
+  const sent = { picked: ['Yes'], notes: '', at: '10:00' };
+  const reopened = (draft: object) => Object.assign(shown({ item, draft, sent }), { kind: 'question' });
+
+  const untouchedNote = reopened({ picked: ['No'], notes: 'kept' });
+  enter(untouchedNote, { picked: [] });
+  toSave(untouchedNote);
+  arrive(untouchedNote, { item, sent }, 2);
+  assert.deepEqual(conflicts(untouchedNote), ['picked']);
+
+  // Each field was blank at some time, but never both at once.
+  const inTurn = reopened({ picked: [], notes: 'first' });
+  enter(inTurn, { picked: ['Maybe'], notes: '' });
+  toSave(inTurn);
+  arrive(inTurn, { item, sent }, 2);
+  assert.deepEqual(conflicts(inTurn), ['picked']);
+
+  // The blank save was refused or replaced, and what came after it is of another page.
+  const blankTried = () => {
+    const answer = reopened({ picked: ['No'], notes: '' });
+    enter(answer, { picked: [] });
+    toSave(answer);
+    return answer;
+  };
+  const saved = blankTried();
+  save(saved, 2);
+  arrive(saved, { item, draft: { picked: ['No'], notes: '' }, sent }, 3);
+  enter(saved, { picked: ['Maybe'] });
+  arrive(saved, { item, sent }, 4);
+  assert.deepEqual(conflicts(saved), ['picked']);
+
+  const tookTheirs = blankTried();
+  arrive(tookTheirs, { item, draft: { picked: ['Maybe'], notes: '' }, sent }, 2);
+  takeTheirs(tookTheirs);
+  enter(tookTheirs, { picked: ['No'] });
+  arrive(tookTheirs, { item, sent }, 3);
+  assert.deepEqual(conflicts(tookTheirs), ['picked']);
+
+  const later = { ...sent, picked: [], notes: 'later', at: '10:05' };
+  const sentSince = blankTried();
+  arrive(sentSince, { item, sent: later }, 2);
+  arrive(sentSince, { item, draft: { picked: ['No'], notes: '' }, sent: later }, 3);
+  enter(sentSince, { notes: 'mine' });
+  arrive(sentSince, { item, sent: later }, 4);
+  assert.deepEqual(conflicts(sentSince), ['notes']);
+});
+
+test('the reply to a blank save tells that no draft is left, also when a push showed the sent answer before it', () => {
+  const item = action('One');
+  const held = (sent: { picked: string[]; notes: string; at: string; edit?: object }, draft: object, cleared: object) => {
+    const answer = Object.assign(shown({ item, draft, sent }), { kind: 'action' });
+    enter(answer, cleared);
+    const body = toSave(answer);
+    return { answer, body };
+  };
+  const sent = { picked: ['Done'], notes: 'old', at: '10:00' };
+
+  const note = held(sent, { picked: [], notes: 'new' }, { notes: '' });
+  arrive(note.answer, { item, sent }, 2);
+  confirmSaved(note.answer, note.body, 3);
+  assert.equal(note.answer.hasServerDraft, false);
+  arrive(note.answer, { item, sent }, 4);
+  assert.equal(locked(note.answer), true);
+
+  const message = held({ ...sent, edit: edit('Mine') }, { picked: [], notes: '', edit: edit('Other') }, { edit: null });
+  arrive(message.answer, { item, sent, undone: 'Mine' }, 2);
+  confirmSaved(message.answer, message.body, 3);
+  assert.equal(message.answer.hasServerDraft, false);
+
+  const otherNote = held(sent, { picked: [], notes: 'new' }, { notes: '' });
+  arrive(otherNote.answer, { item, draft: { picked: ['Done'], notes: '' }, sent }, 2);
+  confirmSaved(otherNote.answer, otherNote.body, 3);
+  assert.equal(otherNote.answer.hasServerDraft, true);
+
+  for (const values of [{ notes: 'later' }, { edit: edit('Later') }, { unclear: true }]) {
+    const after = held(sent, { picked: [], notes: 'new' }, { notes: '' });
+    arrive(after.answer, { item, sent }, 2);
+    enter(after.answer, values);
+    confirmSaved(after.answer, toSave(after.answer), 3);
+    assert.equal(after.answer.hasServerDraft, true, Object.keys(values)[0]);
+  }
+
+  // The server takes the edit of the sent answer into a draft when the save does not name it.
+  const kept =shown({ item, sent: { ...sent, edit: edit('Mine') } });
+  enter(kept, { picked: [], notes: '' });
+  save(kept, 2);
+  assert.equal(kept.hasServerDraft, true);
+});
+
 test('a newer submission from another device is adopted instead of overwritten by stale reopened fields on reconnect', () => {
   const sent1 = { picked: ['Yes'], notes: 'orig', at: '10:00' };
   const sent2 = { picked: ['No'], notes: 'orig', at: '10:05' };

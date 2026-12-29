@@ -994,6 +994,60 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     }
   });
 
+  test('a brief that comes before the reply to a cleared answer shows no newer answer of another page', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('both', workstream('a', decision)));
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    await page.click('.item summary');
+    await page.click('.item button', 'Change');
+    await page.click('[id="a/gate/No"]');
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const lost = page.fault('api/draft', 'lost-reply');
+    await page.click('[id="a/gate/No"]');
+    await lost.hit();
+    await until(() => deskOf(pages, 'both').drafts, {});
+    await pages.brief('both', workstream('a', { ...decision, headline: 'Pushed.' }));
+    await until(() => page.texts('.headline'), ['Pushed.']);
+    assert.deepEqual(await conflict(page), []);
+  });
+
+  test('a held reply to a cleared answer, let go after a push, does not bring the sent answer back as a draft', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('both', workstream('a', { actions: [{ id: 'gate', text: 'Send it.' }] })));
+    const note = '[id="a/gate/notes"]';
+    const empty = async () => {
+      await page.click(note);
+      await page.eval((s) => (document.querySelector(s) as HTMLTextAreaElement).select(), note);
+      await page.press('Backspace');
+    };
+    const drafted = () => deskOf(pages, 'both').drafts['a/gate'];
+    await page.click('[id="a/gate/Done"]');
+    await page.click(note);
+    await page.type('old');
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    await page.click('.item summary');
+    await page.click('.item button', 'Change');
+    await empty();
+    await page.type('new');
+    await page.click('[id="a/gate/Done"]');
+    await until(drafted, { picked: [], notes: 'new' });
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    const held = page.fault('api/draft', 'hold-reply');
+    await empty();
+    await held.hit();
+    assert.equal(drafted(), undefined);
+    await pages.brief('both', workstream('a', { actions: [{ id: 'gate', text: 'Send it.' }], headline: 'Pushed.' }));
+    await until(() => page.texts('.headline'), ['Pushed.']);
+    held.end();
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Blank, so your sent answer stays: Done · old']);
+    assert.equal(await page.eval(() => (document.getElementById('a/gate/Done') as HTMLInputElement).checked), false);
+    assert.equal(drafted(), undefined);
+  });
+
   test('a brief does not say "Sent" when Submit never arrived and another device sends another answer', async (t) => {
     const pages = await startPages(t);
     const url = await PAGES.brief.open(pages);
