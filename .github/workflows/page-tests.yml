@@ -10,6 +10,9 @@ on:
       - bin/ea-page
       - bin/grill-page
       - tsconfig.json
+      - package.json
+      - package-lock.json
+      - .npmrc
       - .github/workflows/page-tests.yml
   pull_request:
     paths:
@@ -18,6 +21,9 @@ on:
       - bin/ea-page
       - bin/grill-page
       - tsconfig.json
+      - package.json
+      - package-lock.json
+      - .npmrc
       - .github/workflows/page-tests.yml
 
 permissions:
@@ -36,9 +42,8 @@ jobs:
 
       - name: Type check
         run: |
-          tools="$(mktemp -d)"
-          npm --prefix "$tools" install --no-save typescript@7 @types/node@24
-          "$tools/node_modules/.bin/tsc" --noEmit --typeRoots "$tools/node_modules/@types"
+          npm ci
+          npm run typecheck
 
       - name: Page tests
         run: |
