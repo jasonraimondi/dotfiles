@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
-  type Browser, caret, chrome, decision, focused, label, type Page, question, questions, settled,
+  type Browser, caret, chrome, claude, decision, focused, label, type Page, question, questions, reply, settled,
   startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
+import { dirId } from '../agent-pages/store.mts';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -44,6 +45,67 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.equal(await page.eval(() => document.querySelectorAll('.workstream').length), 1, 'only active workstream is mounted');
     await page.click('#c\\/tab');
     await until(() => page.texts('.workstream .headline'), ['Shipped.']);
+  });
+
+  test('a line says how full the memory of the EA is, what is in progress, and how long the oldest message waits', async (t) => {
+    const pages = await startPages(t);
+    const agentPane = { host: 'herdr', id: 't5', label: 'Herdr t5', bin: '/x/herdr-app', raise: ['-b', 'x'] };
+    const task = (id: string, state: string) => ({ id, text: `Do ${id}.`, state });
+    const push = (...tasks: object[]) => pages.briefWith('meter', { agentPane }, workstream('a', { tasks }), workstream('b', { tasks: [task('four', 'doing')] }));
+    pages.herdr.place('t5', '/projects/shop');
+    const page = await browser.page(t, await push(task('one', 'doing'), task('two', 'todo')), {
+      width: 390,
+      // A phone whose clock is 2 days late, and a page that a test can make older.
+      before: () => {
+        const [clock, age] = [Date.now, performance.now.bind(performance)];
+        Date.now = () => clock() - 2 * 24 * 60 * 60_000;
+        performance.now = () => age() + Number(document.documentElement?.dataset.older ?? 0);
+      },
+    });
+    const meter = () => page.texts('.meter');
+    await until(meter, ['EA memory: not known. 2 tasks in progress. No message or answer of yours is open.']);
+
+    const session = claude(pages.userHome);
+    session.is('one');
+    session.log('one', reply(147_600));
+    const eas = join(pages.folder('home'), 'eas');
+    mkdirSync(eas);
+    writeFileSync(join(eas, `${dirId(pages.folder('meter'))}.json`), JSON.stringify({ at: new Date().toISOString(), pid: process.pid, terminal: 't5' }));
+    const submissions = join(pages.folder('meter'), 'submissions');
+    mkdirSync(submissions);
+    writeFileSync(join(submissions, '1.json'), JSON.stringify({
+      brief: 1, submission: { submittedAt: new Date(Date.now() - 3.5 * 24 * 60 * 60_000).toISOString(), notes: 'Look.', workstreams: [] },
+    }));
+    // The page asks again when he comes back to it, as it does every 15 seconds while he looks.
+    const look = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_100));
+      await page.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    };
+    await push(task('one', 'done'));
+    await look();
+    await until(meter, ['EA memory: about 148,000 tokens, never cut down. 1 task in progress. Your oldest open message or answer has waited 3 days.']);
+
+    const cut = (preTokens: number) => ({ type: 'system', subtype: 'compact_boundary', compactMetadata: { preTokens } });
+    session.log('one', cut(367_382));
+    await look();
+    await until(async () => (await meter())[0].split(' 1 task')[0], 'EA memory: cut down once, new size not known yet.');
+    session.log('one', reply(128_000));
+    await look();
+    await until(async () => (await meter())[0].split(' 1 task')[0], 'EA memory: about 128,000 tokens, cut down once, at 367,000.');
+    session.log('one', cut(370_100), reply(296_000));
+    await look();
+    await until(async () => (await meter())[0].split(' 1 task')[0], 'EA memory: about 296,000 tokens, cut down 2 times, last at 370,000.');
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+
+    pages.herdr.unplace('t5');
+    await look();
+    await until(meter, ['1 task in progress. Your oldest open message or answer has waited 3 days.']);
+    // The next drawing counts on. All in one step, because a brief that loads in between starts the count again.
+    assert.equal(await page.eval((day) => {
+      document.documentElement.dataset.older = String(day);
+      document.querySelector<HTMLElement>('.new-request')!.click();
+      return document.querySelector('.meter')!.textContent;
+    }, 24 * 60 * 60_000), '1 task in progress. Your oldest open message or answer has waited 4 days.');
   });
 
   test('a picture keeps its place before it loads, so loading one moves nothing under the caret of the user', async (t) => {

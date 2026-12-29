@@ -654,6 +654,35 @@ test('next follows a submission from unread, to claimed, to handled', async () =
   assert.equal(await next(dir), `note nothing to do\n${latestLine(dir, 4)}`);
 });
 
+test('the page gets the time of the oldest submission that is not handled, claimed or not', async () => {
+  const dir = join(scratch, 'oldest');
+  const url = await push(dir, workstream());
+  const oldest = async () => (await view(url)).oldest;
+  const sentAt = (n: number) => JSON.parse(readFileSync(join(dir, 'submissions', `${n}.json`), 'utf8')).submission.submittedAt;
+  assert.equal(await oldest(), null);
+  // An idea saved for later waits for no agent.
+  assert.equal(await post(url, 'message', { key: 'some-day-key', text: 'Some day.', mode: 'later' }), 200);
+  assert.equal(await oldest(), null);
+  await answer(url, 1, 'api/send', ['Done']);
+  await answer(url, 1, 'api/risk', ['Agree']);
+  assert.equal(await oldest(), sentAt(2));
+  await wait(dir);
+  await wait(dir);
+  assert.equal(await oldest(), sentAt(2));
+  assert.equal((await pushHandled(dir, '2')).code, 0);
+  assert.equal(await oldest(), sentAt(3));
+  assert.equal((await pushHandled(dir, '3')).code, 0);
+  assert.equal(await oldest(), null);
+
+  // An old version left the claim empty, and nothing says whether the work is done.
+  await answer(url, 3, 'api/send', ['Done'], 'again');
+  writeFileSync(join(dir, 'submissions', '4.delivered'), '');
+  assert.equal(await oldest(), null);
+
+  writeFileSync(join(dir, 'submissions', '5.json'), '{');
+  assert.equal(await oldest(), undefined, 'a damaged one can be the oldest');
+});
+
 test('next counts an item as open until a pick on it is sent', async () => {
   const dir = join(scratch, 'next-open');
   const url = await push(dir, workstream());

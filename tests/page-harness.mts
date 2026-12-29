@@ -302,6 +302,28 @@ cat "hc.$2.json"
   };
 }
 
+/** One answer in the log of a Claude Code session, with this many tokens in its context. */
+export const reply = (tokens: number) => ({
+  type: 'assistant',
+  message: { usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: tokens, output_tokens: 0 } },
+});
+
+/** The files that Claude Code keeps in the home folder `user`. The process of a test stands in for a session. */
+export function claude(user: string) {
+  const [sessions, project] = ['sessions', 'projects/-projects-shop'].map((name) => join(user, '.claude', name));
+  for (const folder of [sessions, project]) mkdirSync(folder, { recursive: true });
+  return {
+    /** Makes `sessionId` the session of a process. */
+    is: (sessionId: string, pid = process.pid) => writeFileSync(join(sessions, `${pid}.json`), JSON.stringify({ pid, sessionId })),
+    /** Adds entries to the log of a session, and returns its path. */
+    log(sessionId: string, ...entries: object[]) {
+      const path = join(project, `${sessionId}.jsonl`);
+      appendFileSync(path, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
+      return path;
+    },
+  };
+}
+
 export type Pages = {
   /** Makes a folder for a repository, which Claude Code trusts unless told otherwise. */
   repository(name: string, options?: { trusted?: boolean }): string;

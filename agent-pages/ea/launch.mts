@@ -60,6 +60,8 @@ export type EaState = {
   /** Whether the user can ask for a start now. */
   canStart: boolean;
   askAgainIn: number;
+  /** The terminal of the EA that this tells of, when it is known. */
+  terminal?: string;
 };
 
 type Terminal = {
@@ -111,6 +113,9 @@ function seenPanes({ dir, agentPane }: LaunchDesk): SeenPane[] {
   }
   return seen;
 }
+
+/** The terminal from which an agent last worked on a desk. */
+export const lastTerminal = (dir: string): string | undefined => seenPanes({ dir })[0]?.pane.id;
 
 function realOrNull(path: string): string | null {
   try {
@@ -335,7 +340,11 @@ export class Launcher {
       [...panes.map(({ pane }) => pane), ...waiters.map((w) => w.agentPane)].some((pane) => pane?.id === launch.terminal));
     if (launch && isUp && !launch.upAt) writeJson(launchPath(dir), { ...launch, upAt: new Date().toISOString() });
     if (own?.status === 'blocked') return describe(own);
-    if (waiters.length) return say('waiting', 'Your EA is open and gets what you send.');
+    if (waiters.length) {
+      const terminal = waiters[0].agentPane?.id;
+      // An older EA can wait while the one that this page started comes up.
+      return { ...say('waiting', 'Your EA is open and gets what you send.'), ...(terminal && (!own || own.address === terminal) && { terminal }) };
+    }
     if (own === undefined) return unknown('Herdr did not answer, so this page cannot tell whether your EA is open.');
     if (own) {
       const age = launch ? Date.now() - Date.parse(launch.at) : 0;
@@ -385,7 +394,7 @@ export class Launcher {
     }
     const outside = elsewhere.find(isRecent);
     return outside
-      ? unknown(`Your EA last ran outside Herdr (${outside.pane.label}), so this page cannot tell whether it is still open.`)
+      ? { ...unknown(`Your EA last ran outside Herdr (${outside.pane.label}), so this page cannot tell whether it is still open.`), terminal: outside.pane.id }
       : null;
   }
 
@@ -529,7 +538,9 @@ const unknown = (why: string): EaState => ({
 });
 const where = ({ address }: Terminal) => `in Herdr on your Mac (${address})`;
 
-function describe(terminal: Terminal): EaState {
+const describe = (terminal: Terminal): EaState => ({ ...stateIn(terminal), terminal: terminal.address });
+
+function stateIn(terminal: Terminal): EaState {
   switch (terminal.status) {
     case 'blocked': return say('stuck', `Your EA waits on a prompt. Answer it ${where(terminal)}.`);
     case 'error': return say('stuck', `Your EA stopped on an error. Look at it ${where(terminal)}.`);

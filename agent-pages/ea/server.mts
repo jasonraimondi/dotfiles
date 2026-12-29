@@ -48,8 +48,9 @@ import {
   type SentMessage,
 } from './conversation.mts';
 import { historyOf } from './history.mts';
-import { Launcher, recordPane, unfit } from './launch.mts';
+import { type EaState, Launcher, recordPane, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
+import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
 
 /** The user's text for the message of an action. `newer` says that the agent changed the message after the edit. */
@@ -352,16 +353,37 @@ export function markHandled(dir: string, n: number): void {
 /** An idea saved for later waits for no agent: the page lists it, and the next EA puts it in the backlog. */
 const needsReading = ({ message }: { message?: { mode: string } }) => message?.mode !== 'later';
 
+/** The submissions that no `wait` has claimed, and the claimed ones that are not handled. */
+function notHandled(dir: string): { unread: number[]; unhandled: number[] } {
+  const marker = (n: number, kind: 'delivered' | 'handled') => join(dir, 'submissions', `${n}.${kind}`);
+  const all = numbered(join(dir, 'submissions'));
+  const claimed = all.filter((n) => existsSync(marker(n, 'delivered')));
+  return {
+    unread: all.filter((n) => !claimed.includes(n)),
+    // A claim from before the handled marks says nothing about the work, so only the newest is asked about.
+    unhandled: claimed.filter((n) =>
+      !existsSync(marker(n, 'handled')) &&
+      (n === claimed.at(-1) || statSync(marker(n, 'delivered')).size > 0)
+    ),
+  };
+}
+
+/** When the user sent the oldest submission that is not handled, null when there is none, or undefined when that cannot be read. */
+function oldestIn(dir: string): string | null | undefined {
+  try {
+    const { unread, unhandled } = notHandled(dir);
+    // An empty claim is from before the handled marks, so nobody knows whether that one is still open.
+    const claimed = unhandled.filter((n) => statSync(join(dir, 'submissions', `${n}.delivered`)).size > 0);
+    const sent = [...unread, ...claimed].map((n) => readSubmission(dir, n).submission);
+    return sent.filter(needsReading).map(({ submittedAt }) => submittedAt).sort()[0] ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
 export function deskFacts(dir: string): DeskFacts {
   const folder = join(dir, 'submissions');
-  const marker = (n: number, kind: 'delivered' | 'handled') => join(folder, `${n}.${kind}`);
-  const all = numbered(folder);
-  const claimed = all.filter((n) => existsSync(marker(n, 'delivered')));
-  // A claim from before the handled marks says nothing about the work, so only the newest is asked about.
-  const unhandled = claimed.filter((n) =>
-    !existsSync(marker(n, 'handled')) &&
-    (n === claimed.at(-1) || statSync(marker(n, 'delivered')).size > 0)
-  );
+  const { unread, unhandled } = notHandled(dir);
   const messages = new Map(messagesIn(dir).map((m) => [m.n, m.message]));
   const at = (n: number) => {
     const message = messages.get(n);
@@ -374,7 +396,7 @@ export function deskFacts(dir: string): DeskFacts {
   const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
   const after = unfinishedNeeds(brief);
   return {
-    unread: all.filter((n) => !claimed.includes(n)).map(at),
+    unread: unread.map(at),
     unhandled: unhandled.map(at),
     // Unlike `waitingIn`: a draft can still change, and a note alone or "Explain this" decides nothing.
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
@@ -954,6 +976,13 @@ function startFor(id: string, req: Request['req'], { mode }: Record<string, unkn
   if (fromPage(req) && mode !== 'later') launcher.start(id).catch((err) => console.error(`ea: ${id}: ${(err as Error).message}`));
 }
 
+/** The states in which an EA is open, or can be. */
+const OPEN = new Set<EaState['state']>(['waiting', 'working', 'stuck', 'unknown']);
+
+/** The state of the EA of a desk with how full its memory is. The page asks for both at once, so a number that changes with each step causes no push. */
+const withMemory = async (dir: string, { terminal, ...state }: EaState) =>
+  ({ ...state, ...(OPEN.has(state.state) && { memory: await readMemory(dir, terminal) }) });
+
 /** The page of a tenant without a brief has this in place of the id of a desk. */
 const NEW_DESK = 'new-';
 const canBegin = (tenant: string) => unfit(tenant) === null;
@@ -1301,6 +1330,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
     now: Date.now(),
     links,
     unread,
+    oldest: oldestIn(dir),
     related: Object.fromEntries(terminals.map((t) => [t, related(t)])),
   };
 };
@@ -1397,10 +1427,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, sent);
     }
     case 'GET api/ea':
-      return sendJson(res, await launcher.look(id));
+      return sendJson(res, await withMemory(dir, await launcher.look(id)));
     case 'POST api/start':
       if (!fromPage(req)) throw new HttpError(403, 'only the page may start an EA');
-      return sendJson(res, await launcher.start(id));
+      return sendJson(res, await withMemory(dir, await launcher.start(id)));
     case 'POST api/focus': {
       const pane = desks()[id]?.agentPane;
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');

@@ -59,7 +59,7 @@ export function recordWaiter(dir: string): void {
  * Returns `false` if the process is gone or the PID was reused by a newer process,
  * `true` if `ps` confirms the start time matches, or `null` if `ps` cannot verify it.
  */
-function matchesWaiter(pid: number, startedAt: string): boolean | null {
+export function matchesWaiter(pid: number, startedAt: string): boolean | null {
   const recordedMs = Date.parse(startedAt);
   if (!Number.isFinite(recordedMs) || !isAlive(pid)) return false;
   const started = processStart(pid);
