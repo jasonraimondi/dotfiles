@@ -986,6 +986,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await until(() => deskOf(pages, 'note').notes, '');
     await answer.click('[id="a/gate/No"]');
     await until(() => deskOf(pages, 'both').drafts, {});
+    await until(() => answer.texts('.item .saved'), ['Saved']);
     await Promise.all(['note', 'both'].map((name) => pages.brief(name, workstream('a', { ...decision, headline: 'Pushed.' }))));
     for (const page of [note, answer]) {
       await until(() => page.texts('.headline'), ['Pushed.']);
