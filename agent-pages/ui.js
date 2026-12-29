@@ -24,83 +24,129 @@ export const elements = (nodes) =>
 /** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
 export const rich = (text) => elements(inline(text));
 
-/** The `status` of an error is the one the server sent, or 0 when no answer came. */
-export async function request(href, init) {
-  const res = await fetch(href, init).catch((err) => {
-    throw Object.assign(err, { status: 0 });
-  });
+const ANSWER_MS = 15_000;
+
+/**
+ * The `status` of an error is the one the server sent, or 0 when no answer came. Only a plain load has a time limit:
+ * a Submit that is cut off may have arrived, and a large file can take long.
+ */
+export async function request(href, init = { signal: AbortSignal.timeout(ANSWER_MS) }) {
+  const noAnswer = (err) => {
+    // Safari does not pass on the reason of the signal.
+    const { name, message } = init.signal?.aborted ? init.signal.reason : err;
+    throw Object.assign(new Error(name === 'TimeoutError' ? 'the server did not answer' : message), { status: 0 });
+  };
+  const res = await fetch(href, init).catch(noAnswer);
+  const text = await res.text().catch(noAnswer);
   if (!res.ok) {
-    const text = await res.text();
     let data;
     if (res.headers.get('content-type')?.includes('application/json')) {
       try { data = JSON.parse(text); } catch {}
     }
-    throw Object.assign(new Error(data?.error ?? text), { status: res.status, ...(data && { data }) });
+    throw Object.assign(new Error(data?.error || text.trim() || `the server answered ${res.status}`), { status: res.status, ...(data && { data }) });
   }
-  return res.json();
+  return JSON.parse(text);
 }
 
 /** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
-export const follow = (link, body) =>
+export const follow = (link, body, signal) =>
   request(link.href, {
+    signal,
     method: link.method,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+
+/** A name that no other page has, and no other request of this one. `crypto.randomUUID` is missing on plain HTTP, which a phone uses. */
+export const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(36)).join('-');
 
 export const beacon = (link, body) =>
   navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
 const RETRY_MS = 3_000;
 const RETRY_BACKOFF = [1_000, 2_000, 4_000, 5_000];
+const LONGEST_UNSAVED_MS = 3_000;
+let changes = 0;
 
 /**
- * Saves a Draft after a pause, one request at a time, so a submit can wait for the last one.
+ * Saves a Draft after a pause, and while no pause comes every few seconds, one request at a time, so a submit can wait
+ * for the last one.
  * With `retry` it tries again by itself with backoff when the connection was lost. That is safe only where the server
  * refuses a save that would replace a newer one.
  * `link` and `body` are read when a save starts, `show` gets each line that says how the save went,
- * `confirmed` the body the server has taken, and `failed` the error of a save.
+ * `confirmed` the body the server has taken and its reply, and `failed` the error of a save.
+ * While `blocked` says that the user must first choose between this input and a newer answer, a reply settles nothing.
+ * Each change has a number, and a save sent again keeps it, so the server can ignore one that it took or that is too old.
  */
-export function autosave({ link, body, show, confirmed = () => {}, failed = () => {}, retry = false }) {
+export function autosave({ link, body, show, confirmed = () => {}, failed = () => {}, blocked = () => false, retry = false }) {
   let timer = null;
+  let longest = null;
   let dirty = false;
-  let saving = false;
+  let number = 0;
+  // The body of the save that is on its way.
+  let saving = null;
   let lost = false;
   let retrying = false;
   let failedState = false;
   let attempts = 0;
+  let line = '';
+  let savedQuietly = false;
   let queue = Promise.resolve();
-  function save() {
+  const say = (text) => {
+    line = text;
+    show(text);
+  };
+  const numbered = () => ({ ...body(), save: number });
+  function stopTimers() {
     clearTimeout(timer);
+    clearTimeout(longest);
+    timer = longest = null;
+  }
+  function save() {
+    stopTimers();
     retrying = false;
+    return send();
+  }
+  function send() {
     queue = queue.then(async () => {
-      if (!dirty) return;
+      if (!dirty) {
+        if (savedQuietly) say('Saved');
+        savedQuietly = false;
+        return;
+      }
       dirty = false;
-      saving = true;
-      // A screen reader would read the line again at each try.
-      if (!lost) show('Saving…');
+      const sent = saving = numbered();
+      // A screen reader would read the line again at each try, and every few seconds while he types.
+      if (!lost && timer === null) say('Saving…');
       try {
-        const sent = body();
-        await follow(link(), sent);
-        confirmed(sent);
-        saving = false;
+        const reply = await follow(link(), sent, AbortSignal.timeout(ANSWER_MS));
+        const isCancelled = saving === null;
+        saving = null;
         lost = false;
         failedState = false;
         attempts = 0;
-        show('Saved');
+        if (blocked()) {
+          dirty ||= !isCancelled;
+          say('');
+          return;
+        }
+        confirmed(sent, reply);
+        // While he types, the pause that ends it says so.
+        savedQuietly = timer !== null;
+        say(savedQuietly || dirty ? '' : 'Saved');
       } catch (err) {
         // A draft that was cancelled on the way stays so.
-        dirty ||= saving;
-        saving = false;
+        dirty ||= saving !== null;
+        saving = null;
         if (!dirty) return;
         failedState = true;
         lost = retry && lostConnection(err);
         if (lost) {
-          clearTimeout(timer);
+          stopTimers();
           retrying = true;
           timer = setTimeout(save, RETRY_BACKOFF[Math.min(attempts++, RETRY_BACKOFF.length - 1)]);
         }
-        show('Not saved: ' + err.message);
+        say('Not saved: ' + err.message);
         failed(err);
       }
     });
@@ -110,35 +156,43 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     save,
     pending: () => dirty,
     /** Whether the server may lack the input. Unlike `pending`, it stays true while a save is on its way. */
-    unsaved: () => dirty || saving,
+    unsaved: () => dirty || saving !== null,
     /** Whether the last save failed and has not yet succeeded or been cancelled. */
     failing: () => failedState,
     changed(delay) {
       dirty = true;
+      number = ++changes;
       retrying = false;
       attempts = 0;
+      if (line === 'Saved') say('');
       clearTimeout(timer);
       timer = setTimeout(save, delay);
+      longest ??= setTimeout(() => {
+        longest = null;
+        send();
+      }, LONGEST_UNSAVED_MS);
     },
     pause() {
       lost = false;
       attempts = 0;
       if (retrying) {
         retrying = false;
-        clearTimeout(timer);
+        stopTimers();
       }
     },
     cancel() {
       dirty = false;
-      saving = false;
+      saving = null;
       lost = false;
       retrying = false;
       failedState = false;
       attempts = 0;
-      clearTimeout(timer);
+      savedQuietly = false;
+      stopTimers();
     },
+    /** Sends a save that is on its way once more, because it may not leave the browser any more. */
     beacon() {
-      if (dirty) beacon(link(), body());
+      if (dirty || saving) beacon(link(), dirty ? numbered() : saving);
     },
   };
 }
@@ -301,13 +355,72 @@ export function PanelAnswers({ panel }) {
 export const peerTags = (panel, label) =>
   panel.filter((p) => p.answer === label).map((p) => html`<span class="peer">${p.name}</span>`);
 
-/** Uploads a file through an attach link returned by the server. */
-export const uploadAttachment = (link, query, file) =>
-  request(`${link.href}?${query}`, {
-    method: link.method,
-    headers: { 'content-type': file.type || 'application/octet-stream' },
-    body: file,
-  });
+/** Uploads a file through an attach link returned by the server. `uploads` holds it while it is on its way. */
+export async function uploadAttachment(link, query, file, uploads = new Set()) {
+  const ending = new AbortController();
+  const upload = { name: file.name || 'file', cancel: () => ending.abort(new Error('you cancelled it')) };
+  uploads.add(upload);
+  try {
+    return await request(`${link.href}?${query}`, {
+      signal: ending.signal,
+      method: link.method,
+      headers: { 'content-type': file.type || 'application/octet-stream' },
+      body: file,
+    });
+  } catch (err) {
+    throw Object.assign(err, { cancelled: ending.signal.aborted });
+  } finally {
+    uploads.delete(upload);
+  }
+}
+
+const names = (uploads) => [...uploads].map(({ name }) => name).join(', ');
+export const uploadingLine = (uploads) => (uploads.size ? `Uploading ${names(uploads)}…` : '');
+
+const didNotUpload = (failures) => `${names(failures)} did not upload`;
+
+/** Notes a file that did not upload in the `failed` of its target. A Submit that `refusal` tells of may have waited for it. */
+export function uploadFailed({ failed }, file, err, refusal) {
+  const failure = { name: file.name || 'file' };
+  if (!err.cancelled) failed.push(failure);
+  if (!refusal) return;
+  refusal.failures = [...(refusal.failures ?? []), failure];
+  refusal.why = didNotUpload(refusal.failures);
+}
+
+/**
+ * Throws while a file is on its way, and once for each that failed, because Submit would leave it behind unseen. The
+ * page still showed the `told` failures when the user pressed Submit.
+ */
+export function requireUploaded(targets, told = []) {
+  for (const target of targets) target.failed = target.failed.filter((failure) => !told.includes(failure));
+  const uploads = targets.flatMap((target) => [...target.uploads]);
+  if (uploads.length) throw new Error(`${names(uploads)} ${uploads.length > 1 ? 'are' : 'is'} still uploading`);
+  const failed = targets.flatMap((target) => target.failed.splice(0));
+  if (failed.length) throw new Error(didNotUpload(failed));
+}
+
+/** The way out for an upload that hangs, for which Submit waits. It stands beside the Submit button. */
+export function CancelUploads({ uploads }) {
+  function cancel(e) {
+    const bar = e.currentTarget.parentElement;
+    const submit = bar.querySelector('.primary:enabled');
+    if (!submit) {
+      bar.tabIndex = -1;
+      bar.addEventListener('blur', () => bar.removeAttribute('tabindex'), { once: true });
+    }
+    (submit ?? bar).focus();
+    for (const upload of uploads) upload.cancel();
+  }
+  return html`<button type="button" onClick=${cancel}>Cancel upload</button>`;
+}
+
+export const OUTDATED = 'an answer changed on another page. Check it, then submit again.';
+
+/** How long Submit waits for the server before the page says so. */
+export const SLOW_MS = 500;
+export const WAITS_FOR_SAVE = 'Waiting for your answers to save…';
+export const WAITS_FOR_SUBMIT = 'Waiting for the server to take your answers…';
 
 /** Inserts an attachment marker at the textarea's selection and returns the updated text. */
 export function insertMarker(textarea, marker) {

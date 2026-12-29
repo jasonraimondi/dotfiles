@@ -233,9 +233,10 @@ import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { refreshAttention } from './attention.js';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
-  askLater, AttachmentChips, autosave, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
-  GoButton, Handoff, holdStill, html, insertMarker, PanelAnswers, peerTags, removeMarker, request, rich,
-  scrollBehavior, sendNotification, UnreadLine, uploadAttachment,
+  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
+  GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
+  requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -255,7 +256,6 @@ let shown = null;
 let empty = 'No session yet.';
 let connectionStatus = 'connecting';
 let updateAvailable = false;
-let uploading = 0;
 let submittingCount = 0;
 // What this browser holds for each question, settled row and round note of that session, keyed
 // "round/kind/id". A card is made once, so whatever the user is typing survives updates.
@@ -266,7 +266,7 @@ const left = new Map();
 const unfolded = new Set();
 let dragged = null;
 // Names this page in its saves, so it can tell the news of its own input from that of another page.
-const PAGE = Math.random().toString(36).slice(2);
+const PAGE = newKey();
 // Counts sessions asked for and saves confirmed, to tell which came first.
 let clock = 0;
 
@@ -293,15 +293,16 @@ const answers = (card) => answered(actualInput(card));
  * with the id `field`, the `busy` fields keep what he sees.
  */
 function makeCard({ session, round, id, link, input, savedText = (text) => text, ...extra }) {
-  const card = { ...inputCard(input), saved: '', uploadError: '', ...extra };
+  const card = { ...inputCard(input), saved: '', uploadError: '', uploads: new Set(), failed: [], submitKey: submitKey(round, session), id, ...extra };
   card.draft = autosave({
     retry: true,
     link: () => link,
     body: () => ({ session, round: round.n, id, ...inputToSave(card), page: PAGE }),
-    confirmed(sent) {
+    confirmed(sent, { late }) {
       confirmInput(card, sent, ++clock);
-      if (card.unsure) loadSession();
+      if (card.unsure || late) loadSession();
     },
+    blocked: () => conflicts(card).length > 0,
     failed(err) {
       if (err.status === 412) loadSession();
     },
@@ -342,9 +343,11 @@ const makeSettled = (session, round, s) =>
 const makeNote = (session, round) =>
   makeCard({ session, round, link: round.links.note, input: { notes: round.notes }, field: roundNoteId(round), busy: ['notes'] });
 
-/** The submit that failed last, until the user changes something: the round it was for, and why. */
+/** The Submit or Abort that failed last, until the user changes something: the round it was for, `what` did not happen, and why. */
 let refused = null;
-const submitKey = (round) => `${current}/${round.n}`;
+// Whether a load has changed an answer since the user pressed Submit.
+let isOutdated = false;
+const submitKey = (round, session = current) => `${session}/${round.n}`;
 
 /** The round that the user submits or aborts on this page, from the click on. */
 let endedHere = null;
@@ -353,7 +356,8 @@ let endedAt = 0;
 const SCROLLED_PX = 24;
 
 function changed(card, input, delay, keepUploadError = false) {
-  refused = null;
+  // A file can arrive in a grill that the user has left.
+  if (refused?.key === card.submitKey) refused = null;
   if (!keepUploadError) card.uploadError = '';
   enterInput(card, input);
   if (card.isNew && answered(card.input)) card.isNew = false;
@@ -365,8 +369,13 @@ function changed(card, input, delay, keepUploadError = false) {
 function followServer(card, saved, asked) {
   const isIn = document.hasFocus() && document.activeElement.id === card.field;
   const before = JSON.stringify(card.input);
+  const hadConflict = conflicts(card).length > 0;
   card.unsure = followInput(card, saved, asked, isIn ? card.busy : []);
-  if (JSON.stringify(card.input) !== before) card.saved = '';
+  if (JSON.stringify(card.input) !== before) {
+    card.saved = '';
+    isOutdated = true;
+  }
+  if (hadConflict && conflicts(card).length === 0 && card.draft.pending()) card.draft.save();
   if (card.isNew && answers(card)) card.isNew = false;
   if (!saved.attachments) return;
   const known = new Set(saved.attachments.map((a) => a.marker));
@@ -385,8 +394,7 @@ function leave(card) {
 function savedLine(card) {
   if (Object.keys(card.held).length) return 'Changed on another page. Leave this field to see the change.';
   if (conflicts(card).length) return 'Not saved: another page has a newer answer.';
-  if (card.uploadError) return card.uploadError;
-  return card.saved;
+  return card.uploadError || uploadingLine(card.uploads) || card.saved;
 }
 
 /** Lets the user choose between his unsaved input and the newer answer of another page. `name` says what it is for. */
@@ -620,14 +628,13 @@ function Question({ round, q, number }) {
   async function upload(file) {
     if (!card.attach) return;
     const sessionId = shown.id;
-    const say = (text) => { card.saved = text; draw(); };
-    say(`Uploading ${file.name || 'file'}…`);
     const query = new URLSearchParams({
       session: sessionId, round: round.n, id: q.id, name: file.name || 'pasted',
     });
-    uploading += 1;
     try {
-      const attachment = await uploadAttachment(card.attach, query, file);
+      const upload = uploadAttachment(card.attach, query, file, card.uploads);
+      draw();
+      const attachment = await upload;
       if (!card.attachments.some((a) => a.marker === attachment.marker)) {
         card.attachments = [...card.attachments, attachment];
       }
@@ -639,13 +646,14 @@ function Question({ round, q, number }) {
       changed(card, { notes: nextNotes }, 0, true);
     } catch (err) {
       card.uploadError = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      const isRefusedHere = refused?.what === 'submitted' && refused.key === card.submitKey;
+      uploadFailed(card, file, err, isRefusedHere ? refused : null);
       draw();
-    } finally {
-      uploading -= 1;
     }
   }
   function uploadBatch(files) {
     card.uploadError = '';
+    card.failed = [];
     files.forEach(upload);
   }
   function paste(e) {
@@ -790,13 +798,18 @@ function goToChoice(choice) {
 function Actions({ round, answered, blankHint, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const body = { session: shown.id, round: round.n };
-  async function end(link, clickedAt) {
+  const [isSlow, setSlow] = useState(false);
+  const [waitsFor, setWaitsFor] = useState('');
+  const own = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card);
+  const uploads = own.flatMap((card) => [...card.uploads]);
+  // A round takes one Submit, so the name of the page is enough of a key.
+  const body = { session: shown.id, round: round.n, key: PAGE };
+  async function end(link, clickedAt, seen) {
     endedHere = submitKey(round);
     endedAt = clickedAt;
     submittingCount += 1;
     try {
-      await follow(link, body);
+      await follow(link, { ...body, seen });
     } catch (err) {
       endedHere = null;
       throw err;
@@ -806,7 +819,14 @@ function Actions({ round, answered, blankHint, hint }) {
   }
   async function abort() {
     if (confirming) {
-      await end(round.links.abort, scrollY);
+      const key = submitKey(round);
+      try {
+        await end(round.links.abort, scrollY);
+      } catch (err) {
+        setConfirming(false);
+        refused = { key, what: 'aborted', why: err.message };
+        draw();
+      }
       return;
     }
     setConfirming(true);
@@ -819,33 +839,54 @@ function Actions({ round, answered, blankHint, hint }) {
     const key = submitKey(round);
     setSubmitting(true);
     submittingCount += 1;
+    const told = refused?.failures;
     refused = null;
-    const drafts = [...cards].filter(([key]) => key.startsWith(round.n + '/')).map(([, card]) => card.draft);
+    isOutdated = false;
+    setWaitsFor(WAITS_FOR_SAVE);
+    const slow = setTimeout(setSlow, SLOW_MS, true);
+    const drafts = own.map((card) => card.draft);
+    const requireChoice = () => {
+      const choice = nextChoice(round);
+      if (choice) throw new Error(`choose an answer for ${choice.dataset.name}`);
+    };
     try {
+      requireUploaded(own, told);
+      requireChoice();
       await Promise.all(drafts.map((d) => d.save()));
       if (drafts.some((d) => d.pending())) {
         // It tells whether another page has a newer answer.
         await loadSession();
-        const choice = nextChoice(round);
-        throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
+        requireChoice();
+        throw new Error('some answers did not save');
       }
-      await end(round.links.submit, clickedAt);
+      requireUploaded(own);
+      if (isOutdated) throw new Error(OUTDATED);
+      setWaitsFor(WAITS_FOR_SUBMIT);
+      const { input: { notes } } = cards.get(noteKey(round));
+      const inputs = Object.fromEntries(own.filter((card) => card.id).map((card) => [card.id, card.input]));
+      await end(round.links.submit, clickedAt, { notes, inputs });
     } catch (err) {
+      // It shows what the server has in place of what this page showed.
+      if (err.status === 409) await loadSession();
       setSubmitting(false);
-      refused = { key, why: err.message };
+      refused = { key, what: 'submitted', why: err.message };
       draw();
       const { activeElement } = document;
       if (activeElement === button || activeElement === document.body) goToChoice(nextChoice(round));
     } finally {
+      clearTimeout(slow);
+      setSlow(false);
       submittingCount -= 1;
     }
   }
+  const failed = refused?.key === submitKey(round) ? `Not ${refused.what}: ${refused.why}` : '';
   return html`
     <span class="count">
       <span class="short">${blankHint}</span>
       <span class="full">${[blankHint, hint].filter(Boolean).join(' ')}</span>
-      ${' '}<span role="status">${refused?.key === submitKey(round) ? `Not submitted: ${refused.why}` : ''}</span>
+      ${' '}<span role="status">${submitting && isSlow ? waitsFor : failed}</span>
     </span>
+    ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
     <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
       ${confirming ? 'Click again to abort the grill' : 'Abort'}
     </button>
@@ -1014,7 +1055,7 @@ function clear(line) {
 const RETRY_MS = 3_000;
 const NO_CONNECTION = 'No connection. Trying again…';
 const askSessionLater = askLater(loadSession);
-const unsavedCards = (entries) => [...entries].filter(([, card]) => card.draft.unsaved());
+const unsavedCards = (entries) => [...entries].filter(([, card]) => card.draft.unsaved() || card.uploads.size > 0 || card.failed.length > 0);
 let loads = 0;
 let newestShown = 0;
 
@@ -1152,7 +1193,7 @@ const tenantKey = location.pathname.match(/\/t\/([^/]+)\//)?.[1];
 const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
 connectEvents({
   channel: grillChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || uploading > 0,
+  isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || allCards().some((c) => c.uploads.size > 0),
   onOpen: () => { refresh(); refreshPages(); refreshAttention(); },
   onLinks: () => { refresh(); refreshPages(); refreshAttention(); },
   onMessage: async (message) => {

@@ -940,6 +940,68 @@ test('a save made on an answer that another page has replaced is refused and cha
   assert.equal((await round()).notes, 'newer');
 });
 
+test('a grill takes no save that is not newer than the last one of its page, and a Submit sent again with its key succeeds', async () => {
+  const dir = join(scratch, 'late-saves');
+  await run('round', dir, writeRound('late-saves.json', { questions: [question('a')], settled: [{ id: 'S1', decision: 'Keep it' }] }));
+  const { id: session } = (await (await call('api/sessions')).json()).find((s: { dir: string }) => s.dir.endsWith('late-saves'));
+  const send = async (path: string, body: Record<string, unknown> = {}) => (await call(`api/${path}`, { session, round: 1, ...body })).status;
+  const round = async () => (await (await call(`api/session?id=${session}`)).json()).rounds[0];
+  const saved = async () => {
+    const { questions: [a], settled: [s], notes } = await round();
+    return [a.draft.notes, s.veto.reason, notes];
+  };
+  const saveAll = async (text: string, by: Record<string, unknown> = {}) => [
+    await send('draft', { id: 'a', selected: [], notes: text, ...by }),
+    await send('veto', { id: 'S1', vetoed: true, reason: text, ...by }),
+    await send('round-note', { notes: text, ...by }),
+  ];
+  assert.deepEqual(await saveAll('new', { page: 'secret-page', save: 2 }), [200, 200, 200]);
+  assert.deepEqual(await saveAll('old', { page: 'secret-page', save: 1 }), [200, 200, 200]);
+  assert.deepEqual(await saveAll('same', { page: 'secret-page', save: 2 }), [200, 200, 200]);
+  assert.deepEqual(await saved(), ['new', 'new', 'new']);
+  await saveAll('other', { page: 'other-page', save: 1 });
+  assert.deepEqual(await saved(), ['other', 'other', 'other']);
+  // A page from before the numbers saves as it did.
+  await saveAll('plain');
+  await saveAll('last');
+  assert.deepEqual(await saved(), ['last', 'last', 'last']);
+  assert.doesNotMatch(JSON.stringify(await round()), /secret-page/);
+
+  assert.equal(await send('submit', { key: 'submit-key-1' }), 200);
+  assert.equal(await send('submit', { key: 'submit-key-1' }), 200);
+  assert.equal(await send('submit', { key: 'submit-key-2' }), 409);
+  assert.equal(await send('submit'), 409);
+  assert.equal(await send('abort', { key: 'submit-key-1' }), 409);
+  assert.doesNotMatch(JSON.stringify(await round()), /submit-key-1/);
+  const waited = await run('wait', dir);
+  assert.equal(JSON.parse(waited.stdout).answers[0].notes, 'last');
+  for (const { stdout } of [waited, await run('log', dir)]) assert.doesNotMatch(stdout, /submit-key-1|secret-page/);
+});
+
+test('a Submit is refused when the page showed another answer than the round holds', async () => {
+  const dir = join(scratch, 'seen-submit');
+  await run('round', dir, writeRound('seen-submit.json', { questions: [question('a')], settled: [{ id: 'S1', decision: 'Keep it' }] }));
+  const { id: session } = (await (await call('api/sessions')).json()).find((s: { dir: string }) => s.dir.endsWith('seen-submit'));
+  const send = (path: string, body: Record<string, unknown>) => call(`api/${path}`, { session, round: 1, ...body });
+  await send('draft', { id: 'a', selected: ['No'], notes: '' });
+  const seen = { notes: '', inputs: { a: { selected: ['No'], notes: '', unclear: false }, S1: { vetoed: false, reason: '' } } };
+  const inputs = (id: string, input: object) => ({ ...seen, inputs: { ...seen.inputs, [id]: input } });
+  for (const other of [
+    { ...seen, notes: 'old' },
+    inputs('a', { selected: ['Yes'], notes: '', unclear: false }),
+    inputs('S1', { vetoed: true, reason: '' }),
+  ]) {
+    const refused = await send('submit', { seen: other });
+    assert.equal(refused.status, 409);
+    assert.match(await refused.text(), /changed on another page/);
+  }
+  await run('round', dir, writeRound('seen-submit-more.json', { questions: [question('b')] }));
+  const unseen = await send('submit', { seen });
+  assert.equal(unseen.status, 409);
+  assert.match(await unseen.text(), /something was added/);
+  assert.equal((await send('submit', { seen: inputs('b', { selected: [], notes: '', unclear: false }) })).status, 200);
+});
+
 test('a tenant that owns nothing any more is still the current entry of its own pages', async () => {
   const emptied = await pushIn(makeRepo(join(scratch, 'emptied')), 'emptied-grill');
   await call('api/submit', { session: emptied.session, round: 1 });
