@@ -647,7 +647,7 @@ test('a repository without a brief takes a request, which makes one desk for any
   const tenant = pages.repository('shop');
   const url = await withoutBrief(pages, tenant);
   assert.match(url, /\/ea\/new-shop-[0-9a-f]{6}\/$/);
-  const listed = await (await fetch(url.replace(/ea\/.*/, 'api/pages'))).json();
+  const listed = await (await fetch(url.replace(/\/ea\/.*/, '/api/pages'))).json();
   assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Briefs', 'Grills']);
   assert.equal((await send(url, { text: ' ' })).status, 400);
   assert.equal((await send(url, { mode: 'rm' })).status, 400);
@@ -673,7 +673,7 @@ test('the home folder, the notebook and an unknown tenant get no page for a firs
     const url = await withoutBrief(pages, tenant);
     assert.equal((await fetch(url)).status, 404);
     assert.equal((await send(url, {})).status, 404);
-    const listed = await (await fetch(url.replace(/ea\/.*/, 'api/pages'))).json();
+    const listed = await (await fetch(url.replace(/\/ea\/.*/, '/api/pages'))).json();
     assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Grills']);
   }
   const url = await withoutBrief(pages, pages.repository('shop'));

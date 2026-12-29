@@ -640,6 +640,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     }, NOTES);
     await until(() => page.texts('.chip a span'), ['[File #1: note.txt]']);
     assert.match(await page.eval(() => document.querySelector<HTMLAnchorElement>('.chip a')!.getAttribute('href') ?? ''), /api\/file/);
+    await until(() => other.value(NOTES), '[File #1: note.txt] ');
     await page.click('.chip-remove');
     await until(() => page.texts('.chip'), []);
     await until(() => page.value(NOTES), '');
