@@ -625,7 +625,11 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await fetch(href, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
   }
   const sentLine = async (page: Page) => (await page.texts('#send .count')).join().replace(/ at .*/, '');
-  const deskOf = (pages: Pages, name: string) => JSON.parse(readFileSync(join(pages.folder(name), 'desk.json'), 'utf8'));
+  /** What the server saved for a desk, which has no file before its first save. */
+  const deskOf = (pages: Pages, name: string) => {
+    const path = join(pages.folder(name), 'desk.json');
+    return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : { drafts: {} };
+  };
 
   /** The same open question on each page, with what the tests below read there. */
   const PAGES = {
@@ -852,23 +856,23 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       await page.eval((selector) => {
         const line = document.querySelector(selector)!;
         const lines: string[] = (window as any).__lines = [];
-        new MutationObserver(() => lines.push(line.textContent!)).observe(line, { childList: true, characterData: true, subtree: true });
+        let typedAt = 0;
+        addEventListener('input', () => { typedAt = performance.now(); }, true);
+        // A slow machine can make a pause that ends the typing, and the save after it is not quiet.
+        new MutationObserver(() => { if (performance.now() - typedAt < 500) lines.push(line.textContent!); })
+          .observe(line, { childList: true, characterData: true, subtree: true });
       }, saved);
-      let last = Date.now();
-      let longestPause = 0;
       const deadline = Date.now() + 4_500;
       while (notes(pages) === '-' && Date.now() < deadline) {
         await page.type('x');
-        longestPause = Math.max(longestPause, Date.now() - last);
-        last = Date.now();
         const text = await page.value(field);
         const [line] = await page.texts(saved);
         if (line === 'Saved') assert.equal(notes(pages), text);
         await sleep(100);
       }
       assert.notEqual(notes(pages), '-');
-      // A screen reader reads each new line, so a save in the middle of typing is quiet. A slow machine can make a pause.
-      if (longestPause < 500) assert.deepEqual(await page.eval(() => (window as any).__lines.filter(Boolean)), []);
+      // A screen reader reads each new line, so a save in the middle of typing is quiet.
+      assert.deepEqual(await page.eval(() => (window as any).__lines.filter(Boolean)), []);
       const text = await page.value(field);
       await until(() => page.texts(saved), ['Saved']);
       assert.equal(notes(pages), text);
@@ -972,6 +976,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await answer.click('[id="a/gate/Yes"]');
     await answer.click('#send .primary');
     await until(() => sentLine(answer), 'Sent 1 answer');
+    // It then tells of this Submit no more, so a "Sent" below can only be of the one that never arrives.
+    await answer.reload();
     await answer.click('.item summary');
     await answer.click('.item button', 'Change');
     await answer.click('[id="a/gate/No"]');
