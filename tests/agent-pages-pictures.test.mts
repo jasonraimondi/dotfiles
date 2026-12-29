@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { sameWords } from '../agent-pages/answer.mjs';
+import { asksSame, sameWords } from '../agent-pages/answer.mjs';
 import { parseContext } from '../agent-pages/excerpt.mts';
 import { keepPictures, parsePicture } from '../agent-pages/pictures.mts';
 import { png } from './picture-files.mts';
@@ -116,6 +116,11 @@ test('a picture taken again asks the same, and another label, one more picture o
   assert.equal(sameWords(ask(picture('1.png')), ask(picture('1.png', 'Before'))), false);
   assert.equal(sameWords(ask(picture('1.png')), ask(picture('1.png'), picture('2.png'))), false);
   assert.equal(sameWords(ask({ label: 'After', code: 'a' }), ask({ label: 'After', code: 'b' })), false);
+  const file = (path: string, lines?: string, highlight?: string) => ask({ path, lines, highlight });
+  assert.equal(sameWords(file('/a', '1-2'), file('/a', '3-4')), false);
+  assert.equal(asksSame(file('/a', '1-2', '1'), file('/a', '3-4', '4')), true);
+  assert.equal(asksSame(file('/a', '1-2'), file('/a')), true);
+  assert.equal(asksSame(file('/a', '1-2'), file('/b', '1-2')), false);
   const act = (image: string) => ({ id: 'a', text: 'Look.', images: [picture(image)] });
   assert.equal(sameWords(act('1.png'), act('2.png')), true);
   assert.equal(sameWords(act('1.png'), { ...act('1.png'), text: 'Look again.' }), false);

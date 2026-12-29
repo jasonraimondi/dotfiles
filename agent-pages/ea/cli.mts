@@ -50,7 +50,9 @@ const USAGE = `usage:
       It prints each address of the page, the one to give the user first,
       followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
-      It warns when a workstream waits on the user but has no item for him.
+      It warns when a workstream waits on the user but has no item for him, and
+      once for each dropped item on which he had typed text and not sent it. The
+      page keeps such a text for him, and it answers nothing.
       --handled marks submissions as handled (auto-claiming them if needed).
       --base refuses the push if the desk is not currently at brief N.
       --repo resolves the desk's tenant from <path> instead of the working directory.
@@ -146,6 +148,9 @@ async function brief(args: string[]): Promise<number> {
     brief: content,
   });
   for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
+  for (const key of (pushed.kept as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
+  }
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
   await announce(info, deskPath(dir));

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
 } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
-import { mayReplace, sameWords } from '../answer.mjs';
+import { asksSame, mayReplace, sameWords, wordsAsked } from '../answer.mjs';
 import {
   type Attachment,
   type AttachmentView,
@@ -58,6 +59,14 @@ type Edit = { text: string; newer: boolean };
  * asked to explain it, and any attached files. A field that few answers have is left out of the others.
  */
 type Answer = { picked: string[]; notes: string; edit?: Edit; unclear?: true; attachments?: Attachment[] };
+/**
+ * What the user typed on an item and had not sent when a push took the item off the brief, with the words of the item.
+ * It is no answer: only the page shows it, and nothing sends it or tells an agent what it says. A text that changes
+ * gets a new `id`, so nobody dismisses one that he has not seen.
+ */
+type Kept = {
+  id: string; key: string; workstream: string; title: string; text: string; notes: string; message?: string; attachments?: Attachment[];
+};
 /** What the page keeps between submissions, keyed "workstream/item", or "workstream/settled/decision". */
 type Desk = {
   notes: string;
@@ -70,6 +79,7 @@ type Desk = {
   /** Files uploaded to this desk, keyed by item key or "" for the whole-submission note. */
   uploads?: Record<string, Attachment[]>;
   saves?: Saves;
+  kept?: Kept[];
 };
 export type SentWorkstream = {
   id: string;
@@ -441,30 +451,64 @@ function attachmentsFor(desk: Desk, key: string, notes: string, extra?: readonly
   return usedAttachments(unique, notes);
 }
 
+/** The text of an item of `brief` as the desk keeps it, or nothing when it is blank. */
+function keptText(
+  desk: Desk, brief: Brief, key: string, { notes, message }: { notes: string; message?: string }, files?: readonly Attachment[],
+): Kept[] {
+  if (notes.trim() === '' && message === undefined) return [];
+  const { kind, item } = answerable(brief).get(key)!;
+  const attachments = attachmentsFor(desk, key, notes, files);
+  return [{
+    id: randomUUID(),
+    key,
+    workstream: brief.workstreams.find((ws) => ws.id === key.split('/')[0])!.name,
+    ...wordsAsked(kind, item),
+    notes,
+    ...(message !== undefined && { message }),
+    ...(attachments.length && { attachments }),
+  }];
+}
+
+/** What the user typed and did not send on the items that the next brief drops. One that becomes another kind is another item. */
+function droppedTexts(desk: Desk, before: Brief, after: Brief): Kept[] {
+  const items = answerable(after);
+  return [...answerable(before)].flatMap(([key, { kind }]) => {
+    const draft = desk.drafts[key];
+    if (!draft || items.get(key)?.kind === kind) return [];
+    const sent = desk.sent[key];
+    return keptText(desk, before, key, {
+      notes: draft.notes === sent?.notes ? '' : draft.notes,
+      message: draft.edit?.text === sent?.edit?.text ? undefined : draft.edit?.text,
+    }, draft.attachments);
+  });
+}
+
 /**
  * Moves the desk to a new brief. A pick answers the exact words it was made on,
  * and "Explain this" is about them too, so only a note, its attachments, and an edit survive a change to their item.
  */
 function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
   const old = answerable(before);
-  const uploads: Record<string, Attachment[]> = {};
-  if (desk.uploads?.['']?.length) uploads[''] = desk.uploads[''];
+  const kept = [...(desk.kept ?? []), ...droppedTexts(desk, before, after)];
   const next: Desk = {
     notes: desk.notes,
     drafts: {},
     sent: {},
     undone: {},
     ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
+    ...(desk.uploads && { uploads: desk.uploads }),
     ...(desk.saves && { saves: desk.saves }),
+    ...(kept.length && { kept }),
   };
   for (const [key, item] of answerable(after)) {
-    if (desk.uploads?.[key]?.length) uploads[key] = desk.uploads[key];
+    if (old.get(key)?.kind !== item.kind) continue;
     const same = sameWords(old.get(key)?.item, item.item);
+    const stands = asksSame(old.get(key)?.item, item.item);
     const draft = desk.drafts[key];
     const edit = editAfter(draft?.edit, old.get(key), item);
-    if (draft && (same || draft.notes || edit)) {
+    if (draft && (stands || draft.notes || edit)) {
       const attachments = attachmentsFor(desk, key, draft.notes, draft.attachments);
-      next.drafts[key] = same
+      next.drafts[key] = stands
         ? draft
         : { picked: [], notes: draft.notes, ...(edit && { edit }), ...(attachments.length && { attachments }) };
     }
@@ -481,7 +525,6 @@ function carryOver(desk: Desk, before: Brief, after: Brief): Desk {
       };
     }
   }
-  if (Object.keys(uploads).length > 0) next.uploads = uploads;
   return next;
 }
 
@@ -675,7 +718,9 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const dir = realpathSync(body.dir);
   const id = deskId(dir);
   keepPictures(dir, picturesOf(brief));
-  if (before) writeDesk(dir, carryOver(readDesk(dir), before.brief, brief));
+  const desk = readDesk(dir);
+  const carried = before ? carryOver(desk, before.brief, brief) : desk;
+  if (before) writeDesk(dir, carried);
   const briefNumber = currentN + 1;
   writeJson(join(dir, 'briefs', `${briefNumber}.json`), { ...brief, pushedAt: new Date().toISOString() });
   const { [id]: existing, ...others } = desks();
@@ -688,7 +733,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
-  return { brief: briefNumber };
+  return { brief: briefNumber, kept: (carried.kept ?? []).slice(desk.kept?.length ?? 0).map(({ key }) => key) };
 };
 
 /** Refuses a request made on a brief that a newer one has replaced. */
@@ -723,8 +768,61 @@ function parseUnclear(value: unknown, item: Item | Decision): true | undefined {
 const sets = (body: Record<string, unknown>, field: string) =>
   !Array.isArray(body.changed) || body.changed.includes(field);
 
+/** What the reply to a save says besides `ok`. `kept` is the id of the text that it left on the desk without its item. */
+type SaveReply = { late?: true; kept?: string };
+
+/**
+ * Keeps the text of a save for an item that a push has dropped since. It takes the place of a kept text only when the
+ * page knew that one. A page that saw the drop marks its save with a name of its own in `dropped`, because another
+ * question can have the key by now. Returns nothing for any other save.
+ */
+function keepLate(dir: string, body: Record<string, unknown>): SaveReply | undefined {
+  const { key, brief: n, base } = body;
+  const current = currentBrief(dir);
+  if (typeof key !== 'string' || !current || !numbered(join(dir, 'briefs')).some((known) => known === n)) return;
+  const brief = readBrief(dir, Number(n));
+  const item = answerable(brief).get(key);
+  if (!item) return;
+  const isDropped = answerable(current.brief).get(key)?.kind !== item.kind;
+  const isMarked = typeof body.dropped === 'string';
+  if (!isDropped && !isMarked) return;
+  const typed = {
+    ...(sets(body, 'notes') && typeof body.notes === 'string' && { notes: body.notes }),
+    ...(sets(body, 'edit') && body.edit !== undefined && { edit: parseEdit(body.edit, item)?.text ?? null }),
+  };
+  if (Object.keys(typed).length === 0) return;
+  const desk = readDesk(dir);
+  const kept = desk.kept ?? [];
+  const { title, text } = wordsAsked(item.kind, item.item);
+  const known = kept.findLast((k) => k.key === key && k.title === title && k.text === text && Object.entries(typed).every(([field, value]) => {
+    const replaces = isRecord(base) ? base[field] : undefined;
+    return mayReplace([value, ...(Array.isArray(replaces) ? replaces : [])], field === 'notes' ? k.notes : k.message ?? null);
+  }));
+  // The answer to the item that has the key now can have a higher number.
+  const field = isMarked ? `${key} ${body.dropped}` : key;
+  if (isLate(desk.saves, field, body)) return { late: true, ...(known && { kept: known.id }) };
+  const next = keptText(desk, brief, key, {
+    notes: typed.notes ?? known?.notes ?? '',
+    message: (typed.edit === undefined ? known?.message : typed.edit) ?? undefined,
+  }, known?.attachments);
+  if (!known && next.length === 0) return;
+  const { saves } = withSave(desk.saves, field, body);
+  writeDesk(dir, { ...desk, kept: [...kept.filter((k) => k !== known), ...next], ...(isDropped ? withSave(saves, key, body) : { saves }) });
+  return { late: true, ...(next[0] && { kept: next[0].id }) };
+}
+
+/** Forgets a kept text. Another device can have dismissed it first, and a page that missed the reply asks again. */
+const dismiss = (dir: string, { id }: Record<string, unknown>) => {
+  if (typeof id !== 'string') throw new HttpError(400, '"id" must name a kept text');
+  const desk = readDesk(dir);
+  writeDesk(dir, { ...desk, kept: desk.kept?.filter((k) => k.id !== id) });
+};
+
 /** Returns what the reply says besides `ok`: a page whose save was `late` may show what is no longer so. */
-const saveDraft = (dir: string, body: Record<string, unknown>, at: string): { late?: true } => {
+const saveDraft = (dir: string, body: Record<string, unknown>, at: string): SaveReply => {
+  const late = keepLate(dir, body);
+  if (late) return late;
+  if (body.dropped !== undefined) throw new HttpError(409, 'this text answers no item of the brief');
   const { key } = body;
   const item = typeof key === 'string' ? answerable(briefFor(dir, body)).get(key) : undefined;
   if (typeof key !== 'string' || !item) throw new HttpError(404, `no item ${String(key)}`);
@@ -1111,6 +1209,7 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     ...(desk.nextAttachment !== undefined && { nextAttachment: desk.nextAttachment }),
     ...(desk.saves && { saves: desk.saves }),
     ...(uploads && Object.keys(uploads).length > 0 && { uploads }),
+    ...(desk.kept && { kept: desk.kept }),
   });
 };
 
@@ -1136,7 +1235,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
   const unread = unreadIn(dir);
   const { of, offBrief, saved, folded, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
   const history = historyOf(dir, numbered(join(dir, 'briefs')));
-  const shownLine = <T extends Line>(line: T) =>
+  const shownLine = <T extends Line | Kept>(line: T) =>
     line.attachments ? { ...line, attachments: line.attachments.map((a) => attachmentView(a, at)) } : line;
   const shownLines = ({ lines, earlier }: ReturnType<typeof of>) => ({ lines: lines.map(shownLine), earlier });
   const shown = (of: Workstream | Item['item']) =>
@@ -1153,6 +1252,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
+    dismiss: post('dismiss'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
   };
@@ -1170,6 +1270,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
     drafts,
     sent,
     undone: desk.undone,
+    ...(desk.kept?.length && { kept: desk.kept.map(shownLine) }),
     submitKeys: submitKeys(dir),
     ...(agentPane && { agentPane }),
     contexts: Object.fromEntries(contexts),
@@ -1225,8 +1326,7 @@ const handoffOf = (dir: string, workstream: string | null) =>
 async function handle({ req, res, path, query, tenant, site }: Request): Promise<void> {
   const { tabs, base } = site;
   if (req.method === 'POST' && path === 'api/push') {
-    const { brief } = await push(tabs, req);
-    return sendJson(res, { ok: true, brief });
+    return sendJson(res, { ok: true, ...await push(tabs, req) });
   }
   if (req.method === 'POST' && path === 'api/entry') {
     await writeEntry(tabs, req);
@@ -1279,6 +1379,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       if (waitingOn(dir) !== before) tabs.linksChanged();
       return sendJson(res, { ok: true, ...reply });
     }
+    case 'POST api/dismiss':
+      dismiss(dir, await readJsonBody(req));
+      announceDraft(tabs, id, {});
+      return sendJson(res, { ok: true });
     case 'POST api/note': {
       const body = await readJsonBody(req);
       const reply = saveNote(dir, body, `${base}${MOUNT}${id}/api/`);

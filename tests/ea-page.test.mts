@@ -3277,3 +3277,202 @@ test('a task in work shows since when, and when a brief last changed it, from th
   for (let i = 0; i < 9; i++) await push(dir, task('doing'));
   assert.ok((await view(again.href)).workstreams[0].tasks[0].inWork.since >= since);
 });
+
+/** Pushes a brief and returns the lines it prints as warnings. */
+async function warningsOf(dir: string, ...workstreams: unknown[]): Promise<string[]> {
+  const file = join(scratch, 'warned.json');
+  writeFileSync(file, JSON.stringify({ title: 'Brief', summary: 'All is well.', workstreams }));
+  const { code, stderr } = await run('brief', dir, file);
+  assert.equal(code, 0, stderr);
+  return stderr.split('\n').filter(Boolean);
+}
+const nothing = { status: 'on-track', actions: [], concerns: [], questions: [] };
+const keptOf = async (url: string) =>
+  (await view(url)).kept?.map(({ key, title, text, notes, message }: Record<string, string>) => ({ key, title, text, notes, message }));
+
+test('a push that drops or renames an item keeps the text typed there, with the words of the item, and warns once for each', async () => {
+  const dir = join(scratch, 'kept');
+  const settled = [{ id: 'cache', decision: 'Keep results for one hour', reason: 'It is cheap.' }];
+  const url = await push(dir, workstream({
+    actions: [{ id: 'send', text: 'Send it.', detail: 'To Sam.', message: 'Hi Sam' }], settled,
+  }));
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: 'only after the review' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/send', picked: [], notes: '', edit: { text: 'Hi Sam, ready', newer: false } }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/settled/cache', picked: [], notes: 'too long' }), 200);
+  assert.equal(await post(url, 'draft', { brief: 1, key: 'api/plain', picked: ['Yes'], notes: '' }), 200);
+
+  const warnings = await warningsOf(dir, workstream({ ...nothing, questions: [question('gate-2')] }));
+  assert.equal(warnings.length, 3, 'a pick without a text gets none');
+  for (const [i, key] of ['api/send', 'api/gate', 'api/settled/cache'].entries()) {
+    assert.match(warnings[i], new RegExp(`^warning: "${key}" is off the brief`));
+  }
+  assert.doesNotMatch(warnings.join(), /only after|ready|too long/, 'an agent does not get a text that was not sent');
+  const kept = [
+    { key: 'api/send', title: 'Send it.', text: 'To Sam.', notes: '', message: 'Hi Sam, ready' },
+    { key: 'api/gate', title: 'Question gate?', text: '', notes: 'only after the review', message: undefined },
+    { key: 'api/settled/cache', title: 'Keep results for one hour', text: 'It is cheap.', notes: 'too long', message: undefined },
+  ];
+  assert.deepEqual(await keptOf(url), kept);
+  assert.equal((await view(url)).kept[0].workstream, 'API');
+
+  // The whole workstream goes, then the item comes back.
+  assert.deepEqual(await warningsOf(dir, { ...workstream(nothing), id: 'other' }), []);
+  assert.deepEqual(await warningsOf(dir, workstream()), []);
+  assert.deepEqual(await keptOf(url), kept);
+  assert.deepEqual((await view(url)).drafts, {}, 'a kept text does not become an answer again');
+});
+
+test('a kept text is no answer: it stays through Submit, and no command of an agent prints or counts it', async () => {
+  const dir = join(scratch, 'kept-quiet');
+  const url = await push(dir, workstream());
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: 'my secret plan' });
+  await push(dir, workstream({ ...nothing, questions: [question('plain')] }));
+  assert.equal(await post(url, 'submit', { brief: 2 }), 400, 'there is nothing to submit');
+  const next = await run('next', dir);
+  assert.match(next.stdout, /wait 1 open for the user/);
+  assert.doesNotMatch(next.stdout, /draft|secret/);
+  await post(url, 'draft', { brief: 2, key: 'api/plain', picked: ['No'], notes: '' });
+  assert.equal(await post(url, 'submit', { brief: 2 }), 200);
+  for (const { stdout } of [await wait(dir), await run('log', dir)]) {
+    assert.match(stdout, /No/);
+    assert.doesNotMatch(stdout, /secret/);
+  }
+  assert.deepEqual((await keptOf(url)).map((k: { notes: string }) => k.notes), ['my secret plan']);
+});
+
+test('only what was not sent is kept: a sent note is a past answer', async () => {
+  const dir = join(scratch, 'kept-sent');
+  const url = await push(dir, workstream({ actions: [{ id: 'send', text: 'Send it.', message: 'Hi Sam' }] }));
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: [], notes: 'as sent', edit: { text: 'Hi Sam, ready', newer: false } });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: 'sent too' });
+  await post(url, 'submit', { brief: 1 });
+  await post(url, 'draft', { brief: 1, key: 'api/send', picked: ['Done'], notes: 'as sent', edit: { text: 'Hi Sam, changed', newer: false } });
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['No'], notes: 'sent too' });
+  assert.equal((await warningsOf(dir, workstream(nothing))).length, 1);
+  assert.deepEqual(await keptOf(url), [{ key: 'api/send', title: 'Send it.', text: '', notes: '', message: 'Hi Sam, changed' }]);
+});
+
+test('the texts of an action are kept when it becomes a question with the same id, and not when the agent took the message over', async () => {
+  const dir = join(scratch, 'kept-kind');
+  const message = (text: string) => ({ actions: [{ id: 'send', text: 'Send it.', message: text }] });
+  const url = await push(dir, workstream(message('Hi Sam')));
+  const edit = (brief: number, text: string) => post(url, 'draft', { brief, key: 'api/send', picked: [], notes: 'why', edit: { text, newer: false } });
+  await edit(1, 'Hi Sam, ready');
+  assert.deepEqual(await warningsOf(dir, workstream(message('Hi Sam, ready'))), []);
+  await edit(2, 'Hi Sam, at last');
+  assert.equal((await warningsOf(dir, workstream({ actions: [], questions: [question('send')] }))).length, 1);
+  assert.deepEqual(await keptOf(url), [{ key: 'api/send', title: 'Send it.', text: '', notes: 'why', message: 'Hi Sam, at last' }]);
+  assert.deepEqual((await view(url)).drafts, {});
+});
+
+test('a save marked as dropped is kept while its key is on the brief again, and never becomes an answer there', async () => {
+  const dir = join(scratch, 'kept-marked');
+  const url = await push(dir, workstream({ questions: [question('gate', { question: 'Delete the test copy?' })] }));
+  await push(dir, workstream(nothing));
+  await push(dir, workstream({ questions: [question('gate', { question: 'Delete the live data?' })] }));
+  const save = (notes: string, extra: object = {}) =>
+    post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes, changed: ['notes'], base: { notes: [''] }, page: 'a-page', ...extra });
+  assert.equal(await save('yes'), 409, 'an unmarked one is for the page to send again');
+  // The answer to the new question has a higher number, which must not make the older text late.
+  assert.equal(await save('no', { brief: 3, save: 9 }), 200);
+  assert.equal(await save('yes', { dropped: 'one', save: 5 }), 200);
+  assert.equal(await save('no', { dropped: 'one', save: 4 }), 200);
+  assert.equal(await save('yes', { dropped: 'two', brief: 8 }), 409);
+  assert.equal(await save('yes', { dropped: 7, brief: 3 }), 409);
+  const kept = async () => (await keptOf(url)).map(({ title, notes }: Record<string, string>) => [title, notes]);
+  assert.deepEqual(await kept(), [['Delete the test copy?', 'yes']]);
+  assert.deepEqual(Object.values((await view(url)).drafts).map((d: any) => d.notes), ['no']);
+  await post(url, 'draft', { brief: 3, key: 'api/gate', picked: [], notes: 'yes' });
+  await push(dir, workstream(nothing));
+  assert.equal(await save('yes', { brief: 3, dropped: 'three', save: 12 }), 200);
+  assert.deepEqual(await kept(), [['Delete the test copy?', 'yes'], ['Delete the live data?', 'yes']], 'the same text on two questions is two texts');
+});
+
+test('a dismissed text is gone, dismissing it again is no error, and a desk from before kept texts takes a push', async () => {
+  const dir = join(scratch, 'kept-dismissed');
+  const url = await push(dir, workstream());
+  for (const key of ['api/gate', 'api/plain']) await post(url, 'draft', { brief: 1, key, picked: [], notes: key });
+  assert.equal('kept' in JSON.parse(readFileSync(join(dir, 'desk.json'), 'utf8')), false);
+  await push(dir, workstream(nothing));
+  const { kept: [first], links } = await view(url);
+  assert.equal(links.dismiss.method, 'POST');
+  for (let i = 0; i < 2; i += 1) assert.equal(await post(url, 'dismiss', { id: first.id }), 200);
+  assert.equal(await post(url, 'dismiss', {}), 400);
+  assert.deepEqual((await keptOf(url)).map((k: { key: string }) => k.key), ['api/plain']);
+});
+
+test('a save that comes after the push that dropped its item is kept too, and replaces only the text it was made on', async () => {
+  const dir = join(scratch, 'kept-late');
+  const url = await push(dir, workstream());
+  const save = (notes: string, base: string[] | undefined, extra: object = {}) =>
+    post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes, changed: ['notes'], ...(base && { base: { notes: base } }), ...extra });
+  const texts = async () => ((await keptOf(url)) ?? []).map((k: { notes: string }) => k.notes);
+  await save('one', ['']);
+  await push(dir, workstream(nothing));
+  const [{ id }] = (await view(url)).kept;
+  assert.equal(await save('one two', ['one']), 200);
+  assert.deepEqual(await texts(), ['one two']);
+  await post(url, 'dismiss', { id });
+  assert.deepEqual(await texts(), ['one two'], 'a device cannot dismiss a text that it has not shown');
+  assert.equal(await save('another device', ['']), 200);
+  assert.deepEqual(await texts(), ['one two', 'another device']);
+  assert.equal(await save('another device', undefined), 200);
+  assert.deepEqual(await texts(), ['one two', 'another device'], 'the same text from an old page is no third one');
+  assert.equal(await save('new', ['one two'], { page: 'a-page', save: 2 }), 200);
+  assert.equal(await save('old', ['one two'], { page: 'a-page', save: 1 }), 200);
+  assert.deepEqual(await texts(), ['another device', 'new'], 'a save that was overtaken changes nothing');
+  assert.equal(await save('', ['']), 409);
+  assert.equal(await save('x', [''], { key: 'api/never' }), 409);
+  assert.equal(await save('x', [''], { changed: ['picked'] }), 409, 'a pick alone is not kept');
+  assert.deepEqual((await view(url)).drafts, {});
+  assert.match((await run('next', dir)).stdout, /^note nothing to do/);
+});
+
+test('a kept text keeps its files, also one whose marker is saved only after the push', async () => {
+  const dir = join(scratch, 'kept-files');
+  const url = await push(dir, workstream());
+  const upload = async (key: string) => (await fetch(`${url}api/attach?${new URLSearchParams({ brief: '1', key, name: 'shot.png' })}`, {
+    method: 'POST', headers: { 'content-type': 'image/png' }, body: new Uint8Array(png(4, 4, 1)),
+  })).json();
+  const [one, two] = [await upload('api/gate'), await upload('api/plain')];
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: [], notes: `see ${one.marker}` });
+  await push(dir, workstream(nothing));
+  await post(url, 'draft', { brief: 1, key: 'api/plain', picked: [], notes: `and ${two.marker}`, changed: ['notes'], base: { notes: [''] } });
+  const { kept } = await view(url);
+  assert.deepEqual(kept.map((k: any) => k.attachments.map((a: any) => a.marker)), [[one.marker], [two.marker]]);
+  for (const { attachments: [{ href }] } of kept) assert.equal((await fetch(new URL(href, url))).status, 200);
+});
+
+test('an unsent pick stays when only the lines or the marked lines of its evidence change, and not when the file or the code does', async () => {
+  const dir = join(scratch, 'moved-lines');
+  const [path, other] = ['a.ts', 'b.ts'].map((name) => join(scratch, name));
+  for (const file of [path, other]) writeFileSync(file, 'one\ntwo\nthree\n');
+  const asked = (...context: object[]) => workstream({ questions: [question('gate', { context })] });
+  const url = await push(dir, asked({ path, lines: '1-2', highlight: '1' }));
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  const picked = async () => (await view(url)).drafts['api/gate']?.picked;
+  await push(dir, asked({ path, lines: '2-3', highlight: '3' }));
+  assert.deepEqual(await picked(), ['Yes']);
+  assert.equal((await view(url)).contexts['api/gate'][0].rows[0].text, 'two', 'the page shows the new lines');
+  await push(dir, asked({ path }));
+  assert.deepEqual(await picked(), ['Yes']);
+  await push(dir, asked({ path: other }));
+  assert.equal(await picked(), undefined);
+  await push(dir, asked({ label: 'Code', code: 'x' }));
+  await post(url, 'draft', { brief: 5, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await push(dir, asked({ label: 'Code', code: 'y' }));
+  assert.equal(await picked(), undefined);
+});
+
+test('a sent answer opens again when only the lines of its evidence change, and is a past answer', async () => {
+  const dir = join(scratch, 'moved-sent');
+  const path = join(scratch, 'sent.ts');
+  writeFileSync(path, 'one\ntwo\nthree\n');
+  const asked = (lines: string) => workstream({ questions: [question('gate', { context: [{ path, lines }] })] });
+  const url = await push(dir, asked('1-2'));
+  await post(url, 'draft', { brief: 1, key: 'api/gate', picked: ['Yes'], notes: '' });
+  await post(url, 'submit', { brief: 1 });
+  await push(dir, asked('2-3'));
+  assert.deepEqual((await view(url)).sent, {});
+  assert.deepEqual((await past(url, 'api')).answers.map((a) => a.answer), [['Yes']]);
+});
