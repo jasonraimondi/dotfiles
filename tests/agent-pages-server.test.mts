@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { Tabs } from '../agent-pages/server.mts';
-import { assertOutcome, guard, guardScratch, startPages, terminal, until, workstream } from './page-harness.mts';
+import { assertOutcome, guard, guardScratch, questions, startPages, terminal, until, workstream } from './page-harness.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
 
 test('the list of tenants opens the brief of a tenant that has one, else its grills', async (t) => {
@@ -536,6 +536,13 @@ test('version() detects edits to server-imported .mjs files and replaces the run
   const after = await (await fetch(`${root}api/ping`)).json();
   assert.notEqual(after.version, before.version);
   assert.notEqual(after.pid, before.pid);
+});
+
+test('the server offers to keep an idle connection longer than the 2 minutes for which a proxy keeps it', async (t) => {
+  const page = await (await startPages(t)).round('first', questions('one'));
+  const offer = (await fetch(page)).headers.get('keep-alive');
+  const seconds = Number(offer?.match(/^timeout=(\d+)$/)?.[1]);
+  assert.ok(seconds > 120, `Keep-Alive: ${offer}`);
 });
 
 test('POST api/stop rejects a mismatched pid with 409 and concurrent upgrades serialize cleanly', async (t) => {
