@@ -699,6 +699,22 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.equal(await picked(mine), 'No');
   });
 
+  test('a submitted grill question to explain does not show its pick as sent', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('explained', questions('a', 'b')), { width: 390 });
+    await page.click('#q-1-a input[value=No]');
+    await page.click(NOTES);
+    await page.type('what is a?');
+    await page.click('#q-1-a .explain');
+    await page.click('#q-1-b input[value=No]');
+    await page.click('.actions .primary');
+    await page.until(focused, 'fold');
+    await page.click('.fold');
+    await until(() => page.texts('.question > summary .state'), ['Asked to explain · what is a?', 'No']);
+    await page.click('#q-1-a > summary');
+    await until(() => page.texts('.unsent'), ['Marked as unclear, so your pick was not sent.']);
+  });
+
   test('a veto on a grill that did not save stays on the page, and Submit does not send without it', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.round('unsaved-veto', { ...questions('a'), settled }));
