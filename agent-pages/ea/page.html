@@ -115,7 +115,7 @@
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
   .message > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; padding: 0.25rem 0.5rem 0.25rem 0.75rem; font-size: var(--small); color: var(--muted); background: var(--panel); border-block-end: 1px solid var(--line-soft); }
   .message > header button { color: var(--text); }
-  .message > header label { margin-inline-end: auto; }
+  .message > header :is(label, .whose) { margin-inline-end: auto; }
   .message .formatted { display: grid; gap: 0.6rem; padding: 0.6rem 0.75rem; }
   .message .formatted > * { min-width: 0; margin: 0; }
   .message .newer { border-block-end: 1px solid var(--line-soft); font-size: var(--fs-note); background: var(--hit); }
@@ -203,6 +203,19 @@
   .past time { font-size: var(--small); color: var(--muted); }
   .past h4 { font-size: inherit; }
   .past .note { display: block; }
+
+  .kept { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 0 var(--gutter) 1rem; }
+  .kept h2:focus { outline: 0; }
+  .kept > p { color: var(--muted); }
+  .kept article { margin-block-start: 0.6rem; padding: 0.5rem 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--warn); border-radius: 6px; overflow-wrap: anywhere; }
+  .kept article > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; }
+  .kept h3 { font-size: var(--fs); }
+  .kept .from { font-size: var(--small); color: var(--muted); }
+  .kept article > p { white-space: pre-wrap; }
+  .kept .message { margin-block-start: 0.5rem; }
+  .kept .message p { white-space: pre-wrap; }
+  .kept footer { display: flex; align-items: center; justify-content: end; gap: 0.75rem; margin-block-start: 0.5rem; }
+  .kept .saved { margin: 0; margin-inline-end: auto; }
 
   .overall { max-width: 58rem; width: calc(100% - 2 * var(--gutter)); margin: 2rem var(--gutter) 1rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .send { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
@@ -314,10 +327,10 @@ import { refreshAttention } from '../../attention.js';
 import { announce, drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
-  followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
+  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
+  followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
   nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, statusBesideCount, takeNewer,
-  takeTheirs, toSave, unsaved, waiting,
+  takeTheirs, toSave, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
@@ -405,6 +418,11 @@ let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
 // "workstream/settled/decision".
 const answers = new Map();
+// The answers whose item a push dropped while the server lacked a text of theirs. They go on saving until it has it, each
+// under a name of its own, because another question can come with the same key.
+const dropped = new Map();
+// Why a kept text is still there after Dismiss, by its id.
+const undismissed = new Map();
 // Preserves per-workstream `<details>` open state while only the active workstream is mounted.
 const openFolds = new Set();
 let made = 0;
@@ -575,10 +593,15 @@ function makeAnswer(key, kind) {
     body: () => {
       sentAtStart = answer.sent?.at;
       draftAtStart = answer.hasServerDraft;
-      return { brief: view.n, key, ...toSave(answer), page: PAGE };
+      return { brief: answer.dropped?.brief ?? view.n, key, ...toSave(answer), page: PAGE, dropped: answer.dropped?.name };
     },
-    confirmed(sent, { late }) {
+    confirmed(sent, { late, kept }) {
       confirmSaved(answer, sent, ++clock);
+      if (answer.dropped?.isDismissed) return kept && dismissKept(kept);
+      if (answer.dropped && !unsaved(answer)) {
+        answer.dropped.keptAt = clock;
+        answer.draft.cancel();
+      }
       if (answer.unsure || late) load({ resend: false });
     },
     blocked: () => conflicts(answer).length > 0,
@@ -637,6 +660,95 @@ function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
   else if (newBrief && unsaved(answer)) answer.draft.changed(0);
   else if (hadConflict && answer.draft.pending()) answer.draft.save();
   return newBrief && (!old || Boolean(reworded)) && waiting(answer);
+}
+
+const NO_TEXT = { notes: '', edit: null };
+const isCardOf = (kept, key, words) => kept.key === key && kept.title === words.title && kept.text === words.text;
+
+/** Lets go of an answer whose item a push dropped. A text that the server lacks stays, and is saved for the brief that had the item. */
+function drop(answer, { n, workstreams }) {
+  const { key, kind, item, base, notes } = answer;
+  const typed = {
+    ...('notes' in base && notes.trim() && { notes }),
+    ...('edit' in base && edited(answer) && { edit: answer.edit.text }),
+  };
+  answer.draft.cancel();
+  answer.dropped = {
+    name: newKey(), brief: n, typed, words: wordsAsked(kind, item), workstream: workstreams.find((ws) => ws.id === key.split('/')[0]).name,
+    base: Object.fromEntries(Object.keys(typed).map((field) => [field, [...base[field], typed[field], NO_TEXT[field]]])),
+  };
+  // Nothing on the new brief can conflict with it any more, and a pick without its question says nothing.
+  Object.assign(answer, { known: emptyAnswer().known, base: { ...answer.dropped.base }, held: {}, sent: null, hasServerDraft: false });
+  const has = (kept, field) => (field === 'edit' ? kept.message : kept.notes) === typed[field];
+  if (!Object.keys(typed).length || view.kept?.some((k) => isCardOf(k, key, answer.dropped.words) && Object.keys(typed).every((field) => has(k, field)))) return;
+  dropped.set(answer.dropped.name, answer);
+  answer.draft.changed(0);
+}
+
+/** The texts to show whose item is off the brief. One that only this tab has stands for the older one that its save replaces. */
+function keptTexts() {
+  const kept = view?.kept ?? [];
+  const own = [...dropped.values()].map((answer) => {
+    const { name, typed: { edit, ...notes }, base, words, workstream } = answer.dropped;
+    const older = kept.findLast((k) => isCardOf(k, answer.key, words) &&
+      Object.entries(base).every(([field, values]) => mayReplace(values, field === 'edit' ? k.message ?? null : k.notes)));
+    return {
+      name, key: answer.key, workstream, ...words, notes: '', ...older, ...notes,
+      ...(edit !== undefined && { message: edit }), attachments: answer.attachments, answer,
+    };
+  });
+  return [...own, ...kept.filter(({ id }) => !own.some((card) => card.id === id))];
+}
+
+/** Dismisses a text on the desk, and shows why it is still there when that fails. */
+async function dismissKept(id) {
+  undismissed.delete(id);
+  await follow(view.links.dismiss, { id }).catch((err) => undismissed.set(id, `Not dismissed: ${err.message}`));
+  await load({ resend: false });
+}
+
+function Kept({ card }) {
+  const { id, key, workstream, title, text, notes, message, attachments, answer } = card;
+  const now = answers.get(key);
+  const isBack = now !== undefined && isCardOf(card, key, wordsAsked(now.kind, now.item));
+  async function dismiss() {
+    if (answer) {
+      // A save that is on its way still lands.
+      answer.dropped.isDismissed = true;
+      answer.draft.cancel();
+      dropped.delete(answer.dropped.name);
+    }
+    if (id) await dismissKept(id);
+    draw();
+    if (document.activeElement === document.body) $(keptTexts().length ? '#kept-name' : '#main').focus({ preventScroll: true });
+  }
+  return html`
+    <article data-key=${key}>
+      <header>
+        <h3>${rich(title)}</h3>
+        <span class="from">${workstream}</span>
+        <span class="tag">${isBack ? 'On the brief again' : 'No longer on the brief'}</span>
+      </header>
+      ${text ? html`<p>${rich(text)}</p>` : null}
+      ${notes.trim() ? html`
+        <div class="message">
+          <header><span class="whose">Your note</span><${CopyButton} label="Copy" name="Copy your note" text=${notes} /></header>
+          <div class="formatted"><p>${notes}</p></div>
+        </div>
+        <${AttachmentChips} attachments=${attachments} notes=${notes} />
+      ` : null}
+      ${message ? html`
+        <div class="message">
+          <header><span class="whose">Message, edited by you</span><${CopyButton} label="Copy" name="Copy the message" getTypes=${() => clipboardTypes(message)} /></header>
+          <div class="formatted">${elements(blocks(message))}</div>
+        </div>
+      ` : null}
+      <footer>
+        <div class="saved" role="status">${undismissed.get(id) ?? (answer ? answer.saved || answer.editSaved : '')}</div>
+        <button type="button" aria-label=${`Dismiss what you typed on “${title}”`} onClick=${dismiss}>Dismiss</button>
+      </footer>
+    </article>
+  `;
 }
 
 function ItemConflict({ answer, name, field }) {
@@ -1260,6 +1372,7 @@ function Brief() {
   ` : null);
 
   const activeWs = view?.workstreams.find((ws) => ws.id === current) ?? null;
+  const kept = keptTexts();
 
   return html`
     <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
@@ -1298,6 +1411,11 @@ function Brief() {
         </div>
       ` : null}
     </header>
+    <section class="kept" aria-labelledby="kept-name" hidden=${kept.length === 0}>
+      <h2 id="kept-name" tabindex="-1">Typed but not sent</h2>
+      <p>You did not send this, and Submit leaves it out. Copy what you still need.</p>
+      ${kept.map((card) => html`<${Kept} key=${card.name ?? card.id} card=${card} />`)}
+    </section>
     <div id="workstreams">
       ${activeWs ? html`<${Workstream} key=${activeWs.id} ws=${activeWs} />` : null}
     </div>
@@ -1490,13 +1608,25 @@ function show(next, asked) {
   viewAt = performance.now();
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view = { ...next, workstreams: [...cards.filter((ws) => !isDone(ws)), ...cards.filter(isDone)] };
+  for (const [name, { dropped: { keptAt } }] of dropped) if (keptAt < asked) dropped.delete(name);
   const keys = new Set();
+  const gone = new Set();
+  function letGo(key) {
+    const answer = answers.get(key);
+    answers.delete(key);
+    gone.add(key);
+    drop(answer, before);
+  }
   const fresh = [];
   let freshCount = 0;
   for (const ws of view.workstreams) {
     let wsFresh = 0;
     for (const { key, kind, item } of entriesOf(ws)) {
       keys.add(key);
+      const old = answers.get(key);
+      // A brief that this page has not seen can have dropped the item, and this is then another question.
+      const mayBeOther = old && next.n > before.n + 1 && unsaved(old) && !asksSame(old.item, item);
+      if (old && (old.kind !== kind || mayBeOther)) letGo(key);
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
       const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
@@ -1507,11 +1637,7 @@ function show(next, asked) {
       freshCount += wsFresh;
     }
   }
-  for (const [key, answer] of [...answers]) {
-    if (keys.has(key)) continue;
-    answer.draft.cancel();
-    answers.delete(key);
-  }
+  for (const key of [...answers.keys()]) if (!keys.has(key)) letGo(key);
   const beforeOverall = overall.input.notes;
   const hadConflict = conflicts(overall).length > 0;
   overall.unsure = followInput(overall, { notes: view.notes }, asked, activeId === 'overall-notes' ? ['notes'] : []);
@@ -1546,9 +1672,16 @@ function show(next, asked) {
     const goesOn = Object.entries(view.folded ?? {}).find(([id]) => talk.fieldId(id) === focused.id);
     const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : goesOn ? talk.fieldId(goesOn[1]) : focused.id);
     // A workstream that is done now can have taken its link into the closed fold.
-    const again = same?.closest('#done:not([open])') ? $('#done-name') : same;
+    const lost = [...gone].find((key) => focused.id.startsWith(`${key}/`));
+    const again = lost ? null : same?.closest('#done:not([open])') ? $('#done-name') : same;
     again?.focus({ preventScroll: true });
     if (caret && again) again.setSelectionRange(...caret);
+    const kept = lost && [...document.querySelectorAll('.kept article')].find((card) => card.dataset.key === lost);
+    if (kept) {
+      // The card gets new elements once its text is saved, so the heading of all of them holds the focus.
+      $('#kept-name').focus({ preventScroll: true });
+      kept.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
   } else if (caret && focused.selectionStart !== caret[0]) {
     // Another page changed the text, which moves the caret to its end.
     focused.setSelectionRange(...caret);
@@ -1594,7 +1727,7 @@ function showEa(next) {
 
 function retryPending() {
   if (overallDraft.pending() && conflicts(overall).length === 0) overallDraft.save();
-  for (const answer of answers.values()) {
+  for (const answer of [...answers.values(), ...dropped.values()]) {
     if (answer.draft.pending() && conflicts(answer).length === 0) answer.draft.save();
   }
 }
@@ -1798,19 +1931,19 @@ addEventListener('hashchange', () => {
 });
 addEventListener('beforeunload', (e) => {
   const disconnected = connectionStatus === 'offline' || connectionStatus === 'reconnecting';
-  if (anyConflict() || anyFailing() || talk.unsent() || (disconnected && anyUnsaved())) {
+  if (anyConflict() || anyFailing() || dropped.size > 0 || talk.unsent() || (disconnected && anyUnsaved())) {
     e.preventDefault();
     e.returnValue = '';
   }
 });
 addEventListener('pagehide', () => {
   if (conflicts(overall).length === 0) overallDraft.beacon();
-  for (const answer of answers.values()) if (conflicts(answer).length === 0) answer.draft.beacon();
+  for (const answer of [...answers.values(), ...dropped.values()]) if (conflicts(answer).length === 0) answer.draft.beacon();
 });
 
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || sending || allUploads().length > 0 || talk.busy(),
+  isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || allUploads().length > 0 || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },

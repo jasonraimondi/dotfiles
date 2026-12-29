@@ -17,6 +17,26 @@ const wordsOf = (item) =>
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
+const withoutLines = (item) =>
+  ({ ...item, context: item?.context?.map((e) => (e.path ? { path: e.path } : e)) });
+
+/** Whether a pick that was not sent stands. Unlike one that was sent, it stays while the lines of its evidence move. */
+export const asksSame = (a, b) => sameWords(withoutLines(a), withoutLines(b));
+
+/**
+ * The words of an item, to show with a text that outlives it.
+ * @param {string} kind
+ * @returns {{ title: string; text: string }}
+ */
+export function wordsAsked(kind, item) {
+  switch (kind) {
+    case 'action': return { title: item.text, text: item.detail };
+    case 'question': return item.header ? { title: item.header, text: item.question } : { title: item.question, text: '' };
+    case 'concern': return { title: item.title, text: item.proposal };
+    default: return { title: item.decision, text: item.reason };
+  }
+}
+
 const fieldValue = (answer, field) => (field === 'edit' ? (edited(answer) ? answer.edit.text : null) : answer[field]);
 
 const serverValues = (draft, sent) => {
@@ -216,6 +236,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const base = { ...old.base };
   const held = {};
   const reworded = old.item !== null && !sameWords(old.item, item);
+  const asksOther = reworded && !asksSame(old.item, item);
   let unsure = false;
 
   if (reworded && 'edit' in base && item?.message !== undefined && mayReplace(base.edit, item.message) && !mayReplace(base.edit, null)) {
@@ -228,8 +249,10 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     if ('edit' in base && mayReplace(base.edit, old.sent.edit?.text ?? null) && !mayReplace(base.edit, null)) {
       base.edit = [...base.edit, null];
     }
+    if ('picked' in base && mayReplace(base.picked, old.sent.picked)) base.picked = [...base.picked, []];
+    if ('unclear' in base && mayReplace(base.unclear, Boolean(old.sent.unclear))) base.unclear = [...base.unclear, false];
   }
-  if (reworded) {
+  if (asksOther) {
     delete base.picked;
     delete base.unclear;
   }
@@ -280,8 +303,8 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     item,
     mode: 'open',
     // A pick answers the exact words it was made on, and "Explain this" is about them.
-    picked: !own('picked') ? remote?.picked ?? [] : reworded ? [] : old.picked,
-    unclear: !own('unclear') ? remote?.unclear ?? false : !reworded && old.unclear,
+    picked: !own('picked') ? remote?.picked ?? [] : asksOther ? [] : old.picked,
+    unclear: !own('unclear') ? remote?.unclear ?? false : !asksOther && old.unclear,
     notes,
     edit,
     editing: old.editing,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -1073,5 +1073,225 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.type(' more');
     slow.end();
     await until(async () => (await page.texts('.item .saved')).filter(Boolean), ['Saved']);
+  });
+
+  const NOTE = '[id="a/gate/notes"]';
+  const other = { questions: [{ ...decision.questions[0], id: 'other', question: 'Other?' }] };
+  const cards = (page: Page) => page.texts('.kept .formatted');
+  const troubles = async (page: Page) => (await page.texts('.kept .saved')).filter(Boolean);
+  const keptIn = (pages: Pages, name: string) => (deskOf(pages, name).kept ?? []).map((k: { notes: string }) => k.notes);
+
+  test('a push that drops the item he types in leaves his text as a card, on each device and after a reload', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('drop', workstream('a', decision));
+    const [mine, phone] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    await mine.click('[id="a/gate/Yes"]');
+    await mine.click(NOTE);
+    await mine.type('first ');
+    await until(() => deskOf(pages, 'drop').drafts['a/gate']?.notes, 'first ');
+    const behind = mine.fault('api/draft', 'hold', Infinity);
+    await mine.type('then more');
+    await behind.hit();
+    await pages.brief('drop', workstream('b', other));
+    await until(() => cards(mine), ['first then more']);
+    assert.equal(await mine.eval(focused), 'kept-name', 'he is taken to the text that he was typing');
+    await until(() => cards(phone), ['first']);
+    behind.end();
+    await until(() => cards(phone), ['first then more']);
+    assert.deepEqual(await mine.texts('.kept h3'), ['Gate?']);
+    assert.deepEqual(await mine.texts('.kept .tag'), ['No longer on the brief']);
+    assert.match((await mine.texts('.kept')).join(), /You did not send this/);
+    assert.deepEqual(await mine.texts('#send .primary'), ['Submit']);
+    await mine.reload();
+    assert.deepEqual(await cards(mine), ['first then more']);
+    assert.deepEqual(keptIn(pages, 'drop'), ['first then more']);
+  });
+
+  test('a text whose saves fail stays in the tab when a push drops its item, and reaches the desk when they work again', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('fail', workstream('a', decision));
+    const [mine, device] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(NOTE);
+    await mine.type('mine');
+    await offline.hit();
+    await device.click(NOTE);
+    await device.type('theirs');
+    await until(() => device.texts('.item .saved'), ['Saved']);
+    await until(() => conflict(mine), ['Newer: theirs']);
+    for (const id of ['b', 'c']) await pages.brief('fail', workstream(id, other));
+    await until(() => cards(mine), ['mine', 'theirs']);
+    await until(() => troubles(mine).then(([line]) => /^Not saved/.test(line)), true);
+    offline.end();
+    await until(() => keptIn(pages, 'fail'), ['theirs', 'mine']);
+    await until(() => cards(device), ['theirs', 'mine']);
+    await until(() => cards(mine), ['theirs', 'mine']);
+    assert.deepEqual(await troubles(mine), []);
+  });
+
+  const asked = (question: string, id = 'gate') => workstream('a', { questions: [{ ...decision.questions[0], id, question }] });
+  const cardTitles = (page: Page) => page.texts('.kept h3');
+
+  for (const isSeen of [true, false]) {
+    test(`a text that only the tab has never becomes the answer to another question with the same id, ${isSeen ? 'after' : 'without'} a look at the brief between`, async (t) => {
+      const pages = await startPages(t);
+      const mine = await browser.page(t, await pages.brief('danger', asked('Delete the test copy?')));
+      const offline = mine.fault('api/draft', 'lost-request', Infinity);
+      await mine.click(NOTE);
+      await mine.type('yes, go ahead');
+      await offline.hit();
+      const behind = isSeen ? null : mine.fault('api/view', 'hold', Infinity);
+      await pages.brief('danger', workstream('a', other));
+      if (isSeen) await until(() => cards(mine), ['yes, go ahead']);
+      else await behind!.hit();
+      await pages.brief('danger', asked('Delete the live data?'));
+      behind?.end();
+      await until(() => mine.texts('.item h4'), ['Delete the live data?']);
+      assert.deepEqual([await cards(mine), await cardTitles(mine)], [['yes, go ahead'], ['Delete the test copy?']]);
+      assert.equal(await mine.value(NOTE), '');
+      assert.deepEqual(await mine.texts('.kept .tag'), ['No longer on the brief']);
+      offline.end();
+      await until(() => keptIn(pages, 'danger'), ['yes, go ahead']);
+      assert.deepEqual(deskOf(pages, 'danger').drafts, {});
+      await until(() => troubles(mine), []);
+      assert.deepEqual([await cards(mine), await cardTitles(mine)], [['yes, go ahead'], ['Delete the test copy?']]);
+    });
+  }
+
+  test('a text that only the tab has stays a card when its item comes back, and a second one on that item takes nothing from it', async (t) => {
+    const pages = await startPages(t);
+    const mine = await browser.page(t, await pages.brief('back', workstream('a', decision)));
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(NOTE);
+    await mine.type('one');
+    await offline.hit();
+    await pages.brief('back', workstream('a', other));
+    await until(() => cards(mine), ['one']);
+    await pages.brief('back', workstream('a', decision));
+    await until(() => mine.texts('.kept .tag'), ['On the brief again']);
+    assert.equal(await mine.value(NOTE), '');
+    await mine.click(NOTE);
+    await mine.type('two');
+    await pages.brief('back', workstream('a', other));
+    await until(() => cards(mine), ['one', 'two']);
+    offline.end();
+    await until(() => keptIn(pages, 'back').sort(), ['one', 'two']);
+    await until(async () => [(await cards(mine)).sort(), await troubles(mine)], [['one', 'two'], []]);
+  });
+
+  test('an open page draws an item that keeps its id and becomes another kind, with the old text as a card', async (t) => {
+    const pages = await startPages(t);
+    const mine = await browser.page(t, await pages.brief('kind', workstream('a', { actions: [{ id: 'gate', text: 'Send it.', message: 'Hi Sam' }] })));
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click(NOTE);
+    await mine.type('mine');
+    await offline.hit();
+    await pages.brief('kind', workstream('a', decision));
+    await until(() => mine.texts('.item h4'), ['Gate?']);
+    assert.deepEqual([await cards(mine), await cardTitles(mine), await mine.value(NOTE)], [['mine'], ['Send it.'], '']);
+    assert.equal(await mine.eval(focused), 'kept-name', 'his next key does not go to the other question');
+    offline.end();
+    await until(() => keptIn(pages, 'kind'), ['mine']);
+    assert.deepEqual(deskOf(pages, 'kind').drafts, {});
+  });
+
+  test('a text that he dismisses while its save is on the way does not come back when the save lands', async (t) => {
+    const pages = await startPages(t);
+    const mine = await browser.page(t, await pages.brief('under-way', workstream('a', decision)));
+    const slow = mine.fault('api/draft', 'hold', Infinity);
+    await mine.click(NOTE);
+    await mine.type('mine');
+    await slow.hit();
+    await pages.brief('under-way', workstream('a', other));
+    await until(() => cards(mine), ['mine']);
+    await mine.click('.kept button', 'Dismiss');
+    await until(() => cards(mine), []);
+    slow.end();
+    await until(() => deskOf(pages, 'under-way').kept, []);
+    assert.deepEqual(await cards(mine), []);
+  });
+
+  test('a text that one device dismisses goes on each device, also when the reply is lost', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('dismiss', workstream('a', { questions: [...decision.questions, ...other.questions] }));
+    const [mine, phone] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    await mine.click(NOTE);
+    await mine.type('one');
+    await mine.click('[id="a/other/notes"]');
+    await mine.type('two');
+    await until(() => deskOf(pages, 'dismiss').drafts['a/other']?.notes, 'two');
+    await pages.brief('dismiss', workstream('a'));
+    for (const page of [mine, phone]) await until(() => cards(page), ['one', 'two']);
+    const offline = mine.fault('api/dismiss', 'lost-request');
+    await mine.click('.kept button', 'Dismiss');
+    await offline.hit();
+    await until(() => troubles(mine), ['Not dismissed: Failed to fetch']);
+    assert.deepEqual(await cards(mine), ['one', 'two']);
+    const lost = mine.fault('api/dismiss', 'lost-reply');
+    await mine.click('.kept button', 'Dismiss');
+    await lost.hit();
+    for (const page of [mine, phone]) await until(() => cards(page), ['two']);
+    await phone.click('.kept button', 'Dismiss');
+    for (const page of [mine, phone]) await until(() => cards(page), []);
+    assert.deepEqual(keptIn(pages, 'dismiss'), []);
+  });
+
+  test('a text that only the tab has can be copied and dismissed', async (t) => {
+    const pages = await startPages(t);
+    const mine = await browser.page(t, await pages.brief('tab', workstream('api', action('Hi Sam'))), {
+      before: () => { Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText: async (text: string) => { document.body.dataset.copied = text; },
+        write: async ([item]: ClipboardItem[]) => { document.body.dataset.copied = await (await item.getType('text/plain')).text(); },
+      } }); },
+    });
+    mine.fault('api/draft', 409, Infinity);
+    await mine.click('.message button', 'Edit');
+    await mine.type('! ');
+    await pages.brief('tab', workstream('b', other));
+    await until(() => cards(mine).then((texts) => texts.length), 1);
+    const [text] = await cards(mine);
+    assert.match(text, /!/);
+    await mine.click('.kept button', 'Copy');
+    await mine.until(() => document.body.dataset.copied, text);
+    await mine.click('.kept button', 'Dismiss');
+    await until(() => cards(mine), []);
+  });
+
+  test('a pick stays when a push only moves the lines of the evidence', async (t) => {
+    const pages = await startPages(t);
+    const path = join(pages.notebook, 'a.ts');
+    writeFileSync(path, 'one\ntwo\nthree\n');
+    const asked = (lines: string) => workstream('a', { questions: [{ ...decision.questions[0], context: [{ path, lines }] }] });
+    const page = await browser.page(t, await pages.brief('lines', asked('1-2')));
+    page.fault('api/draft', 'lost-request', Infinity);
+    await page.click('[id="a/gate/Yes"]');
+    await pages.brief('lines', asked('2-3'));
+    await until(() => page.texts('.item .ln'), ['two', 'three']);
+    assert.equal(await page.eval(() => (document.getElementById('a/gate/Yes') as HTMLInputElement).checked), true);
+    assert.deepEqual(await page.texts('.item .state'), ['Updated']);
+    assert.deepEqual(await page.texts('#send .primary'), ['Submit 1 answer']);
+  });
+
+  test('a sent answer opens again as "Updated" when the lines of its evidence move, and a change he had not saved stays', async (t) => {
+    const pages = await startPages(t);
+    const path = join(pages.notebook, 'a.ts');
+    writeFileSync(path, 'one\ntwo\nthree\n');
+    const shown = (lines: string) => workstream('a', { questions: [{ ...decision.questions[0], context: [{ path, lines }] }] });
+    const url = await pages.brief('sent-lines', shown('1-2'));
+    const page = await browser.page(t, url);
+    await page.click('[id="a/gate/Yes"]');
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    const changing = await browser.page(t, url);
+    changing.fault('api/draft', 'lost-request', Infinity);
+    await changing.click('.item summary');
+    await changing.click('.item button', 'Change');
+    await changing.click('[id="a/gate/No"]');
+    await pages.brief('sent-lines', shown('2-3'));
+    for (const p of [page, changing]) await until(() => p.texts('.item .state'), ['Updated']);
+    const picks = (p: Page) => p.eval(() => ['Yes', 'No'].filter((pick) => (document.getElementById(`a/gate/${pick}`) as HTMLInputElement).checked));
+    assert.deepEqual([await picks(page), await picks(changing)], [[], ['No']]);
+    assert.deepEqual(await conflict(changing), []);
+    assert.match((await page.texts('.past summary')).join(), /1/);
   });
 });
