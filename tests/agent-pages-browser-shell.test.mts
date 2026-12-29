@@ -1,0 +1,695 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, before, describe, test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { dirId } from '../agent-pages/store.mts';
+import { tenantPath } from '../agent-pages/tenant.mts';
+import {
+  type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, questions, startBrowser,
+  startPages, terminal, threeTenantBriefs, until, workstream,
+} from './page-harness.mts';
+
+let browser: Browser;
+
+describe('what all pages share in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
+  before(async () => { browser = await startBrowser(); });
+  after(() => browser?.stop());
+
+  const tenantCircles = (page: Page) => page.eval(() =>
+    [...document.querySelectorAll('#tenants a .circle')].map((el) => el.textContent!.trim()));
+
+  test('dragging a tenant circle reorders without navigating, survives reload, syncs via SSE, and normal click still navigates', async (t) => {
+    const pages = await startPages(t);
+    const { blog, shop } = await threeTenantBriefs(pages);
+    const [desktop, phone] = await Promise.all([
+      browser.page(t, shop),
+      browser.page(t, shop, { width: 390 }),
+    ]);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+
+    const shopPath = new URL(shop).pathname;
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    assert.equal(await desktop.eval(() => location.pathname), shopPath, 'drag suppresses link navigation');
+    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+
+    await desktop.reload();
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+
+    // Normal click without drag navigates immediately to the clicked tenant.
+    const blogTenantPath = new URL('../..', blog).pathname;
+    await desktop.click('#tenants a[data-tenant^="blog-"]');
+    await desktop.until((prefix) => location.pathname.startsWith(prefix), true, blogTenantPath);
+  });
+
+  test('Alt+Arrow keys reorder a focused tenant, keep focus, never move past All, and persist', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const [desktop, other] = await Promise.all([browser.page(t, shop), browser.page(t, shop)]);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => document.querySelector<HTMLElement>('#tenants a[data-tenant^="shop-"]')!.focus());
+    await desktop.press('ArrowUp', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
+
+    await desktop.press('ArrowUp', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await desktop.press('ArrowUp', { alt: true });
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL'], 'All stays pinned first');
+    assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
+    await until(() => tenantCircles(other), ['All', 'SH', 'AT', 'BL']);
+
+    await desktop.press('ArrowRight', { alt: true });
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    await until(() => tenantCircles(other), ['All', 'AT', 'SH', 'BL']);
+
+    await desktop.reload();
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+  });
+
+  test('touch dragging on the mobile horizontal tenant strip reorders and syncs to desktop', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const [phone, desktop] = await Promise.all([
+      browser.page(t, shop, { width: 390 }),
+      browser.page(t, shop),
+    ]);
+    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+    const shopPath = new URL(shop).pathname;
+
+    // A quick touch swipe does not start dragging (leaves native touch scrolling unobstructed).
+    await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true });
+    assert.deepEqual(await tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+
+    // Holding for a long press activates touch drag to reorder and syncs to desktop.
+    await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true, longPressMs: 320 });
+    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+    assert.equal(await phone.eval(() => location.pathname), shopPath, 'touch drag suppresses tap navigation');
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+  });
+
+  test('SSE refresh during active drag does not clobber drag, and failed save re-syncs from server', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    const held = await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { hold: true });
+    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    assert.deepEqual(
+      await desktop.eval(() => [
+        document.querySelector('#tenants')!.hasAttribute('data-dragging'),
+        document.querySelector('#tenant-drag-ghost') !== null,
+        document.querySelector('#tenants a.drag-slot')?.getAttribute('data-tenant')?.startsWith('shop-') ?? false,
+      ]),
+      [true, true, true],
+    );
+
+    // Push a brief update mid-drag so SSE `links` arrives and triggers refreshPages().
+    await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', { ...decision, headline: 'Updated mid-drag.' }));
+    await until(() => desktop.texts('.headline'), ['Updated mid-drag.']);
+    assert.equal(await desktop.eval(() => document.querySelector('#tenants')!.hasAttribute('data-dragging')), true);
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+
+    // Fail the reorder POST on drop and confirm the rail re-syncs cleanly back to the server order.
+    const failed = desktop.fault('api/tenants/order', 500);
+    await held.release();
+    await failed.hit();
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    assert.equal(await desktop.eval(() => document.querySelector('#tenant-drag-ghost')), null);
+  });
+
+  test('an older server without a reorder link disables tenant dragging cleanly', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/tenants')) return res;
+        return Response.json(await res.json());
+      };
+    });
+    await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', { ...decision, headline: 'Older server.' }));
+    await until(() => desktop.texts('.headline'), ['Older server.']);
+    await desktop.until(() => document.querySelector('#tenants')!.hasAttribute('data-reorder'), false);
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    assert.deepEqual(await tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+  });
+
+  test('a single in-flight tenant reorder flushes via sendBeacon on pagehide', async (t) => {
+    const pages = await startPages(t);
+    const { shop } = await threeTenantBriefs(pages);
+    const desktop = await browser.page(t, shop);
+    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+
+    await desktop.eval(() => {
+      (window as any).__beacons = [];
+      const realBeacon = navigator.sendBeacon.bind(navigator);
+      navigator.sendBeacon = (url: string | URL, data?: BodyInit | null) => {
+        (window as any).__beacons.push(String(url));
+        return realBeacon(url, data);
+      };
+    });
+
+    assert.throws(() => desktop.fault('api/tenants/order', 'hang' as never), TypeError);
+    const hung = desktop.fault('api/tenants/order', 'hold');
+    await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
+    await hung.hit();
+    await desktop.eval(() => window.dispatchEvent(new Event('pagehide')));
+    const beacons = await desktop.eval(() => (window as any).__beacons as string[]);
+    assert.equal(beacons.length, 1);
+    assert.ok(beacons[0].endsWith('/api/tenants/order'));
+
+    const fresh = await browser.page(t, shop);
+    await until(() => tenantCircles(fresh), ['All', 'SH', 'AT', 'BL']);
+  });
+
+  test('SSE asset-version hello auto-reloads a clean tab, shows sticky reload banner on a dirty tab, and displays reconnecting banner during server restart', async (t) => {
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-reload-')));
+    const home = join(scratch, 'home');
+    const copy = join(scratch, 'agent-pages');
+    cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    symlinkSync('/usr/bin/true', join(scratch, 'open'));
+    symlinkSync('/usr/bin/false', join(scratch, 'hc'));
+
+    const holder = createServer();
+    await new Promise<void>((resolve) => holder.listen(0, '127.0.0.1', resolve));
+    const port = (holder.address() as { port: number }).port;
+    await new Promise((resolve) => holder.close(resolve));
+
+    const startCopyServer = () => guard(join(scratch, 'run-noop'), [
+      process.execPath, join(copy, 'serve.mts'),
+    ], {
+      ...process.env,
+      AGENT_PAGES_HOME: home,
+      AGENT_PAGES_HOST: '127.0.0.1',
+      AGENT_PAGES_URL: '',
+      AGENT_PAGES_PORT: String(port),
+      PATH: `${scratch}:${process.env.PATH}`,
+    });
+
+    let srv = startCopyServer();
+    t.after(async () => {
+      await srv.stop();
+      rmSync(scratch, { recursive: true, force: true });
+    });
+
+    await until(() => existsSync(join(home, 'server.json')), true);
+    const { token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
+    const root = `http://127.0.0.1:${port}/${token}/`;
+    const deskDir = join(scratch, 'desk');
+    const res = await fetch(`${root}ea/api/push`, {
+      method: 'POST',
+      body: JSON.stringify({
+        dir: deskDir,
+        tenant: '/projects/shop',
+        brief: {
+          title: 'Reload Brief',
+          asOf: '2026-01-02T03:04:05Z',
+          summary: 'Testing asset reload.',
+          workstreams: [workstream('a', decision)],
+        },
+      }),
+    });
+    assert.equal(res.status, 200);
+    const url = `${root}${tenantPath('/projects/shop')}ea/${dirId(deskDir)}/`;
+
+    const [clean, dirty] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const cleanFollower = await browser.page(t, url, { context: clean, waitForEventSource: false });
+    assert.equal(cleanFollower.eventSourceCount(), 0, 'clean follower shares leader EventSource');
+    await clean.eval(() => { (window as any).__beforeReload = true; });
+    await cleanFollower.eval(() => { (window as any).__beforeReload = true; });
+    await dirty.eval(() => { (window as any).__beforeReload = true; });
+
+    // Hold a save on `dirty` so it has unsaved input when the new server comes up.
+    const offline = dirty.fault('api/draft', 'lost-request', Infinity);
+    await dirty.click('[id="a/gate/notes"]');
+    await dirty.type('unsaved note');
+    await offline.hit();
+
+    // Stop server -> both tabs display the reconnecting status banner.
+    await srv.stop();
+    await until(() => clean.texts('.conn-banner'), ['Reconnecting to server…']);
+    await until(() => dirty.texts('.conn-banner'), ['Reconnecting to server…']);
+
+    // Mutate a frontend asset (base.css) so assetVersion() changes, then restart server on the same port.
+    appendFileSync(join(copy, 'base.css'), '\n/* wave3-reload-test */\n');
+    srv = startCopyServer();
+
+    // Clean leader and its same-context follower both auto-reload; dirty tab keeps unsaved input and shows sticky update banner.
+    await clean.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+    await cleanFollower.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+    await until(() => dirty.texts('.conn-banner'), []);
+    await until(() => dirty.texts('.update-banner span'), ['Update available']);
+    assert.equal(await dirty.eval(() => (window as any).__beforeReload), true);
+    assert.equal(await dirty.value('[id="a/gate/notes"]'), 'unsaved note');
+
+    // Let dirty save finish, then click the sticky Reload button to accept the update.
+    offline.end();
+    await until(() => dirty.texts('.item .saved'), ['Saved']);
+    await dirty.click('.update-banner button', 'Reload');
+    await dirty.until(() => (window as any).__beforeReload === undefined && document.querySelector('.workstream') !== null, true);
+  });
+
+  test('same-context tabs share a single SSE stream, relay cross-tab updates and reloads, and fail over on leader close', async (t) => {
+    const pages = await startPages(t);
+    const briefUrl = await pages.brief('shared-sse', workstream('a', decision));
+    const grillUrl = await pages.round('shared-grill', questions('a'));
+
+    // Open leader (Brief) and two followers (Brief + Grill) inside the SAME browser context.
+    const leader = await browser.page(t, briefUrl);
+    assert.equal(leader.eventSourceCount(), 1, 'leader tab opens one EventSource');
+    const followerBrief = await browser.page(t, briefUrl, { context: leader, waitForEventSource: false });
+    const followerGrill = await browser.page(t, grillUrl, { context: leader, waitForEventSource: false });
+
+    assert.equal(followerBrief.eventSourceCount(), 0, 'same-context Brief follower opens no EventSource');
+    assert.equal(followerGrill.eventSourceCount(), 0, 'same-context Grill follower opens no EventSource');
+
+    // Cross-page server pushes reach both follower tabs via BroadcastChannel relay from leader.
+    await pages.brief('shared-sse', workstream('a', { ...decision, headline: 'Relayed to follower.' }));
+    await until(() => followerBrief.texts('.headline'), ['Relayed to follower.']);
+    await pages.round('shared-grill', questions('b'));
+    await followerGrill.until(() => document.querySelector('#q-1-b') !== null, true);
+
+    // Closing the leader releases the Web Lock; one follower takes over and receives subsequent pushes.
+    await leader.close();
+    await until(() => followerBrief.eventSourceCount() + followerGrill.eventSourceCount(), 1);
+    await pages.brief('shared-sse', workstream('a', { ...decision, headline: 'After leader failover.' }));
+    await until(() => followerBrief.texts('.headline'), ['After leader failover.']);
+    await pages.round('shared-grill', questions('c'));
+    await followerGrill.until(() => document.querySelector('#q-1-c') !== null, true);
+  });
+
+  const blocked = (msg: string, kind = 'permission') => ({ app: 'agy', state: 'blocked', kind, msg });
+  function block(pages: Awaited<ReturnType<typeof startPages>>, address: string, status: object, since?: number) {
+    pages.herdr.place(address, '/projects/shop');
+    pages.herdr.status(address, status, since);
+  }
+  const rows = (page: Page) => page.texts('#attention li');
+  const topOf = (page: Page, selector: string) =>
+    page.eval((s) => Math.round(document.querySelector(s)!.getBoundingClientRect().top), selector);
+
+  test('a blocked agent shows on Briefs and Grills with its command as text, and leaves when it goes on', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t7', '/projects/shop', blocked('echo "<img src=x onerror=alert(1)>"'), Date.now() - 125_000));
+    const [brief, grill] = await Promise.all([
+      browser.page(t, await pages.brief('blocked-brief', workstream('api', decision))),
+      browser.page(t, await pages.round('blocked-grill', questions('a')), { width: 390 }),
+    ]);
+    const row = 'Blocked on permission t7 agy in shop waiting 2m echo "<img src=x onerror=alert(1)>" Go to session';
+    for (const page of [brief, grill]) {
+      await until(() => rows(page), [row]);
+      assert.equal(await page.eval(() => document.querySelectorAll('#attention img').length), 0);
+      await until(() => page.eval(() => document.querySelector('#tenants-live')?.textContent), 'Blocked on permission: t7 agy');
+    }
+    await brief.click('#attention button');
+    await until(() => pages.herdr.focused(), ['do agent.focus --terminal t7']);
+
+    pages.herdr.status('t7', { app: 'agy', state: 'working' });
+    for (const page of [brief, grill]) {
+      await until(() => rows(page), []);
+      assert.equal(await page.eval(() => document.querySelector<HTMLElement>('#attention')!.offsetHeight), 0);
+    }
+  });
+
+  test('a tenant circle counts its blocked agents, also those of a tenant the page does not show', async (t) => {
+    const pages = await startPages(t);
+    await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
+    const page = await browser.page(t, await pages.briefIn('/projects/shop', 'shop-desk', workstream('api', decision)));
+    pages.herdr.snapshot(terminal('t1', '/projects/blog', blocked('one')), terminal('t2', '/projects/blog', blocked('Which?', 'question')));
+    await until(() => page.texts('#tenants .blocked'), ['2', '2']);
+    assert.deepEqual(
+      await page.eval(() => [...document.querySelectorAll('#tenants a')].map((a) => a.getAttribute('aria-label'))),
+      ['All tenants, 2 waiting on you, 2 blocked', 'blog, 1 waiting on you, 2 blocked', 'shop, 1 waiting on you'],
+    );
+    assert.deepEqual(await rows(page), []);
+  });
+
+  test('a banner that comes, grows and goes leaves the field, the caret and the scroll place alone', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const ids = Array.from({ length: 12 }, (_, i) => `q${i}`);
+    for (const width of [1280, 390]) {
+      for (const id of ['q0', 'q9']) {
+        const page = await browser.page(t, await pages.round(`typing-${width}-${id}`, questions(...ids)), { width });
+        const field = `#q-1-${id}-notes`;
+        await page.click(field);
+        await page.type('abc');
+        await page.press('ArrowLeft');
+        const top = await topOf(page, field);
+        const steady = async (count: number) => {
+          await until(async () => (await rows(page)).length, count);
+          await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+          assert.equal(await page.eval(focused), field.slice(1));
+          assert.equal(await page.eval(caret), 2);
+          assert.ok(Math.abs(await topOf(page, field) - top) <= 1, `${width} ${id} ${count}: ${top} is now ${await topOf(page, field)}`);
+        };
+        block(pages, 't1', blocked('one'));
+        await steady(1);
+        block(pages, 't2', blocked('two'));
+        await steady(2);
+        await page.type('X');
+        assert.equal(await page.value(field), 'abXc');
+        await page.press('ArrowLeft');
+        pages.herdr.status('t1', null);
+        pages.herdr.status('t2', null);
+        await steady(0);
+        await page.close();
+      }
+    }
+  });
+
+  test('a banner does not move the text that the user reads, at the top of the page or further down', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const long = workstream('a', { questions: Array.from({ length: 12 }, (_, i) => ({ ...decision.questions[0], id: `q${i}` })) });
+    const urls = [
+      await pages.round('reading', questions(...Array.from({ length: 12 }, (_, i) => `q${i}`))), await pages.brief('reading-brief', long),
+    ];
+    for (const width of [1280, 390]) {
+      for (const url of urls) {
+        for (const from of [0, 700]) {
+          const page = await browser.page(t, url, { width });
+          // The first list of alerts, which is empty, has to be there before the banner comes.
+          await sleep(300);
+          await page.eval((y) => scrollTo(0, y), from);
+          await page.eval(() => { (window as any).__read = document.elementFromPoint(innerWidth / 2, innerHeight / 2); });
+          const top = () => page.eval(() => new Promise<number>((done) => requestAnimationFrame(() => requestAnimationFrame(() =>
+            done((window as any).__read.getBoundingClientRect().top)))));
+          const before = await top();
+          for (const [status, count] of [[blocked('one'), 1], [null, 0]] as const) {
+            if (status) block(pages, 't1', status);
+            else pages.herdr.status('t1', null);
+            await until(async () => (await rows(page)).length, count);
+            assert.ok(Math.abs(await top() - before) <= 1, `${width} ${from} ${count}: ${before} is now ${await top()}`);
+          }
+          await page.close();
+        }
+      }
+    }
+  });
+
+  test('the banner stays in view and what sticks below it does not cover it', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t1', '/projects/shop', blocked('one')));
+    const url = await pages.round('sticky', questions(...Array.from({ length: 12 }, (_, i) => `q${i}`)));
+    for (const [width, bar] of [[1280, '.round > header'], [390, '#drawer-toggle']] as const) {
+      const page = await browser.page(t, url, { width });
+      await until(async () => (await rows(page)).length, 1);
+      await page.eval(() => scrollTo(0, 900));
+      await page.until((bar) => {
+        const banner = document.querySelector('#attention')!.getBoundingClientRect();
+        const other = document.querySelector(bar)!.getBoundingClientRect();
+        const covered = document.elementFromPoint(banner.x + banner.width / 2, banner.y + banner.height / 2);
+        return scrollY > 500 && banner.top >= 0 && banner.bottom < innerHeight / 2 &&
+          (other.top >= banner.bottom - 1 || other.bottom <= banner.top + 1) && Boolean(covered?.closest('#attention'));
+      }, true, bar);
+    }
+  });
+
+  test('tabs of one browser send one notification for each incident, without the command, also after a reload', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const url = await pages.brief('notify-blocked', workstream('api', decision));
+    const first = await browser.page(t, url);
+    const tabs = [first, ...await Promise.all([
+      browser.page(t, url, { context: first, waitForEventSource: false }),
+      browser.page(t, await pages.round('notify-grill', questions('a')), { context: first, waitForEventSource: false }),
+    ])];
+    const spy = (page: Page) => page.eval(() => {
+      (window as any).__sent = [];
+      class FakeNotification {
+        static permission = 'granted';
+        constructor(title: string, { body, tag }: { body: string; tag: string }) { (window as any).__sent.push({ title, body, tag }); }
+      }
+      Object.defineProperty(window, 'Notification', { configurable: true, value: FakeNotification });
+    });
+    const sent = async () => (await Promise.all(tabs.map((tab) => tab.eval(() => (window as any).__sent)))).flat()
+      .map(({ title, body }) => [title, body]).sort();
+    await Promise.all(tabs.map(spy));
+    block(pages, 't1', blocked('deploy --key hunter2'), 1_000);
+    for (const tab of tabs) await until(async () => (await rows(tab)).length, 1);
+    await until(sent, [['Blocked on permission', 't1 agy in shop']]);
+
+    // Every tab has the second alert only after it had its chance to send the first one again.
+    block(pages, 't2', blocked('Which?', 'question'), 2_000);
+    for (const tab of tabs) await until(async () => (await rows(tab)).length, 2);
+    await until(sent, [['Blocked on permission', 't1 agy in shop'], ['Waiting on an answer', 't2 agy in shop']]);
+    await sleep(200);
+    assert.equal((await sent()).length, 2);
+
+    const later = await browser.page(t, url, { context: first, waitForEventSource: false });
+    await spy(later);
+    for (const tab of tabs) await tab.close();
+    // A new copy of the script knows of no alert, like the page after a reload.
+    await later.eval(async () => (await import(new URL('../../attention.js?again', location.href).href)).refreshAttention());
+    await sleep(200);
+    assert.deepEqual(await later.eval(() => (window as any).__sent), []);
+  });
+
+  test('a list of alerts that fails or comes late does not replace a newer one', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const page = await browser.page(t, await pages.brief('late', workstream('api', decision)));
+    block(pages, 't1', blocked('one'));
+    await until(async () => (await rows(page)).length, 1);
+    const lost = page.fault('api/attention', 500);
+    block(pages, 't2', blocked('two'));
+    await lost.hit();
+    await until(async () => (await rows(page)).length, 2);
+    // A held fault would hold the request, and the server would answer it with what is new by then.
+    await page.eval(() => {
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!String(args[0]).endsWith('api/attention')) return res;
+        window.fetch = real;
+        const late = new Response(await res.text());
+        await new Promise<void>((release) => { (window as any).__release = release; });
+        return late;
+      };
+    });
+    block(pages, 't3', blocked('three'));
+    await page.until(() => '__release' in window, true);
+    pages.herdr.status('t1', null);
+    pages.herdr.status('t2', null);
+    const terminals = () => page.texts('#attention li b');
+    await until(terminals, ['t3']);
+    await page.eval(() => (window as any).__release());
+    await sleep(100);
+    assert.deepEqual(await terminals(), ['t3']);
+  });
+
+  test('the theme and the notification switch survive a reload of the settings, and the pages follow the theme', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('settings', workstream('a', decision)), {
+      before: () => {
+        (window as any).Notification = class { static permission = 'granted'; static requestPermission = async () => 'granted'; };
+      },
+    });
+    const chosen = () => page.eval(() => [
+      document.querySelector<HTMLInputElement>('#theme input:checked')?.value,
+      document.querySelector<HTMLInputElement>('#notifications')?.checked,
+      document.documentElement.style.colorScheme,
+    ]);
+    const reload = async () => {
+      await page.eval(() => { (window as any).__old = true; location.reload(); });
+      await page.until(() => !('__old' in window) && document.querySelector('#theme input:checked') !== null, true);
+    };
+    await page.click('#header-icons a[aria-label=Settings]');
+    await until(chosen, ['', true, '']);
+    await page.click('.option', 'Dark');
+    await page.click('#notifications');
+    await until(chosen, ['dark', false, 'dark']);
+    await reload();
+    assert.deepEqual(await chosen(), ['dark', false, 'dark']);
+
+    await page.click('#back');
+    await page.until(() => document.querySelector('main .workstream') !== null, true);
+    assert.equal(await page.eval(() => document.documentElement.style.colorScheme), 'dark');
+
+    await page.click('#header-icons a[aria-label=Settings]');
+    await until(chosen, ['dark', false, 'dark']);
+    await page.click('.option', 'Same as system');
+    await page.click('#notifications');
+    await until(chosen, ['', true, '']);
+    await reload();
+    assert.deepEqual(await chosen(), ['', true, '']);
+  });
+
+  test('the start page opens again after a reload, and lists what is new with the focus kept when the user comes back', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('start-desk', workstream('a', decision));
+    const page = await browser.page(t, url);
+    const titles = () => page.texts('main .title');
+    const link = new URL(url).pathname;
+    await page.eval(() => { location.href = '/'; });
+    await until(titles, ['start-desk']);
+    await page.eval(() => { (window as any).__old = true; location.reload(); });
+    await page.until(() => !('__old' in window) && document.querySelector('main .title') !== null, true);
+    assert.deepEqual(await titles(), ['start-desk']);
+
+    await page.eval((href) => document.querySelector<HTMLElement>(`a[href="${href}"]`)!.focus(), link);
+    await pages.round('start-grill', questions('a'));
+    await page.eval(() => { dispatchEvent(new Event('focus')); });
+    await until(async () => (await titles()).toSorted(), ['start-desk', 'start-grill']);
+    assert.equal(await page.eval(() => document.activeElement?.getAttribute('href')), link);
+    await page.click('main .title', 'start-grill');
+    await page.until(() => document.querySelector('#q-1-a') !== null, true);
+  });
+
+  /** A server of a copy of the pages, which can stop, change and start again at the same address. */
+  async function restartable(t: TestContext) {
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-restart-')));
+    const [home, copy] = ['home', 'agent-pages'].map((name) => join(scratch, name));
+    cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    symlinkSync('/usr/bin/true', join(scratch, 'open'));
+    symlinkSync('/usr/bin/false', join(scratch, 'hc'));
+    const holder = createServer();
+    await new Promise<void>((resolve) => holder.listen(0, '127.0.0.1', resolve));
+    const { port } = holder.address() as { port: number };
+    await new Promise((resolve) => holder.close(resolve));
+    const start = () => guard(join(scratch, 'run-noop'), [process.execPath, join(copy, 'serve.mts')], {
+      ...process.env,
+      HOME: scratch,
+      AI_NOTEBOOK_PATH: join(scratch, 'notebook'),
+      AGENT_PAGES_HOME: home,
+      AGENT_PAGES_HOST: '127.0.0.1',
+      AGENT_PAGES_URL: '',
+      AGENT_PAGES_PORT: String(port),
+      PATH: `${scratch}:${process.env.PATH}`,
+    });
+    let server = start();
+    t.after(async () => {
+      await server.stop();
+      rmSync(scratch, { recursive: true, force: true });
+    });
+    await until(() => existsSync(join(home, 'server.json')), true);
+    const { token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
+    const root = `http://127.0.0.1:${port}/${token}/`;
+    const tenant = '/projects/shop';
+    const post = async (path: string, name: string, body: object) => {
+      const res = await fetch(root + path, { method: 'POST', body: JSON.stringify({ dir: join(scratch, name), tenant, ...body }) });
+      assert.equal(res.status, 200, await res.text());
+      return dirId(join(scratch, name));
+    };
+    return {
+      stop: () => server.stop(),
+      start: () => { server = start(); },
+      changeAssets: () => appendFileSync(join(copy, 'base.css'), '\n/* changed */\n'),
+      round: async (round: object) => `${root}${tenantPath(tenant)}#${await post('api/push', 'grill', { topic: 'grill', round: { title: 'grill', ...round } })}`,
+      brief: async (extra: object) =>
+        `${root}${tenantPath(tenant)}ea/${await post('ea/api/push', 'desk', {
+          brief: { title: 'desk', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream('a', { ...decision, ...extra })] },
+        })}/`,
+      note: () => JSON.parse(readFileSync(join(scratch, 'grill', 'rounds', '1.json'), 'utf8')).questions[0].draft.notes,
+    };
+  }
+
+  test('a Grill and a Brief that are open while the server restarts keep what he types, save it and get the next push', async (t) => {
+    const server = await restartable(t);
+    const grill = await browser.page(t, await server.round(questions('a')));
+    const brief = await browser.page(t, await server.brief({}));
+    const SAVED = ':is(#q-1-a, .item) .saved';
+    const open = [[grill, NOTES], [brief, '[id="a/gate/notes"]']] as const;
+    for (const [page, notes] of open) {
+      await page.eval(() => { (window as any).__old = true; });
+      await page.click(notes);
+      await page.type('half');
+    }
+    await server.stop();
+    for (const [page] of open) {
+      await until(() => page.texts('.conn-banner'), ['Reconnecting to server…']);
+      await page.type(' typed');
+      await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
+      await until(() => page.texts(SAVED), ['Not saved: Failed to fetch']);
+    }
+    server.start();
+    for (const [page, notes] of open) {
+      await until(() => page.texts('.conn-banner'), []);
+      await until(() => page.texts(SAVED), ['Saved']);
+      assert.deepEqual([await page.value(notes), await page.eval(caret)], ['half typed', 2]);
+    }
+    assert.equal(server.note(), 'half typed');
+    await server.round(questions('b'));
+    await server.brief({ headline: 'After the restart.' });
+    await grill.until(() => document.querySelector('#q-1-b') !== null, true);
+    await until(() => brief.texts('.headline'), ['After the restart.']);
+    for (const [page] of open) {
+      assert.deepEqual([await page.eval(() => (window as any).__old), await page.eval(caret)], [true, 2]);
+    }
+  });
+
+  test('a Grill with text that is not saved offers the update of a new server, and one without reloads', async (t) => {
+    const server = await restartable(t);
+    const url = await server.round(questions('a'));
+    const [clean, dirty] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    for (const page of [clean, dirty]) await page.eval(() => { (window as any).__old = true; });
+    const offline = dirty.fault('api/draft', 'lost-request', Infinity);
+    await dirty.click(NOTES);
+    await dirty.type('kept');
+    await offline.hit();
+    await server.stop();
+    server.changeAssets();
+    server.start();
+    await clean.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
+    await until(() => dirty.texts('.update-banner span'), ['Update available']);
+    assert.deepEqual([await dirty.eval(() => (window as any).__old), await dirty.value(NOTES)], [true, 'kept']);
+    offline.end();
+    await until(() => clean.value(NOTES), 'kept');
+  });
+
+  test('"Go to session" on a grill focuses the agent pane, and says when the pane is gone', async (t) => {
+    const pages = await startPages(t);
+    const calls = join(pages.userHome, 'calls.log');
+    const bin = join(pages.userHome, 'herdr-app');
+    writeFileSync(bin, `#!/bin/sh\necho "$*" >> "${calls}"\n`, { mode: 0o755 });
+    const agentPane = { host: 'herdr', id: 't42', label: 'Herdr t42', bin, raise: ['-b', 'dev.herdr.app'] };
+    const page = await browser.page(t, await pages.round('go-grill', questions('a'), undefined, { agentPane }));
+    const GO = '.session-bar .go';
+    await page.click(GO);
+    await until(() => (existsSync(calls) ? readFileSync(calls, 'utf8').trim() : ''), 'do agent.focus --terminal t42');
+    writeFileSync(bin, '#!/bin/sh\nexit 1\n');
+    await page.click(GO);
+    await until(() => page.texts(GO), ['That pane is gone']);
+  });
+
+  test('a grill notifies of new questions only when the user does not look at it, and a click opens that grill', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.round('shown', questions('a'));
+    await pages.round('elsewhere', questions('z'));
+    const page = await browser.page(t, url, {
+      before: () => {
+        const sent: unknown[] = [];
+        (window as any).__sent = sent;
+        (window as any).Notification = class {
+          static permission = 'granted';
+          title: string;
+          constructor(title: string) { this.title = title; sent.push(this); }
+          close() {}
+        };
+      },
+    });
+    const sent = () => page.eval(() => (window as any).__sent.map((n: { title: string }) => n.title));
+    await pages.round('shown', questions('b'));
+    await page.until(() => document.querySelector('#q-1-b') !== null, true);
+    await pages.round('elsewhere', questions('y'));
+    await until(sent, ['elsewhere: your turn']);
+    await page.eval(() => (window as any).__sent[0].onclick());
+    await page.until(() => document.querySelector('#q-1-y') !== null, true);
+
+    await page.eval(() => localStorage.setItem('notifications', 'off'));
+    await pages.round('shown', questions('c'));
+    await until(() => page.texts('#sessions li:first-child .waiting'), ['3 to answer']);
+    assert.deepEqual(await sent(), ['elsewhere: your turn']);
+  });
+});

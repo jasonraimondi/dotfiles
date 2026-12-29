@@ -297,8 +297,8 @@ export type Pages = {
   notebook: string;
   /** The Herdr that the server follows. */
   herdr: ReturnType<typeof fakeHerdr>;
-  /** Pushes a round to the grill `name` and returns the address of the grill. */
-  round(name: string, round: object, tenant?: string): Promise<string>;
+  /** Pushes a round to the grill `name`, with extra push fields (such as `agentPane`), and returns the address of the grill. */
+  round(name: string, round: object, tenant?: string, extra?: Record<string, unknown>): Promise<string>;
   /** Ends the grill `name`, as its agent does. */
   done(name: string): Promise<void>;
   /** Pushes a brief to the desk `name` and returns the address of the desk. */
@@ -373,8 +373,8 @@ export async function startPages(t: TestContext): Promise<Pages> {
       writeFileSync(join(userHome, '.claude.json'), JSON.stringify({ projects: trusted }));
       return folder;
     },
-    async round(name, round, tenant = defaultTenant) {
-      await post('api/push', { dir: dir(name), topic: name, tenant, round: { title: name, ...round } });
+    async round(name, round, tenant = defaultTenant, extra = {}) {
+      await post('api/push', { dir: dir(name), topic: name, tenant, ...extra, round: { title: name, ...round } });
       return `${root}${tenantPath(tenant)}#${dirId(dir(name))}`;
     },
     done: (name) => post('api/done', { session: dirId(dir(name)) }),
@@ -737,4 +737,30 @@ async function openPage(
   if (waitForEventSource) await within(connected.promise, 'the event stream of the page');
   await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
   return page;
+}
+
+// What several test files push, and how they read it from a page.
+const options = [{ label: 'Yes', description: 'do it', recommended: true }, { label: 'No', description: 'do not' }];
+export const question = (id: string) => ({ id, header: id, question: `Question ${id}?`, options });
+export const questions = (...ids: string[]) => ({ questions: ids.map(question) });
+export const NOTES = '#q-1-a-notes';
+export const conflict = (page: Page) => page.texts('.conflict .newer');
+export const workstream = (id: string, extra = {}) => ({ id, name: id, status: 'waiting-on-you', headline: 'It waits.', ...extra });
+export const action = (message: string) => ({ actions: [{ id: 'send', text: 'Send it.', message }] });
+export const decision = { questions: [{ id: 'gate', question: 'Gate?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] };
+
+// These two run in the page.
+export const focused = () => document.activeElement?.id || document.activeElement?.className;
+export const caret = () => (document.activeElement as HTMLTextAreaElement).selectionStart;
+
+export const settled = [{ id: 'gate', decision: 'Drop the retry', reason: 'It never fires.' }, { id: 'name', decision: 'Call it shop' }];
+export const vetoBox = '[id="a/settled/gate/veto"]';
+export const label = (page: Page) => page.texts('#send .primary');
+export const vetoes = (page: Page) => page.texts('.settled li');
+
+export async function threeTenantBriefs(pages: Awaited<ReturnType<typeof startPages>>) {
+  const atlas = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('routing', decision));
+  const blog = await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
+  const shop = await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', decision));
+  return { atlas, blog, shop };
 }
