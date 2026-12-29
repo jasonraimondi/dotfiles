@@ -32,3 +32,4 @@ __pycache__/
 
 .gitleaks.private.toml
 .claude/worktrees/
+node_modules/

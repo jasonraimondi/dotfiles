@@ -38,6 +38,9 @@ node --test tests/agent-pages-pictures.test.mts  # Which pictures a push takes, 
 node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
 node --test tests/grill-blank.test.mts  # What counts as answered in a grill round (agent-pages/blank.mjs)
 node --test tests/agent-pages-settings.test.mts  # The theme and notification settings of a browser (agent-pages/settings.mjs)
+node --test tests/agent-pages-vendor.test.mts  # The vendored Preact and htm against the installed packages
+npm ci && npm run typecheck      # Type check the agent pages and their tests
+npm run vendor                   # Copy the installed Preact and htm into agent-pages/vendor/
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
 bash tests/merge-and-install.test.sh  # Merge and install a PR, with stubs for gh and setup-home.sh
@@ -128,6 +131,8 @@ Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and
 ### Pinned Dependencies
 
 prezto and the vim dracula theme are flake inputs, pinned by commit in `flake.lock`.
+
+The root `package.json` holds development packages only, at exact versions: the type checker, and the Preact and htm that `agent-pages/vendor/` copies. The pages have to run in a checkout where nobody ran `npm ci`, so code under `agent-pages/` imports only Node built-ins and its own files. `.npmrc` turns install scripts off and skips versions younger than a week.
 
 ## Conventions
 
