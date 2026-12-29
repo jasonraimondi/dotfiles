@@ -1,6 +1,7 @@
 import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { closeSync, fchmodSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { HttpError } from './http.mts';
 import { ensureHomeDir, home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
 const START_TIMEOUT_MS = 30_000;
@@ -122,7 +123,7 @@ export async function call(
     pageUrl(info, path),
     body === undefined ? undefined : { method: 'POST', body: JSON.stringify(body) },
   );
-  if (!res.ok) throw new Error(await res.text());
+  if (!res.ok) throw new HttpError(res.status, await res.text());
   return await res.json() as Record<string, unknown>;
 }
 

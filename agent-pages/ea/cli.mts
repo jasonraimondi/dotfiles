@@ -16,11 +16,12 @@ import {
   UsageError,
 } from '../client.mts';
 import { detectPane } from '../hosts.mts';
+import { HttpError } from '../http.mts';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
-import { Caller, claimHandover, claimOutcome, lastTaken, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk } from './handover.mts';
+import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
@@ -125,7 +126,9 @@ function currentTenantDesk(): string {
   return dir;
 }
 
-const caller = () => new Caller(claudePid(), terminalId());
+/** What tells the server which agent this is. */
+const whoAmI = () => ({ pid: claudePid(), start: process.env.EA_HANDOVER });
+const caller = () => new Caller(claudePid(), process.env.EA_HANDOVER);
 
 function next(args: string[]): number {
   if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
@@ -154,7 +157,7 @@ async function brief(args: string[]): Promise<number> {
     dir,
     tenant,
     agentPane: detectPane(process.env),
-    pid: claudePid(),
+    ...whoAmI(),
     ...(base !== undefined && { base }),
     ...(handled.length && { handled }),
     brief: content,
@@ -171,7 +174,7 @@ async function brief(args: string[]): Promise<number> {
 
 /** Sends what the EA writes to the server, which stores it and tells the open pages. */
 async function write(dir: string, entry: Record<string, unknown>): Promise<number> {
-  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), agentPane: detectPane(process.env), pid: claudePid(), ...entry });
+  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), agentPane: detectPane(process.env), ...whoAmI(), ...entry });
   console.log('Saved, and open pages show it.');
   return 0;
 }
@@ -198,7 +201,7 @@ const LEAVE_MS = 5_000;
 
 /** Whether the `wait` of the EA that handed the desk over still runs, after it had the time to end. */
 async function isOldWaitLeft(dir: string): Promise<boolean> {
-  const taken = lastTaken(dir);
+  const taken = takenOf(dir).at(-1);
   if (!taken) return false;
   const isLeft = () => liveWaiters(dir).some(({ agentPane, startedAt }) => agentPane?.id === taken.from.terminal && startedAt <= taken.at);
   const deadline = Date.now() + LEAVE_MS;
@@ -215,37 +218,30 @@ async function wait(args: string[]): Promise<number> {
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
   const me = caller();
-  const pending = 'nothing submitted yet';
   const print = (found: object) => {
     console.log(JSON.stringify(found, null, 2));
     return 0;
   };
-  if (placeOf(dir, me) === 'unclear' && await poll(timeout, pending, () => placeOf(dir, me) === 'unclear' ? undefined : 0)) return 2;
-  takeDesk(dir, me);
+  takeDesk(dir, me, terminalId());
   const outcome = claimOutcome(dir, me);
   if (outcome) return print(outcome);
-  /** An EA that offered the desk only watches. Everyone else has to be free to act on it. */
-  const isWatching = () => {
-    if (placeOf(dir, me) === 'watching') return true;
-    const refusal = refusalFor(dir, me);
-    if (refusal) throw new Error(refusal);
-    return false;
-  };
-  isWatching();
+  const refusal = refusalFor(dir, me);
+  if (refusal && placeOf(dir, me) !== 'watching') throw new Error(refusal);
   await acquireWaiter(dir, { replace: await isOldWaitLeft(dir) || replace, target: 'desk' });
-  if (!isWatching()) {
+  /** To watch for the outcome of a handover is no act on the desk. */
+  const isActing = () => !refusalFor(dir, me);
+  if (isActing()) {
     recordPane(dir, detectPane(process.env));
     recordEa(dir);
   }
   try {
-    return await poll(timeout, pending, () => {
-      const found = claimOutcome(dir, me) ??
-        (isWatching() ? null : claimSubmission(dir) ?? claimHandover(dir, me) ?? claimClose(dir));
+    return await poll(timeout, 'nothing submitted yet', () => {
+      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
     // It can have waited for days, and its agent goes on from here.
-    if (!refusalFor(dir, me)) recordPane(dir, detectPane(process.env));
+    if (isActing()) recordPane(dir, detectPane(process.env));
   }
 }
 
@@ -261,7 +257,11 @@ async function handover(args: string[]): Promise<number> {
   try {
     await call(info, 'ea/api/handover', { dir, note: resolve(note), pid: claudePid(), terminal });
   } catch (err) {
-    throw new Error(`the desk is still yours: ${(err as Error).message}. Run ea-page wait ${desk} in the background again, and offer the desk once that is settled`);
+    const { message } = err as Error;
+    if (!(err instanceof HttpError && err.status === 409)) {
+      throw new Error(`it is not known whether the desk is offered: ${message}. Run ea-page next ${desk}, and do only what it says`);
+    }
+    throw new Error(`the desk is still yours: ${message}. Run ea-page wait ${desk} in the background again. Then run ea-page next ${desk}, because the wait that was stopped can have claimed a submission without printing it. Offer the desk once that is settled`);
   }
   console.log(`The desk is offered. Now run ea-page wait ${desk} in the background, which prints the outcome. The fresh EA starts only while that runs. Until then do nothing, on the desk or outside it.`);
   return 0;

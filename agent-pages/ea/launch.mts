@@ -12,7 +12,8 @@ import { tenantName, tenantOf } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
 import { formatWaiter, liveWaiters, matchesWaiter } from '../waiter.mts';
 import {
-  type Handover, handoverOf, type Holder, isOffered, lastTaken, type Outcome, outcomesOf, readHandover, settle, updateHandover, writeHandover,
+  damageOf, type Handover, handoverOf, type Holder, isMarked, isSameAgent, type Outcome, outcomesOf, readHandover, setMark, settle, startOf,
+  takenOf, updateHandover, writeHandover,
 } from './handover.mts';
 import { eaOf, type Memory, readMemory } from './memory.mts';
 
@@ -82,8 +83,9 @@ export type EaState = {
 export type HandoverNews =
   | { state: 'asked'; tokens: number; isLate: boolean }
   | { state: 'cannot'; tokens: number; why: string }
-  | { state: 'taken'; at: string; isSilent: boolean; close?: string }
-  | { state: 'failed'; at: string; why: string; offered: boolean; lost: boolean };
+  /** `silent` is the terminal of a fresh EA that has written nothing, and `close` that of an old one that the user can close. */
+  | { state: 'taken'; at: string; silent?: string; close?: string }
+  | { state: 'failed'; at: string; why: string; lost: boolean };
 
 type Terminal = {
   address: string;
@@ -132,7 +134,7 @@ function seenPanes({ dir, agentPane }: LaunchDesk): SeenPane[] {
   if (agentPane && !seen.some(({ pane }) => pane.id === agentPane.id)) {
     seen.push({ pane: agentPane, at: lastChange(dir, ['briefs']), forget: () => {} });
   }
-  const taken = outcomesOf(dir).filter(({ outcome }) => outcome === 'taken');
+  const taken = takenOf(dir);
   // An EA that handed the desk over is out, but the next session in its terminal is not.
   return seen.filter(({ pane, at }) => !taken.some((end) => end.from.terminal === pane.id && at <= Date.parse(end.at)));
 }
@@ -349,7 +351,12 @@ export class Launcher {
     const desk = this.#options.desk(id);
     if (!desk) throw new HttpError(404, 'no such desk');
     const { dir, tenant } = desk;
-    if (isOffered(dir)) return handingOver(readHandover(dir)!);
+    const damaged = damageOf(dir);
+    if (damaged) {
+      return say('refused', `This page cannot tell which EA works here, because it cannot read the file ${shown(damaged)}. Until that is repaired no EA reads what you send, but it is kept. Ask an agent on your Mac to repair the file.`);
+    }
+    const now = handoverOf(dir);
+    if (now?.hand.offeredAt && !now.end) return handingOver(now.hand);
     adoptFresh(dir);
     const panes = seenPanes(desk);
     const waiters = liveWaiters(dir);
@@ -432,7 +439,7 @@ export class Launcher {
     const why = unfit(tenant);
     if (why) return why;
     if (isTrusted(realpathSync(tenant))) return null;
-    return `Claude Code does not trust ${shown(tenant)} yet. Open Claude Code in that folder on your Mac once and accept its question, then start your EA here.`;
+    return `Claude Code does not trust ${shown(tenant)} yet. Open Claude Code in that folder on your Mac once and accept its question, so that an EA can start there.`;
   }
 
   /** Starts an EA for a desk unless one is open, or can be. */
@@ -465,8 +472,8 @@ export class Launcher {
     writeJson(launchPath(desk.dir), { ...launch, ...(terminal ? { terminal } : { error }) });
   }
 
-  /** Runs an EA in a new terminal, whose name and label tell the EA before handover `h` from the one after it. */
-  async #run(id: string, { dir, tenant }: LaunchDesk, h: number): Promise<{ address?: string; error?: string; isUnclear?: boolean }> {
+  /** Runs an EA in a new terminal, whose name and label tell the EA before handover `h` from the one after it. `isFresh` when it comes to take the desk. */
+  async #run(id: string, { dir, tenant }: LaunchDesk, h: number, isFresh = false): Promise<{ address?: string; error?: string; isUnclear?: boolean }> {
     const claude = this.#options.find('claude');
     if (!claude) return { error: 'this server does not find the claude command.' };
     const herdr = this.#options.find('herdr-app');
@@ -478,8 +485,10 @@ export class Launcher {
       'run', '--bg', '--json', '--no-parent', '--name', name,
       '--label', `ea.desk=${id}`, '--label', 'ea.by=page', ...(h ? ['--label', `ea.handover=${h}`] : []), '--label', `herdr.space=${space}`,
       '--cwd', tenant!, '--',
-      '/bin/zsh', '-lc', 'exec "$0" "$1"', claude,
+      // `exec` keeps the process number, so it is also that of Claude Code.
+      '/bin/zsh', '-lc', isFresh ? 'EA_HANDOVER="$2:$$" exec "$0" "$1"' : 'exec "$0" "$1"', claude,
       `/ea The Briefs page started you for the desk ${shellQuote(dir)}. Begin with ea-page next on it.`,
+      ...(isFresh ? [startOf(id, h)] : []),
     );
     const answer = parseAnswer(code === 0 ? stdout : stderr);
     if (code === 0 && typeof answer?.address === 'string') return { address: answer.address };
@@ -609,15 +618,15 @@ export class Launcher {
 
   async #tend(id: string): Promise<void> {
     const desk = this.#options.desk(id);
-    if (!desk) return;
-    const now = handoverOf(desk.dir);
-    if (now && !now.end) return now.hand.offeredAt ? this.#tendOffer(id, desk, now.hand) : this.#tendRequest(id, desk.dir, now.hand);
-    if (now?.end?.outcome === 'taken') await this.#tendTaken(id, desk.dir, now.hand);
-    if (now?.end?.outcome === 'called off') await this.#tendCalledOff(id, desk.dir, now.hand, now.end);
-    // While a fresh EA that came too late can still run, its handover has to stay the newest one, which keeps it off the desk.
-    const last = readHandover(desk.dir);
-    if (now?.end?.outcome === 'called off' && last?.launchedAt && !last.stoppedAt) return;
-    await this.#askIfFull(id, desk);
+    if (!desk || damageOf(desk.dir)) return;
+    const { dir } = desk;
+    const { hand, end } = handoverOf(dir) ?? {};
+    if (hand && !end) await (hand.offeredAt ? this.#tendOffer(id, desk, hand) : this.#tendRequest(id, dir, hand));
+    else {
+      if (hand && end) await (end.outcome === 'taken' ? this.#tendTaken(id, dir, end) : this.#tendCalledOff(id, dir, hand, end));
+      await this.#askIfFull(id, desk);
+    }
+    await this.#endOldOnes(id, dir);
   }
 
   /** How full the EA of a desk is, or null when that is not known for sure. */
@@ -635,7 +644,7 @@ export class Launcher {
     const { from, tokens } = full;
     const ends = outcomesOf(dir);
     if (ends.some((end) => end.offered && end.from.pid === from.pid && matchesWaiter(from.pid, end.from.at) !== false)) return;
-    const taken = lastTaken(dir);
+    const taken = takenOf(dir).at(-1);
     if (taken && Date.now() - Date.parse(taken.at) < REST_MS) return;
     const told = readJson(toldPath(dir)) as { at: string } | null;
     if (existsSync(askPath(dir)) || (told && Date.now() - Date.parse(told.at) <= AGREE_MS)) return;
@@ -665,115 +674,119 @@ export class Launcher {
     const fresh = to ? await this.#terminal(to) : await this.#labelled(id, h);
     if (!to && fresh) updateHandover(dir, h, { to: fresh.address, launchedAt: launchedAt ?? new Date().toISOString() });
     const isLate = Date.now() - Date.parse(launchedAt ?? offeredAt!) > STEP_MS;
-    if (fresh === null && runs === false) return this.#callOff(id, dir, hand, 'both EAs ended before it was done', true);
+    if (fresh === null && runs === false) return this.#callOff(id, dir, hand, 'both EAs closed before it was done', true);
     if (runs !== true) return;
     const watches = liveWaiters(dir);
     if (watches.some(({ pid, startedAt }) => matchesWaiter(pid, startedAt) === true)) {
-      if (launchedAt && isLate) return this.#callOff(id, dir, hand, `the fresh EA did not take the desk within ${STEP_MS / 60_000} minutes`);
-      if (fresh === null && to) return this.#callOff(id, dir, hand, 'the fresh EA ended before it took the desk');
+      if (launchedAt && isLate) return this.#callOff(id, dir, hand, `the fresh EA was not ready within ${STEP_MS / 60_000} minutes`);
+      if (fresh === null && to) return this.#callOff(id, dir, hand, 'the fresh EA closed before it was ready');
       if (fresh === null) return this.#launchFresh(id, desk, hand);
     } else if (fresh === null && watches.length === 0 && isLate) {
-      return this.#callOff(id, dir, hand, 'the EA did not wait for its outcome');
+      return this.#callOff(id, dir, hand, 'your EA stopped before it was done');
     }
   }
 
-  async #launchFresh(id: string, desk: LaunchDesk, { h, launchedAt }: Handover): Promise<void> {
+  async #launchFresh(id: string, desk: LaunchDesk, hand: Handover): Promise<void> {
     const { dir, tenant } = desk;
     const refusal = this.#refusal(tenant);
+    if (refusal) return this.#callOff(id, dir, hand, `this page cannot start an EA: ${refusal}`);
     // The mark comes first, because a server that ends now must know that a terminal can exist.
-    if (!refusal) updateHandover(dir, h, { launchedAt: launchedAt ?? new Date().toISOString() });
-    const run = refusal ? { error: `this page cannot start an EA: ${refusal}` } : await this.#run(id, desk, h);
-    if (run.address) updateHandover(dir, h, { to: run.address });
-    else if (!run.isUnclear) {
-      updateHandover(dir, h, { stoppedAt: new Date().toISOString() });
-      await this.#callOff(id, dir, readHandover(dir)!, `the fresh EA could not start: ${run.error}`);
-    }
+    updateHandover(dir, hand.h, { launchedAt: hand.launchedAt ?? new Date().toISOString() });
+    const { address: to, error, isUnclear } = await this.#run(id, desk, hand.h, true);
+    if (to) updateHandover(dir, hand.h, { to });
+    else if (!isUnclear) return this.#callOff(id, dir, readHandover(dir)!, `the fresh EA could not start: ${error}`);
     this.#changed(id);
   }
 
   async #callOff(id: string, dir: string, hand: Handover, why: string, lost?: true): Promise<void> {
     const end = settle(dir, hand, { outcome: 'called off', why: why.replace(/\.$/, ''), ...(lost && { lost }) });
     this.#changed(id);
-    if (end.outcome === 'called off') await this.#tendCalledOff(id, dir, readHandover(dir)!, end);
+    if (end.outcome === 'called off') await this.#tendCalledOff(id, dir, hand, end);
   }
 
-  /** Ends the fresh EA that came too late, then starts an EA when none is left. */
-  async #tendCalledOff(id: string, dir: string, hand: Handover, end: Outcome): Promise<void> {
-    if (hand.launchedAt && !hand.stoppedAt) {
-      const fresh = await this.#labelled(id, hand.h);
-      if (fresh === undefined) return;
-      if (fresh) await this.#kill(fresh.address);
-      // Herdr can still be about to make a terminal for a start that it did not answer.
-      else if (!hand.to && Date.now() - Date.parse(hand.launchedAt) < SHELL_MS) return;
-      updateHandover(dir, hand.h, { stoppedAt: new Date().toISOString() });
-    }
-    const launch = readLaunch(dir);
-    if (end.lost && !(launch && launch.at > end.at)) await this.#start(id);
+  /** Starts an EA when none is left, and ends the terminal of the fresh one. That can come up late, also after an error, and has no way to the desk. */
+  async #tendCalledOff(id: string, dir: string, { h, launchedAt }: Handover, end: Outcome): Promise<void> {
+    if (end.lost && !((readLaunch(dir)?.at ?? '') > end.at)) await this.#start(id);
+    if (!launchedAt || Date.now() - Date.parse(end.at) > REST_MS) return;
+    const fresh = await this.#labelled(id, h);
+    if (fresh) await this.#kill(fresh.address);
   }
 
-  async #tendTaken(id: string, dir: string, { h, from, to, saidAt, endedAt }: Handover): Promise<void> {
+  /** Starts one more EA when the fresh one ended before it wrote anything. */
+  async #tendTaken(id: string, dir: string, { h, to }: Outcome): Promise<void> {
     adoptFresh(dir);
-    if (!saidAt) {
-      if (readLaunch(dir)?.terminal === to && await this.#terminal(to!) === null) await this.#start(id);
-      return;
+    const launch = readLaunch(dir);
+    if (isMarked(dir, h, 'said') || !to || launch?.terminal !== to.terminal || launch.closedAt) return;
+    if (await this.#terminal(to.terminal) === null) await this.#start(id);
+  }
+
+  /** Ends the terminals of the EAs that handed the desk over, each once the next EA has written on the desk. */
+  async #endOldOnes(id: string, dir: string): Promise<void> {
+    for (const { h, from } of takenOf(dir)) {
+      if (!isMarked(dir, h, 'said') || isMarked(dir, h, 'ended')) continue;
+      const old = await this.#terminal(from.terminal);
+      if (old === undefined) continue;
+      if (old) {
+        // The user can still talk with it in its terminal.
+        if (!isOwn(old, id) || old.status === 'working' || old.status === 'blocked') continue;
+        // Herdr could have given the address to a new terminal since.
+        if (matchesWaiter(from.pid, from.at) !== true) continue;
+        if (!await this.#requireQuiet(from.terminal).then(() => true, () => false)) continue;
+        await this.#kill(from.terminal);
+      }
+      setMark(dir, h, 'ended');
+      this.#changed(id);
     }
-    if (endedAt) return;
-    const old = await this.#terminal(from.terminal);
-    if (old === undefined) return;
-    if (old) {
-      // The user can still talk with it in its terminal.
-      if (!isOwn(old, id) || old.status === 'working' || old.status === 'blocked') return;
-      if (!await this.#requireQuiet(from.terminal).then(() => true, () => false)) return;
-      await this.#kill(from.terminal);
-    }
-    updateHandover(dir, h, { endedAt: new Date().toISOString() });
-    this.#changed(id);
   }
 
   /** What to tell the user of a handover, given the memory of his EA. */
   news(id: string, memory: Memory | null | undefined): HandoverNews | undefined {
     const desk = this.#options.desk(id)!;
-    const now = handoverOf(desk.dir);
-    if (now && !now.end) {
-      const { tokens, askedAt, offeredAt } = now.hand;
+    const { dir } = desk;
+    if (damageOf(dir)) return undefined;
+    const { hand, end } = handoverOf(dir) ?? {};
+    if (hand && !end) {
+      const { tokens, askedAt, offeredAt } = hand;
       return offeredAt ? undefined : { state: 'asked', tokens, isLate: Date.now() - Date.parse(askedAt) > REST_MS };
     }
-    if (now?.end) {
-      const { hand: { own, from, saidAt, endedAt }, end: { outcome, at, why = '', offered, lost } } = now;
-      const age = Date.now() - Date.parse(at);
-      const close = outcome === 'taken' && saidAt && !own && !endedAt ? from.terminal : undefined;
-      if (outcome === 'called off' && age < NEWS_MS) return { state: 'failed', at, why, offered, lost: Boolean(lost) };
-      if (close || (outcome === 'taken' && age < NEWS_MS)) return { state: 'taken', at, isSilent: !saidAt && age > STEP_MS, ...(close && { close }) };
+    const ageOf = ({ at }: Outcome) => Date.now() - Date.parse(at);
+    if (end?.outcome === 'called off' && end.offered && ageOf(end) < NEWS_MS) {
+      return { state: 'failed', at: end.at, why: end.why ?? '', lost: Boolean(end.lost) };
+    }
+    const taken = takenOf(dir);
+    const last = taken.at(-1);
+    const close = taken.find(({ h, own }) => !own && isMarked(dir, h, 'said') && !isMarked(dir, h, 'ended'))?.from.terminal;
+    if (last && (close || ageOf(last) < NEWS_MS)) {
+      const silent = ageOf(last) > STEP_MS && !isMarked(dir, last.h, 'said') ? readLaunch(dir)?.terminal : undefined;
+      return { state: 'taken', at: last.at, ...(silent && { silent }), ...(close && { close }) };
     }
     if (!memory?.tokens || memory.tokens < this.#options.fullTokens) return undefined;
-    const last = seenPanes(desk)[0]?.pane;
-    const why = last?.host === 'herdr' ? this.#refusal(desk.tenant) : 'it does not run in Herdr, so this page cannot see its helpers.';
+    const why = seenPanes(desk)[0]?.pane.host === 'herdr'
+      ? this.#refusal(desk.tenant)
+      : 'it does not run in Herdr. When it suits you, close it there and start a new one here.';
     return why ? { state: 'cannot', tokens: memory.tokens, why } : undefined;
   }
 }
 
 /** Remembers that the EA that has a desk since a handover wrote on it, once it has also waited there. */
 export function recordFirstWrite(dir: string, terminal: string | undefined): void {
-  const now = handoverOf(dir);
-  if (!now?.end || now.hand.saidAt || !(now.end.outcome === 'taken' || now.end.lost)) return;
+  const end = handoverOf(dir)?.end;
+  if (!end || !(end.outcome === 'taken' || end.lost)) return;
   const ea = eaOf(dir);
-  if (terminal && ea?.terminal === terminal && ea.at >= now.end.at) updateHandover(dir, now.hand.h, { saidAt: new Date().toISOString() });
+  if (terminal && ea?.terminal === terminal && ea.at >= end.at) setMark(dir, end.h, 'said');
 }
 
 const refuse = (why: string) => new HttpError(409, why);
 
 /** The number of the handover that gave the desk to its EA, or 0 when none did. */
-const holderOf = (dir: string) => lastTaken(dir)?.h ?? 0;
-
-const isSameAgent = (ea: { pid?: number; terminal?: string } | null, { pid, terminal }: Holder) =>
-  ea?.pid === pid && ea.terminal === terminal;
+const holderOf = (dir: string) => takenOf(dir).at(-1)?.h ?? 0;
 
 /** Makes the EA that took a desk the one that the page started there. The wait that takes it tells the server nothing. */
 function adoptFresh(dir: string): void {
-  const now = handoverOf(dir);
-  const { launchedAt: at, to: terminal } = now?.hand ?? {};
-  if (now?.end?.outcome !== 'taken' || !at || (readLaunch(dir)?.at ?? '') >= at) return;
-  writeJson(launchPath(dir), { at, terminal, upAt: now.end.at } satisfies Launch);
+  const { hand, end } = handoverOf(dir) ?? {};
+  const at = hand?.launchedAt;
+  if (!at || !end?.to || (readLaunch(dir)?.at ?? '') >= at) return;
+  writeJson(launchPath(dir), { at, terminal: end.to.terminal, upAt: end.at } satisfies Launch);
 }
 
 const isOwn = (terminal: Terminal | null | undefined, id: string): terminal is Terminal =>

@@ -460,7 +460,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     const hand = { h: 1, from: { pid: process.pid, at: now, terminal: 't5' }, own: false, tokens: 251_700, askedAt: now };
     const put = (more: object, end?: object) => {
       writeFileSync(join(dir, 'handover.json'), JSON.stringify({ ...hand, ...more }));
-      if (end) writeFileSync(join(dir, 'handover.1.outcome'), JSON.stringify({ h: 1, from: hand.from, offered: true, at: now, ...end }));
+      if (end) writeFileSync(join(dir, 'handover.1.outcome'), JSON.stringify({ h: 1, from: hand.from, own: false, offered: true, at: now, ...end }));
     };
     const shows = async (expected: string[], selector = '.handover') => {
       await until(async () => {
@@ -470,9 +470,9 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     };
     await shows([]);
     put({});
-    await shows(['Your EA is full (about 252,000 tokens) and hands over when its helpers finish.']);
+    await shows(['Your EA’s memory is nearly full (about 252,000 tokens). When its helpers are done, a fresh EA replaces it. You need to do nothing.']);
     put({ askedAt: new Date(Date.now() - 61 * 60_000).toISOString() });
-    await shows(['Your EA is full (about 252,000 tokens) and hands over when its helpers finish. For more than an hour there was no quiet moment.']);
+    await shows(['Your EA’s memory is nearly full (about 252,000 tokens). When its helpers are done, a fresh EA replaces it. This has already taken more than an hour, because your EA is still busy. You need to do nothing.']);
 
     put({ offeredAt: now });
     await shows(['A fresh EA is taking over. What you send is kept for it.'], '.ea-state');
@@ -484,14 +484,21 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await shows(['A fresh EA is taking over. What you send is kept for it.'], '.ea-state');
     assert.deepEqual(pages.herdr.runs(), []);
 
-    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken' });
+    const to = { pid: process.pid, at: now, terminal: 't9' };
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to });
     await shows([`A fresh EA took over at ${await time(now)}.`]);
-    put({ offeredAt: now, launchedAt: now, to: 't9', saidAt: now });
-    await shows([`A fresh EA took over at ${await time(now)}. You can close the tab of the old one in Herdr on your Mac (t5).`]);
-    put({ offeredAt: now }, { outcome: 'called off', why: 'the fresh EA ended before it took the desk' });
-    await shows([`The handover to a fresh EA failed at ${await time(now)}: the fresh EA ended before it took the desk. Your EA goes on.`]);
+    const earlier = new Date(Date.now() - 11 * 60_000).toISOString();
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to, at: earlier });
+    await shows([`A fresh EA took over at ${await time(earlier)}. It has written nothing here yet. Look at it in Herdr on your Mac (t9).`]);
+    writeFileSync(join(dir, 'handover.1.said'), '');
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to });
+    await shows([`A fresh EA took over at ${await time(now)}. The old one does nothing more. You can close its tab in Herdr on your Mac (t5).`]);
+    put({ offeredAt: now }, { outcome: 'called off', why: 'the fresh EA closed before it was ready' });
+    await shows([`The change to a fresh EA failed at ${await time(now)}: the fresh EA closed before it was ready. Your EA goes on as before, and this page does not try again with it. You need to do nothing.`]);
     put({}, { outcome: 'called off', offered: false, why: 'the memory of the EA was cut to about 60,000 tokens first' });
-    await shows(['Your EA does not hand over now: the memory of the EA was cut to about 60,000 tokens first.']);
+    await shows([]);
+    writeFileSync(join(dir, 'handover.1.outcome'), '');
+    await shows([`This page cannot tell which EA works here, because it cannot read the file ${join(dir, 'handover.1.outcome')}. Until that is repaired no EA reads what you send, but it is kept. Ask an agent on your Mac to repair the file.`], '.ea-state .status');
     assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
   });
 

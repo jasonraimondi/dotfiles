@@ -705,8 +705,8 @@ function openItems(root: string): OpenItem[] {
 }
 
 /** Refuses what an agent writes on a desk that is not its own now, because of a handover. */
-function requirePlace(dir: string, { pid }: Record<string, unknown>, agentPane: AgentPane | null | undefined): void {
-  const refusal = refusalFor(dir, new Caller(typeof pid === 'number' ? pid : undefined, agentPane?.id));
+function requirePlace(dir: string, { pid, start }: Record<string, unknown>): void {
+  const refusal = refusalFor(dir, new Caller(typeof pid === 'number' ? pid : undefined, typeof start === 'string' ? start : undefined));
   if (refusal) throw new HttpError(409, `${refusal}. Nothing was stored`);
 }
 
@@ -742,7 +742,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   }
   const brief = parseBrief(body.brief);
   const agentPane = parseAgentPane(body.agentPane);
-  if (existingPath) requirePlace(existingPath, body, agentPane);
+  if (existingPath) requirePlace(existingPath, body);
   const handled = existingPath ? parseHandled(existingPath, body.handled) : [];
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
@@ -1078,7 +1078,7 @@ const writeEntry = async (tabs: Tabs, req: Request['req']) => {
   const current = dir && currentBrief(dir);
   if (!dir || !current) throw new HttpError(404, 'no such desk: push a brief first');
   const agentPane = parseAgentPane(body.agentPane);
-  requirePlace(dir, body, agentPane);
+  requirePlace(dir, body);
   const handled = parseHandled(dir, body.handled);
   const { ids } = conversationsIn(dir, current.brief);
   appendEntry(dir, parseEntry(body, {

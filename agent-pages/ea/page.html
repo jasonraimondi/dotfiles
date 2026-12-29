@@ -1042,21 +1042,21 @@ function inWork({ since, changed }) {
 
 const about = (n) => (Math.round(n / 1000) * 1000).toLocaleString();
 
-/** How the handover of a full EA goes, and the status whose mark it borrows. */
-function handoverLine({ state, tokens, at, why, isLate, isSilent, close, offered, lost }) {
+/** How the change from a full EA to a fresh one goes, and the status whose mark it borrows. */
+function handoverLine({ state, tokens, at, why, isLate, silent, close, lost }) {
+  const full = () => `Your EA’s memory is nearly full (about ${about(tokens)} tokens)`;
   switch (state) {
     case 'asked': return {
-      mark: isLate ? 'unread' : undefined,
-      text: `Your EA is full (about ${about(tokens)} tokens) and hands over when its helpers finish.${isLate ? ' For more than an hour there was no quiet moment.' : ''}`,
+      text: `${full()}. When its helpers are done, a fresh EA replaces it. ${isLate ? 'This has already taken more than an hour, because your EA is still busy. ' : ''}You need to do nothing.`,
     };
-    case 'cannot': return { mark: 'unread', text: `Your EA is full (about ${about(tokens)} tokens) and cannot hand over by itself: ${why}` };
+    case 'cannot': return { mark: 'unread', text: `${full()}, and this page cannot replace it: ${why}` };
     case 'taken': return {
-      mark: isSilent || close ? 'unread' : 'done',
-      text: `A fresh EA took over at ${clockTime(at)}.${isSilent ? ' It has not written here since.' : ''}${close ? ` You can close the tab of the old one in Herdr on your Mac (${close}).` : ''}`,
+      mark: silent ? 'unread' : 'done',
+      text: `A fresh EA took over at ${clockTime(at)}.${silent ? ` It has written nothing here yet. Look at it in Herdr on your Mac (${silent}).` : ''}${close ? ` The old one does nothing more. You can close its tab in Herdr on your Mac (${close}).` : ''}`,
     };
-    case 'failed': return offered
-      ? { mark: 'unread', text: `The handover to a fresh EA failed at ${clockTime(at)}: ${why}. ${lost ? 'The page starts another one.' : 'Your EA goes on.'}` }
-      : { text: `Your EA does not hand over now: ${why}.` };
+    case 'failed': return {
+      text: `The change to a fresh EA failed at ${clockTime(at)}: ${why}. ${lost ? 'This page starts another one.' : 'Your EA goes on as before, and this page does not try again with it.'} You need to do nothing.`,
+    };
   }
 }
 

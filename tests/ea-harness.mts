@@ -10,7 +10,8 @@ export type Fake = { address: string; status: { state: string } | null; program:
 /** A home, a notebook, a trusted repository and a desk, with a Herdr that keeps its terminals in memory. */
 export function setUp(t: TestContext) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ea-launch-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // A command that a test did not wait for can still write a file.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
   const [home, notebook, tenant, dir, pagesHome] = ['user', 'notebook', 'code/shop', 'desk', 'home'].map((name) => {
     const folder = join(root, name);
     mkdirSync(folder, { recursive: true });
