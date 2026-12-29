@@ -579,7 +579,7 @@ nav.addEventListener('drop', (e) => {
 
 function finalAnswer(round, q) {
   const { selected, notes, unclear } = q.draft;
-  const parts = [...selected, unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean);
+  const parts = [...(unclear ? ['Asked to explain'] : selected), notes.trim()].filter(Boolean);
   if (parts.length) return parts.join(' · ');
   if (round.status === 'closed') return 'Answered in chat';
   const accepted = acceptedBlank(round, q);
@@ -721,7 +721,7 @@ function Question({ round, q, number }) {
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${attachments} notes=${notes} onRemove=${open ? removeAttachment : null} />
-      ${open && unclear && selected.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
+      ${unclear && selected.length ? html`<div class="unsent">Marked as unclear, so ${open ? 'Submit does not send your pick' : 'your pick was not sent'}.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>
