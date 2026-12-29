@@ -19,6 +19,9 @@ import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
 /** How long a tab of an earlier server gets to connect again. Chromium takes about 3 seconds. */
 const RECONNECT_MS = 5_000;
 
+/** Longer than the 2 minutes for which Caddy keeps an idle connection, so that Caddy closes it first. */
+const KEEP_ALIVE_MS = 150_000;
+
 /** The open tabs of every page. A tab listens on the channel its page names. */
 export class Tabs {
   #channels = new Map<ServerResponse, string>();
@@ -399,7 +402,7 @@ export async function serve(pages: Page[]): Promise<void> {
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };
 
-  const server = createServer((req, res) => {
+  const server = createServer({ keepAliveTimeout: KEEP_ALIVE_MS }, (req, res) => {
     handle(req, res).catch((err: unknown) => {
       if (res.headersSent) return res.end();
       if (err instanceof HttpError) {
