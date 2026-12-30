@@ -1084,7 +1084,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     linear.setKey(null);
     await fetch(`${root}api/linear/check`, { method: 'POST' });
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => page.texts('.tickets .about p'), ['The server cannot read the key.']);
     await page.eval(() => { (window as any).__old = true; });
     await server.stop();
@@ -1108,7 +1108,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     linear.setKey(null);
     await fetch(`${root}api/linear/check`, { method: 'POST' });
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => page.texts('.tickets .about p'), ['The server cannot read the key.']);
     const count = (path: string) => page.eval((end) => performance.getEntriesByType('resource').filter(({ name }) => name.includes(end)).length, path);
     const [asked, keys, tickets, views] = [linear.asked.length, linear.keyCalls().length, await count('api/tickets'), await count('api/view')];

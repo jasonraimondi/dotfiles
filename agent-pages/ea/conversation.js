@@ -347,15 +347,18 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     `;
   }
 
-  function NewRequest({ current }) {
+  /** `children` stand beside the button. */
+  function NewRequest({ current, children }) {
     landed = landed.filter((id) => id !== current);
-    if (!linkOf()) return null;
+    if (!linkOf()) return html`<div class="ways">${children}</div>`;
     const pending = pendingOf(null);
     const elsewhere = getView().workstreams.filter((ws) => landed.includes(ws.id));
     return html`
-      ${composer(NEW).open ? html`
-        <${Composer} id=${NEW} label="What do you want to work on?" closable />
-      ` : html`<button type="button" class="new-request" id=${`${fieldId(NEW)}/open`} onClick=${() => open(NEW)}>New request</button>`}
+      <div class="ways">
+        ${composer(NEW).open ? null : html`<button type="button" class="new-request" id=${`${fieldId(NEW)}/open`} onClick=${() => open(NEW)}>New request</button>`}
+        ${children}
+      </div>
+      ${composer(NEW).open ? html`<${Composer} id=${NEW} label="What do you want to work on?" closable />` : null}
       ${pending.length ? html`<ol class="lines">${pending}</ol>` : null}
       <div class="landed" role="status">${elsewhere.map((ws) => html`
         <p key=${ws.id}>Sent: <a href=${`#${encodeURIComponent(ws.id)}`}>open ${ws.name}</a></p>

@@ -553,6 +553,7 @@ export function drawer(toggle, panel) {
     if (isOpen() && e.relatedTarget && !host.contains(e.relatedTarget)) set(false);
   });
   addEventListener('hashchange', () => set(false));
+  return { close: () => set(false) };
 }
 
 /**

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import type { Browser } from 'playwright';
+import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
   action, caret, decision, focused, NOTES, picksOfAll, questions, spots, startPages, threeKinds, until, workstream,
 } from './page-harness.mts';
@@ -137,5 +141,29 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     });
     assert.equal(selected.trimEnd(), ` keep();\n-  old();\n+  ${long}`);
     assert.equal(isWide, false);
+  });
+
+  // Safari gives a tapped button no focus, so nothing but the tap itself can close the menu.
+  test('the row in the menu on a phone closes the menu and shows the tickets', async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'webkit-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    linear.issues = Array.from({ length: 30 }, (_, i) => issue(`SHOP-${i + 1}`, `Pot ${i + 1}`));
+    const pages = await startPages(t, linear.env);
+    const url = await pages.brief('shop-desk', workstream('checkout', decision));
+    await turnOn(new URL('../..', url).href, SHOP);
+    const page = await openPage(t, browser, url, 'phone');
+    await page.tap('#drawer-toggle');
+    await until(() => texts(page, '#drawer .tickets-row'), ['Your tickets 30']);
+    await page.tap('#drawer .tickets-row');
+    assert.equal(await page.locator('#drawer').isVisible(), false);
+    assert.deepEqual(await page.evaluate(() => {
+      const heading = document.querySelector('.tickets[open] > summary')!;
+      const gap = heading.getBoundingClientRect().top - document.querySelector('#drawer-toggle')!.getBoundingClientRect().bottom;
+      return [document.activeElement === heading, gap >= 0 && gap <= 12 ? 'in view' : gap];
+    }), [true, 'in view']);
+    await page.tap('.tickets > summary');
+    await until(() => texts(page, '.tickets'), []);
+    await page.waitForFunction(() => document.activeElement?.id === 'open-tickets');
   });
 });

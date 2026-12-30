@@ -25,7 +25,8 @@
   #drawer a[aria-current="page"] { position: relative; background: var(--selected); }
   #drawer a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   #drawer a[aria-current="page"] .status { color: inherit; }
-  #drawer a:focus-visible { outline-offset: -2px; }
+  #drawer :is(a, .tickets-row):focus-visible { outline-offset: -2px; }
+  #drawer .tickets-row { display: block; width: 100%; padding: 0.5rem 0.75rem; font-size: var(--fs); font-weight: 400; text-align: start; background: none; border: 0; border-radius: 0; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
   #drawer .ready { margin-inline-start: auto; }
   #drawer .waiting { float: inline-end; margin-inline-start: 0.4rem; }
@@ -185,8 +186,11 @@
   .composer .problem { font-size: var(--small); font-weight: 600; color: var(--error); }
   .composer .problem:empty { display: none; }
   .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
-  .requests:not(:has(*)) { display: none; }
-  .requests .new-request { justify-self: start; }
+  .requests:not(:has(> :not(.ways:empty))) { display: none; }
+  .ways { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .ways:empty { display: none; }
+  .ways button { max-width: 100%; }
+  .total { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted); }
   .ea-state { min-height: var(--tap, 1.75rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
   :is(.ea-state, .handover) .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); }
   :is(.ea-state, .handover) .status::before { line-height: var(--lh); }
@@ -196,6 +200,9 @@
   .saved-ideas, .tickets { min-width: 0; font-size: var(--fs-note); }
   :is(.saved-ideas, .tickets) > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
   .saved-ideas li, .tickets li { padding: 0.6rem 0.25rem; border-block-start: 1px solid var(--line-soft); }
+  /* While it is closed, the buttons that open it stand for it. */
+  .tickets:not([open]) { display: none; }
+  .tickets { scroll-margin-block-start: 0.5rem; }
   .tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
   .tickets .what { flex: 1; min-width: 0; }
   .tickets .composer { flex: 1 0 100%; min-width: 0; }
@@ -300,7 +307,7 @@
   }
 
   @media (hover: hover) {
-    #drawer a:hover { background: var(--hover); }
+    #drawer :is(a, .tickets-row):hover { background: var(--hover); }
     #drawer a[aria-current="page"]:hover { background: var(--selected); }
     summary:hover { background: var(--hover); }
     .tally button.waiting:hover { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
@@ -314,7 +321,7 @@
     @container content (width < 36rem) { .tally .parts { flex-basis: 100%; } }
     .tools { gap: 0.25rem 0.35rem; }
     .tools button { padding-inline: 0.65rem; }
-    #drawer a { padding-block: 0.7rem; }
+    #drawer :is(a, .tickets-row) { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a, .tickets a { padding-block: 0.65rem; }
@@ -485,11 +492,7 @@ const talk = conversations({
     location.hash = encodeURIComponent(id);
     return true;
   },
-  showTickets() {
-    openFolds.add('tickets');
-    // Preact does not know that he closed the fold since it last drew.
-    $('.tickets')?.setAttribute('open', '');
-  },
+  showTickets,
   goTo: goToMessage,
 });
 if (talk.openTickets().length) openFolds.add('tickets');
@@ -500,6 +503,23 @@ const linear = tickets({
   talk,
   draw: () => keepPlace(draw),
 });
+
+function showTickets() {
+  openFolds.add('tickets');
+  // Preact does not know that he closed the fold since it last drew.
+  $('.tickets')?.setAttribute('open', '');
+}
+function goToTickets() {
+  menu.close();
+  showTickets();
+  $('.tickets').scrollIntoView({ behavior: 'instant' });
+  $('.tickets > summary').focus({ preventScroll: true, focusVisible: true });
+}
+function toggleTickets(e) {
+  toggleFold('tickets')(e);
+  // The heading that he closed the list with is gone, and the focus with it.
+  if (!e.currentTarget.open && [document.body, $('summary', e.currentTarget)].includes(document.activeElement)) $('#open-tickets')?.focus();
+}
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const savedLine = (target, field = 'notes') => {
@@ -1333,6 +1353,7 @@ function Tabs() {
   const tabs = (workstreams) => workstreams.map((ws) => html`<${Tab} key=${ws.id} ws=${ws} />`);
   return html`
     <ul id="tabs">${tabs(view.workstreams.filter((ws) => !isDone(ws)))}</ul>
+    <${linear.TicketsButton} class="tickets-row" onClick=${goToTickets} />
     ${done.length ? html`
       <details id="done" class="shelf">
         <summary id="done-name" class="group-name">Done <span class="count">${done.length}</span><span class="waiting" hidden=${open === 0}>${open}</span></summary>
@@ -1501,7 +1522,9 @@ function Brief() {
           <span class="parts" hidden=${!toAnswer}>${parts}</span>
         </div>
         <div class="requests">
-          <${talk.NewRequest} current=${current} />
+          <${talk.NewRequest} current=${current}>
+            <${linear.TicketsButton} id="open-tickets" onClick=${goToTickets} />
+          <//>
           ${view.links.ea ? html`
             <div class="ea-state">
               <span class="status" role="status" data-status=${startError ? 'blocked' : ea?.state === 'none' && isUnread ? 'unread' : EA_MARKS[ea?.state]}>${startError || ea?.text}</span>
@@ -1510,7 +1533,7 @@ function Brief() {
             <p class="meter">${meter()}</p>
             ${handover ? html`<p class="handover"><span class="status" data-status=${handover.mark}>${handover.text}</span></p>` : null}
           ` : null}
-          <${linear.Tickets} open=${openFolds.has('tickets')} onToggle=${toggleFold('tickets')} />
+          <${linear.Tickets} open=${openFolds.has('tickets')} onToggle=${toggleTickets} />
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>
       ` : null}
@@ -2091,7 +2114,7 @@ document.addEventListener('input', revealSend);
 visualViewport.addEventListener('resize', revealSend);
 
 drawHeader();
-drawer($('#drawer-toggle'), $('#drawer'));
+const menu = drawer($('#drawer-toggle'), $('#drawer'));
 draw();
 
 addEventListener('hashchange', () => {

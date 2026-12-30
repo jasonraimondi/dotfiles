@@ -661,7 +661,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await turnOn(root, SHOP);
     const open = async (options = {}) => {
       const page = await browser.page(t, url, { width: 390, ...options });
-      await page.click('.tickets > summary');
+      await page.click('#open-tickets');
       await until(async () => (await rows(page)).length, 3);
       return page;
     };
