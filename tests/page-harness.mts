@@ -459,6 +459,8 @@ export type Page = {
   value(selector: string): Promise<string>;
   /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
   click(selector: string, text?: string): Promise<void>;
+  /** Taps with a finger like `click`, or `offset` pixels away from the centre. */
+  tap(selector: string, text?: string, offset?: { x?: number; y?: number }): Promise<void>;
   /** Drags from one visible element to another with real mouse or touch input. */
   drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean; longPressMs?: number }): Promise<{ release(): Promise<void> }>;
   /** Presses a keyboard key with optional modifiers. */
@@ -665,6 +667,14 @@ async function openPage(
     return isOnTop(now) && now.x === before.x && now.y === before.y ? now : null;
   }
 
+  async function locate(selector: string, ...text: [string?]) {
+    let at: Awaited<ReturnType<typeof target>> = null;
+    const deadline = Date.now() + TIMEOUT_MS;
+    while (!(at = await page.eval(target, selector, ...text)) && Date.now() < deadline) await sleep(POLL_MS);
+    assert.ok(at, `nothing to point at: ${selector} ${text}`);
+    return at;
+  }
+
   const page: Page = {
     async eval(fn, ...args) {
       const { result, exceptionDetails } = await send('Runtime.evaluate', {
@@ -678,22 +688,17 @@ async function openPage(
       [...document.querySelectorAll(s)].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
     value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
     async click(selector, ...text) {
-      let at: Awaited<ReturnType<typeof target>> = null;
-      const deadline = Date.now() + TIMEOUT_MS;
-      while (!(at = await page.eval(target, selector, ...text)) && Date.now() < deadline) await sleep(POLL_MS);
-      assert.ok(at, `nothing to click: ${selector} ${text}`);
+      const at = await locate(selector, ...text);
       for (const type of ['mousePressed', 'mouseReleased']) {
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
     },
+    async tap(selector, text, { x = 0, y = 0 } = {}) {
+      const at = await locate(selector, ...(text === undefined ? [] : [text]) as [string?]);
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + x, y: at.y + y, id: 1 }] });
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    },
     async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false, longPressMs = 0 } = {}) {
-      const locate = async (selector: string) => {
-        let at: Awaited<ReturnType<typeof target>> = null;
-        const deadline = Date.now() + TIMEOUT_MS;
-        while (!(at = await page.eval(target, selector)) && Date.now() < deadline) await sleep(POLL_MS);
-        assert.ok(at, `nothing to drag: ${selector}`);
-        return at;
-      };
       const from = await locate(fromSelector);
       const to = await locate(toSelector);
       if (touch) {

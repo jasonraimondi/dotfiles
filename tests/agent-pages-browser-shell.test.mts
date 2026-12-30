@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import {
-  type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, questions, startBrowser,
+  action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
@@ -76,7 +76,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const pages = await startPages(t);
     const { shop } = await threeTenantBriefs(pages);
     const [phone, desktop] = await Promise.all([
-      browser.page(t, shop, { width: 390 }),
+      browser.page(t, shop, { width: 390, touch: true }),
       browser.page(t, shop),
     ]);
     await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
@@ -91,6 +91,29 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
     assert.equal(await phone.eval(() => location.pathname), shopPath, 'touch drag suppresses tap navigation');
     await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+  });
+
+  test('a finger that lands beside a tenant circle opens that tenant, and the next tenant shows at the edge of a phone', async (t) => {
+    const pages = await startPages(t);
+    const names = ['atlas', 'blog', 'cargo', 'depot', 'easel', 'forum', 'garden', 'harbor', 'index'];
+    for (const name of names) await pages.briefIn(`/projects/${name}`, `${name}-desk`, workstream('api', decision));
+    const url = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('api', decision));
+    const sizes = (page: Page) => page.eval(() => {
+      const [target, next] = [...document.querySelectorAll('#tenants a[data-tenant]')].map((a) => a.getBoundingClientRect());
+      const [circle, nextCircle] = [...document.querySelectorAll('#tenants [data-tenant] .circle')].map((c) => c.getBoundingClientRect());
+      return { target: [target.width, target.height], next: [next.x - target.x, next.y - target.y], circle: [circle.width, circle.height], room: nextCircle.x - circle.right };
+    });
+    const [phone, desktop] = await Promise.all([browser.page(t, url, { width: 390, touch: true }), browser.page(t, url)]);
+    for (const page of [phone, desktop]) await until(async () => (await tenantCircles(page)).length, 10);
+    assert.deepEqual(await sizes(phone), { target: [52, 52], next: [52, 0], circle: [36, 36], room: 16 });
+    assert.deepEqual(await sizes(desktop), { target: [49, 44], next: [0, 44], circle: [32, 32], room: -32 });
+    assert.equal(await phone.eval(() => [...document.querySelectorAll('#tenants .circle')].filter((circle) => {
+      const { left, right } = circle.getBoundingClientRect();
+      return left < innerWidth && right > innerWidth;
+    }).length), 1, 'a circle is cut by the edge, which shows that there are more');
+
+    await phone.tap('#tenants a[data-tenant^="cargo-"]', undefined, { x: 24 });
+    await phone.until(() => document.querySelector('#tenant')?.textContent, 'cargo');
   });
 
   test('SSE refresh during active drag does not clobber drag, and failed save re-syncs from server', async (t) => {
@@ -602,6 +625,56 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await page.eval(() => (window as any).__release());
     await sleep(100);
     assert.deepEqual(await terminals(), ['t3']);
+  });
+
+  /** What takes text and has a font under 16px, at which a phone zooms in on the focus. */
+  const smallFields = (page: Page) => page.eval(() =>
+    [...document.querySelectorAll<HTMLElement>('input, textarea, select, [contenteditable]')]
+      .filter((e) => !(e instanceof HTMLInputElement && ['checkbox', 'radio', 'file'].includes(e.type)))
+      .map((e) => ({ name: e.id || e.outerHTML.slice(0, 60), size: parseFloat(getComputedStyle(e).fontSize) }))
+      .filter(({ size }) => size < 16)
+      .map(({ name, size }) => `${name}: ${size}px`));
+
+  test('no field on any page is small enough for a phone to zoom in on it', async (t) => {
+    const pages = await startPages(t);
+    const desk = await pages.brief('fields', workstream('api', { ...decision, ...action('One'), settled }));
+    const grill = await pages.round('fields-grill', { ...questions('a'), settled });
+    const requests = `${(await pages.round('no-desk', questions('a'), pages.repository('empty'))).split('#')[0]}ea/`;
+    const open = (url: string) => browser.page(t, url, { width: 390, touch: true });
+    const [brief, asked, first] = await Promise.all([desk, grill, requests].map(open));
+
+    const states: [Page, string, string | undefined, string][] = [
+      [brief, '[id="api/gate/Yes"]', undefined, '[id="api/gate/notes"]'],
+      [brief, '[id="api/send/edit"]', undefined, '[id="api/send/message"]'],
+      [brief, '[id="api/settled/gate/veto"]', undefined, '[id="api/settled/gate/notes"]'],
+      [brief, 'button', 'Message', '[id="api/steer"]'],
+      [brief, 'button', 'New request', '#new-request'],
+      [brief, '#overall-notes', undefined, '#overall-notes'],
+      [asked, NOTES, undefined, NOTES],
+      [asked, 'label.veto', undefined, 'input.veto-reason'],
+      [first, 'button', 'New request', '.composer select'],
+    ];
+    for (const [page, button, text, field] of states) {
+      await page.tap(button, text);
+      await page.until((field) => document.querySelector(field)?.checkVisibility() ?? false, true, field);
+      assert.deepEqual(await smallFields(page), [], `after a tap on ${text ?? button}`);
+    }
+  });
+
+  test('the text to read on a phone is no smaller than 16px on any page', async (t) => {
+    const pages = await startPages(t);
+    const desk = await pages.brief('sizes', workstream('api', questions('a')));
+    const [brief, grill] = await Promise.all([desk, await pages.round('sizes-grill', questions('a'))]
+      .map((url) => browser.page(t, url, { width: 390, touch: true })));
+    const sizes = (page: Page, selector: string) => page.eval((selector) =>
+      ['body', selector].map((s) => getComputedStyle(document.querySelector(s)!).fontSize), selector);
+    for (const page of [brief, grill]) assert.deepEqual(await sizes(page, '.option .desc'), ['16px', '16px']);
+    await brief.tap('#header-icons a[aria-label=Settings]');
+    await brief.until(() => document.querySelector('.about') !== null, true);
+    assert.deepEqual(await sizes(brief, '.about'), ['16px', '16px']);
+    await brief.eval(() => { location.href = '/'; });
+    await brief.until(() => document.querySelector('main .title') !== null, true);
+    assert.deepEqual(await sizes(brief, 'main .title'), ['16px', '16px']);
   });
 
   test('the theme and the notification switch survive a reload of the settings, and the pages follow the theme', async (t) => {

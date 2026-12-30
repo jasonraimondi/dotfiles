@@ -131,7 +131,7 @@ const STYLE = `
     a.blocked:hover { text-decoration: underline; }
   }
   @media (pointer: coarse) {
-    :root { --row: 2.75rem; }
+    :root { --fs: 16px; --small: 14px; --fs-pill: 13px; --fs-title: 23px; --row: 2.75rem; }
     a.blocked { min-height: 2.75rem; padding-inline: 0.9rem; }
   }
   @media (forced-colors: active) {
