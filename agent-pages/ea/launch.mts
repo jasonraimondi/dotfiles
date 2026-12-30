@@ -10,12 +10,12 @@ import { HttpError, isRecord } from '../http.mts';
 import { dirId, home, readJson, writeJson } from '../store.mts';
 import { tenantName, tenantOf } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
-import { formatWaiter, liveWaiters, matchesWaiter } from '../waiter.mts';
+import { formatWaiter, isSuspended, liveWaiters, matchesWaiter } from '../waiter.mts';
 import {
   type Caller, damageOf, type Handover, handoverOf, type Holder, isMarked, isSameAgent, type Outcome, outcomesOf, readHandover, setMark, settle, startOf,
   takenOf, updateHandover, writeHandover,
 } from './handover.mts';
-import { eaOf, type Memory, readMemory } from './memory.mts';
+import { eaOf, isUsedSince, type Memory, readMemory } from './memory.mts';
 
 /** Runs a program and gives what it printed. `code` is null when it did not run or did not end in time. */
 export type Exec = (bin: string, args: string[]) => Promise<{ code: number | null; stdout: string; stderr: string }>;
@@ -44,7 +44,7 @@ const SETTLE_MS = 10_000;
 const NEWS_MS = 24 * 60 * 60_000;
 /** How many terminals Herdr is asked about at once. */
 const ASK_AT_ONCE = 4;
-/** The states of a record of work that is over. */
+/** The states of an agent, or of a record of its work, in which nothing goes on. */
 const OVER = new Set(['idle', 'done', 'error']);
 const SHELLS = new Set(['zsh', 'bash', 'sh', 'fish', 'nu', 'dash', 'ksh', 'login']);
 
@@ -83,8 +83,11 @@ export type EaState = {
 export type HandoverNews =
   | { state: 'asked'; tokens: number; isLate: boolean }
   | { state: 'cannot'; tokens: number; why: string }
-  /** `silent` is the terminal of a fresh EA that has written nothing, and `close` that of an old one that the user can close. */
-  | { state: 'taken'; at: string; silent?: string; close?: string }
+  /**
+   * `silent` is the terminal of a fresh EA that has written nothing, and `close` that of an old one that the user can
+   * close. `endable` is the number of its handover, when the page can try to end it.
+   */
+  | { state: 'taken'; at: string; silent?: string; close?: string; endable?: number }
   | { state: 'failed'; at: string; why: string; lost: boolean };
 
 type Terminal = {
@@ -106,6 +109,15 @@ function readLaunch(dir: string): Launch | null {
   const saved = readJson(launchPath(dir));
   return isRecord(saved) && typeof saved.at === 'string' && Number.isFinite(Date.parse(saved.at)) ? saved as Launch : null;
 }
+
+const closesOldPath = () => join(home(), 'close-old.json');
+
+/** Whether the server also ends an old EA that it did not start, on every desk. */
+export function closesOld(): boolean {
+  const saved = readJson(closesOldPath());
+  return isRecord(saved) && saved.on === true;
+}
+export const setClosesOld = (on: boolean) => writeJson(closesOldPath(), { on }, 0o600);
 
 const panesOf = (dir: string) => join(home(), 'panes', dirId(dir));
 
@@ -246,6 +258,8 @@ type Options = {
   desk(id: string): LaunchDesk | undefined;
   /** Every desk by id, to look for a quiet one. */
   ids(): string[];
+  /** The folder of every desk, also of one without a brief. */
+  dirs(): string[];
   /** Whether nothing on a desk is left to do for its EA. */
   isIdle(dir: string): boolean;
   /** Whether the user sent something for his EA that no agent has read. */
@@ -532,14 +546,15 @@ export class Launcher {
     return terminals.filter(isRecord).filter((t) => t.parent === address).map((t) => String(t.address));
   }
 
-  /** Throws with what runs in a live terminal besides its agent, or when Herdr does not say. */
-  async #requireQuiet(address: string): Promise<void> {
+  /** Throws with what runs in a live terminal besides its agent, or when Herdr does not say. Gives the terminal as it was last. */
+  async #requireQuiet(address: string): Promise<Terminal> {
     const children = await this.#childrenOf(address);
     if (!children) throw refuse('Herdr does not say whether a terminal that it started still runs');
     if (children.length) throw refuse(`terminals that it started still run: ${children.join(', ')}`);
     const terminal = await this.#terminal(address);
     if (!terminal) throw refuse('Herdr does not show this terminal');
     if (terminal.running.length) throw refuse(`Herdr shows that something still runs in it: ${terminal.running.join(', ')}`);
+    return terminal;
   }
 
   /** Ends a terminal, and throws when it does not end. */
@@ -724,21 +739,59 @@ export class Launcher {
 
   /** Ends the terminals of the EAs that handed the desk over, each once the next EA has written on the desk. */
   async #endOldOnes(id: string, dir: string): Promise<void> {
-    for (const { h, from } of takenOf(dir)) {
-      if (!isMarked(dir, h, 'said') || isMarked(dir, h, 'ended')) continue;
-      const old = await this.#terminal(from.terminal);
-      if (old === undefined) continue;
-      if (old) {
-        // The user can still talk with it in its terminal.
-        if (!isOwn(old, id) || old.status === 'working' || old.status === 'blocked') continue;
-        // Herdr could have given the address to a new terminal since.
-        if (matchesWaiter(from.pid, from.at) !== true) continue;
-        if (!await this.#requireQuiet(from.terminal).then(() => true, () => false)) continue;
-        await this.#kill(from.terminal);
-      }
-      setMark(dir, h, 'ended');
-      this.#changed(id);
+    for (const end of takenOf(dir)) {
+      if (isMarked(dir, end.h, 'said') && !isMarked(dir, end.h, 'ended')) await this.#endOld(id, dir, end);
     }
+  }
+
+  /** Whether the agent that lost a desk is the EA of another one, or waits there. */
+  #hasOtherDesk(dir: string, { pid, terminal }: Holder): boolean {
+    return this.#options.dirs().some((other) => {
+      if (other === dir) return false;
+      const ea = eaOf(other);
+      return (ea?.pid === pid && matchesWaiter(pid, ea.at) !== false) || liveWaiters(other).some((w) => w.agentPane?.id === terminal);
+    });
+  }
+
+  /** Ends the terminal of one old EA, or gives the reason why it stays. One that the page did not start ends only when the user pressed for it, or set that. */
+  async #endOld(id: string, dir: string, { h, from, at }: Outcome, isPressed = false): Promise<string | undefined> {
+    const old = await this.#terminal(from.terminal);
+    if (old === undefined) return 'Herdr does not answer';
+    if (old) {
+      const needsLeave = !isPressed && !isOwn(old, id);
+      if (needsLeave && !closesOld()) return 'the page did not start it';
+      // Herdr could have given the address to a new terminal since.
+      const runs = matchesWaiter(from.pid, from.at);
+      if (runs === null) return 'this page cannot tell whether the old session still runs';
+      if (!runs) return 'the old session has already ended, but its tab is still open. Close that tab in Herdr on your Mac';
+      const isStopped = isSuspended(from.pid);
+      if (isStopped === null) return 'this page cannot tell whether the old session still runs';
+      if (isStopped) return 'it is suspended in its tab, where another session can run now. Look at it in Herdr on your Mac';
+      if (this.#hasOtherDesk(dir, from)) return 'it is the EA of another brief now';
+      if (needsLeave && await isUsedSince(from, at) !== false) return 'the user can have gone on to use it';
+      try {
+        // This look comes last, because the user can still talk with it in its terminal.
+        const busy = busyWith(await this.#requireQuiet(from.terminal));
+        if (busy) return busy;
+      } catch (err) {
+        return (err as Error).message;
+      }
+      await this.#kill(from.terminal);
+    }
+    setMark(dir, h, 'ended');
+    this.#changed(id);
+  }
+
+  /** Ends the old EA of handover `h` for the user. It throws, and the terminal stays, when anything speaks against it. */
+  closeOld(id: string, h: number): Promise<void> {
+    return this.#inTurn(id, async () => {
+      const { dir } = this.#options.desk(id)!;
+      const end = takenOf(dir).find((taken) => taken.h === h);
+      if (!end || !isMarked(dir, h, 'said')) throw refuse('this desk has no old session to close');
+      if (isMarked(dir, h, 'ended')) return;
+      const why = await this.#endOld(id, dir, end, true);
+      if (why) throw refuse(why);
+    });
   }
 
   /** What to tell the user of a handover, given the memory of his EA. */
@@ -757,10 +810,12 @@ export class Launcher {
     }
     const taken = takenOf(dir);
     const last = taken.at(-1);
-    const close = taken.find(({ h, own }) => !own && isMarked(dir, h, 'said') && !isMarked(dir, h, 'ended'))?.from.terminal;
-    if (last && (close || ageOf(last) < NEWS_MS)) {
+    const open = taken.filter(({ h, own }) => !own && isMarked(dir, h, 'said') && !isMarked(dir, h, 'ended'));
+    const endable = open.find(({ from }) => matchesWaiter(from.pid, from.at));
+    const old = endable ?? open[0];
+    if (last && (old || ageOf(last) < NEWS_MS)) {
       const silent = ageOf(last) > STEP_MS && !isMarked(dir, last.h, 'said') ? readLaunch(dir)?.terminal : undefined;
-      return { state: 'taken', at: last.at, ...(silent && { silent }), ...(close && { close }) };
+      return { state: 'taken', at: last.at, ...(silent && { silent }), ...(old && { close: old.from.terminal, ...(endable && { endable: endable.h }) }) };
     }
     if (!memory?.tokens || memory.tokens < this.#options.fullTokens) return undefined;
     const why = seenPanes(desk)[0]?.pane.host === 'herdr'
@@ -806,6 +861,14 @@ function adoptFresh(dir: string): void {
 
 const isOwn = (terminal: Terminal | null | undefined, id: string): terminal is Terminal =>
   terminal?.labels['ea.desk'] === id && terminal.labels['ea.by'] === 'page';
+
+/** What an old EA does, or undefined when it surely does nothing. */
+function busyWith({ status, program }: Terminal): string | undefined {
+  if (status === 'working') return 'it is working. Wait until it is done';
+  if (status === 'blocked') return 'it waits on a prompt. Answer it in Herdr on your Mac';
+  if (status === null || !OVER.has(status)) return 'Herdr does not say what it does';
+  return program === null || SHELLS.has(program) ? 'a shell is in front of it in its tab. Look at it in Herdr on your Mac' : undefined;
+}
 
 function parseAnswer(text: string): Record<string, unknown> | null {
   try {

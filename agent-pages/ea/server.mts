@@ -21,7 +21,7 @@ import {
 } from '../attach.mts';
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
-import { HttpError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
+import { HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isTicketNumber, TICKET_WARNING, ticketRef, type TicketRef } from '../linear.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -50,7 +50,7 @@ import {
 } from './conversation.mts';
 import { historyOf } from './history.mts';
 import { Caller, refusalFor } from './handover.mts';
-import { type EaState, Launcher, recordFirstWrite, recordPane, unfit } from './launch.mts';
+import { closesOld, type EaState, Launcher, recordFirstWrite, recordPane, setClosesOld, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
@@ -990,6 +990,7 @@ const fullTokens = Number(process.env.EA_HANDOVER_TOKENS);
 const launcher = new Launcher({
   desk: (id) => desks()[id],
   ids: () => shownDesks(null).map(({ id }) => id),
+  dirs: () => Object.values(desks()).map(({ dir }) => dir),
   isIdle(dir) {
     const { unread, unhandled, tasks } = deskFacts(dir);
     return unread.length + unhandled.length === 0 && !tasks.some((t) => t.state === 'doing');
@@ -1017,10 +1018,14 @@ function startFor(id: string, req: Request['req'], { mode }: Record<string, unkn
 /** The states in which an EA is open, or can be. */
 const OPEN = new Set<EaState['state']>(['waiting', 'working', 'stuck', 'unknown']);
 
-/** The state of the EA of a desk with how full its memory is and how a handover goes. The page asks for all at once, so a number that changes with each step causes no push. */
-async function withMemory(id: string, dir: string, { terminal, ...state }: EaState) {
+/** The state of the EA of a desk with how full its memory is and how a handover goes. The page asks for all at once, so a number that changes with each step causes no push. `at` is where the API of the desk is. */
+async function withMemory(id: string, dir: string, at: string, { terminal, ...state }: EaState) {
   const memory = OPEN.has(state.state) ? await readMemory(dir, terminal) : undefined;
-  return { ...state, memory, handover: launcher.news(id, memory) };
+  const news = launcher.news(id, memory);
+  if (news?.state !== 'taken') return { ...state, memory, handover: news };
+  const { endable, ...handover } = news;
+  const links: Links = endable === undefined ? {} : { close: { href: `${at}close-old?handover=${endable}`, method: 'POST' } };
+  return { ...state, memory, handover: { ...handover, links } };
 }
 
 /** The page of a tenant without a brief has this in place of the id of a desk. */
@@ -1460,6 +1465,15 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     await launcher.offer(known, offer);
     return sendJson(res, { ok: true });
   }
+  if (path === 'api/close-old') {
+    if (req.method === 'POST') {
+      if (!fromPage(req)) throw new HttpError(403, 'only the page may set this');
+      const { on } = await readJsonBody(req);
+      if (typeof on !== 'boolean') throw new InputError('on is not true or false');
+      setClosesOld(on);
+    }
+    return sendJson(res, { on: closesOld(), links: { choose: { href: `${base}${MOUNT}api/close-old`, method: 'POST' } } satisfies Links });
+  }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
     if (!newest && !tenant) return sendText(res, 404, 'no brief yet');
@@ -1471,6 +1485,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
   if (id.startsWith(NEW_DESK) && rest.length) return handleNewDesk({ req, res, path, query, tenant, site }, id, rest.join('/'));
   const dir = desks()[id]?.dir;
   if (!dir || rest.length === 0) return sendText(res, 404, 'no such desk');
+  const at = `${base}${MOUNT}${id}/api/`;
   switch (`${req.method} ${rest.join('/')}`) {
     case 'GET ':
       return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
@@ -1522,10 +1537,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, sent);
     }
     case 'GET api/ea':
-      return sendJson(res, await withMemory(id, dir, await launcher.look(id)));
+      return sendJson(res, await withMemory(id, dir, at, await launcher.look(id)));
     case 'POST api/start':
       if (!fromPage(req)) throw new HttpError(403, 'only the page may start an EA');
-      return sendJson(res, await withMemory(id, dir, await launcher.start(id)));
+      return sendJson(res, await withMemory(id, dir, at, await launcher.start(id)));
+    case 'POST api/close-old':
+      if (!fromPage(req)) throw new HttpError(403, 'only the page may close a session');
+      await launcher.closeOld(id, Number(query.get('handover')));
+      return sendJson(res, await withMemory(id, dir, at, await launcher.look(id)));
     case 'POST api/focus': {
       const pane = desks()[id]?.agentPane;
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');

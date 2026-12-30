@@ -1,0 +1,108 @@
+# Agent Pages
+
+How the local pages of `ea-page` and `grill-page` work, and the rules that a change to them has to keep. The rest of the repository is covered by `../AGENTS.md`.
+
+## Commands
+
+Run these from the root of the checkout.
+
+```bash
+bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts'  # Every suite but the browser ones, in parallel
+node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
+npm ci && npx playwright install webkit  # Install the WebKit that the next command drives; repeat after a Playwright update
+node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
+bash tests/agent-pages-attention-hook.test.sh  # Feed the Claude Code hook fake requests, with a stub for curl
+npm ci && npm run typecheck      # Type check the pages and their tests
+npm run vendor                   # Copy the installed Preact and htm into agent-pages/vendor/
+```
+
+Each suite is named for what it covers, so run the one for your area alone while you work.
+
+## Pages and the server
+
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`.
+
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session.
+
+The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
+
+### Scripts
+
+A page script draws with Preact and `htm`, with no build step: its import map names the copies in `agent-pages/vendor/` by relative URL, and `ui.js` holds what the pages share. The script keeps its data in module variables and redraws from the root with `draw()`; a keyed list is what keeps a field the user is typing in across a push.
+
+The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`, `ea/tickets.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why.
+
+### Tenants, the token and `/`
+
+All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips an optional `t/<tenant>/` after the token before it routes, so every page, API route and shared file answers at both depths and a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, or everything when it is null, and builds each link to an item from `Site.root` and that item's own tenant.
+
+The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
+
+`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token.
+
+## Browser tests
+
+A change to focus, the caret, scrolling, or what a page does when a request fails, hangs or loses its reply gets a case in the `tests/agent-pages-browser-<area>.test.mts` file that covers it, in place of a harness of its own; `tests/page-harness.mts` has real keys and clicks, several devices, those network faults, and the helpers that more than one of these files uses. Give each case its own `startPages`, and wait for a state with `until` or `fault().hit()`.
+
+## Reloads and settings
+
+The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
+
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Two choices count on every device, so the server keeps them: Linear, for each tenant, and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+
+## Blocked and working agents
+
+`attention.mts` keeps the list of blocked agents and counts the working ones of each tenant, which with the tasks in progress of its newest brief (`Page.doing`) decide the ring of its circle. A change of work reloads every open page, so it is told only for a tenant that a page lists, and at most every 3 seconds.
+
+It runs one `hc events --json` while a tab is open and for 20 seconds after the last one or after a look at `/`, which waits at most a second for the first list, and `claude/hooks/agent-pages-attention.sh` adds the command that a Claude Code session asks about through `api/attention`, which takes a POST from this machine only.
+
+`attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
+
+## Conversations
+
+A message can carry a value that an open page of an older version does not know, and `conversation.js` cannot draw a mode without a label. So `conversationsOf` sends a new mode as a field of its own, as it does with `isPlan`.
+
+## Starting and ending an EA (`ea/launch.mts`)
+
+`ea/launch.mts` starts an EA in Herdr when a message or submitted answers find none open on their desk (an idea saved for later starts none), and ends one that it started after 24 quiet hours. Each terminal from which an agent waits or writes on a desk is a file in `~/.cache/grill-page/panes/<desk id>/`, and an agent in any of them counts as an open EA for a day after its last act there, or for as long as it works or asks.
+
+Three rules hold there:
+
+- Nothing starts while the state is unknown, so an unclear answer of `hc` counts as "maybe open".
+- The arguments of `hc run` hold only values that the server made, never text of the user.
+- Trust in `~/.claude.json` is read and never written.
+
+Herdr's unique name `ea-<desk id>` is what keeps a second server from starting a second EA. `EA_QUIET_SECONDS` shortens the day for a trial. A tenant without a desk has the page `ea/new-<tenant key>/`, whose first message makes the desk.
+
+## Memory of an EA (`ea/memory.mts`)
+
+`ea/memory.mts` reads how full the memory of a desk's EA is. `ea-page wait` writes the process and the terminal of the agent that waits to `~/.cache/grill-page/eas/<desk id>.json`, Claude Code names the session of that process in `~/.claude/sessions/`, and the log of that session holds the sizes. The log is private text, so only numbers, a yes or a no leave that file, and a session that cannot be found gives no number instead of an old one.
+
+The page also shows none while the terminal that waited last is not the one whose state it tells and the last one that worked on the desk, because a new EA can start before the one before it ends.
+
+## Handover (`ea/handover.mts`)
+
+`ea/handover.mts` hands the desk of an EA with 250,000 tokens or more in its memory to a fresh one (`EA_HANDOVER_TOKENS` sets another limit for a trial). `Launcher.tendHandovers()` moves it on every 30 seconds, from the files in the desk alone.
+
+Three rules hold there:
+
+- Handover `h` ends in one file, `handover.<h>.outcome`, which `settle()` puts in place with a link that fails when the file exists: from `taken` on the desk is that of the fresh EA, and before that it is that of the old one.
+- While an offer has no outcome, nobody acts on the desk, so a new command or route that lets an agent write there asks `refusalFor()` first.
+- An unknown memory, process, terminal or answer of `hc` starts nothing and ends nothing, and while a file of a handover cannot be read, nobody has the desk.
+
+Only the deadline gives the desk back while Herdr is silent. That is safe because the fresh EA is known by what it carries, never by what the server learned of its terminal: `EA_HANDOVER` names the desk, `h` and its process, which nothing that it starts can match, and once `h` is called off, whoever carries it is out for good.
+
+The label `ea.handover` of a terminal tells the EA after handover `h` from the one before it.
+
+## Linear tickets (`linear.mts`)
+
+`linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads.
+
+Four rules hold there:
+
+- The view of a brief never waits for Linear: the page asks for the tickets in a request of its own, which the server answers from memory, and hears through its stream when there is more.
+- The server asks Linear only when a page asks and what it has is old, so there is no timer, and while every tenant has it off it reads no key by itself.
+- The key of `bin/secret LINEAR_READ_KEY` stays in one private field, and since an error of `fetch` or `execFile` can quote it, such an error is dropped where it happens and only the kind of the fault and the status go to the log.
+- The text of a ticket comes from other people, so it is shown as text and never goes into an argument or a launch. A page that starts a ticket sends only its number: `findTicket` in `ea/server.mts` takes it from the server's own list for that tenant, and `ticketRef` cuts the title off the address before an agent gets it.
+
+In a test, `AGENT_PAGES_LINEAR_URL` names a fake Linear and `AGENT_PAGES_LINEAR_SECRET` the program that prints its key (`tests/fake-linear.mts`): with that address set, `bin/secret` never runs.

@@ -533,7 +533,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await shows([`A fresh EA took over at ${await time(earlier)}. It has written nothing here yet. Look at it in Herdr on your Mac (t9).`]);
     writeFileSync(join(dir, 'handover.1.said'), '');
     put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to });
-    await shows([`A fresh EA took over at ${await time(now)}. The old one does nothing more. You can close its tab in Herdr on your Mac (t5).`]);
+    await shows([`A fresh EA took over at ${await time(now)}. The old one has no more work on this desk, but its tab in Herdr is still open (t5). Closing it ends that session, also if you went on to use it, and loses text that you typed there and did not send. Close`]);
     put({ offeredAt: now }, { outcome: 'called off', why: 'the fresh EA closed before it was ready' });
     await shows([`The change to a fresh EA failed at ${await time(now)}: the fresh EA closed before it was ready. Your EA goes on as before, and this page does not try again with it. You need to do nothing.`]);
     put({}, { outcome: 'called off', offered: false, why: 'the memory of the EA was cut to about 60,000 tokens first' });
@@ -541,6 +541,50 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     writeFileSync(join(dir, 'handover.1.outcome'), '');
     await shows([`This page cannot tell which EA works here, because it cannot read the file ${join(dir, 'handover.1.outcome')}. What you send is kept, but no EA reads it until you repair this on your Mac. First close each tab in Herdr that has an EA of this desk. Only then move all files named handover.* out of that folder. Your next message then starts a new EA.`], '.ea-state .status');
     assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+  });
+
+  test('the button beside an old EA says why it stays, and closes it once nothing holds it', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'close', workstream('api'));
+    const dir = pages.folder('close');
+    const at = new Date().toISOString();
+    pages.herdr.place('t5', dir, { state: 'working' });
+    pages.herdr.place('t9', dir, { state: 'idle' });
+    const [from, to] = ['t5', 't9'].map((terminal) => ({ pid: process.pid, at, terminal }));
+    writeFileSync(join(dir, 'handover.json'), JSON.stringify({ h: 1, from, own: false, tokens: 250_000, askedAt: at, offeredAt: at, launchedAt: at, to: 't9' }));
+    writeFileSync(join(dir, 'handover.1.outcome'), JSON.stringify({ h: 1, outcome: 'taken', at, from, own: false, offered: true, to }));
+    writeFileSync(join(dir, 'handover.1.said'), '');
+    const page = await browser.page(t, url, { width: 390, touch: true });
+    const other = await browser.page(t, url);
+    const problem = () => page.texts('.handover [role=status]');
+    const buttons = (shown = page) => shown.texts('.handover button');
+    await until(buttons, ['Close']);
+    await until(() => buttons(other), ['Close']);
+    assert.equal(await page.eval(() => document.querySelector('.handover [role=status]')!.getBoundingClientRect().width), 0, 'no mark without a refusal');
+    await page.click('.handover button');
+    await until(problem, ['Not closed: it is working. Wait until it is done.']);
+    assert.ok(pages.herdr.isPlaced('t5'));
+    assert.deepEqual(await buttons(), ['Close']);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+
+    const lost = page.fault('api/close-old?handover=1', 'lost-request');
+    await page.click('.handover button');
+    await lost.hit();
+    await until(problem, ['No answer from the server, so this page cannot tell whether it closed.']);
+
+    pages.herdr.place('t5', dir, { state: 'idle' });
+    const slow = page.fault('api/close-old?handover=1', 'hold');
+    await page.click('.handover button');
+    await slow.hit();
+    assert.deepEqual(await buttons(), ['Closing…']);
+    await page.click('.handover button');
+    await other.click('.handover button');
+    await until(() => pages.herdr.isPlaced('t5'), false);
+    await until(() => buttons(other), []);
+    slow.end();
+    await until(buttons, []);
+    await until(async () => (await problem()).join(''), '');
+    assert.match(String(await page.eval(focused)), /new-request/);
   });
 
   test('a start that fails says why, and its button tries again', async (t) => {

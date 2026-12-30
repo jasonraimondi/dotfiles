@@ -5,7 +5,7 @@ import type { TestContext } from 'node:test';
 import { type Exec, type LaunchDesk, Launcher } from '../agent-pages/ea/launch.mts';
 import { dirId } from '../agent-pages/store.mts';
 
-export type Fake = { address: string; status: { state: string } | null; program: string; labels: Record<string, string>; records?: unknown; parent?: string };
+export type Fake = { address: string; status: { state: string } | null; program: string | null; labels: Record<string, string>; records?: unknown; parent?: string };
 
 /** A home, a notebook, a trusted repository and a desk, with a Herdr that keeps its terminals in memory. */
 export function setUp(t: TestContext) {
@@ -69,12 +69,14 @@ export function setUp(t: TestContext) {
     return ok(shown(found));
   };
   const desk: LaunchDesk = { dir, tenant };
+  const dirs = [dir];
   let idle = true;
   let unread = false;
   const changes: string[] = [];
   const make = (options: Partial<ConstructorParameters<typeof Launcher>[0]> = {}) => new Launcher({
     desk: (asked) => (asked === id ? desk : undefined),
     ids: () => [id],
+    dirs: () => dirs,
     isIdle: () => idle,
     hasUnread: () => unread,
     onChange: (changed) => { changes.push(changed); },
@@ -84,9 +86,16 @@ export function setUp(t: TestContext) {
     killMs: 300,
     ...options,
   });
+  /** Another desk, which has no brief yet. */
+  const addDesk = () => {
+    const other = join(root, `desk-${dirs.length + 1}`);
+    mkdirSync(other);
+    dirs.push(other);
+    return other;
+  };
   /** A wait of this process, as if it ran in `terminal`. */
-  const waitIn = (terminal?: string) => {
-    const folder = join(pagesHome, 'waiters', id);
+  const waitIn = (terminal?: string, on = dir) => {
+    const folder = join(pagesHome, 'waiters', dirId(on));
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, `${process.pid}.json`), JSON.stringify({
       startedAt: new Date().toISOString(), ...(terminal && { agentPane: { host: 'herdr', id: terminal, label: 'x', raise: [] } }),
@@ -103,5 +112,5 @@ export function setUp(t: TestContext) {
     const launch = JSON.parse(readFileSync(join(dir, 'ea.json'), 'utf8'));
     writeFileSync(join(dir, 'ea.json'), JSON.stringify({ ...launch, at: at.toISOString() }));
   };
-  return { root, home, notebook, tenant, dir, id, desk, herdr, terminals, exec, make, waitIn, pane, trust, age, changes, setIdle: (now: boolean) => { idle = now; }, setUnread: (now: boolean) => { unread = now; } };
+  return { root, home, notebook, tenant, dir, id, desk, herdr, terminals, exec, make, addDesk, waitIn, pane, trust, age, changes, setIdle: (now: boolean) => { idle = now; }, setUnread: (now: boolean) => { unread = now; } };
 }
