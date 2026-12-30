@@ -383,6 +383,24 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     `;
   }
 
+  /**
+   * Asks the EA for the draft of an update to a ticket, unless the brief has one. The number is all that the message
+   * says of the ticket, because its other words come from other people.
+   */
+  function DraftUpdate({ ws, number }) {
+    if (!linkOf() || ws.questions.some(({ draft }) => draft?.ticket === number)) return null;
+    const text = `Draft an update for ${number} and show it to me here. Post nothing yet.`;
+    const lines = ws.conversation?.lines ?? [];
+    const isAsked = [...lines, ...outbox.filter((m) => m.workstream === ws.id)]
+      .some((line) => line.text === text && line.state !== 'acted' && !line.refused);
+    // Two devices that see the same conversation make one message.
+    const key = `draft-${number}-${lines.at(-1)?.id ?? 'first'}`;
+    return html`
+      <button type="button" aria-label=${isAsked ? undefined : `Draft an update for ${number}`} aria-disabled=${isAsked}
+        onClick=${() => { if (!isAsked) post({ key, workstream: ws.id, mode: 'auto', text, attachments: [] }); }}>${isAsked ? 'Draft asked for' : 'Draft an update'}</button>
+    `;
+  }
+
   /** The ideas that he saved, from the stored messages, so they show without an EA. */
   function Saved({ open: isOpen, onToggle }) {
     const ideas = getView()?.saved ?? [];
@@ -415,7 +433,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
   }
 
   return {
-    Conversation, Steer, NewRequest, Saved, TicketStart, fieldId,
+    Conversation, Steer, NewRequest, Saved, TicketStart, DraftUpdate, fieldId,
     /** The numbers of the tickets whose form is open. */
     openTickets: () => [...composers].flatMap(([id, own]) => (own.open && ticketIn(id)) || []),
     /** What the page asks the server for: the whole of the conversation that the user opened, and the end of the others. */

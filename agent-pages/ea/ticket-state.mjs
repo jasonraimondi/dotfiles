@@ -6,6 +6,13 @@ const CLOSED = ['completed', 'canceled', 'duplicate'];
 const FRESH_MS = 10 * 60_000;
 const MAX_STATE = 20;
 
+/**
+ * The numbers of the tickets that a workstream works on or drafts an update for.
+ * @param {{ tickets?: string[]; questions: { draft?: { ticket: string } }[] }} ws
+ * @returns {string[]}
+ */
+export const ticketsOf = ({ tickets = [], questions }) => [...tickets, ...questions.flatMap(({ draft }) => draft?.ticket ?? [])];
+
 /** Whether a state that was read `age` milliseconds ago still counts. The age is below zero after a clock was set back. */
 export const isFresh = (age) => Math.abs(age) < FRESH_MS;
 

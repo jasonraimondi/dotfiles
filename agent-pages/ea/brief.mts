@@ -4,6 +4,7 @@ import { line, list, oneOf, optionalFlag, optionalText, record, text } from '../
 import type { Context } from '../excerpt.mts';
 import { InputError } from '../http.mts';
 import { isTicketNumber } from '../linear.mts';
+import { hasHidden } from '../message.mjs';
 import { isPicture, parsePicture, type Picture } from '../pictures.mts';
 import { parseQuestion, type Question } from '../question.mts';
 
@@ -53,6 +54,11 @@ type AgentSession = {
   state: string;
   closeWhen: string;
 };
+/** An update of a Linear ticket that waits for the approval of the user: the comment, and the state before and after it. */
+type Draft = { ticket: string; comment: string; from: string; to: string };
+/** What he approved: the comment word for word, and the new state only when he picked that too. */
+export type Approval = Omit<Draft, 'to'> & { to?: string };
+export type BriefQuestion = Question & { draft?: Draft };
 export type Source = { label: string; path: string } | { label: string; url: string };
 export type Workstream = {
   id: string;
@@ -65,7 +71,7 @@ export type Workstream = {
   progress: { done: string[]; inFlight: string[]; waitingOnOthers: Waiting[] };
   actions: Action[];
   concerns: Concern[];
-  questions: Question[];
+  questions: BriefQuestion[];
   /** Left out when there are none, as in a workstream stored before a brief could list them. */
   settled?: Settled[];
   sessions: AgentSession[];
@@ -79,7 +85,7 @@ export type Brief = { title: string; asOf: string; summary: string; workstreams:
 
 /** Something in a workstream the user can answer by picking from `choices` or writing a note. */
 export type Item =
-  | { kind: 'question'; item: Question; choices: string[]; many: boolean }
+  | { kind: 'question'; item: BriefQuestion; choices: string[]; many: boolean }
   | { kind: 'concern'; item: Concern; choices: string[]; many: false }
   | { kind: 'action'; item: Action; choices: string[]; many: false };
 
@@ -155,14 +161,65 @@ function refuseDuplicates(ids: string[], at: string): void {
   if (dupe) throw new InputError(`${at}id "${dupe}" appears twice`);
 }
 
+/** The longest text that the user can edit. Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
+export const MAX_EDIT_LENGTH = 20_000;
+const MAX_STATE = 60;
+
+const POST_ONLY = 'Post only';
+const andSet = ({ to }: Draft) => `Post and set to ${to}`;
+
+/** Only the server words the options, so that no agent can say something else about what a pick approves. */
+const optionsFor = (draft: Draft) => [
+  { label: andSet(draft), description: 'Posts exactly this text and changes the state.', recommended: true },
+  { label: POST_ONLY, description: 'Posts exactly this text. The state stays as it is.' },
+  { label: "Don't post", description: 'Nothing reaches Linear.' },
+];
+
+/** What the picks on a question approve, with the edited text of the user when there is one. */
+export function approvalOf({ draft }: BriefQuestion, picked: string[], edit?: string): Approval | undefined {
+  if (!draft) return undefined;
+  const isSet = picked.includes(andSet(draft));
+  if (!isSet && !picked.includes(POST_ONLY)) return undefined;
+  const { ticket, comment, from, to } = draft;
+  // The `linear` command cuts the end off too, so he approves what arrives.
+  return { ticket, comment: (edit ?? comment).trimEnd(), from, ...(isSet && { to }) };
+}
+
+function parseState(from: Record<string, unknown>, key: string, at: string): string {
+  const state = text(from, key, at).trim();
+  if (state.length > MAX_STATE || /[\n\t]| {2}/.test(state) || hasHidden(state)) {
+    throw new InputError(`${at}${key} must be the name of a state in Linear, such as In Progress`);
+  }
+  return state;
+}
+
+function parseDraft(value: unknown, at: string): Draft {
+  const d = record(value, at);
+  const where = `${at}.`;
+  if (!isTicketNumber(d.ticket)) throw new InputError(`${where}ticket must be the number of a Linear ticket, such as SHOP-131`);
+  const comment = text(d, 'comment', where).replace(/\r\n?/g, '\n').trimEnd();
+  if (comment.length > MAX_EDIT_LENGTH) throw new InputError(`${where}comment is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`);
+  if (hasHidden(comment)) {
+    throw new InputError(`${where}comment has characters that do not show or a space that is no ordinary one, so the user could not approve them`);
+  }
+  const [from, to] = [parseState(d, 'from', where), parseState(d, 'to', where)];
+  if (from === to) throw new InputError(`${where}to must be another state than from`);
+  return { ticket: d.ticket, comment, from, to };
+}
+
 /** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
-function parseBriefQuestion(value: unknown, at: string): Question {
+function parseBriefQuestion(value: unknown, at: string): BriefQuestion {
   const q = record(value, at);
   const id = parseId(q, `${at}.`);
   if (q.images !== undefined) {
     throw new InputError(`${at} ("${id}").images is not a field of a question: put its pictures in context`);
   }
-  return parseQuestion(value, at);
+  if (q.draft === undefined) return parseQuestion(value, at);
+  const where = `${at} ("${id}").`;
+  if (q.options !== undefined) throw new InputError(`${where}options is not a field of a question with a draft: the server writes the options`);
+  if (q.multiSelect !== undefined) throw new InputError(`${where}multiSelect is not a field of a question with a draft`);
+  const draft = parseDraft(q.draft, `${where}draft`);
+  return { ...parseQuestion({ ...q, options: optionsFor(draft), escalated: true }, at), draft };
 }
 
 function parseImages(from: Record<string, unknown>, at: string): { images?: Picture[] } {

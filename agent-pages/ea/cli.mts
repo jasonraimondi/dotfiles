@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   announce,
   call,
@@ -28,6 +28,7 @@ import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
 import {
   allSubmissions,
+  approvalIn,
   claimSubmission,
   deskFacts,
   deskPath,
@@ -69,6 +70,12 @@ const USAGE = `usage:
   ea-page fold <dir> <request> <workstream>
       Continue the conversation of a request, or of a workstream that is off
       the brief, in another workstream of the brief.
+  ea-page approved <dir> <submission> <workstream>/<question> <folder>
+      Write the comment that the user approved in <submission>, word for word,
+      to a new file in <folder>, and print that file, the id for the comment,
+      the ticket, the state the ticket must still have, the new state if he
+      approved one, and his notes, as JSON. Exit 1 when no approval stands, and
+      delete the file of an earlier run: then post nothing.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -194,6 +201,23 @@ async function progress(args: string[]): Promise<number> {
 async function fold(args: string[]): Promise<number> {
   const [dir, workstream, into] = positional(args, 3);
   return write(dir, { kind: 'fold', workstream, into });
+}
+
+function approved(args: string[]): number {
+  const [dirArg, number, key, folder] = positional(args, 4);
+  if (!/^\d+$/.test(number)) throw new UsageError('<submission> is a number, such as 3');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(key)) throw new UsageError('the item is <workstream>/<question>');
+  // No id holds a "+", so no two approvals share a file.
+  const file = join(resolve(folder), `${Number(number)}+${key.replace('/', '+')}.md`);
+  // Before any check, so that no refusal leaves a text that he took back.
+  rmSync(file, { force: true });
+  const dir = deskDir(dirArg);
+  const refusal = refusalFor(dir, caller());
+  if (refusal) throw new Error(refusal);
+  const { comment, ...update } = approvalIn(dir, Number(number), key);
+  writeFileSync(file, comment, { flag: 'wx' });
+  console.log(JSON.stringify({ file, ...update }, null, 2));
+  return 0;
 }
 
 /** How long the EA that lost the desk gets to print that and leave, before its `wait` is stopped. */
@@ -327,4 +351,4 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, handover, close, log, list, open });
+await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, approved, wait, handover, close, log, list, open });

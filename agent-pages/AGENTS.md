@@ -101,8 +101,18 @@ The label `ea.handover` of a terminal tells the EA after handover `h` from the o
 Four rules hold there:
 
 - The view of a brief never waits for Linear: the page asks for the tickets in a request of its own, which the server answers from memory, and hears through its stream when there is more.
-- The server asks Linear only when a page asks and what it has is old, so there is no timer, and while every tenant has it off it reads no key by itself.
+- The server asks Linear only when a page asks and what it has is old, or once when the EA handles a submission that approves an update, so there is no timer, and while every tenant has it off it reads no key by itself.
 - The key of `bin/secret LINEAR_READ_KEY` stays in one private field, and since an error of `fetch` or `execFile` can quote it, such an error is dropped where it happens and only the kind of the fault and the status go to the log.
 - The text of a ticket comes from other people, so it is shown as text and never goes into an argument or a launch. A page that starts a ticket sends only its number: `findTicket` in `ea/server.mts` takes it from the server's own list for that tenant, and `ticketRef` cuts the title off the address before an agent gets it.
+
+### Approving an update
+
+A question of a brief can carry a `draft`: a comment for a ticket and its new state. The server only stores what the user approves, and the EA posts it with the `linear` command. Nothing may reach Linear that he did not approve word for word, so these hold:
+
+- `optionsFor` in `ea/brief.mts` words the options and `approvalOf` reads the picks. A brief that sends its own options is refused.
+- Submit sends in `approves` each comment as the page shows it, and the server refuses it when its own text differs by one character. So neither a second device nor an old page approves unseen text.
+- All of the stored text is in sight. The page shows a comment as it is written (`asWritten` in `ea/page.html`), before and after he approves it, and never draws it as Markdown. `hasHidden` finds the characters that do not show: a brief with one is refused, and so is Submit, where the page offers to remove them from his edit. Only the end of the text is cut, as `linear` does too.
+- `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the file of an earlier run before it checks anything.
+- An edit alone is no answer to a draft, unlike to `action.message`, and another ticket makes it another item (`isSameItem`).
 
 In a test, `AGENT_PAGES_LINEAR_URL` names a fake Linear and `AGENT_PAGES_LINEAR_SECRET` the program that prints its key (`tests/fake-linear.mts`): with that address set, `bin/secret` never runs.
