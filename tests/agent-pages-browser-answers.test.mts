@@ -3,8 +3,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages,
-  questions, settled, startBrowser, startPages, until, vetoBox, vetoes, workstream,
+  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages, picksOfAll,
+  questions, settled, spots, startBrowser, startPages, threeKinds, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
@@ -493,6 +493,31 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
         // The line that says what "Explain this" does stands below the parts of an item, and so moves only the next ones.
         assert.deepEqual(await page.eval(places, item, true), inItem, `${item} after "Explain this" ${where}`);
       }
+    }
+  });
+
+  test('no pick on a brief and no first letter of a note moves anything on the screen of a phone, wherever it is scrolled', async (t) => {
+    const pages = await startPages(t);
+    for (const width of [320, 390]) {
+      for (const place of ['top', 'middle']) {
+        const page = await browser.page(t, await pages.brief(`screen-${width}-${place}`, workstream('w', threeKinds)), { width, touch: true });
+        if (place === 'middle') await page.eval(() => document.getElementById('w/b/summary')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        const before = await page.eval(spots);
+        for (const [i, choice] of picksOfAll.entries()) {
+          await page.eval((id) => document.getElementById(id)!.click(), `w/${choice}`);
+          await until(async () => (await page.texts('.item > .saved')).filter((text) => text === 'Saved').length, i + 1);
+          assert.deepEqual(await page.eval(spots), before, `${choice} at ${width}px, ${place}`);
+        }
+        assert.deepEqual(await page.texts('.tally .nothing'), ['Nothing waits on you']);
+      }
+      const page = await browser.page(t, await pages.brief(`letter-${width}`, workstream('w', threeKinds)), { width, touch: true });
+      await page.eval(() => document.getElementById('w/b/notes')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      await page.click('[id="w/b/notes"]');
+      const before = await page.eval(spots);
+      await page.type('x');
+      assert.deepEqual(await page.eval(spots), before, `the first letter at ${width}px`);
+      await until(() => page.texts('[data-state=ready] > .saved'), ['Saved']);
+      assert.deepEqual(await page.eval(spots), before, `the saved letter at ${width}px`);
     }
   });
 

@@ -67,10 +67,12 @@
     color: var(--text);
     background: var(--editor);
     accent-color: var(--text);
+    /* Unlike break-word, this also lets a flex or grid item get narrower than its longest word. */
+    overflow-wrap: anywhere;
   }
   a { color: var(--accent); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
-  code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; overflow-wrap: anywhere; }
+  code { font: 0.9em var(--mono); background: var(--line-soft); padding: 0.05em 0.3em; border-radius: 3px; }
 
   .waiting, .n, .count { font-variant-numeric: tabular-nums; }
 
@@ -106,7 +108,7 @@
   }
 
   @media (pointer: coarse) {
-    a, button, summary, label, input { touch-action: manipulation; }
+    * { touch-action: manipulation; }
   }
 
   @media (forced-colors: active) {
@@ -234,7 +236,6 @@
       margin: 0.25rem;
       padding: 0.2rem 0.5rem;
       max-width: 16rem;
-      overflow-wrap: anywhere;
       font-size: var(--small);
       font-weight: 500;
       color: var(--editor);
@@ -247,7 +248,6 @@
 
   #tenants[data-reorder] a[data-tenant] {
     cursor: grab;
-    touch-action: auto;
     user-select: none;
     -webkit-user-select: none;
     -webkit-touch-callout: none;
@@ -471,7 +471,7 @@
   }
   #attention li + li { border-block-start: 1px solid color-mix(in srgb, var(--error) 40%, var(--editor)); }
   #attention strong { font-size: var(--fs); font-weight: 600; }
-  #attention .who { grid-row: 2; grid-column: 1; overflow-wrap: anywhere; }
+  #attention .who { grid-row: 2; grid-column: 1; }
   #attention .waited { justify-self: end; font-variant-numeric: tabular-nums; }
   #attention code {
     grid-row: 3;
@@ -639,8 +639,8 @@
   .picture a:focus-visible { outline-offset: -2px; }
   /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
   .picture img { display: block; max-width: 100%; height: auto; max-height: 70vh; object-fit: contain; margin-inline: auto; }
-  figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); overflow-wrap: anywhere; }
-  pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  figcaption { font: var(--small) var(--mono); color: var(--muted); padding: 0.3rem 0.75rem; background: var(--panel); border-block-end: 1px solid var(--line-soft); }
+  pre { margin: 0; padding-block: 0.4rem; overflow: auto; overscroll-behavior-x: contain; font: 13px/1.6 var(--mono); white-space: pre-wrap; }
   .ln { display: block; padding-inline: 0.5rem; min-height: 1.6em; }
   /* The line breaks of a file matter, so its lines scroll to the side. */
   .ln[data-n] { width: max-content; min-width: 100%; white-space: pre; }
@@ -649,7 +649,7 @@
   .ln.hit::before { color: var(--text); opacity: 1; }
   .error { color: var(--error); padding: 0.4rem 0.75rem; }
 
-  .panel { display: grid; gap: 0.25rem; margin-block: 0.5rem; padding: 0; list-style: none; font-size: var(--fs-note); overflow-wrap: anywhere; }
+  .panel { display: grid; gap: 0.25rem; margin-block: 0.5rem; padding: 0; list-style: none; font-size: var(--fs-note); }
   .panel .why { color: var(--muted); }
   .conf, .peer { display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--line); border-radius: 3px; }
   .conf { margin-inline: 0.4rem; color: var(--muted); }
@@ -673,13 +673,16 @@
   .option input { margin-block-start: 0.25rem; }
   .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
   .veto { min-height: 1.5rem; }
-  .recommended { margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
+  /* As a box of its own it goes to the next line whole, though no space stands before it. */
+  .recommended { display: inline-block; margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
 
   textarea {
     display: block;
     width: 100%;
     min-height: 2.25rem;
     field-sizing: content;
+    /* The browser has a rule of its own for a field. */
+    overflow-wrap: anywhere;
     margin-block-start: 0.2rem;
     padding: 0.4rem 0.6rem;
     font: inherit;
@@ -704,7 +707,7 @@
     border-radius: var(--radius);
     padding: 0.2rem 0.4rem;
   }
-  .chip a { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; overflow-wrap: anywhere; text-decoration: none; }
+  .chip a { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; text-decoration: none; }
   .chip a:hover { text-decoration: underline; }
   .chip img { display: block; height: 2.5rem; max-width: 6rem; object-fit: cover; border-radius: 3px; }
   .chip-remove { flex: none; min-width: 0; min-height: 0; padding: 0 0.3rem; line-height: 1.3; color: var(--muted); background: none; border-color: transparent; }
@@ -720,7 +723,6 @@
     padding: 0.35rem 0.6rem;
     font-size: var(--fs-note);
     white-space: pre-wrap;
-    overflow-wrap: anywhere;
     background: color-mix(in srgb, var(--error) 12%, var(--editor));
     border-inline-start: 3px solid var(--error);
     border-radius: 3px;

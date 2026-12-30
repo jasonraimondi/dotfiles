@@ -661,6 +661,27 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     }
   });
 
+  test('a double tap zooms nothing on any page, and a pinch still does', async (t) => {
+    const pages = await startPages(t);
+    await threeTenantBriefs(pages);
+    const desk = await pages.brief('double-tap', workstream('api', { ...decision, ...action('One'), settled }));
+    const [page, grill] = await Promise.all([desk, await pages.round('double-tap-grill', { ...questions('a'), settled })]
+      .map((url) => browser.page(t, url, { width: 390, touch: true })));
+    const actions = (page: Page) => page.eval(() =>
+      [...new Set([...document.querySelectorAll('html, body, body *')].map((e) => getComputedStyle(e).touchAction))]);
+    assert.equal(await page.eval(() => document.querySelectorAll('#tenants[data-reorder] a[data-tenant]').length), 3);
+    assert.deepEqual(await actions(page), ['manipulation']);
+    assert.deepEqual(await actions(grill), ['manipulation']);
+    await grill.pinch('.question h3');
+    await grill.until(() => visualViewport!.scale > 1.5, true);
+    await page.tap('#header-icons a[aria-label=Settings]');
+    await page.until(() => document.querySelector('.about') !== null, true);
+    await until(() => actions(page), ['manipulation']);
+    await page.eval(() => { location.href = '/'; });
+    await page.until(() => document.querySelector('main .title') !== null, true);
+    await until(() => actions(page), ['manipulation']);
+  });
+
   test('the text to read on a phone is no smaller than 16px on any page', async (t) => {
     const pages = await startPages(t);
     const desk = await pages.brief('sizes', workstream('api', questions('a')));
