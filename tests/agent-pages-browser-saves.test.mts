@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions,
-  startBrowser, startPages, until, vetoes, workstream,
+  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
+  startBrowser, startPages, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
@@ -1047,13 +1047,299 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     assert.equal(drafted(), undefined);
     await pages.brief('both', workstream('a', { actions: [{ id: 'gate', text: 'Send it.' }], headline: 'Pushed.' }));
     await until(() => page.texts('.headline'), ['Pushed.']);
-    // A view that the page asks for after the reply closes the answer again, and "Saved" goes with it.
-    page.fault('api/view', 'hold', Infinity);
     held.end();
     await until(() => page.texts('.item .saved'), ['Saved']);
     assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Blank, so your sent answer stays: Done · old']);
     assert.equal(await page.eval(() => (document.getElementById('a/gate/Done') as HTMLInputElement).checked), false);
     assert.equal(drafted(), undefined);
+  });
+
+  /** Sends a pick and a note, opens the answer again with Change and leaves both empty, with the focus in the note. */
+  async function clearSent(page: Page, pages: Pages, note: string) {
+    const drafted = () => deskOf(pages, 'both').drafts['a/gate'];
+    await page.click('[id="a/gate/Yes"]');
+    if (note) {
+      await page.click('[id="a/gate/notes"]');
+      await page.type(note);
+    }
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    await page.click('.item summary');
+    await page.click('.item button', 'Change');
+    await until(() => drafted()?.picked, ['Yes']);
+    await page.click('.item button', 'Clear selection');
+    await page.click('[id="a/gate/notes"]');
+    if (note) {
+      await page.eval(() => (document.activeElement as HTMLTextAreaElement).select());
+      await page.press('Backspace');
+    }
+    await until(drafted, undefined);
+    await until(() => page.texts('.item .saved'), ['Saved']);
+  }
+  const push = async (page: Page, pages: Pages, headline: string) => {
+    await pages.brief('both', workstream('a', { ...decision, headline }));
+    await until(() => page.texts('.headline'), [headline]);
+  };
+
+  test('a push leaves a cleared answer open while the user is in its note, and closes it once he has left', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await clearSent(page, pages, 'old');
+    const stays = ['Blank, so your sent answer stays: Yes · old'];
+    for (const headline of ['One.', 'Two.']) {
+      await push(page, pages, headline);
+      assert.deepEqual(await page.texts('.item .state'), stays);
+      assert.equal(await page.eval(focused), 'a/gate/notes');
+    }
+    assert.equal(deskOf(pages, 'both').drafts['a/gate'], undefined);
+    await page.type('new');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'new' });
+    assert.equal(await page.value('[id="a/gate/notes"]'), 'new');
+
+    for (const _ of 'new') await page.press('Backspace');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], undefined);
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('.headline');
+    await push(page, pages, 'Three.');
+    await until(() => page.texts('.item .state'), ['Sent: Yes · old']);
+    assert.equal(await page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
+  });
+
+  test('a push leaves an answer open while the user is on the pick or the "Explain this" that he took back', async (t) => {
+    for (const control of ['pick', 'explain']) {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await PAGES.brief.open(pages));
+      await clearSent(page, pages, '');
+      const desk = () => deskOf(pages, 'both').drafts['a/gate'];
+      const press = () => (control === 'pick' ? page.click('[id="a/gate/No"]') : page.click('.item .explain'));
+      const here = () => page.eval((name) => document.activeElement!.matches(name === 'pick' ? '[id="a/gate/No"]' : '.explain'), control);
+      await press();
+      await until(() => desk() !== undefined, true);
+      await press();
+      await until(desk, undefined);
+      await until(() => page.texts('.item .saved'), ['Saved']);
+      await push(page, pages, 'Pushed.');
+      assert.equal(await here(), true, control);
+      assert.deepEqual(await page.texts('.item .state'), ['Blank, so your sent answer stays: Yes'], control);
+      await page.press(' ');
+      await until(() => desk() !== undefined, true);
+    }
+  });
+
+  test('a push leaves a veto open while the user is in the reason that he emptied', async (t) => {
+    const pages = await startPages(t);
+    const brief = (headline: string) => pages.brief('both', workstream('a', { settled, headline }));
+    const page = await browser.page(t, await brief('One.'));
+    const desk = () => deskOf(pages, 'both').drafts['a/settled/gate'];
+    const reason = '[id="a/settled/gate/notes"]';
+    await page.click(vetoBox);
+    await page.type('why');
+    await page.click('#send .primary');
+    await until(() => page.texts('[id="a/settled/gate/change"]'), ['Change']);
+    await page.click('[id="a/settled/gate/change"]');
+    await until(() => desk()?.picked, ['Veto']);
+    await page.click(vetoBox);
+    await page.click(reason);
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).select());
+    await page.press('Backspace');
+    await until(desk, undefined);
+    await until(async () => (await page.texts('.settled .saved'))[0], 'Saved');
+    await brief('Two.');
+    await until(() => page.texts('.headline'), ['Two.']);
+    assert.equal(await page.eval(focused), 'a/settled/gate/notes');
+    await page.type('more');
+    await until(() => desk()?.notes, 'more');
+  });
+
+  test('an answer that another device sends leaves the one open that the user is in, and his next words go on top of it', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await clearSent(mine, pages, '');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await other.click('.item summary');
+    await other.click('.item button', 'Change');
+    await until(() => PAGES.brief.picked(pages), ['Yes']);
+    await other.click('[id="a/gate/No"]');
+    await until(() => PAGES.brief.picked(pages), ['No']);
+    await other.click('#send .primary');
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    assert.equal(await mine.eval(focused), 'a/gate/notes');
+    assert.deepEqual(await mine.texts('#send .primary'), ['Submit']);
+    await mine.type('because');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: ['No'], notes: 'because' });
+    assert.deepEqual(await conflict(mine), []);
+  });
+
+  test('Submit closes an answer that was opened again, also when the focus stays in its note', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await clearSent(page, pages, 'old');
+    await page.type('new');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'new' });
+    // Safari on a phone leaves the focus where it is when the user taps a button.
+    await page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.click());
+    await until(() => page.texts('.item .state'), ['Sent: new']);
+    await until(() => page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
+  });
+
+  const LEAVE_FIELD = 'Changed on another page. Leave this field to see the change.';
+  const OUTDATED = 'Not submitted: an answer changed on another page. Check it, then submit again.';
+
+  /** Replaces the note in one go. Letter by letter, the other device could still show a save from halfway. */
+  async function replaceNote(page: Page, letter: string) {
+    await page.click('[id="a/gate/notes"]');
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).select());
+    if (letter) await page.type(letter);
+    else await page.press('Backspace');
+  }
+  /** Types a new note without a pick in a sent answer, which another device then empties while the user is still in it. */
+  async function clearedElsewhere(t: TestContext, pages: Pages, url: string, { sent, note }: { sent: string; note: string }) {
+    const gate = () => deskOf(pages, 'both').drafts['a/gate'];
+    const mine = await browser.page(t, url);
+    await clearSent(mine, pages, sent);
+    await mine.type(note);
+    await until(gate, { picked: [], notes: note });
+    const other = await browser.page(t, url);
+    await until(() => other.value('[id="a/gate/notes"]'), note);
+    await replaceNote(other, '');
+    await until(gate, undefined);
+    await until(() => mine.texts('.item .saved'), [LEAVE_FIELD]);
+    return mine;
+  }
+  const picks = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLInputElement>('.item input:checked')].map((box) => box.value));
+
+  test('a pick that the user took back stays away when another device empties his note, also after "Keep mine"', async (t) => {
+    const pages = await startPages(t);
+    const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'old', note: 'wait' });
+    assert.deepEqual(await picks(mine), []);
+    await mine.type(' yet');
+    await until(() => conflict(mine), ['Newer: old']);
+    assert.deepEqual(await picks(mine), []);
+    await mine.click('.conflict button', 'Keep mine');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'wait yet' });
+    await mine.click('#send .primary');
+    await until(() => mine.texts('.item .state'), ['Sent: wait yet']);
+  });
+
+  test('a pick that the user took back stays away when the sent note is the same as the one that another device empties', async (t) => {
+    const pages = await startPages(t);
+    const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'wait', note: 'wait' });
+    assert.deepEqual(await picks(mine), []);
+    await mine.type(' yet');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'wait yet' });
+    assert.deepEqual(await conflict(mine), []);
+  });
+
+  test('a note that another device emptied shows the sent answer again once the user leaves it', async (t) => {
+    const pages = await startPages(t);
+    const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'old', note: 'wait' });
+    await mine.click('.headline');
+    await until(() => mine.texts('.item .state'), ['Sent: Yes · old']);
+    assert.equal(deskOf(pages, 'both').drafts['a/gate'], undefined);
+  });
+
+  const SUBMITS: [string, (page: Page) => Promise<void>][] = [
+    // Safari on a phone leaves the focus where it is when the user taps a button.
+    ['a tap that leaves the focus in the note', (page) => page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.click())],
+    ['a click', (page) => page.click('#send .primary')],
+  ];
+
+  test('a pick made beside a note that another device emptied is sent with the note that the page shows', async (t) => {
+    const pages = await startPages(t);
+    const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'old', note: 'wait' });
+    await mine.eval(() => document.getElementById('a/gate/No')!.click());
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: ['No'], notes: 'wait' });
+    await until(() => mine.texts('.item .saved').then((texts) => texts.includes(LEAVE_FIELD)), false);
+    await mine.click('.headline');
+    assert.equal(await mine.value('[id="a/gate/notes"]'), 'wait');
+    await SUBMITS[0][1](mine);
+    await until(() => mine.texts('.item .state'), ['Sent: No · wait']);
+  });
+
+  test('a press that ends outside Submit does not refuse the next Submit by keyboard', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('mine');
+    await until(() => other.value('[id="a/gate/notes"]'), 'mine');
+    await replaceNote(other, 'X');
+    await until(() => mine.texts('.item .saved'), [LEAVE_FIELD]);
+    await mine.drag('#send .primary', '.headline');
+    await until(() => mine.value('[id="a/gate/notes"]'), 'X');
+    assert.equal(PAGES.brief.isSent(pages), false);
+    // A click from script has the `detail` 0 of a click by keyboard.
+    await SUBMITS[0][1](mine);
+    await until(() => mine.texts('.item .state'), ['Sent: X']);
+  });
+
+  for (const [name, press] of SUBMITS) {
+    for (const theirs of ['', 'X']) {
+      test(`Submit with ${name} sends nothing while it shows a note that another device ${theirs ? 'changed' : 'emptied'}`, async (t) => {
+        const pages = await startPages(t);
+        const url = await pages.brief('both', workstream('a', questions('gate', 'b')));
+        const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+        const drafts = () => deskOf(pages, 'both').drafts;
+        await mine.click('[id="a/b/No"]');
+        await mine.click('[id="a/gate/notes"]');
+        await mine.type('mine');
+        await until(() => [drafts()['a/gate']?.notes, drafts()['a/b']?.picked], ['mine', ['No']]);
+        await until(() => other.value('[id="a/gate/notes"]'), 'mine');
+        await replaceNote(other, theirs);
+        await until(() => drafts()['a/gate']?.notes ?? '', theirs);
+        await until(async () => (await mine.texts('.item .saved')).includes(LEAVE_FIELD), true);
+        assert.equal(await mine.value('[id="a/gate/notes"]'), 'mine');
+        const count = theirs ? 'Submit 2 answers' : 'Submit 1 answer';
+        await until(() => mine.texts('#send .primary'), [count]);
+
+        await press(mine);
+        await until(() => mine.texts('#send .count'), [OUTDATED]);
+        assert.equal(PAGES.brief.isSent(pages), false);
+        assert.equal(await mine.value('[id="a/gate/notes"]'), theirs);
+        await until(() => mine.texts('#send .primary'), [count]);
+        await press(mine);
+        await until(() => PAGES.brief.isSent(pages), true);
+        await until(() => sentLine(mine), theirs ? 'Sent 2 answers' : 'Sent 1 answer');
+      });
+    }
+  }
+
+  test('Submit sends nothing when another device changes the note that the user is in while a save is on its way', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('both', workstream('a', questions('gate', 'b')));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('mine');
+    await until(() => other.value('[id="a/gate/notes"]'), 'mine');
+    const held = mine.fault('api/draft', 'hold');
+    await mine.eval(() => document.getElementById('a/b/No')!.click());
+    await held.hit();
+    await SUBMITS[0][1](mine);
+    await other.click('[id="a/gate/notes"]');
+    await other.type('X');
+    await until(async () => (await mine.texts('.item .saved')).includes(LEAVE_FIELD), true);
+    held.end();
+    await until(() => mine.texts('#send .count'), [OUTDATED]);
+    assert.equal(PAGES.brief.isSent(pages), false);
+  });
+
+  test('Submit sends nothing when another device changed the note with the answers that the user is in', async (t) => {
+    for (const [name, press] of SUBMITS) {
+      const pages = await startPages(t);
+      const url = await PAGES.brief.open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      await mine.click('#overall-notes');
+      await mine.type('mine');
+      await until(() => other.value('#overall-notes'), 'mine');
+      await other.click('#overall-notes');
+      await other.type('X');
+      await until(() => mine.texts('#overall .saved'), [LEAVE_FIELD]);
+      await press(mine);
+      await until(() => mine.texts('#send .count'), [OUTDATED]);
+      assert.equal(await mine.value('#overall-notes'), await other.value('#overall-notes'), name);
+      assert.equal(PAGES.brief.isSent(pages), false, name);
+    }
   });
 
   test('a brief does not say "Sent" when Submit never arrived and another device sends another answer', async (t) => {

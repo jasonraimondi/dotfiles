@@ -337,7 +337,7 @@ import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
   followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, statusBesideCount, takeNewer,
+  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, showsSent, statusBesideCount, takeNewer,
   takeTheirs, toSave, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
@@ -483,6 +483,25 @@ const leaveField = (target, draft = target.draft, release = releaseAnswer) => ()
     draw();
   }
 };
+const isHolding = (target) => Object.keys(target.held).length > 0;
+/** Shows what another page saved in the fields that the user is not in, and returns whether there was any. */
+function releaseHeld(activeId) {
+  let isReleased = false;
+  for (const answer of answers.values()) {
+    if (!isHolding(answer)) continue;
+    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
+    releaseAnswer(answer);
+    answer.saved = '';
+    answer.editSaved = '';
+    isReleased = true;
+  }
+  if (isHolding(overall) && activeId !== 'overall-notes') {
+    releaseInput(overall);
+    overall.saved = '';
+    isReleased = true;
+  }
+  return isReleased;
+}
 const toggleFold = (key) => (e) => {
   if (e.currentTarget.open) openFolds.add(key);
   else openFolds.delete(key);
@@ -642,13 +661,13 @@ const toSend = (answer) =>
   !locked(answer) && answered(answer) ? JSON.stringify([answer.picked, answer.notes, edited(answer) && answer.edit.text, answer.unclear]) : '';
 
 /** Brings the answer of one item up to the view just loaded, which was asked for at time `asked`. */
-function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
+function updateAnswer(key, kind, item, asked, newBrief, busy, isIn) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
   const shownBefore = toSend(answer);
   const hadConflict = conflicts(answer).length > 0;
-  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy));
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy, isIn && !answer.isSubmitted));
   answers.set(key, answer);
   if (old && !locked(answer) && toSend(answer) !== shownBefore) isOutdated = true;
   const reworded = old && !sameWords(before, item);
@@ -799,6 +818,7 @@ function OverallConflict() {
 
 function changed(answer, values, delay, target = 'notes', keepUploadError = false) {
   answer.savedTarget = target;
+  answer.isSubmitted = false;
   if (target !== 'edit' && !keepUploadError) answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
@@ -815,7 +835,7 @@ function Item({ answer }) {
   const canAttach = Boolean(view.links.attach) && !isLocked;
   const kept = keepsSent(answer);
   const hasConflict = conflicts(answer).length > 0;
-  const state = hasConflict ? 'conflict' : isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const state = hasConflict ? 'conflict' : isLocked || kept || showsSent(answer) ? 'sent' : answered(answer) ? 'ready' : 'open';
   const conflictName = kind === 'question' ? (item.header || item.question) : kind === 'concern' ? item.title : item.text;
   const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
@@ -902,7 +922,7 @@ function Item({ answer }) {
   }
 
   return html`
-    <details class="item" open=${answer.opened} data-state=${state} onToggle=${(e) => { answer.opened = e.currentTarget.open; }}>
+    <details class="item" data-answer=${key} open=${answer.opened} data-state=${state} onToggle=${(e) => { answer.opened = e.currentTarget.open; }}>
       <summary id=${`${key}/summary`}>
         ${parts.before}
         <h4>${parts.title}</h4>
@@ -978,7 +998,7 @@ function Settled({ answer }) {
   }
 
   return html`
-    <li class=${vetoed ? 'vetoed' : null}>
+    <li data-answer=${key} class=${vetoed ? 'vetoed' : null}>
       ${isLocked
         ? html`<span class="veto">Vetoed</span>`
         : html`<label class="veto"><input type="checkbox" id=${box} aria-describedby=${words} checked=${vetoed} onChange=${toggle} />Veto</label>`}
@@ -1495,7 +1515,7 @@ function Brief() {
         ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
-      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -1649,6 +1669,8 @@ function show(next, asked) {
   const release = holdComposer();
   const focused = document.activeElement;
   const activeId = document.hasFocus() ? focused?.id : null;
+  // The caret is still in the field when the user comes back from another window.
+  const inKey = focused?.closest('[data-answer]')?.dataset.answer;
   const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const before = view;
   const newBrief = before !== null && next.n !== before.n;
@@ -1680,7 +1702,7 @@ function show(next, asked) {
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
       const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
-      if (updateAnswer(key, kind, item, asked, newBrief, busy)) wsFresh += 1;
+      if (updateAnswer(key, kind, item, asked, newBrief, busy, key === inKey)) wsFresh += 1;
     }
     if (wsFresh > 0) {
       fresh.push(ws);
@@ -1881,6 +1903,12 @@ function tellSent() {
   refused = null;
 }
 
+/** Runs before the field that he is in loses the focus. Losing it shows what another page saved there, too late for him to read. */
+function pressSubmit() {
+  if (sending) return;
+  isOutdated = [overall, ...answers.values()].some(isHolding);
+}
+
 async function submit(e) {
   if (sending) return;
   const button = e.currentTarget;
@@ -1890,7 +1918,8 @@ async function submit(e) {
   let mine = null;
   sending = true;
   refused = null;
-  isOutdated = false;
+  // A click by keyboard has no press before it, which would have set this.
+  if (e.detail === 0) isOutdated = false;
   isSlow = false;
   waitsFor = WAITS_FOR_SAVE;
   const slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
@@ -1912,7 +1941,8 @@ async function submit(e) {
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
     }
     requireUploaded(uploadTargets());
-    if (isOutdated) throw new Error(OUTDATED);
+    // A field that he is still in can show a text that the server no longer has.
+    if (releaseHeld(null) || isOutdated) throw new Error(OUTDATED);
     const keys = [...answers].filter(([, a]) => ready(a)).map(([key]) => key);
     // A view that came in the meantime has shown that the server took the Submit he repeats.
     if (!submitted && keys.length === 0 && !overall.input.notes.trim()) {
@@ -1921,6 +1951,8 @@ async function submit(e) {
       return;
     }
     for (const target of uploadTargets()) target.uploadError = '';
+    // On a phone the focus stays in the field when he taps Submit.
+    for (const key of keys) answers.get(key).isSubmitted = true;
     const body = { brief: view.n, edits, seen: seenSnapshot() };
     // The same answers without a save since are the same Submit, which the server must not take twice.
     const content = JSON.stringify([body, uploadTargets().map((a) => a.savedAt ?? a.confirmedAt)]);
@@ -1959,17 +1991,7 @@ draw();
 addEventListener('hashchange', () => {
   if (!view) return;
   const activeId = document.hasFocus() ? document.activeElement?.id : null;
-  for (const answer of answers.values()) {
-    if (!answer.held || Object.keys(answer.held).length === 0) continue;
-    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
-    releaseAnswer(answer);
-    answer.saved = '';
-    answer.editSaved = '';
-  }
-  if (Object.keys(overall.held).length > 0 && activeId !== 'overall-notes') {
-    releaseInput(overall);
-    overall.saved = '';
-  }
+  releaseHeld(activeId);
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);
