@@ -21,7 +21,8 @@ function follow(t: TestContext, options: Partial<ConstructorParameters<typeof At
   });
   t.after(() => {
     attention.stop();
-    rmSync(folder, { recursive: true, force: true });
+    // A fake hc that was just asked can still write there.
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const shown = () => attention.alerts().map((a) => [a.terminal, a.kind, a.summary]);
   return { folder, herdr, attention, shown, changes: () => changes };
