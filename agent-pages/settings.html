@@ -155,7 +155,8 @@ function change(send) {
     }
     left -= 1;
     if (left > 0) return;
-    linear = confirmed;
+    // A new object, so that a look which began before the change does not count as current.
+    linear = { ...confirmed };
     linearError = failure;
     drawLinear();
     if (next) loadTeams();
@@ -181,6 +182,7 @@ async function loadLinear(failure = '') {
     linear = confirmed = next;
     linearError = failure;
   } catch (err) {
+    if (linear !== asked || left > 0) return;
     linearError = failure || `Linear cannot be set now: ${err.message}.`;
   }
   drawLinear();

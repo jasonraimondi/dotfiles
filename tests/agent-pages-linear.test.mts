@@ -175,13 +175,14 @@ test('"Try again" right after a failure brings the next try forward, however oft
 });
 
 test('a clock that was set back stops no read', async (t) => {
-  const { fake, turnOn, read, later, linear } = await setUp(t);
+  const { fake, turnOn, tickets, read, later, linear } = await setUp(t);
   await turnOn('shop', SHOP);
   await read();
   later(-60 * MINUTE);
   assert.equal(linear.settings('shop').canLoadTeams, true);
-  await read('shop', { refresh: true });
-  assert.equal(fake.askedFor('Tickets').length, 2, '"Refresh" works');
+  assert.equal(tickets('shop', { refresh: true }).isReading, true, '"Refresh" works');
+  await read();
+  assert.equal(fake.askedFor('Tickets').length, 2);
   later(-60 * MINUTE);
   assert.equal((await read()).askAgainIn, 2 * MINUTE);
   assert.equal(fake.askedFor('Tickets').length, 3);
@@ -228,6 +229,7 @@ test('a pause that Linear asks for holds for every request, also those of the us
       fake.fail(fault);
       const list = await read();
       assert.deepEqual([list.problem, list.askAgainIn, list.canRefresh], [{ kind: 'paused', until: NOW + wait }, wait, false]);
+      assert.deepEqual(tickets('shop', { refresh: true }).problem, { kind: 'paused', until: NOW + wait }, 'a press does not shorten it');
       later(wait - 1);
       const asked = fake.asked.length;
       tickets('shop', { refresh: true });

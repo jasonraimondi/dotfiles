@@ -1,5 +1,5 @@
 // The tickets of the user in Linear, which a brief lists while its tenant has Linear on.
-import { askLater, follow, html, request } from '../ui.js';
+import { ANSWER_MS, askLater, follow, html, request } from '../ui.js';
 import { clockTime, duration } from './conversation.js';
 
 const names = new Intl.ListFormat('en', { type: 'conjunction' });
@@ -16,6 +16,7 @@ export function tickets({ getLink, draw }) {
   let gotAt = 0;
   let isPressed = false;
   let failed = '';
+  let failedAt = 0;
   // An answer that comes after a newer one says nothing new.
   let asked = 0;
   let shown = 0;
@@ -26,7 +27,7 @@ export function tickets({ getLink, draw }) {
     if (number < shown || !getLink()) return;
     shown = number;
     list = next;
-    failed = '';
+    if (number > failedAt) failed = '';
     gotAt = performance.now();
     if (!list.isReading && !list.isSoon) isPressed = false;
     draw();
@@ -41,10 +42,12 @@ export function tickets({ getLink, draw }) {
     isPressed = true;
     failed = '';
     draw();
+    const number = asked + 1;
     try {
-      await take(follow(list.links.refresh, {}));
+      await take(follow(list.links.refresh, {}, AbortSignal.timeout(ANSWER_MS)));
     } catch (err) {
       failed = `Not refreshed: ${err.message}.`;
+      failedAt = number;
       isPressed = false;
       draw();
     }

@@ -1082,6 +1082,61 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.deepEqual(await page.texts('.tickets button'), ['Refresh']);
   });
 
+  test('"Try again" ends when the last team is removed before its turn', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    linear.fail(status(502));
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets Not loaded']);
+    await page.click('.tickets button', 'Try again');
+    await page.until(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('tickets/refresh')), true);
+    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ team: SHOP.id, isPicked: false }) });
+    await until(() => page.texts('.tickets .about'), ['No team is picked yet. Open Settings']);
+  });
+
+  test('a "Refresh" that gets no answer says so after a while and can be pressed again', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets (3)']);
+    await page.eval(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => timeout(ms === 15_000 ? 1_000 : ms);
+    });
+    const held = page.fault('api/tickets/refresh', 'hold');
+    await page.click('.tickets button', 'Refresh');
+    await held.hit();
+    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    await until(() => about(page), 'Not refreshed: the server did not answer.');
+    linear.issues = [];
+    linear.ahead(10_000);
+    await page.click('.tickets button', 'Refresh');
+    await until(() => summary(page), ['Your tickets (0)']);
+  });
+
+  test('an answer to an older request leaves the message of a "Refresh" that failed after it', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets (3)']);
+    // One look finds the read on its way, and one finds what it brought.
+    const looks = [page.fault('api/tickets', 'hold-reply'), page.fault('api/tickets', 'hold-reply')];
+    linear.issues = linear.issues.slice(1);
+    linear.ahead(60_000);
+    await news(root);
+    for (const look of looks) await look.hit();
+    page.fault('api/tickets/refresh', 500);
+    await page.click('.tickets button', 'Refresh');
+    await until(() => about(page), 'Not refreshed: refused.');
+    for (const look of looks) look.end();
+    await until(() => summary(page), ['Your tickets (2)']);
+    assert.equal(await about(page), 'Not refreshed: refused.');
+  });
+
   test('an answer that comes after a newer one changes nothing', async (t) => {
     const { linear, url, root } = await withLinear(t);
     await turnOn(root, SHOP);

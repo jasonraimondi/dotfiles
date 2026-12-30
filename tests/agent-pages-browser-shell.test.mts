@@ -824,6 +824,64 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(() => other.texts('#linear .about'), ['Linear is set for each tenant. Open one, then its settings.']);
   });
 
+  /** The settings with a look at Linear on its way, which is the oldest request of the page that has not ended. */
+  async function withOldLook(t: TestContext, outcome: 'hold' | 'hold-reply') {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const pages = await startPages(t, (await fakeLinear(t, folder)).env);
+    const page = await browser.page(t, await pages.brief('linear-desk', workstream('a', decision)));
+    await page.click('#header-icons a[aria-label=Settings]');
+    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    const old = page.fault('api/linear', outcome);
+    return {
+      page, old,
+      async look() {
+        await page.eval(() => { dispatchEvent(new Event('focus')); });
+        await old.hit();
+      },
+      state: async () => [await page.eval(() => document.querySelector<HTMLInputElement>('#linear-on')!.checked), ...await page.texts('#linear .problem p')],
+    };
+  }
+
+  for (const [outcome, isOn, message] of [[500, false, 'Not saved: refused.'], ['lost-reply', true, 'Not saved: Failed to fetch.']] as const) {
+    test(`an old look at Linear that ends after a change that failed (${outcome}) shows nothing`, async (t) => {
+      const { page, old, look, state } = await withOldLook(t, 'hold-reply');
+      page.fault('api/linear', outcome);
+      const newer = page.fault('api/linear', 'hold-reply');
+      await look();
+      await page.click('#linear-on');
+      await newer.hit();
+      assert.deepEqual(await state(), [false, message]);
+      const answers = () => page.eval(() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('api/linear')).length);
+      const before = await answers();
+      old.end();
+      await until(async () => await answers() > before, true);
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.deepEqual(await state(), [false, message]);
+      newer.end();
+      await until(state, [isOn, message]);
+    });
+  }
+
+  test('an old look at Linear that gets no answer leaves the message of a change that failed after it', async (t) => {
+    const { page, look, state } = await withOldLook(t, 'hold');
+    page.fault('api/linear', 500);
+    await page.eval(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => {
+        const signal = timeout(ms === 15_000 ? 3_000 : ms);
+        signal.addEventListener('abort', () => { (window as any).__isOver = true; });
+        return signal;
+      };
+    });
+    await look();
+    await page.click('#linear-on');
+    await until(state, [false, 'Not saved: refused.']);
+    await page.until(() => (window as any).__isOver, true);
+    await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(await state(), [false, 'Not saved: refused.']);
+  });
+
   test('the start page opens again after a reload, and lists what is new with the focus kept when the user comes back', async (t) => {
     const pages = await startPages(t);
     const url = await pages.brief('start-desk', workstream('a', decision));

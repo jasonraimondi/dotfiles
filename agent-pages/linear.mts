@@ -250,7 +250,7 @@ export class Linear {
       readAt: last?.at ?? null,
       isReading: this.#isReading,
       /** Whether the next try is as near as a refresh can bring it. */
-      isSoon: this.#problem?.kind === 'silent' && this.#problem.until - now <= REFRESH_EVERY_MS,
+      isSoon: teams.length > 0 && this.#problem?.kind === 'silent' && this.#problem.until - now <= REFRESH_EVERY_MS,
       problem: this.#problem,
       now,
       askAgainIn: teams.length ? this.#askAgainIn(now, last?.at) : undefined,
