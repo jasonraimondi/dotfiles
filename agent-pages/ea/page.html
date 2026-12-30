@@ -1906,7 +1906,10 @@ const askUnreadLater = askLater(async () => {
 
 const askEaLater = askLater(async () => {
   if (!view?.links.ea) return;
+  const asked = ea;
   const next = await request(view.links.ea.href);
+  // A press or its answer in the meantime is newer, and plans the next request.
+  if (ea !== asked) return;
   if (next.state !== ea?.state) startError = '';
   showEa(next);
 });

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
@@ -562,6 +563,25 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await page.click('.ea-state button', 'Try again');
     await until(() => pages.herdr.runs().length, 2);
     await until(state, ['Starting your EA… Start your EA']);
+  });
+
+  test('an answer about the EA from before the press takes neither the button nor the focus', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'stale', workstream('api')));
+    const seen = () => page.eval(() => [document.querySelector('.ea-state')!.textContent!.trim(), document.activeElement!.className]);
+    await until(() => page.texts('.start-ea'), ['Start your EA']);
+    const old = page.fault('api/ea', 'hold-reply');
+    await page.eval(() => document.dispatchEvent(new Event('visibilitychange')));
+    await old.hit();
+    const start = page.fault('api/start', 'hold-reply');
+    await page.click('.start-ea');
+    await start.hit();
+    assert.deepEqual(await seen(), ['Starting your EA…', 'start-ea']);
+    old.end();
+    await sleep(500);
+    assert.deepEqual(await seen(), ['Starting your EA…', 'start-ea']);
+    start.end();
+    await until(() => pages.herdr.runs().length, 1);
   });
 
   test('a repository without a brief takes a first request, and both devices go to the desk it makes', async (t) => {
