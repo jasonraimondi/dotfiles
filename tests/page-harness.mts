@@ -347,6 +347,8 @@ export type Pages = {
   round(name: string, round: object, tenant?: string, extra?: Record<string, unknown>): Promise<string>;
   /** Ends the grill `name`, as its agent does. */
   done(name: string): Promise<void>;
+  /** Closes the first round of the grill `name`, as its agent does when the user answered in the chat. */
+  close(name: string): Promise<void>;
   /** Pushes a brief to the desk `name` and returns the address of the desk. */
   brief(name: string, ...workstreams: object[]): Promise<string>;
   /** Pushes a brief to the desk `name` with extra push fields (such as `agentPane`) or a `summary` and returns its address. */
@@ -431,6 +433,7 @@ export async function startPages(t: TestContext, env: Record<string, string> = {
       claimRound(dir(name));
       return post('api/done', { session: dirId(dir(name)) });
     },
+    close: (name) => post('api/close', { session: dirId(dir(name)), round: 1 }),
     brief: (name, ...workstreams) => pushBrief(defaultTenant, name, workstreams),
     briefWith: (name, extra, ...workstreams) => pushBrief(defaultTenant, name, workstreams, extra),
     briefIn: (tenant, name, ...workstreams) => pushBrief(tenant, name, workstreams),

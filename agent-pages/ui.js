@@ -32,9 +32,9 @@ export const ANSWER_MS = 15_000;
  * a Submit that is cut off may have arrived, and a large file can take long.
  */
 export async function request(href, init = { signal: AbortSignal.timeout(ANSWER_MS) }) {
-  const noAnswer = (err) => {
-    // Safari does not pass on the reason of the signal.
-    const { name, message } = init.signal?.aborted ? init.signal.reason : err;
+  const noAnswer = () => {
+    // Safari does not pass on the reason of the signal, and each browser has its own words for a lost connection.
+    const { name, message } = init.signal?.aborted ? init.signal.reason : { message: 'no connection' };
     throw Object.assign(new Error(name === 'TimeoutError' ? 'the server did not answer' : message), { status: 0 });
   };
   const res = await fetch(href, init).catch(noAnswer);
@@ -46,7 +46,11 @@ export async function request(href, init = { signal: AbortSignal.timeout(ANSWER_
     }
     throw Object.assign(new Error(data?.error || text.trim() || `the server answered ${res.status}`), { status: res.status, ...(data && { data }) });
   }
-  return JSON.parse(text);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new Error('the answer of the server cannot be read'), { status: 0 });
+  }
 }
 
 /** Does what a link from the server allows. The server leaves out a link that is not allowed now. */
@@ -64,6 +68,17 @@ export const newKey = () => [...crypto.getRandomValues(new Uint32Array(4))].map(
 export const beacon = (link, body) =>
   navigator.sendBeacon(link.href, new Blob([JSON.stringify(body)], { type: 'application/json' }));
 
+/** A line about a failure. One that the page tries again by itself looks different from one that needs the user. */
+export const failedLine = (text, isRetried = false) => html`<span class=${isRetried ? 'retrying' : 'refused'}>${text}</span>`;
+
+/** The bar after a Submit without an answer, or with one of a server in trouble. `what` may have arrived. */
+export const noReply = (status, what, advice = '') =>
+  html`<strong class="retrying">${status === 0 ? 'No reply from the server.' : 'The server had a problem.'}</strong>${` ${what} This page checks again by itself.${advice}`}`;
+/** The bar after a Submit or Abort that failed while nobody knows whether an `earlier` one without an answer arrived. */
+export const mayHaveArrived = (earlier, what, why) =>
+  html`<strong class="retrying">An earlier ${earlier} may have arrived.</strong>${` Not ${what} this time: ${why}`}`;
+export const SUBMIT_AGAIN = ' You can also submit again: nothing is sent twice.';
+
 const RETRY_MS = 3_000;
 const RETRY_BACKOFF = [1_000, 2_000, 4_000, 5_000];
 const LONGEST_UNSAVED_MS = 3_000;
@@ -74,7 +89,7 @@ let changes = 0;
  * for the last one.
  * With `retry` it tries again by itself with backoff when the connection was lost. That is safe only where the server
  * refuses a save that would replace a newer one.
- * `link` and `body` are read when a save starts, `show` gets each line that says how the save went,
+ * `link` and `body` are read when a save starts, `show` gets each line that says how the save went, as text or an element,
  * `confirmed` the body the server has taken and its reply, and `failed` the error of a save.
  * While `blocked` says that the user must first choose between this input and a newer answer, a reply settles nothing.
  * Each change has a number, and a save sent again keeps it, so the server can ignore one that it took or that is too old.
@@ -89,7 +104,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   let outdated = null;
   let lost = false;
   let retrying = false;
-  let failedState = false;
+  let failure = null;
   let attempts = 0;
   let line = '';
   let savedQuietly = false;
@@ -125,7 +140,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         const isCancelled = saving === null;
         saving = null;
         lost = false;
-        failedState = false;
+        failure = null;
         attempts = 0;
         if (blocked() || sent === outdated) {
           dirty ||= !isCancelled;
@@ -141,14 +156,14 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         dirty ||= saving !== null;
         saving = null;
         if (!dirty) return;
-        failedState = true;
         lost = retry && lostConnection(err);
+        failure = lost ? 'retrying' : 'refused';
         if (lost) {
           stopTimers();
           retrying = true;
           timer = setTimeout(save, RETRY_BACKOFF[Math.min(attempts++, RETRY_BACKOFF.length - 1)]);
         }
-        say('Not saved: ' + err.message);
+        say(lost ? failedLine(`Not saved yet: ${err.message}. Trying again…`, true) : failedLine(`Not saved: ${err.message}`));
         failed(err);
       }
     });
@@ -159,8 +174,8 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
     pending: () => dirty,
     /** Whether the server may lack the input. Unlike `pending`, it stays true while a save is on its way. */
     unsaved: () => dirty || saving !== null,
-    /** Whether the last save failed and has not yet succeeded or been cancelled. */
-    failing: () => failedState,
+    /** How the last save failed, while none has succeeded since and it was not cancelled: 'retrying', 'refused' or null. */
+    failing: () => failure,
     changed(delay) {
       dirty = true;
       number = ++changes;
@@ -194,7 +209,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
       saving = null;
       lost = false;
       retrying = false;
-      failedState = false;
+      failure = null;
       attempts = 0;
       savedQuietly = false;
       stopTimers();
@@ -417,7 +432,8 @@ const didNotUpload = (failures) => `${names(failures)} did not upload`;
 export function uploadFailed({ failed }, file, err, refusal) {
   const failure = { name: file.name || 'file' };
   if (!err.cancelled) failed.push(failure);
-  if (!refusal) return;
+  // The bar does not show why while it says that Submit got no reply, so the next Submit tells of the file.
+  if (!refusal || refusal.failedAt) return;
   refusal.failures = [...(refusal.failures ?? []), failure];
   refusal.why = didNotUpload(refusal.failures);
 }
@@ -521,15 +537,29 @@ export function ConflictBanner({ name, newer, onKeepMine, onTakeTheirs, takeLabe
   `;
 }
 
+const offlineLine = (hasContent, isUnsaved) =>
+  isUnsaved ? 'Offline. Keep this page open to save your changes.'
+    : hasContent ? 'Offline. You can go on reading and answering.'
+    : 'Offline.';
+
 /** Shows connection status when offline/reconnecting and an update prompt when assets changed while dirty. */
-export function ConnectionBanner({ status, updateAvailable }) {
+export function ConnectionBanner({ status, hasContent, isUnsaved, updateAvailable }) {
+  const host = useRef(null);
+  useEffect(() => {
+    // What sticks to the top of the page has to stop below these lines.
+    const observer = new ResizeObserver(() => {
+      document.documentElement.style.setProperty('--banners-h', `${host.current?.offsetHeight ?? 0}px`);
+    });
+    observer.observe(host.current);
+    return () => observer.disconnect();
+  }, []);
   const conn = status === 'offline'
-    ? 'Offline. Changes stay in this tab until reconnected.'
+    ? offlineLine(hasContent, isUnsaved)
     : status === 'reconnecting'
       ? 'Reconnecting to server…'
       : null;
   return html`
-    <div class="app-banners">
+    <div class="app-banners" ref=${host}>
       ${conn ? html`<div class="conn-banner" role="status">${conn}</div>` : null}
       ${updateAvailable ? html`
         <div class="update-banner" role="status">

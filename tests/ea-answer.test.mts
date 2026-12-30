@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import assert from 'node:assert/strict';
 import { guardScratch } from './page-harness.mts';
 import {
-  actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter,
+  actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
   nextWaiting, ready, releaseAnswer, releaseInput, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
@@ -100,6 +100,26 @@ test('a letter typed while a save runs stays unsaved', () => {
   arrive(answer, { item: action('One'), draft: { picked: [], notes: '', edit: edit('Mine') } }, 3);
   assert.equal(messageText(answer), 'Mine!');
   assert.deepEqual(toSave(answer).edit, { text: 'Mine!', newer: false });
+});
+
+test('an answer that the server took is not ready again before a view shows it as sent, until the user changes it', () => {
+  const item = action('One');
+  const draft = { picked: ['Done'], notes: '' };
+  const answer = shown({ item, draft });
+  assert.equal(ready(answer), true);
+  confirmSubmitted(answer, 3);
+  assert.equal(ready(answer), false);
+  arrive(answer, { item, draft }, 2);
+  assert.deepEqual([ready(answer), answer.unsure], [false, true]);
+
+  enter(answer, { notes: 'more' });
+  assert.equal(ready(answer), true);
+  save(answer, 4);
+  assert.equal(ready(answer), true);
+
+  confirmSubmitted(answer, 5);
+  arrive(answer, { item, sent: { picked: ['Done'], notes: 'more', at: '10:00' } }, 6);
+  assert.equal(locked(answer), true);
 });
 
 test('a view from before a save does not change whether the server has a draft, and one that may be newer is asked for again', () => {

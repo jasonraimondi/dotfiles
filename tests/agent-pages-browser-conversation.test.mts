@@ -113,7 +113,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     const offline = first.fault('api/message', 'lost-request', Infinity);
     await first.type('kept');
     await first.click('.composer button', 'Send');
-    await until(() => states(first), ['Not sent yet: no connection. Trying again.']);
+    await until(() => states(first), ['Not sent yet: no connection. Trying again…']);
     const page = await browser.page(t, url, { context: first, waitForEventSource: false });
     await until(() => states(page), ['Sent']);
     await until(() => states(first), ['Sent']);
@@ -181,11 +181,49 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     assert.equal(await page.eval(() => document.querySelectorAll('#drawer [data-id="request-1"]').length), 0);
     page.fault('api/message', 400);
     await page.click('.saved-ideas button', 'Start');
-    await until(() => page.texts('.saved-ideas .late'), ['Not started: refused']);
+    await until(() => page.texts('.saved-ideas [role=status]'), ['Not started: refused']);
     await page.click('.saved-ideas button', 'Start');
     await page.until(() => document.querySelector('.saved-ideas') === null, true);
     assert.equal(await page.eval(() => document.querySelectorAll('#drawer [data-id="request-1"]').length), 1);
     assert.equal(pages.submission('later', 2).submission.message.mode, 'auto');
+  });
+
+  test('a message and a saved idea look different while the page tries them again and when the server refused them', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('looks', workstream('api', decision)));
+    const told = (selector: string, color: string) => page.eval((selector, color) => {
+      const line = document.querySelector<HTMLElement>(selector);
+      const probe = document.body.appendChild(document.createElement('i'));
+      probe.style.color = `var(${color})`;
+      const wanted = getComputedStyle(probe).color;
+      probe.remove();
+      return line && [line.innerText, getComputedStyle(line.firstElementChild ?? line).color === wanted];
+    }, selector, color);
+    const startLater = async () => {
+      await page.click('button', 'New request');
+      await page.eval(() => {
+        const select = document.querySelector('.composer select') as HTMLSelectElement;
+        select.value = 'later';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await page.click('#new-request');
+      await page.type('A widget');
+      await page.click('.composer button', 'Send');
+    };
+    await startLater();
+    await until(() => page.texts('.saved-ideas .formatted'), ['A widget']);
+    for (const [line, act, what] of [
+      ['.saved-ideas [role=status]', () => page.click('.saved-ideas button', 'Start'), 'started'],
+      ['.pending .delivery', startLater, 'sent'],
+    ] as const) {
+      const offline = page.fault('api/message', 'lost-request', Infinity);
+      await act();
+      await until(() => told(line, '--warn'), [`Not ${what} yet: no connection. Trying again…`, true]);
+      const refusing = page.fault('api/message', 400, Infinity);
+      offline.end();
+      await until(() => told(line, '--error'), [`Not ${what}: refused`, true]);
+      refusing.end();
+    }
   });
 
   test('a message says that it was received, for how long nothing happened, and that the EA acted', async (t) => {
@@ -608,7 +646,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await page.click('#send .primary');
     await until(() => page.texts('.ea-state'), ['Your EA could not start: Herdr refused: no room. Try again']);
     await until(() => page.texts('#send .unread'), ['No agent has read this yet Copy message for an agent Try again']);
-    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     assert.match((await page.texts('#send .count'))[0], /^Sent 1 answer at /);
   });
 
@@ -768,7 +806,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     const offline = page.fault('api/message', 'lost-request', Infinity);
     await page.click(openStart);
     await page.click(primary);
-    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again.']);
+    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again…']);
     assert.deepEqual(await page.texts(openStart), ['Starting…']);
     await off();
     await until(() => page.texts('.tickets'), []);
@@ -810,7 +848,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await pick(page, 'build');
     await page.type('Only the balance');
     await page.click(primary);
-    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again.']);
+    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again…']);
     const other = await browser.page(t, await pages.brief('shop', workstream('api', decision)), { width: 390, context: page, waitForEventSource: false });
     await until(count, 1);
     await until(() => other.texts('.pending'), []);

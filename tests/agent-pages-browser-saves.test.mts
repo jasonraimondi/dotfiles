@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { claimRound } from '../agent-pages/grill/server.mts';
 import {
   action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
   startBrowser, startPages, until, vetoBox, vetoes, workstream,
@@ -117,7 +118,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.click('button', 'Edit');
     page.fault('api/draft', 'lost-request');
     await page.type(' and more');
-    await until(() => page.texts('.message .saved'), ['Not saved: Failed to fetch']);
+    await until(() => page.texts('.message .saved'), ['Not saved yet: no connection. Trying again…']);
     await pages.brief('adopt', workstream('api', { ...action('Mine'), headline: 'Taken over.' }));
     await until(() => page.texts('.headline'), ['Taken over.']);
     await until(() => page.texts('.message .saved'), ['Saved']);
@@ -160,7 +161,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type('auto');
     await badGateway.hit();
-    await until(() => mine.texts('.item .saved'), ['Not saved: refused']);
+    await until(() => mine.texts('.item .saved'), ['Not saved yet: refused. Trying again…']);
     await until(() => mine.texts('.item .saved'), ['Saved']);
     await until(() => other.value(notes), 'auto');
     assert.deepEqual(await conflict(mine), []);
@@ -184,7 +185,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('#overall-notes');
     await mine.type('whole');
     await noteFault.hit();
-    await until(() => mine.texts('#overall .saved'), ['Not saved: refused']);
+    await until(() => mine.texts('#overall .saved'), ['Not saved yet: refused. Trying again…']);
     await until(() => mine.texts('#overall .saved'), ['Saved']);
     await until(() => other.value('#overall-notes'), 'whole');
   });
@@ -345,7 +346,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.click(notes);
     await page.type('orig');
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
 
     await page.click('[id="a/gate/summary"]');
     await page.click('button', 'Change');
@@ -376,7 +377,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     await mine.click('button', 'Change');
@@ -390,11 +391,11 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type(' offline');
     await offline.hit();
-    await until(() => mine.texts('.item .saved'), ['Not saved: Failed to fetch']);
+    await until(() => mine.texts('.item .saved'), ['Not saved yet: no connection. Trying again…']);
 
     await other.click('[id="a/gate/No"]');
     await other.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: No · orig']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: No · orig']);
 
     // Reconnect: Device A adopts Device B's submitted No and saves its own notes without overwriting No with [].
     offline.end();
@@ -429,7 +430,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('[id="a/gate/notes"]');
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     const qOffline = goOffline();
@@ -443,16 +444,16 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await other.click('[id="a/gate/notes"]');
     await other.type(' theirs');
     await other.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig theirs']);
 
     qOffline.end();
     await mine.eval(() => window.dispatchEvent(new Event('online')));
     await until(() => mine.texts('.item .conflict .newer'), ['Newer: orig theirs']);
     await mine.click('.item .conflict button', 'Take theirs');
     await until(() => conflict(mine), []);
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig theirs']);
     assert.equal((await serverView()).drafts['a/gate'], undefined);
-    assert.deepEqual(await other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig theirs']);
+    assert.deepEqual(await other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig theirs']);
 
     // 2. Settled veto re-locked by Take theirs -> re-locks cleanly and moves focus to its Change button.
     await mine.click('[id="a/settled/s1/veto"]');
@@ -529,7 +530,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     await mine.click('button', 'Change');
@@ -541,7 +542,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.press('Backspace');
     await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], undefined);
     await until(() => mine.texts('.item .saved'), ['Saved']);
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes · orig']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
 
     const hideView = mine.fault('api/view', 'lost-request', Infinity);
     await other.click('[id="a/gate/summary"]');
@@ -585,8 +586,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('.conflict button', 'Take theirs');
     await until(() => conflict(mine), []);
     await mine.click('#send .primary');
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: remote text']);
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: remote text']);
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text']);
 
     // Expand submitted item and focus its readOnly textarea on mine.
     await mine.click('[id="a/gate/summary"]');
@@ -600,9 +601,9 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await other.click(notes);
     await other.type(' v2');
     await other.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: remote text v2']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text v2']);
     pauseView.end();
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: remote text v2']);
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text v2']);
     assert.equal(await mine.eval((sel) => document.querySelector<HTMLTextAreaElement>(sel)!.readOnly, notes), true);
   });
 
@@ -674,6 +675,13 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       notes: (pages: Pages) => pages.draft('both', 'a').notes,
       picked: (pages: Pages) => pages.draft('both', 'a').selected,
       isSent: (pages: Pages) => JSON.parse(readFileSync(join(pages.folder('both'), 'rounds', '1.json'), 'utf8')).status === 'submitted',
+      /** How often an agent that waits gets the answers. */
+      received: (pages: Pages) => {
+        let n = 0;
+        while (claimRound(pages.folder('both'))) n += 1;
+        return n;
+      },
+      item: '#q-1-a', tellsSent: (page: Page) => page.texts('.round.closed .status'), sentWords: ['Submitted · 1 of 1 answered'],
     },
     brief: {
       open: (pages: Pages) => pages.brief('both', workstream('a', decision)),
@@ -685,10 +693,149 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       },
       picked: (pages: Pages) => deskOf(pages, 'both').drafts['a/gate']?.picked ?? [],
       isSent: (pages: Pages) => existsSync(join(pages.folder('both'), 'submissions', '1.json')),
+      received: (pages: Pages) => readdirSync(join(pages.folder('both'), 'submissions')).filter((name) => /^\d+\.json$/.test(name)).length,
+      item: '.item', tellsSent: async (page: Page) => [await sentLine(page)], sentWords: ['Sent 1 answer'],
     },
   };
 
-  for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent }] of Object.entries(PAGES)) {
+  const NO_REPLY = 'No reply from the server. Your answers may already be sent. This page checks again by itself. You can also submit again: nothing is sent twice.';
+  const SERVER_PROBLEM = NO_REPLY.replace('No reply from the server.', 'The server had a problem.');
+  const NOT_ARRIVED = 'Not submitted: your answers did not reach the server. Submit again.';
+  /** The state and the words of an item, the line below it, and whether both have the colour of this name. */
+  const looks = (page: Page, item: string, saved: string, color: string) => page.eval((item, saved, color) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = `var(${color})`;
+    const wanted = getComputedStyle(probe).color;
+    probe.remove();
+    const [state, line] = [`${item} > summary .state`, saved].map((s) => document.querySelector<HTMLElement>(s)!);
+    return [
+      document.querySelector<HTMLElement>(item)!.dataset.state, state.innerText, line.innerText,
+      getComputedStyle(state).color === wanted, getComputedStyle(line.firstElementChild ?? line).color === wanted,
+      getComputedStyle(document.querySelector(item)!).borderInlineStartColor === wanted,
+    ];
+  }, item, saved, color);
+
+  for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent, received, item, tellsSent, sentWords }] of Object.entries(PAGES)) {
+    test(`Submit on a ${name} without a reply does not say "Not submitted", and a second one sends nothing twice`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      const offline = page.fault(load, 'lost-request', Infinity);
+      page.fault('api/submit', 'lost-reply');
+      await page.click(submit);
+      await until(() => page.texts(bar), [NO_REPLY]);
+      assert.equal(isSent(pages), true);
+      const again = page.fault('api/submit', 'hold-reply');
+      await page.click(submit);
+      await again.hit();
+      again.end();
+      offline.end();
+      await until(() => tellsSent(page), sentWords);
+      assert.equal(received(pages), 1);
+    });
+
+    test(`a ${name} says by itself whether a Submit without a reply arrived`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      for (const outcome of ['lost-request', 'lost-reply'] as const) {
+        const offline = page.fault(load, 'lost-request', Infinity);
+        page.fault('api/submit', outcome);
+        await page.click(submit);
+        await until(() => page.texts(bar), [NO_REPLY]);
+        offline.end();
+        if (outcome === 'lost-request') await until(() => page.texts(bar), [NOT_ARRIVED]);
+      }
+      await until(() => tellsSent(page), sentWords);
+      assert.equal(received(pages), 1);
+      if (name === 'grill') await page.until(focused, 'fold');
+    });
+
+    test(`a ${name} says that Submit got no reply before a load that hangs, and Submit goes again`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { before: limitByHand });
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      const hung = page.fault(load, 'hold', Infinity);
+      page.fault('api/submit', 'lost-request');
+      await page.click(submit);
+      await until(() => page.texts(bar), [NO_REPLY]);
+      await page.click(submit);
+      await until(() => isSent(pages), true);
+      hung.end();
+      await until(() => tellsSent(page), sentWords);
+      assert.equal(received(pages), 1);
+    });
+
+    test(`a ${name} does not say that there was no reply when the server answers Submit with an error`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { before: limitByHand });
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      const hung = page.fault(load, 'hold', Infinity);
+      page.fault('api/submit', 500);
+      await page.click(submit);
+      await until(() => page.texts(bar), [SERVER_PROBLEM]);
+      hung.end();
+      await until(() => page.texts(bar), ['Not submitted: refused']);
+    });
+
+    test(`a second Submit on a ${name} that fails does not hide that the first one may have arrived`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Saved']);
+      const offline = page.fault(load, 'lost-request', Infinity);
+      page.fault('api/submit', 'lost-request');
+      await page.click(submit);
+      await until(() => page.texts(bar), [NO_REPLY]);
+      page.fault('api/draft', 'lost-request', Infinity);
+      await page.click(field);
+      await page.type('a');
+      await page.click(submit);
+      await until(() => page.texts(bar), ['An earlier Submit may have arrived. Not submitted this time: some answers did not save']);
+      offline.end();
+      await until(() => page.texts(bar), ['Not submitted: some answers did not save']);
+    });
+
+    test(`an answer with status 200 that a ${name} cannot read counts as none`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      const unreadable = page.fault('api/draft', 200, Infinity);
+      await page.click(pick);
+      await until(() => page.texts(saved), ['Not saved yet: the answer of the server cannot be read. Trying again…']);
+      unreadable.end();
+      await until(() => page.texts(saved), ['Saved']);
+      const offline = page.fault(load, 'lost-request', Infinity);
+      page.fault('api/submit', 200);
+      await page.click(submit);
+      await until(() => page.texts(bar), [NO_REPLY]);
+      offline.end();
+      await until(() => page.texts(bar), [NOT_ARRIVED]);
+    });
+
+    test(`a save on a ${name} looks different while the page tries it again and when the server refused it`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages));
+      await page.click(pick);
+      await until(() => looks(page, item, saved, '--ok'), [name === 'grill' ? 'answered' : 'ready', '✓ Ready', 'Saved', true, false, true]);
+      const offline = page.fault('api/draft', 'lost-request', Infinity);
+      await page.click(field);
+      await page.type('a');
+      await until(() => looks(page, item, saved, '--warn'), ['retrying', 'Not saved', 'Not saved yet: no connection. Trying again…', true, true, true]);
+      offline.end();
+      await until(() => page.texts(saved), ['Saved']);
+      const refusing = page.fault('api/draft', 400, Infinity);
+      await page.type('b');
+      await until(() => looks(page, item, saved, '--error'), ['refused', 'Not saved', 'Not saved: refused', true, true, true]);
+      refusing.end();
+      await page.type('c');
+      await until(() => looks(page, item, saved, '--ok'), [name === 'grill' ? 'answered' : 'ready', '✓ Ready', 'Saved', true, false, true]);
+      assert.equal(notes(pages), 'abc');
+    });
+
     test(`Submit on a ${name} says that it waits for a save without an answer, and then goes`, async (t) => {
       const pages = await startPages(t);
       const page = await browser.page(t, await open(pages), { before: limitByHand });
@@ -975,7 +1122,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       const page = await browser.page(t, await open(pages));
       await page.eval(() => { window.fetch = async () => new Response('', { status: 502 }); });
       await page.click(pick);
-      await until(() => page.texts(saved), ['Not saved: the server answered 502']);
+      await until(() => page.texts(saved), ['Not saved yet: the server answered 502. Trying again…']);
     });
   }
 
@@ -999,10 +1146,10 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     page.fault('api/submit', 'lost-reply');
     await page.click('#send .primary');
     await until(() => sentLine(page), 'Sent 1 answer');
-    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
   });
 
-  test('a brief corrects "Not submitted" once it can load again, also for a note alone', async (t) => {
+  test('a brief corrects "No reply" once it can load again, also for a note alone', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await PAGES.brief.open(pages));
     await page.click('#overall-notes');
@@ -1011,7 +1158,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const offline = page.fault('api/view', 'lost-request', Infinity);
     page.fault('api/submit', 'lost-reply');
     await page.click('#send .primary');
-    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    await until(() => page.texts('#send .count'), [NO_REPLY.replace('answers', 'note')]);
     offline.end();
     await until(() => sentLine(page), 'Sent your note');
   });
@@ -1077,7 +1224,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     for (const page of [note, answer]) {
       page.fault('api/submit', 'lost-request');
       await page.click('#send .primary');
-      await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+      await until(() => page.texts('#send .count'), [page === note ? NOT_ARRIVED.replace('answers', 'note') : NOT_ARRIVED]);
     }
     await note.click('#overall-notes');
     await note.press('Backspace');
@@ -1098,6 +1245,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.click('[id="a/gate/Yes"]');
     await page.click('#send .primary');
     await until(() => sentLine(page), 'Sent 1 answer');
+    await until(async () => (await page.texts('.item[data-state=sent]')).length, 1);
     await page.click('.item summary');
     await page.click('.item button', 'Change');
     await page.click('[id="a/gate/No"]');
@@ -1126,6 +1274,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.type('old');
     await page.click('#send .primary');
     await until(() => sentLine(page), 'Sent 1 answer');
+    await until(async () => (await page.texts('.item[data-state=sent]')).length, 1);
     await page.click('.item summary');
     await page.click('.item button', 'Change');
     await empty();
@@ -1156,6 +1305,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     }
     await page.click('#send .primary');
     await until(() => sentLine(page), 'Sent 1 answer');
+    await until(async () => (await page.texts('.item[data-state=sent]')).length, 1);
     await page.click('.item summary');
     await page.click('.item button', 'Change');
     await until(() => drafted()?.picked, ['Yes']);
@@ -1193,7 +1343,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await until(() => page.texts('.item .saved'), ['Saved']);
     await page.click('.headline');
     await push(page, pages, 'Three.');
-    await until(() => page.texts('.item .state'), ['Sent: Yes · old']);
+    await until(() => page.texts('.item .state'), ['✓ Sent: Yes · old']);
     assert.equal(await page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
   });
 
@@ -1248,14 +1398,14 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const url = await PAGES.brief.open(pages);
     const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
     await clearSent(mine, pages, '');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     await other.click('.item summary');
     await other.click('.item button', 'Change');
     await until(() => PAGES.brief.picked(pages), ['Yes']);
     await other.click('[id="a/gate/No"]');
     await until(() => PAGES.brief.picked(pages), ['No']);
     await other.click('#send .primary');
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: No']);
     assert.equal(await mine.eval(focused), 'a/gate/notes');
     assert.deepEqual(await mine.texts('#send .primary'), ['Submit']);
     await mine.type('because');
@@ -1271,7 +1421,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'new' });
     // Safari on a phone leaves the focus where it is when the user taps a button.
     await page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.click());
-    await until(() => page.texts('.item .state'), ['Sent: new']);
+    await until(() => page.texts('.item .state'), ['✓ Sent: new']);
     await until(() => page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
   });
 
@@ -1311,7 +1461,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('.conflict button', 'Keep mine');
     await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'wait yet' });
     await mine.click('#send .primary');
-    await until(() => mine.texts('.item .state'), ['Sent: wait yet']);
+    await until(() => mine.texts('.item .state'), ['✓ Sent: wait yet']);
   });
 
   test('a pick that the user took back stays away when the sent note is the same as the one that another device empties', async (t) => {
@@ -1327,7 +1477,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const pages = await startPages(t);
     const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'old', note: 'wait' });
     await mine.click('.headline');
-    await until(() => mine.texts('.item .state'), ['Sent: Yes · old']);
+    await until(() => mine.texts('.item .state'), ['✓ Sent: Yes · old']);
     assert.equal(deskOf(pages, 'both').drafts['a/gate'], undefined);
   });
 
@@ -1346,7 +1496,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('.headline');
     assert.equal(await mine.value('[id="a/gate/notes"]'), 'wait');
     await SUBMITS[0][1](mine);
-    await until(() => mine.texts('.item .state'), ['Sent: No · wait']);
+    await until(() => mine.texts('.item .state'), ['✓ Sent: No · wait']);
   });
 
   test('a press that ends outside Submit does not refuse the next Submit by keyboard', async (t) => {
@@ -1363,7 +1513,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     assert.equal(PAGES.brief.isSent(pages), false);
     // A click from script has the `detail` 0 of a click by keyboard.
     await SUBMITS[0][1](mine);
-    await until(() => mine.texts('.item .state'), ['Sent: X']);
+    await until(() => mine.texts('.item .state'), ['✓ Sent: X']);
   });
 
   for (const [name, press] of SUBMITS) {
@@ -1434,22 +1584,237 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     }
   });
 
-  test('a brief does not say "Sent" when Submit never arrived and another device sends another answer', async (t) => {
+  for (const answer of ['Yes', 'No']) {
+    test(`a brief says neither "Sent" nor "Not submitted" when Submit never arrived and another device sends ${answer === 'Yes' ? 'the same' : 'another'} answer`, async (t) => {
+      const pages = await startPages(t);
+      const url = await PAGES.brief.open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      await mine.click('[id="a/gate/Yes"]');
+      await until(() => mine.texts('.item .saved'), ['Saved']);
+      mine.fault('api/submit', 'lost-request');
+      await mine.click('#send .primary');
+      await until(() => mine.texts('#send .count'), [NOT_ARRIVED]);
+      await until(() => other.texts('#send .primary'), ['Submit 1 answer']);
+      if (answer === 'No') {
+        await other.click('[id="a/gate/No"]');
+        await until(() => PAGES.brief.picked(pages), ['No']);
+        await until(() => other.texts('.item .saved'), ['Saved']);
+      }
+      await other.click('#send .primary');
+      await until(() => mine.texts('.item[data-state=sent] .state'), [`✓ Sent: ${answer}`]);
+      assert.deepEqual(await mine.texts('#send .count'), []);
+    });
+  }
+
+  test('"Not submitted" goes from a brief when a push drops the answer, or another device sends the note', async (t) => {
+    const pages = await startPages(t);
+    const [answer, noteUrl] = [await browser.page(t, await PAGES.brief.open(pages)), await pages.brief('note', workstream('a', decision))];
+    const [note, other] = await Promise.all([browser.page(t, noteUrl), browser.page(t, noteUrl)]);
+    await answer.click('.option input');
+    await until(() => answer.texts('.item .saved'), ['Saved']);
+    await note.click('#overall-notes');
+    await note.type('whole');
+    await until(() => note.texts('#overall .saved'), ['Saved']);
+    for (const page of [answer, note]) {
+      page.fault('api/submit', 'lost-request');
+      await page.click('#send .primary');
+      await until(() => page.texts('#send .count'), [page === note ? NOT_ARRIVED.replace('answers', 'note') : NOT_ARRIVED]);
+    }
+    await pages.brief('both', workstream('a', questions('next')));
+    await until(() => answer.texts('.item h4'), ['next']);
+    assert.doesNotMatch(await sentLine(answer), /^Not submitted/);
+    await until(() => other.texts('#send .primary'), ['Submit your note']);
+    await other.click('#send .primary');
+    await until(() => note.value('#overall-notes'), '');
+    assert.doesNotMatch(await sentLine(note), /^Not submitted/);
+  });
+
+  const submissionOf = (pages: Pages, n: number) => {
+    const path = join(pages.folder('both'), 'submissions', `${n}.json`);
+    if (!existsSync(path)) return null;
+    const { workstreams, notes } = JSON.parse(readFileSync(path, 'utf8')).submission;
+    return { text: JSON.stringify(workstreams), notes };
+  };
+  /** Opens a brief with two questions, and submits an answer to the first one and maybe a note. No reply and no view comes. */
+  async function submitLost(t: TestContext, first: 'lost-request' | 'lost-reply', view: 'hold' | 404, note = '') {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.two(pages), { before: limitByHand });
+    await page.click('[id="a/gate/Yes"]');
+    await until(async () => (await page.texts('.item .saved'))[0], 'Saved');
+    if (note) {
+      await page.click('#overall-notes');
+      await page.type(note);
+      await until(() => page.texts('#overall .saved'), ['Saved']);
+    }
+    const views = page.fault('api/view', view, Infinity);
+    page.fault('api/submit', first);
+    await page.click('#send .primary');
+    await until(() => page.texts('#send .count'), [NO_REPLY]);
+    return { pages, page, views };
+  }
+
+  for (const first of ['lost-request', 'lost-reply'] as const) {
+    test(`a brief says "Sent" for a second Submit before a load that hangs ends, after a ${first}`, async (t) => {
+      const { pages, page, views } = await submitLost(t, first, 'hold', 'whole');
+      await page.click('#send .primary');
+      await until(async () => (await sentLine(page)).startsWith('Sent 1 answer'), true);
+      assert.deepEqual(await page.eval(() => {
+        const button = document.querySelector<HTMLButtonElement>('#send .primary')!;
+        return [button.innerText, button.disabled];
+      }), ['Submit', true]);
+      views.end();
+      await until(async () => (await page.texts('.item .state'))[0], '✓ Sent: Yes');
+      // The view that was held can be older than the Submit, and the one after it clears the note.
+      await until(() => page.value('#overall-notes'), '');
+      assert.match(await sentLine(page), /^Sent 1 answer/);
+      assert.equal(PAGES.brief.received(pages), 1);
+    });
+  }
+
+  for (const view of ['hold', 404] as const) {
+    for (const [what, edit, wanted] of [
+      ['the same answer', (page: Page) => page.click('[id="a/gate/No"]'), { ready: '1 answer in a ready to submit.', picks: ['gate', 'No'], notes: '' }],
+      ['another answer', (page: Page) => page.click('[id="a/b/No"]'), { ready: '1 answer in a ready to submit.', picks: ['b', 'No'], notes: '' }],
+      ['the note', async (page: Page) => { await page.click('#overall-notes'); await page.press('End'); await page.type('!'); },
+        { ready: 'your note ready to submit.', picks: [], notes: 'whole!' }],
+    ] as const) {
+      test(`a change to ${what} goes with the next Submit while the view after the last one ${view === 'hold' ? 'hangs' : 'fails'}`, async (t) => {
+        const { pages, page, views } = await submitLost(t, 'lost-request', view, 'whole');
+        await page.click('#send .primary');
+        await until(async () => (await sentLine(page)).startsWith('Sent 1 answer'), true);
+        await edit(page);
+        await until(async () => (await sentLine(page)).startsWith(wanted.ready), true);
+        await page.click('#send .primary');
+        await until(() => submissionOf(pages, 2) !== null, true);
+        const { text, notes } = submissionOf(pages, 2)!;
+        for (const word of wanted.picks) assert.ok(text.includes(`"${word}"`), text);
+        assert.equal(text.includes('"Yes"'), false);
+        assert.equal(notes, wanted.notes);
+        await until(async () => (await sentLine(page)).startsWith(what === 'the note' ? 'Sent your note' : 'Sent 1 answer'), true);
+        views.end();
+        await pages.brief('both', workstream('a', { ...questions('gate', 'b'), headline: 'Pushed.' }));
+        await until(() => page.texts('.headline'), ['Pushed.']);
+        assert.deepEqual(await page.texts('.conflict'), []);
+        assert.equal(PAGES.brief.received(pages), 2);
+      });
+    }
+  }
+
+  test('a note typed while the second Submit is on its way still waits for the next one', async (t) => {
+    const { pages, page } = await submitLost(t, 'lost-request', 'hold');
+    const slow = page.fault('api/submit', 'hold-reply');
+    await page.click('#send .primary');
+    await slow.hit();
+    await page.click('#overall-notes');
+    await page.type('late');
+    await until(() => deskOf(pages, 'both').notes, 'late');
+    slow.end();
+    await until(async () => (await sentLine(page)).startsWith('your note ready to submit.'), true);
+    await page.click('#send .primary');
+    await until(() => submissionOf(pages, 2)?.notes, 'late');
+  });
+
+  for (const isHeld of [false, true]) {
+    for (const [what, note, next] of [
+      ['drops one of two answers', '', questions('b')],
+      ['changes the question of one of two answers', '', { questions: [{ ...questions('gate').questions[0], question: 'Another one?' }, ...questions('b').questions] }],
+      ['drops the answer beside a note', 'whole', questions('next')],
+    ] as const) {
+      test(`"Not submitted" stays on a brief when a push ${what}${isHeld ? ' while the load hangs' : ''}`, async (t) => {
+        const pages = await startPages(t);
+        const page = await browser.page(t, await PAGES.brief.two(pages), { before: limitByHand });
+        await page.click('[id="a/gate/Yes"]');
+        if (note) {
+          await page.click('#overall-notes');
+          await page.type(note);
+          await until(() => page.texts('#overall .saved'), ['Saved']);
+        } else {
+          await page.click('[id="a/b/No"]');
+        }
+        await until(() => Object.keys(deskOf(pages, 'both').drafts).length, note ? 1 : 2);
+        const views = isHeld ? page.fault('api/view', 'hold', Infinity) : null;
+        page.fault('api/submit', 'lost-request');
+        await page.click('#send .primary');
+        await until(() => page.texts('#send .count'), [isHeld ? NO_REPLY : NOT_ARRIVED]);
+        await pages.brief('both', workstream('a', { ...next, headline: 'Pushed.' }));
+        views?.end();
+        await until(() => page.texts('.headline'), ['Pushed.']);
+        await until(() => page.texts('#send .count'), [NOT_ARRIVED]);
+        await page.click('#send .primary');
+        await until(() => PAGES.brief.isSent(pages), true);
+      });
+    }
+  }
+
+  test('a brief does not ask to submit again when another device sent another answer before the second Submit', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url, { before: limitByHand }), browser.page(t, url)]);
+    await mine.click('[id="a/gate/Yes"]');
+    await until(() => other.texts('#send .primary'), ['Submit 1 answer']);
+    const views = mine.fault('api/view', 'hold', Infinity);
+    mine.fault('api/submit', 'lost-request');
+    await mine.click('#send .primary');
+    await until(() => mine.texts('#send .count'), [NO_REPLY]);
+    await other.click('[id="a/gate/No"]');
+    await until(() => PAGES.brief.picked(pages), ['No']);
+    await other.click('#send .primary');
+    await until(() => PAGES.brief.isSent(pages), true);
+    const again = mine.fault('api/submit', 'hold-reply');
+    await mine.click('#send .primary');
+    await again.hit();
+    again.end();
+    views.end();
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: No']);
+    await until(() => mine.texts('#send .count'), []);
+    assert.equal(PAGES.brief.received(pages), 1);
+  });
+
+  test('a brief also looks whether Submit arrived while the user has to choose between two answers', async (t) => {
     const pages = await startPages(t);
     const url = await PAGES.brief.open(pages);
     const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
-    await mine.click('[id="a/gate/Yes"]');
+    await mine.click('.option input');
     await until(() => mine.texts('.item .saved'), ['Saved']);
-    mine.fault('api/submit', 'lost-request');
+    await mine.eval(() => {
+      const real = window.fetch;
+      window.fetch = (...args) => !String(args[0]).includes('api/submit') ? real(...args)
+        : new Promise((_, fail) => { (window as any).__fail = () => fail(new TypeError('gone')); });
+    });
     await mine.click('#send .primary');
-    await until(() => mine.texts('#send .count'), ['Not submitted: Failed to fetch']);
-    await until(() => other.texts('#send .primary'), ['Submit 1 answer']);
-    await other.click('[id="a/gate/No"]');
-    await until(() => PAGES.brief.picked(pages), ['No']);
+    await mine.until(() => typeof (window as any).__fail, 'function');
+    const offline = mine.fault('api/draft', 'lost-request', Infinity);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('mine');
+    await offline.hit();
+    await other.click('[id="a/gate/notes"]');
+    await other.type('theirs');
+    await until(() => conflict(mine), ['Newer: theirs']);
     await until(() => other.texts('.item .saved'), ['Saved']);
-    await other.click('#send .primary');
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: No']);
-    assert.doesNotMatch(await sentLine(mine), /^Sent/);
+    await mine.eval(() => { (window as any).__fail(); });
+    await until(async () => (await mine.texts('#send .count')).join().split(':')[0], 'Not submitted');
+  });
+
+  test('a round that another device submits does not fold under the user whose own Submit never arrived', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.grill.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await mine.click('#q-1-a input');
+    await until(() => mine.texts('#q-1-a .saved'), ['Saved']);
+    const offline = mine.fault('api/session?', 'lost-request', Infinity);
+    mine.fault('api/submit', 'lost-request');
+    await mine.click('.actions .primary');
+    await until(() => refusal(mine), [NO_REPLY]);
+    await mine.click(NOTES);
+    await mine.type('a');
+    await until(() => mine.texts('#q-1-a .saved'), ['Saved']);
+    offline.end();
+    await until(() => other.value(NOTES), 'a');
+    await other.click('#q-1-a input[value=No]');
+    await until(() => mine.eval(() => document.querySelector<HTMLInputElement>('#q-1-a input[value=No]')!.checked), true);
+    await other.click('.actions .primary');
+    await until(() => mine.texts('.round.closed .status'), ['Submitted · 1 of 1 answered']);
+    assert.equal(await mine.eval(() => document.querySelector('.fold')!.getAttribute('aria-expanded')), 'true');
   });
 
   test('Submit pressed again after its reply was lost says "Sent" and sends nothing twice', async (t) => {
@@ -1460,13 +1825,13 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const offline = page.fault('api/view', 'lost-request', Infinity);
     page.fault('api/submit', 'lost-reply');
     await page.click('#send .primary');
-    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    await until(() => page.texts('#send .count'), [NO_REPLY]);
     const again = page.fault('api/submit', 'hold');
     await page.click('#send .primary');
     await again.hit();
     again.end();
     offline.end();
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     assert.equal(await sentLine(page), 'Sent 1 answer');
     assert.equal(existsSync(join(pages.folder('both'), 'submissions', '2.json')), false);
   });
@@ -1479,7 +1844,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const offline = page.fault('api/view', 'lost-request', Infinity);
     page.fault('api/submit', 'lost-reply');
     await page.click('#send .primary');
-    await until(() => page.texts('#send .count'), ['Not submitted: Failed to fetch']);
+    await until(() => page.texts('#send .count'), [NO_REPLY]);
     const slow = page.fault('api/draft', 'hold');
     await page.click('[id="a/gate/No"]');
     await slow.hit();
@@ -1491,7 +1856,34 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     assert.deepEqual(await page.texts('#send .count'), ['Waiting for your answers to save…']);
     slow.end();
     await until(() => existsSync(join(pages.folder('both'), 'submissions', '2.json')), true);
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: No']);
+  });
+
+  test('an Abort without a reply says so, and then whether it arrived', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.grill.open(pages), { width: 390, before: limitByHand });
+    for (const outcome of ['lost-request', 'lost-reply'] as const) {
+      const hung = page.fault('api/session?', 'hold', Infinity);
+      page.fault('api/abort', outcome);
+      await page.click('.actions .danger');
+      await page.click('.actions .danger', 'Click again to abort the grill');
+      await until(() => refusal(page), ['No reply from the server. The grill may already be aborted. This page checks again by itself.']);
+      hung.end();
+      if (outcome === 'lost-request') await until(() => refusal(page), ['Not aborted: the server did not get it. Abort again.']);
+    }
+    await until(() => page.texts('.round.closed .status'), ['Aborted · 0 of 1 answered']);
+  });
+
+  test('an Abort that the server answers with an error does not say that there was no reply', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.grill.open(pages), { width: 390, before: limitByHand });
+    const hung = page.fault('api/session?', 'hold', Infinity);
+    page.fault('api/abort', 502);
+    await page.click('.actions .danger');
+    await page.click('.actions .danger', 'Click again to abort the grill');
+    await until(() => refusal(page), ['The server had a problem. The grill may already be aborted. This page checks again by itself.']);
+    hung.end();
+    await until(() => refusal(page), ['Not aborted: refused']);
   });
 
   test('an Abort that fails says why', async (t) => {
@@ -1562,6 +1954,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     for (const id of ['b', 'c']) await pages.brief('fail', workstream(id, other));
     await until(() => cards(mine), ['mine', 'theirs']);
     await until(() => troubles(mine).then(([line]) => /^Not saved/.test(line)), true);
+    await mine.eval(() => { dispatchEvent(new Event('offline')); });
+    await until(() => mine.texts('.conn-banner'), ['Offline. Keep this page open to save your changes.']);
     offline.end();
     await until(() => keptIn(pages, 'fail'), ['theirs', 'mine']);
     await until(() => cards(device), ['theirs', 'mine']);
@@ -1665,7 +2059,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const offline = mine.fault('api/dismiss', 'lost-request');
     await mine.click('.kept button', 'Dismiss');
     await offline.hit();
-    await until(() => troubles(mine), ['Not dismissed: Failed to fetch']);
+    await until(() => troubles(mine), ['Not dismissed: no connection']);
     assert.deepEqual(await cards(mine), ['one', 'two']);
     const lost = mine.fault('api/dismiss', 'lost-reply');
     await mine.click('.kept button', 'Dismiss');
