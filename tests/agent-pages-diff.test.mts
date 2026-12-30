@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseContext, show } from '../agent-pages/excerpt.mts';
-import { diffRows } from '../agent-pages/message.mjs';
+import { blocks, diffRows } from '../agent-pages/message.mjs';
 
 const read = (...lines: string[]) => diffRows(lines)?.map(({ kind, text }) => `${kind}|${text}`);
 
@@ -31,6 +31,43 @@ test('the names of files and the places of hunks are neither added nor removed',
     ],
   );
   assert.deepEqual(read('--- a/a.ts', '+++ b/a.ts', '-x'), ['head|--- a/a.ts', 'head|+++ b/a.ts', 'removed|x']);
+});
+
+test('a second file is named by its two lines, also without the place of a hunk', () => {
+  assert.deepEqual(read('--- a/x', '+++ b/x', '-old', '--- a/y', '+++ /dev/null', '-gone', '--- /dev/null', '+++ b/z', '+new'), [
+    'head|--- a/x', 'head|+++ b/x', 'removed|old', 'head|--- a/y', 'head|+++ /dev/null', 'removed|gone',
+    'head|--- /dev/null', 'head|+++ b/z', 'added|new',
+  ]);
+});
+
+test('changes after a header without the names of the files are still added and removed', () => {
+  assert.deepEqual(
+    read(
+      'diff --git a/x b/x', 'index 1..2', '@@ -1 +1 @@', '-old', '+new',
+      'diff --git a/y b/y', ' -- keep', '-gone',
+      'diff --git a/z b/z', '+first',
+    ),
+    [
+      'head|diff --git a/x b/x', 'head|index 1..2', 'head|@@ -1 +1 @@', 'removed|old', 'added|new',
+      'head|diff --git a/y b/y', '|-- keep', 'removed|gone',
+      'head|diff --git a/z b/z', 'added|first',
+    ],
+  );
+});
+
+test('the diff of a merge, with a mark for each parent, is not read as a diff', () => {
+  const merged = ['  a', ' +from main', '+ from branch', '++resolved'];
+  assert.equal(read('@@@ -1,3 -1,3 +1,4 @@@', ...merged), undefined);
+  assert.equal(read('diff --cc a.txt', ...merged), undefined);
+  assert.equal(read('diff --combined a.txt', ...merged), undefined);
+});
+
+test('only a code block that is called a diff is read as one', () => {
+  const kinds = (language: string) =>
+    blocks(`\`\`\`${language}\n- one\n+ two\n\`\`\``).map(({ diff }: { diff?: { kind: string }[] }) => diff?.map(({ kind }) => kind));
+  assert.deepEqual(kinds('diff'), [['removed', 'added']]);
+  assert.deepEqual(kinds(''), [undefined]);
+  assert.deepEqual(kinds('yaml'), [undefined]);
 });
 
 test('a text without an added or removed line is no diff', () => {

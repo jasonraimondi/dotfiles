@@ -37,17 +37,24 @@ function dedent(line, width) {
   return line.slice(i);
 }
 
+const MERGE_DIFF = /^(?:@@@|diff --(?:cc|combined) )/;
+const HUNK_LINE = /^(?:@@| |[-+](?!-- |\+\+ ))/;
 const KINDS = { '+': 'added', '-': 'removed' };
 
 /**
- * Reads the lines of a diff. Gives nothing when no line is added or removed.
+ * Reads the lines of a diff. Gives nothing when no line is added or removed, and for the diff of a merge, whose lines
+ * have a mark for each parent.
  * @param {string[]} lines
  */
 export function diffRows(lines) {
+  if (lines.some((line) => MERGE_DIFF.test(line))) return;
   let isHead = false;
   const rows = lines.map((line, i) => {
-    // A removed SQL comment also starts with `--- `, so only the place of the two lines tells that they name files.
-    const isNames = /^--- /.test(line) && /^\+\+\+ /.test(lines[i + 1]) && (i === 0 || /^@@/.test(lines[i + 2]));
+    // A removed SQL comment also starts with `--- `, so only the place of the two lines, or the names that
+    // git writes, tell that they name files.
+    const isGitNames = /^--- (?:a\/|\/dev\/null)/.test(line) && /^\+\+\+ (?:b\/|\/dev\/null)/.test(lines[i + 1]);
+    const isNames = isGitNames || (/^--- /.test(line) && /^\+\+\+ /.test(lines[i + 1]) && (i === 0 || /^@@/.test(lines[i + 2])));
+    if (HUNK_LINE.test(line)) isHead = false;
     if (isNames || /^diff --git /.test(line)) isHead = true;
     const kind = isHead || /^(?:@@|\\ )/.test(line) ? 'head' : KINDS[line[0]] ?? '';
     if (/^\+\+\+ /.test(line)) isHead = false;

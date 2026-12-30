@@ -388,10 +388,18 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
         return (bright + 0.05) / (dark + 0.05);
       });
     };
+    const hues = () => [...document.querySelectorAll('figure :is(.removed, .added)')].map((e) => {
+      const canvas = document.createElement('canvas').getContext('2d')!;
+      canvas.fillStyle = getComputedStyle(e).backgroundColor;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g] = canvas.getImageData(0, 0, 1, 1).data;
+      return r > g ? 'red' : 'green';
+    });
     for (const scheme of ['light', 'dark']) {
       const found = await page.eval(contrasts, scheme);
       assert.equal(found.length, 10);
       assert.ok(Math.min(...found) >= 4.5, `${scheme}: ${found.map((c) => c.toFixed(1))}`);
+      assert.deepEqual(await page.eval(hues), ['red', 'green'], `${scheme}: a removed and an added line`);
     }
     const tints = await page.eval(() => [...document.querySelectorAll('figure .row')].map((e) => getComputedStyle(e).backgroundColor));
     assert.equal(new Set(tints).size, 3, 'a hunk line, a removed and an added line look different');
