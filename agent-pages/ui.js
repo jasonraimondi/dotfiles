@@ -9,6 +9,9 @@ import { notificationState } from './settings.mjs';
 
 export const html = htm.bind(h);
 
+// Safari on a phone shows no control as pressed on a page that does not listen for touches.
+globalThis.document?.addEventListener('touchstart', () => {}, { passive: true });
+
 /** Respects prefers-reduced-motion for programmatic scrolling. */
 export const scrollBehavior = () =>
   globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
@@ -460,12 +463,7 @@ export function requireUploaded(targets, told = []) {
 export function CancelUploads({ uploads }) {
   function cancel(e) {
     const bar = e.currentTarget.parentElement;
-    const submit = bar.querySelector('.primary:enabled');
-    if (!submit) {
-      bar.tabIndex = -1;
-      bar.addEventListener('blur', () => bar.removeAttribute('tabindex'), { once: true });
-    }
-    (submit ?? bar).focus();
+    bar.querySelector('.primary').focus();
     for (const upload of uploads) upload.cancel();
   }
   return html`<button type="button" class="cancel-upload" onClick=${cancel}>Cancel upload</button>`;

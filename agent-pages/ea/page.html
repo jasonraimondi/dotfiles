@@ -117,6 +117,7 @@
   .command { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0 0.5rem; margin-block-end: 0.5rem; padding: 0 0.5rem 0.4rem 0; border: 1px solid var(--line); border-radius: var(--radius); }
   .command pre { flex: 1 1 100%; min-width: 0; padding: 0.3rem 0.75rem; white-space: pre-wrap; }
   .message { margin-block-end: 0.5rem; border: 1px solid var(--line); border-radius: var(--radius); }
+  .message:has(> textarea) { border-color: var(--edge); }
   .message > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; padding: 0.25rem 0.5rem 0.25rem 0.75rem; font-size: var(--small); color: var(--muted); background: var(--panel); border-block-end: 1px solid var(--line-soft); }
   .message > header button { color: var(--text); }
   .message > header :is(label, .whose) { margin-inline-end: auto; }
@@ -182,7 +183,7 @@
   .composer .chips { margin-block-end: 0.4rem; }
   .composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.4rem 0.2rem; }
   .composer-tools > :last-child { margin-inline-start: auto; }
-  .composer select { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
+  .composer select { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--edge); border-radius: var(--radius); }
   .composer .problem { font-size: var(--small); font-weight: 600; color: var(--error); }
   .composer .problem:empty { display: none; }
   .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
@@ -1396,6 +1397,8 @@ function Tabs() {
   `;
 }
 
+const NOTHING_TO_SUBMIT = 'Nothing to submit yet. Pick an option or write a note.';
+
 function Brief() {
   const all = [...answers.values()];
   const open = all.filter(waiting);
@@ -1416,12 +1419,14 @@ function Brief() {
     : toAnswer && !lastSent ? 'Answer what you can and submit.' : '';
   const cleared = all.filter(keepsSent).length;
   const hasBlank = all.some((answer) => answer.kind !== 'decision' && !locked(answer) && !answered(answer) && !keepsSent(answer));
-  const blanks = [
-    hasBlank ? 'Blank items stay open.' : '',
-    cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
-  ];
+  const clearedStays = cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '';
+  const blanks = [hasBlank ? 'Blank items stay open.' : '', clearedStays];
   const isWaiting = sending && isSlow;
-  const told = isWaiting ? waitsFor : refused ? refusal() : isReady ? null : lastSent;
+  const isEmpty = !sending && !isReady && !hasConflict && uploads.length === 0;
+  const [isToldEmpty, setToldEmpty] = useState(false);
+  if (isToldEmpty && !isEmpty) setToldEmpty(false);
+  const saysEmpty = isToldEmpty && isEmpty && !refused;
+  const told = isWaiting ? waitsFor : refused ? refusal() : isReady ? null : saysEmpty ? [lastSent, NOTHING_TO_SUBMIT].filter(Boolean).join(' ') : lastSent;
   const routine = isWaiting || refused ? null : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)];
   const left = talk.typed().filter((id) => typedAtSubmit.some((typed) => (view.folded?.[typed] ?? typed) === id));
   const isStarting = ea?.state === 'starting';
@@ -1620,11 +1625,11 @@ function Brief() {
       <button class="next-open" type="button" title="Go to the next open item" hidden=${open.length === 0} onClick=${goToNext}>Next <span aria-hidden="true">↓</span>${` ${open.length}`}<span class="unit"> open</span></button>
       <span class="count" aria-live="polite">
         ${told ? html`<span class="news">${told}</span>` : null}
-        ${routine ? html` <span class=${toAnswer ? 'routine' : 'news'}>${routine}</span>` : null}
+        ${routine ? html` <span class=${toAnswer ? 'routine' : 'news'}>${saysEmpty ? clearedStays : routine}</span>` : null}
         ${left.length ? html` <span class="left news">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
-      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+      <button class=${isEmpty ? 'primary hollow' : 'primary'} type="button" hidden=${!toAnswer && !isTold} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${isEmpty ? () => setToldEmpty(!refused) : submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }

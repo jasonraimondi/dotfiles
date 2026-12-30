@@ -520,6 +520,8 @@ export async function startBrowser(): Promise<Browser> {
   const { input, output, ended, stop } = guard(profile, [
     chrome, '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
+    // A server without a mouse would get the styles of a device without one. These numbers say hover and a fine pointer.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
     '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
     '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
@@ -858,4 +860,29 @@ export async function threeTenantBriefs(pages: Awaited<ReturnType<typeof startPa
   const blog = await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
   const shop = await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', decision));
   return { atlas, blog, shop };
+}
+
+/** Gives the page `brightness` and `contrast`, which work from the colours that Chrome has computed. */
+export function measureColors() {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+  const brightness = (...colors: string[]) => {
+    for (const color of colors) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); }
+    const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  /** The colours that lie over one another behind the content of `e`, from the lowest up. */
+  const layers = (e: Element | null): string[] => {
+    if (!e) return [];
+    const { backgroundColor, backgroundImage } = getComputedStyle(e);
+    return [...layers(e.parentElement), backgroundColor, ...(backgroundImage.match(/rgba?\([^)]*\)/)?.slice(0, 1) ?? [])];
+  };
+  const contrast = (color: string, behind: Element | null) => {
+    const [dark, bright] = [brightness(...layers(behind)), brightness(...layers(behind), color)].sort((a, b) => a - b);
+    return (bright + 0.05) / (dark + 0.05);
+  };
+  Object.assign(window, { fillOf: (selector: string) => brightness(...layers(document.querySelector(selector))), contrast });
+}
+declare global {
+  function fillOf(selector: string): number;
+  function contrast(color: string, behind: Element | null): number;
 }

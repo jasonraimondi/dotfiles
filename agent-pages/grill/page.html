@@ -81,7 +81,7 @@
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   fieldset { margin: 0.75rem 0; }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
-  .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--line); border-radius: var(--radius); }
+  .veto-reason { font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--edge); border-radius: var(--radius); }
   textarea { margin-block-start: 0.3rem; }
   .veto-reason:focus-visible { outline: 0; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   .saved { min-height: 1.5em; margin-block-start: 0.2rem; }
@@ -203,6 +203,12 @@
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     .stays { display: revert; }
     .done-banner a { display: inline-block; padding-block: 0.65rem; }
+  }
+}
+@layer press {
+  .round .fold { --press: transparent; }
+  @media (hover: hover) and (pointer: fine) {
+    .round > header:has(.fold:enabled:active) { background-image: linear-gradient(var(--press), var(--press)); }
   }
 }
 </style>
@@ -838,7 +844,7 @@ const DOUBLE_TAP_MS = 500;
 const ASKED_MS = 10_000;
 
 /** The end of an open round: what ends the whole grill, and the bar. */
-function Actions({ round, answered, blankHint, hint }) {
+function Actions({ round, answered, isAllBlank, blankHint, hint }) {
   const [confirming, setConfirming] = useState(false);
   const asked = useRef({ at: 0, timer: null });
   const [submitting, setSubmitting] = useState(false);
@@ -953,7 +959,7 @@ function Actions({ round, answered, blankHint, hint }) {
         ${' '}<span role="status">${submitting && isSlow ? waitsFor : failed}</span>
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
-      <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(answered, round.questions.length)}</button>
+      <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${isAllBlank ? 'Submit all blank' : submitLabel(answered, round.questions.length)}</button>
     </div>
   `;
 }
@@ -974,6 +980,7 @@ function Round({ round, before }) {
   const vetoed = round.settled.filter((s) => actualInput(cards.get(settledKey(round, s))).vetoed).length;
   const unsettled = open ? round.questions.filter((q) => conflicts(cards.get(questionKey(round, q))).length && !unanswered.includes(q)) : [];
   const answered = round.questions.length - unanswered.length - unsettled.length;
+  const isAllBlank = open && !vetoed && round.questions.length > 0 && unanswered.length === round.questions.length && cards.get(noteKey(round)).input.notes.trim() === '';
   // A narrow bar keeps only what becomes of blank questions, and the page shows the vetoes above the bar.
   const blankHint = unanswered.length ? 'Blank questions come back next round.' : '';
   const hint = open && vetoed ? `${vetoed} vetoed.` : '';
@@ -1018,7 +1025,7 @@ function Round({ round, before }) {
         `)}
       </div>
       <div class="part" hidden=${hidden(noteKey(round))}><${RoundNote} round=${round} /></div>
-      ${open ? html`<${Actions} round=${round} answered=${answered} blankHint=${blankHint} hint=${hint} />` : null}
+      ${open ? html`<${Actions} round=${round} answered=${answered} isAllBlank=${isAllBlank} blankHint=${blankHint} hint=${hint} />` : null}
     </section>
   `;
 }

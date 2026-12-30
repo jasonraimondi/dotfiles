@@ -1661,8 +1661,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       await until(async () => (await sentLine(page)).startsWith('Sent 1 answer'), true);
       assert.deepEqual(await page.eval(() => {
         const button = document.querySelector<HTMLButtonElement>('#send .primary')!;
-        return [button.innerText, button.disabled];
-      }), ['Submit', true]);
+        return [button.innerText, button.className];
+      }), ['Submit', 'primary hollow']);
       views.end();
       await until(async () => (await page.texts('.item .state'))[0], '✓ Sent: Yes');
       // The view that was held can be older than the Submit, and the one after it clears the note.
