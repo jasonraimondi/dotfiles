@@ -248,7 +248,9 @@ async function wait(args: string[]): Promise<number> {
 async function handover(args: string[]): Promise<number> {
   const [dirArg, note] = positional(args, 2);
   const dir = deskDir(dirArg);
-  const place = placeOf(dir, caller());
+  const me = caller();
+  const place = placeOf(dir, me);
+  if (place === 'replaced') throw new Error(refusalFor(dir, me));
   if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
   const info = await ensureServer();
   const { terminal } = readHandover(dir)!.from;
@@ -261,6 +263,8 @@ async function handover(args: string[]): Promise<number> {
     if (!(err instanceof HttpError && err.status === 409)) {
       throw new Error(`it is not known whether the desk is offered: ${message}. Run ea-page next ${desk}, and do only what it says`);
     }
+    const refusal = refusalFor(dir, me);
+    if (refusal) throw new Error(refusal);
     throw new Error(`the desk is still yours: ${message}. Run ea-page wait ${desk} in the background again. Then run ea-page next ${desk}, because the wait that was stopped can have claimed a submission without printing it. Offer the desk once that is settled`);
   }
   console.log(`The desk is offered. Now run ea-page wait ${desk} in the background, which prints the outcome. The fresh EA starts only while that runs. Until then do nothing, on the desk or outside it.`);

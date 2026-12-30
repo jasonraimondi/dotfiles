@@ -704,9 +704,12 @@ function openItems(root: string): OpenItem[] {
   });
 }
 
+const callerOf = ({ pid, start }: Record<string, unknown>) =>
+  new Caller(typeof pid === 'number' ? pid : undefined, typeof start === 'string' ? start : undefined);
+
 /** Refuses what an agent writes on a desk that is not its own now, because of a handover. */
-function requirePlace(dir: string, { pid, start }: Record<string, unknown>): void {
-  const refusal = refusalFor(dir, new Caller(typeof pid === 'number' ? pid : undefined, typeof start === 'string' ? start : undefined));
+function requirePlace(dir: string, body: Record<string, unknown>): void {
+  const refusal = refusalFor(dir, callerOf(body));
   if (refusal) throw new HttpError(409, `${refusal}. Nothing was stored`);
 }
 
@@ -760,7 +763,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     [id]: { dir, ...(tenant && { tenant }), ...(agentPane && { agentPane }) },
   });
   recordPane(dir, agentPane);
-  recordFirstWrite(dir, agentPane?.id);
+  recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
@@ -1086,7 +1089,7 @@ const writeEntry = async (tabs: Tabs, req: Request['req']) => {
     onBrief: (ws) => current.brief.workstreams.some((w) => w.id === ws),
   }));
   recordPane(dir, agentPane);
-  recordFirstWrite(dir, agentPane?.id);
+  recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'conversation' });
 };

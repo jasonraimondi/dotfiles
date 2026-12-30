@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -32,7 +32,7 @@ test('taking the desk and calling the handover off at the same moment have one o
       for (const line of String(data).split('\\n').filter(Boolean)) {
         const [i, at] = line.split(' ').map(Number);
         while (performance.timeOrigin + performance.now() < at) {}
-        console.log(settle(root + '/' + i, hand, { outcome }).outcome);
+        console.log(settle(root + '/' + i, hand, { outcome, ...(outcome === 'taken' && { to: hand.from }) }).outcome);
       }
     });
     console.log('ready');`;
@@ -66,6 +66,9 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
 const cut = { type: 'system', subtype: 'compact_boundary', compactMetadata: { preTokens: 367_000 } };
 const BRIEF = { title: 'Shop', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [] };
 const silent = { code: null, stdout: '', stderr: '' };
+
+/** An agent whose process says nothing, so that only its terminal counts. */
+const nobody = new Caller(undefined);
 
 type Agent = { pid: number; terminal: string; start?: string; end(): Promise<void> };
 
@@ -211,7 +214,7 @@ test('an EA is not asked when the page cannot see its terminal or start another,
     'a request to close': ({ dir }) => writeFileSync(join(dir, 'close.json'), JSON.stringify({ at: ago(0), terminal: 't1', quietMs: 1 })),
     'an agreement to close': ({ dir }) => writeFileSync(join(dir, 'close.told.json'), JSON.stringify({ at: ago(MINUTE), terminal: 't1' })),
     'a handover 59 minutes ago': ({ dir }) => writeFileSync(join(dir, 'handover.4.outcome'), JSON.stringify({
-      h: 4, outcome: 'taken', at: ago(59 * MINUTE), offered: true, from: { pid: 1, at: ago(90 * MINUTE), terminal: 't0' },
+      h: 4, outcome: 'taken', at: ago(59 * MINUTE), offered: true, from: { pid: 1, at: ago(90 * MINUTE), terminal: 't0' }, to: { pid: 1, at: ago(59 * MINUTE), terminal: 't2' },
     })),
   })) {
     const set = fullEa(t);
@@ -221,7 +224,7 @@ test('an EA is not asked when the page cannot see its terminal or start another,
   }
   const later = fullEa(t);
   writeFileSync(join(later.dir, 'handover.4.outcome'), JSON.stringify({
-    h: 4, outcome: 'taken', at: ago(61 * MINUTE), offered: true, from: { pid: 1, at: ago(90 * MINUTE), terminal: 't0' },
+    h: 4, outcome: 'taken', at: ago(61 * MINUTE), offered: true, from: { pid: 1, at: ago(90 * MINUTE), terminal: 't0' }, to: { pid: 1, at: ago(59 * MINUTE), terminal: 't2' },
   }));
   await later.tend();
   assert.equal(later.hand()?.h, 5);
@@ -595,7 +598,7 @@ test('while the old EA is dead or unclear, its desk is not given back to it', as
     assert.deepEqual([set.outcome(), set.herdr.runs().length], [undefined, runs], `${what}, and the old one unclear`);
   }
 
-  const { dir, id, old, launched, tend, outcome, launcher } = fullEa(t);
+  const { dir, id, old, launched, tend, outcome, launcher, terminals, herdr } = fullEa(t);
   const { watch, fresh } = await launched();
   updateHandover(dir, 1, { launchedAt: ago(11 * MINUTE) });
   await old.end();
@@ -605,7 +608,15 @@ test('while the old EA is dead or unclear, its desk is not given back to it', as
   await watch.ended;
   await tend();
   assert.equal(outcome(), undefined, 'the fresh EA can still take it');
-  assert.match((await launcher.look(id)).text, new RegExp(`It has not begun yet, so look at it in Herdr on your Mac \\(${fresh.terminal}\\)`));
+  assert.match((await launcher.look(id)).text, new RegExp(`It has not begun yet, so look at it in Herdr on your Mac \\(${fresh.terminal}\\), or close that tab, and this page starts another one\\.$`));
+  terminals.clear();
+  await tend();
+  assert.deepEqual([outcome().lost, herdr.runs().length], [true, 2], 'and it does');
+
+  const alive = fullEa(t);
+  const { fresh: late } = await alive.launched();
+  updateHandover(alive.dir, 1, { launchedAt: ago(11 * MINUTE) });
+  assert.match((await alive.launcher.look(alive.id)).text, new RegExp(`\\(${late.terminal}\\)\\.$`), 'no other one starts while the old EA lives');
 });
 
 test('when both EAs are gone, one more starts, which gets the note', async (t) => {
@@ -705,7 +716,7 @@ test('a fresh EA that dies before it spoke gets one replacement, which sees the 
 
   const last = agentIn(t, 't102');
   waited(last);
-  recordFirstWrite(dir, 't102');
+  recordFirstWrite(dir, 't102', nobody);
   await tend();
   assert.equal(terminals.has('t1'), false);
 });
@@ -715,9 +726,9 @@ test('the old terminal ends once the fresh EA has waited and written, and stays 
   const { fresh } = await taken();
   await tend();
   assert.ok(terminals.has('t1'), 'it has waited, and written nothing');
-  recordFirstWrite(dir, 't7');
+  recordFirstWrite(dir, 't7', nobody);
   assert.equal(isMarked(dir, 1, 'said'), false, 'a write from elsewhere');
-  recordFirstWrite(dir, fresh.terminal);
+  recordFirstWrite(dir, fresh.terminal, nobody);
   await tend();
   assert.deepEqual([...terminals.keys()], [fresh.terminal]);
   assert.ok(isMarked(dir, 1, 'ended'));
@@ -733,7 +744,7 @@ test('the old terminal ends once the fresh EA has waited and written, and stays 
   })) {
     const set = fullEa(t);
     const { fresh: next } = await set.taken();
-    recordFirstWrite(set.dir, next.terminal);
+    recordFirstWrite(set.dir, next.terminal, nobody);
     prepare(set);
     await set.tend();
     assert.ok(set.terminals.has('t1'), what);
@@ -741,7 +752,7 @@ test('the old terminal ends once the fresh EA has waited and written, and stays 
 
   const foreign = fullEa(t, { own: false });
   const { fresh: next } = await foreign.taken();
-  recordFirstWrite(foreign.dir, next.terminal);
+  recordFirstWrite(foreign.dir, next.terminal, nobody);
   await foreign.tend();
   assert.ok(foreign.terminals.has('t1'), 'the page did not start it');
   const news = foreign.launcher.news(foreign.id, null);
@@ -755,7 +766,7 @@ test('the old terminal ends once the fresh EA has waited and written, and stays 
 test('the desk goes from hand to hand: the next handover has its own names, and an EA that is out counts no more', async (t) => {
   const { dir, id, taken, terminals, herdr, session, launcher, tend, hand, make, old, outcome } = fullEa(t, { own: false });
   const { fresh, next } = await taken();
-  recordFirstWrite(dir, fresh.terminal);
+  recordFirstWrite(dir, fresh.terminal, nobody);
   session.is('fresh', fresh.pid);
   session.log('fresh', reply(260_000));
   await tend();
@@ -766,7 +777,7 @@ test('the desk goes from hand to hand: the next handover has its own names, and 
   await tend();
   assert.deepEqual([hand()!.h, hand()!.from.pid, hand()!.own], [2, fresh.pid, true]);
   updateHandover(dir, 2, { offeredAt: ago(1), note: join(dir, 'note.md'), launchedAt: ago(1), to: 't200' });
-  settle(dir, hand()!, { outcome: 'taken' });
+  settle(dir, hand()!, { outcome: 'taken', to: { pid: agentIn(t, 't200').pid, at: ago(0), terminal: 't200' } });
   next.child.kill();
   await next.ended;
   terminals.delete(fresh.terminal);
@@ -780,7 +791,7 @@ test('the desk goes from hand to hand: the next handover has its own names, and 
 
 test('after a handover the old process writes nothing more, and the next session in its tab may', async (t) => {
   const { dir, old, hand, writes } = await served(t, { offeredAt: ago(1), launchedAt: ago(1), to: 't9' });
-  settle(dir, hand, { outcome: 'taken' });
+  settle(dir, hand, { outcome: 'taken', to: { pid: agentIn(t, 't9').pid, at: ago(0), terminal: 't9' } });
   for (const write of writes(old)) {
     const { status, text } = await write();
     assert.equal(status, 409);
@@ -968,7 +979,7 @@ test('an EA whose desk another session took is not told that the desk is its own
 });
 
 test('while a file of the handover cannot be read, nobody has the desk, nothing starts or ends, and the page names the file', async (t) => {
-  for (const [name, content] of [['handover.json', ''], ['handover.json', '{"h":1}'], ['handover.1.outcome', ''], ['handover.1.outcome', '{"h":1,"outcome":"tak'], ['handover.1.outcome', '{"h":1,"from":{},"outcome":"maybe"}']]) {
+  for (const [name, content] of [['handover.json', ''], ['handover.json', '{"h":1}'], ['handover.1.outcome', ''], ['handover.1.outcome', '{"h":1,"outcome":"tak'], ['handover.1.outcome', '{"h":1,"from":{},"outcome":"maybe"}'], ['handover.1.outcome', '{"h":1,"from":{},"outcome":"taken"}']]) {
     const what = `${name} with ${content || 'nothing'}`;
     const set = fullEa(t);
     const { dir, id, old, launcher, terminals, herdr, wait, page, send, isClaimed, tend } = set;
@@ -1009,7 +1020,7 @@ test('a handover that ends while the old EA looks at it gives that EA the outcom
     let looks = 0;
     caller.is = (holder) => {
       const answer = is(holder);
-      if ((looks += 1) === 1) settle(dir, hand()!, { outcome: end, why: 'x' });
+      if ((looks += 1) === 1) settle(dir, hand()!, { outcome: end, why: 'x', to: { pid: 1, at: ago(0), terminal: 't100' } });
       return answer;
     };
     const printed = claimInPlace(dir, caller, () => assert.fail('it claims nothing')) as { handover: { outcome: string } };
@@ -1069,7 +1080,7 @@ test('an old terminal that could not end yet ends later, also after the next req
   const set = fullEa(t);
   const { dir, id, taken, terminals, tend, hand, session, herdr, launcher } = set;
   const { fresh } = await taken();
-  recordFirstWrite(dir, fresh.terminal);
+  recordFirstWrite(dir, fresh.terminal, nobody);
   terminals.get('t1')!.status = { state: 'working' };
   await tend();
   session.is('fresh', fresh.pid);
@@ -1090,7 +1101,7 @@ test('an old terminal that could not end yet ends later, also after the next req
 
   const foreign = fullEa(t, { own: false });
   const { fresh: next } = await foreign.taken();
-  recordFirstWrite(foreign.dir, next.terminal);
+  recordFirstWrite(foreign.dir, next.terminal, nobody);
   backdate(foreign, 1, 61 * MINUTE);
   await foreign.tend();
   const from = { pid: next.pid, at: ago(0), terminal: next.terminal };
@@ -1105,7 +1116,7 @@ test('a terminal in which the old EA does not surely run is not ended', async (t
   for (const what of ['gone', 'unclear']) {
     const { dir, root, old, taken, terminals, tend } = fullEa(t);
     const { fresh } = await taken();
-    recordFirstWrite(dir, fresh.terminal);
+    recordFirstWrite(dir, fresh.terminal, nobody);
     if (what === 'gone') await old.end();
     const undo = what === 'unclear' ? withoutStart(t, root, old.pid) : () => {};
     await tend();
@@ -1210,7 +1221,7 @@ test('a process that is not surely the old EA offers nothing, ends no request an
 test('an EA stays out after later handovers too, and a new session in its tab counts as an EA', async (t) => {
   const { dir, id, old, taken, page, wait, waited, terminals, tend, launcher, outcome } = fullEa(t, { own: false });
   const { fresh, next } = await taken();
-  recordFirstWrite(dir, fresh.terminal);
+  recordFirstWrite(dir, fresh.terminal, nobody);
   next.child.kill();
   await next.ended;
   writeHandover(dir, { h: 2, from: { pid: fresh.pid, at: ago(0), terminal: fresh.terminal }, own: true, tokens: 260_000, askedAt: ago(0), offeredAt: ago(0) });
@@ -1263,7 +1274,7 @@ test('after both EAs were gone, the one that came next is known to have spoken',
   const next = agentIn(t, last);
   waited(next);
   assert.match((await page(next, 'next', dir).ended).out, /^do reply on the desk that you took it over/);
-  recordFirstWrite(dir, last);
+  recordFirstWrite(dir, last, nobody);
   assert.doesNotMatch((await page(next, 'next', dir).ended).out, /took it over/);
 });
 
@@ -1287,10 +1298,177 @@ test('ea-page handover stops only the wait of its own EA', async (t) => {
   const theirs = eaPage(t, agentIn(t, 't7'), ['wait', dir], env);
   const waiters = join(pages.folder('home'), 'waiters', dirId(dir));
   await until(() => existsSync(waiters) && readdirSync(waiters).length, 1);
+  const ea = join(pages.folder('home'), 'eas', `${dirId(dir)}.json`);
+  await until(() => existsSync(ea), true);
+  recordInHome(pages.folder('home'), dir, old);
   const { code, out } = await eaPage(t, old, ['handover', dir, join(pages.notebook, 'none.md')], env).ended;
   assert.equal(code, 1);
   assert.match(out, /the note is not a file.*ea-page next/s, 'and it names the command that shows what the stopped wait had taken');
   assert.equal(theirs.child.exitCode ?? theirs.child.signalCode, null);
+});
+
+test('before the page looks again, the old EA hears that another session has the desk, and does nothing', async (t) => {
+  const { dir, old, tend, wait, page, hand, send, note } = fullEa(t);
+  await tend();
+  await wait(old).ended;
+  const third = agentIn(t, 't7');
+  send(1);
+  assert.equal(JSON.parse((await wait(third).ended).out).notes, 'Note 1');
+  writeFileSync(note, 'All that the next EA needs.');
+  for (const args of [['next', dir], ['wait', dir, '--timeout', '0'], ['wait', dir, '--timeout', '0', '--replace'], ['handover', dir, note]]) {
+    const { code, out } = await page(old, ...args).ended;
+    assert.match(out, /another session has this desk now, so do nothing/, args.join(' '));
+    assert.doesNotMatch(out, /hand this desk over|still yours/, args.join(' '));
+    assert.equal(code, args[0] === 'next' ? 0 : 1);
+  }
+  assert.deepEqual([eaOf(dir)?.pid, hand()!.offeredAt], [third.pid, undefined]);
+  await third.end();
+  assert.match((await page(old, 'next', dir).ended).out, /^do hand this desk over/, 'once that session is gone');
+  assert.equal((await wait(old, '--timeout', '0').ended).code, 2);
+  assert.equal(eaOf(dir)?.pid, old.pid);
+});
+
+test('an EA that loses the desk while it offers it is not told that the desk is its own', async (t) => {
+  const { pages, dir, old, writes } = await served(t);
+  const home = pages.folder('home');
+  pages.herdr.place('t5', dir);
+  recordInHome(home, dir, old);
+  const note = join(pages.notebook, 'handoff.md');
+  writeFileSync(note, 'All that the next EA needs.');
+  const env = await through(t, home, (path) => { if (path.endsWith('api/handover')) recordInHome(home, dir, agentIn(t, 't7')); });
+  const { code, out } = await eaPage(t, old, ['handover', dir, note], { ...env, PATH: `${pages.folder('')}:${process.env.PATH}` }).ended;
+  assert.equal(code, 1);
+  assert.match(out, /another session has this desk now, so do nothing/);
+  assert.doesNotMatch(out, /still yours/);
+  for (const write of writes(old)) assert.match((await write()).text, /^another session has this desk now.*Nothing was stored$/);
+});
+
+test('a fresh EA that takes the desk after the clock was set back has it, and nobody else', async (t) => {
+  const { dir, root, launched, outcome, send } = fullEa(t);
+  const { fresh, watch } = await launched();
+  const clock = join(root, 'clock.mjs');
+  writeFileSync(clock, `const Real = Date;
+    globalThis.Date = class extends Real {
+      constructor(...args) { super(...(args.length ? args : [Real.now() - ${60 * MINUTE}])); }
+      static now() { return Real.now() - ${60 * MINUTE}; }
+    };`);
+  const wait = (agent: Agent, ...args: string[]) => eaPage(t, agent, ['wait', dir, '--timeout', '0', ...args], { NODE_OPTIONS: `--import ${clock}` }).ended;
+  watch.child.kill('SIGSTOP');
+  assert.match((await wait(fresh)).out, /a wait already runs on this desk/);
+  assert.equal(outcome().outcome, 'taken');
+  assert.match((await wait(agentIn(t, 't7'), '--replace')).out, /being handed to a fresh EA/);
+  assert.match((await wait({ ...agentIn(t, 't101'), start: fresh.start })).out, /being handed to a fresh EA/, 'an agent that it started');
+  watch.child.kill('SIGCONT');
+  assert.match((await watch.ended).out, /you are out of it/);
+  send(1);
+  assert.equal(JSON.parse((await wait(fresh)).out).notes, 'Note 1');
+});
+
+test('the repair of a damaged file that the page names leaves one EA on the desk', async (t) => {
+  for (const [when, name] of [['launched', 'handover.json'], ['launched', 'handover.1.outcome'], ['taken', 'handover.json'], ['taken', 'handover.1.outcome']] as const) {
+    const what = `${name}, ${when}`;
+    const { dir, id, root, old, terminals, herdr, launcher, tend, send, wait, ...set } = fullEa(t);
+    const { watch, fresh, next } = when === 'taken' ? await set.taken() : { ...await set.launched(), next: undefined };
+    writeFileSync(join(dir, name), '');
+    send(1);
+    assert.match((await launcher.look(id)).text, /First close each tab in Herdr that has an EA of this desk\. Only then move all files named handover\.\* out of that folder\. Your next message then starts a new EA\.$/, what);
+
+    for (const running of [watch, next]) {
+      running?.child.kill();
+      await running?.ended;
+    }
+    await old.end();
+    await fresh.end();
+    terminals.clear();
+    await tend();
+    assert.deepEqual([(await launcher.start(id)).state, herdr.runs().length], ['refused', 1], what);
+
+    for (const f of readdirSync(dir)) if (f.startsWith('handover.')) renameSync(join(dir, f), join(root, f));
+    await tend();
+    assert.equal(herdr.runs().length, 1, `${what}: nothing starts without a message`);
+    await launcher.start(id);
+    await launcher.start(id);
+    await tend();
+    assert.deepEqual(herdr.runs().slice(1).map((args) => args[5]), [`ea-${id}`], what);
+    assert.equal(JSON.parse((await wait(agentIn(t, [...terminals.keys()][0])).ended).out).notes, 'Note 1', what);
+  }
+});
+
+test('the first reply of the fresh EA counts also before its wait has recorded it', async (t) => {
+  for (const i of [0, 1]) {
+    const { pages, dir, old, hand, writes } = await served(t, { offeredAt: ago(1), launchedAt: ago(1), to: 't9' });
+    recordInHome(pages.folder('home'), dir, old);
+    const fresh = agentIn(t, 't9', `${dirId(dir)}-1`);
+    settle(dir, hand, { outcome: 'taken', to: { pid: fresh.pid, at: ago(0), terminal: 't9' } });
+    assert.equal((await writes({ ...agentIn(t, 't9'), start: fresh.start })[i]()).status, 409);
+    assert.equal(isMarked(dir, 1, 'said'), false, 'an agent that it started');
+    assert.equal((await writes(fresh)[i]()).status, 200);
+    assert.equal(isMarked(dir, 1, 'said'), true);
+  }
+});
+
+test('once an EA that the user opened has closed, the page starts none for an earlier handover', async (t) => {
+  for (const when of ['both were gone', 'the fresh one took the desk and died']) {
+    const { dir, id, old, tenant, terminals, herdr, tend, waited, launcher, outcome, trust, ...set } = fullEa(t);
+    if (when === 'both were gone') {
+      const { watch, fresh } = await set.launched();
+      watch.child.kill();
+      await watch.ended;
+      await fresh.end();
+    } else {
+      const { next, fresh } = await set.taken();
+      next.child.kill();
+      await next.ended;
+      await fresh.end();
+    }
+    await old.end();
+    terminals.clear();
+    trust({});
+    await tend();
+    assert.deepEqual([outcome().outcome, herdr.runs().length], [when === 'both were gone' ? 'called off' : 'taken', 1], when);
+    trust({ [tenant]: { hasTrustDialogAccepted: true } });
+    const own = agentIn(t, 't7');
+    terminals.set('t7', { address: 't7', status: { state: 'idle' }, program: 'claude', labels: {} });
+    waited(own);
+    await tend();
+    await own.end();
+    terminals.delete('t7');
+    await tend();
+    assert.equal(herdr.runs().length, 1, when);
+    await launcher.start(id);
+    assert.equal(herdr.runs().length, 2, `${when}: a message starts one`);
+  }
+});
+
+test('when the fresh EA dies between the outcome and its first look, the next session gets the desk', async (t) => {
+  const { dir, launched, hand, wait, send } = fullEa(t);
+  const { fresh, watch } = await launched();
+  watch.child.kill();
+  await watch.ended;
+  settle(dir, hand()!, { outcome: 'taken', to: { pid: fresh.pid, at: ago(0), terminal: fresh.terminal } });
+  send(1);
+  const next = agentIn(t, 't101');
+  assert.match((await wait(next, '--timeout', '0').ended).out, /being handed to a fresh EA/);
+  await fresh.end();
+  assert.equal(JSON.parse((await wait(next, '--timeout', '0').ended).out).notes, 'Note 1');
+});
+
+test('ea-page stores nothing for a stopped fresh EA, or for an agent that it started', async (t) => {
+  const { pages, dir, tenant, hand } = await served(t, { offeredAt: ago(1), launchedAt: ago(1), to: 't9' });
+  settle(dir, hand, { outcome: 'called off', why: 'x' });
+  const file = join(pages.notebook, 'brief.json');
+  writeFileSync(file, JSON.stringify({ ...BRIEF, workstreams: [workstream('api')] }));
+  const stopped = agentIn(t, 't9', `${dirId(dir)}-1`);
+  const env = { AGENT_PAGES_HOME: pages.folder('home') };
+  const before = filesIn(dir);
+  for (const agent of [stopped, { ...agentIn(t, 't9'), start: stopped.start }]) {
+    for (const args of [['brief', dir, file, '--repo', tenant], ['progress', dir, 'api', 'Reading']]) {
+      const { code, out } = await eaPage(t, agent, args, env).ended;
+      assert.equal(code, 1, out);
+      assert.match(out, /the handover to you is over.*Nothing was stored/);
+    }
+  }
+  assert.deepEqual(filesIn(dir), before);
 });
 
 test('an offer whose answer is lost is not reported as refused', async (t) => {
@@ -1299,27 +1477,31 @@ test('an offer whose answer is lost is not reported as refused', async (t) => {
   recordInHome(pages.folder('home'), dir, old);
   const note = join(pages.notebook, 'handoff.md');
   writeFileSync(note, 'All that the next EA needs.');
-  const path = join(pages.folder('home'), 'server.json');
+  const env = await through(t, pages.folder('home'), () => {}, 'api/handover');
+  const { code, out } = await eaPage(t, old, ['handover', dir, note], { ...env, PATH: `${pages.folder('')}:${process.env.PATH}` }).ended;
+  assert.equal(code, 1);
+  assert.ok(readHandover(dir)!.offeredAt, 'the server took the offer');
+  assert.doesNotMatch(out, /still yours/);
+  assert.match(out, /not known whether the desk is offered.*ea-page next/s);
+});
+
+/** Puts a relay before the server of `home`. It calls `before` with the path of each request, and drops the answer to `lost`. */
+async function through(t: TestContext, home: string, before: (path: string) => void, lost?: string) {
+  const path = join(home, 'server.json');
   const info = JSON.parse(readFileSync(path, 'utf8'));
-  // It passes each request on, and drops the answer to the offer.
   const between = createServer(async (req, res) => {
     const body = await Array.fromAsync(req);
+    before(req.url!);
     const answer = await fetch(`http://127.0.0.1:${info.port}${req.url}`, { method: req.method, ...(req.method === 'POST' && { body: Buffer.concat(body) }) });
-    if (req.url!.endsWith('api/handover')) return res.destroy();
+    if (lost && req.url!.endsWith(lost)) return res.destroy();
     res.writeHead(answer.status, { 'content-type': answer.headers.get('content-type') ?? 'text/plain' }).end(await answer.text());
   });
   between.listen(0, '127.0.0.1');
   await once(between, 'listening');
   t.after(() => { between.closeAllConnections(); between.close(); });
   writeFileSync(path, JSON.stringify({ ...info, port: (between.address() as AddressInfo).port }));
-  const env = { AGENT_PAGES_HOME: pages.folder('home'), PATH: `${pages.folder('')}:${process.env.PATH}` };
-  const { code, out } = await eaPage(t, old, ['handover', dir, note], env).ended;
-  writeFileSync(path, JSON.stringify(info));
-  assert.equal(code, 1);
-  assert.ok(readHandover(dir)!.offeredAt, 'the server took the offer');
-  assert.doesNotMatch(out, /still yours/);
-  assert.match(out, /not known whether the desk is offered.*ea-page next/s);
-});
+  return { AGENT_PAGES_HOME: home };
+}
 
 /** What a wait of `agent` leaves in the home folder of a server. */
 function recordInHome(home: string, dir: string, agent: Agent) {

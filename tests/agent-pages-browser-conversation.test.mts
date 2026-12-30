@@ -498,7 +498,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     put({}, { outcome: 'called off', offered: false, why: 'the memory of the EA was cut to about 60,000 tokens first' });
     await shows([]);
     writeFileSync(join(dir, 'handover.1.outcome'), '');
-    await shows([`This page cannot tell which EA works here, because it cannot read the file ${join(dir, 'handover.1.outcome')}. Until that is repaired no EA reads what you send, but it is kept. Ask an agent on your Mac to repair the file.`], '.ea-state .status');
+    await shows([`This page cannot tell which EA works here, because it cannot read the file ${join(dir, 'handover.1.outcome')}. What you send is kept, but no EA reads it until you repair this on your Mac. First close each tab in Herdr that has an EA of this desk. Only then move all files named handover.* out of that folder. Your next message then starts a new EA.`], '.ea-state .status');
     assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
   });
 

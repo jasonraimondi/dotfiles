@@ -246,7 +246,7 @@ function isAlive(pid: number): boolean {
 }
 
 /** When a process started, or null where `ps` cannot say, as in a sandbox. */
-function processStart(pid: number): number | null {
+export function processStart(pid: number): number | null {
   try {
     const started = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { HttpError, isRecord } from '../http.mts';
 import { dirId } from '../store.mts';
 import { shellQuote } from '../unread.mts';
-import { matchesWaiter } from '../waiter.mts';
+import { matchesWaiter, processStart } from '../waiter.mts';
 import { eaOf } from './memory.mts';
 
 /** An agent on a desk: its process, a time at which that ran, and its terminal. */
@@ -66,7 +66,8 @@ export const readHandover = (dir: string) => read(handoverPath(dir)) as Handover
 
 function readOutcome(path: string): Outcome {
   const end = read(path) as Outcome | null;
-  if (end?.outcome !== 'taken' && end?.outcome !== 'called off') throw new Damaged(path);
+  const isWhole = end?.outcome === 'called off' || (end?.outcome === 'taken' && Number.isInteger(end.to?.pid));
+  if (!isWhole) throw new Damaged(path);
   return end;
 }
 
@@ -185,7 +186,9 @@ export class Caller {
 
   /** The caller as the EA that takes a desk now. */
   holder(terminal: string | undefined): Holder {
-    return { pid: this.#pid!, at: new Date().toISOString(), terminal: terminal ?? '' };
+    // When the clock was set back since the start, a time before it would tell of another process.
+    const at = Math.max(Date.now(), processStart(this.#pid!) ?? 0);
+    return { pid: this.#pid!, at: new Date(at).toISOString(), terminal: terminal ?? '' };
   }
 }
 
@@ -195,11 +198,12 @@ export const isSameAgent = (ea: { pid?: number; terminal?: string } | null, { pi
 const isGone = ({ pid, at }: Holder) => matchesWaiter(pid, at) === false;
 
 /**
- * What an agent may do on a desk. `free`: all. `asked`: all, but it is to hand over. `watching`: it offered the desk
- * and waits for the outcome. `taking`: its first wait takes the desk. `closed`: a handover of others runs. `out`: it
- * handed the desk over. `stopped`: it came to take the desk and did not get it.
+ * What an agent may do on a desk. `free`: all. `asked`: all, but it is to hand over. `replaced`: it was asked, and
+ * another session took the desk since. `watching`: it offered the desk and waits for the outcome. `taking`: its first
+ * wait takes the desk. `closed`: a handover of others runs. `out`: it handed the desk over. `stopped`: it came to take
+ * the desk and did not get it.
  */
-export type Place = 'free' | 'asked' | 'watching' | 'taking' | 'closed' | 'out' | 'stopped';
+export type Place = 'free' | 'asked' | 'replaced' | 'watching' | 'taking' | 'closed' | 'out' | 'stopped';
 
 function locate(dir: string, caller: Caller): Place {
   const now = handoverOf(dir);
@@ -210,7 +214,8 @@ function locate(dir: string, caller: Caller): Place {
   const { hand, end } = now;
   if (!end) {
     const isFrom = caller.is(hand.from);
-    if (!hand.offeredAt) return isFrom ? 'asked' : 'free';
+    if (!hand.offeredAt && isFrom) return takerAfter(dir, hand.from) ? 'replaced' : 'asked';
+    if (!hand.offeredAt) return 'free';
     if (isFrom) return 'watching';
     return caller.cameFor(dir, hand.h) ? 'taking' : 'closed';
   }
@@ -230,6 +235,7 @@ export function placeOf(dir: string, caller: Caller): Place | 'damaged' {
 }
 
 const REFUSALS: Partial<Record<Place, string>> = {
+  replaced: 'another session has this desk now, so do nothing on it or for its work, and start no ea-page wait',
   watching: 'you offered this desk to a fresh EA, so do nothing on it until ea-page wait prints the outcome',
   taking: 'this desk is not yours yet: read the note that ea-page next names, then run ea-page wait, which takes the desk',
   closed: 'this desk is being handed to a fresh EA, so nobody else may act on it now',
@@ -329,6 +335,8 @@ export function nextOfHandover(dir: string, caller: Caller): { alone: boolean; l
       return alone(`wait for the outcome of your handover: run ea-page wait ${desk} in the background if none runs, and do nothing else`);
     case 'taking':
       return alone(`do take this desk over: read ${readHandover(dir)!.note}, then run ea-page wait ${desk} in the background, which takes the desk. Start it once only, and run ea-page next ${desk} until it no longer prints this line. Do nothing else before that`);
+    case 'replaced':
+      return alone(`note ${refusalFor(dir, caller)}`);
     case 'closed':
     case 'out':
     case 'stopped':

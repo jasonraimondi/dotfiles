@@ -12,7 +12,7 @@ import { tenantName, tenantOf } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
 import { formatWaiter, liveWaiters, matchesWaiter } from '../waiter.mts';
 import {
-  damageOf, type Handover, handoverOf, type Holder, isMarked, isSameAgent, type Outcome, outcomesOf, readHandover, setMark, settle, startOf,
+  type Caller, damageOf, type Handover, handoverOf, type Holder, isMarked, isSameAgent, type Outcome, outcomesOf, readHandover, setMark, settle, startOf,
   takenOf, updateHandover, writeHandover,
 } from './handover.mts';
 import { eaOf, type Memory, readMemory } from './memory.mts';
@@ -353,7 +353,7 @@ export class Launcher {
     const { dir, tenant } = desk;
     const damaged = damageOf(dir);
     if (damaged) {
-      return say('refused', `This page cannot tell which EA works here, because it cannot read the file ${shown(damaged)}. Until that is repaired no EA reads what you send, but it is kept. Ask an agent on your Mac to repair the file.`);
+      return say('refused', `This page cannot tell which EA works here, because it cannot read the file ${shown(damaged)}. What you send is kept, but no EA reads it until you repair this on your Mac. First close each tab in Herdr that has an EA of this desk. Only then move all files named handover.* out of that folder. Your next message then starts a new EA.`);
     }
     const now = handoverOf(dir);
     if (now?.hand.offeredAt && !now.end) return handingOver(now.hand);
@@ -706,17 +706,18 @@ export class Launcher {
 
   /** Starts an EA when none is left, and ends the terminal of the fresh one. That can come up late, also after an error, and has no way to the desk. */
   async #tendCalledOff(id: string, dir: string, { h, launchedAt }: Handover, end: Outcome): Promise<void> {
-    if (end.lost && !((readLaunch(dir)?.at ?? '') > end.at)) await this.#start(id);
+    if (end.lost && !((readLaunch(dir)?.at ?? '') > end.at) && !hasOtherSince(dir, end)) await this.#start(id);
     if (!launchedAt || Date.now() - Date.parse(end.at) > REST_MS) return;
     const fresh = await this.#labelled(id, h);
     if (fresh) await this.#kill(fresh.address);
   }
 
   /** Starts one more EA when the fresh one ended before it wrote anything. */
-  async #tendTaken(id: string, dir: string, { h, to }: Outcome): Promise<void> {
+  async #tendTaken(id: string, dir: string, end: Outcome): Promise<void> {
+    const { h, to } = end;
     adoptFresh(dir);
     const launch = readLaunch(dir);
-    if (isMarked(dir, h, 'said') || !to || launch?.terminal !== to.terminal || launch.closedAt) return;
+    if (isMarked(dir, h, 'said') || !to || launch?.terminal !== to.terminal || launch.closedAt || hasOtherSince(dir, end)) return;
     if (await this.#terminal(to.terminal) === null) await this.#start(id);
   }
 
@@ -768,12 +769,19 @@ export class Launcher {
   }
 }
 
-/** Remembers that the EA that has a desk since a handover wrote on it, once it has also waited there. */
-export function recordFirstWrite(dir: string, terminal: string | undefined): void {
+/** Whether an EA other than the one that took the desk has waited there since a handover ended. */
+function hasOtherSince(dir: string, { at, to }: Outcome): boolean {
+  const ea = eaOf(dir);
+  return ea !== null && ea.at > at && !(to && isSameAgent(ea, to));
+}
+
+/** Remembers that the EA that has a desk since a handover wrote on it: the one that took it, or one that has also waited there. */
+export function recordFirstWrite(dir: string, terminal: string | undefined, caller: Caller): void {
   const end = handoverOf(dir)?.end;
   if (!end || !(end.outcome === 'taken' || end.lost)) return;
   const ea = eaOf(dir);
-  if (terminal && ea?.terminal === terminal && ea.at >= end.at) setMark(dir, end.h, 'said');
+  const hasWaited = terminal && ea?.terminal === terminal && ea.at >= end.at;
+  if (hasWaited || (end.to && caller.is(end.to))) setMark(dir, end.h, 'said');
 }
 
 const refuse = (why: string) => new HttpError(409, why);
@@ -805,9 +813,10 @@ function say(state: State, text: string): EaState {
   return { state, text, canStart: state === 'none' || state === 'failed', askAgainIn: state === 'starting' ? 1_500 : 15_000 };
 }
 
-function handingOver({ launchedAt, to }: Handover): EaState {
+function handingOver({ from, launchedAt, to }: Handover): EaState {
   const isLate = launchedAt && Date.now() - Date.parse(launchedAt) > STEP_MS;
-  return say('handover', `A fresh EA is taking over. What you send is kept for it.${isLate && to ? ` It has not begun yet, so look at it in Herdr on your Mac (${to}).` : ''}`);
+  const orClose = () => (matchesWaiter(from.pid, from.at) === false ? ', or close that tab, and this page starts another one' : '');
+  return say('handover', `A fresh EA is taking over. What you send is kept for it.${isLate && to ? ` It has not begun yet, so look at it in Herdr on your Mac (${to})${orClose()}.` : ''}`);
 }
 
 const unknown = (why: string): EaState => ({
