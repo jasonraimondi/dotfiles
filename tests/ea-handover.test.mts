@@ -1374,13 +1374,12 @@ test('the repair of a damaged file that the page names leaves one EA on the desk
     const { dir, id, root, old, terminals, herdr, launcher, tend, send, wait, ...set } = fullEa(t);
     const { watch, fresh, next } = when === 'taken' ? await set.taken() : { ...await set.launched(), next: undefined };
     writeFileSync(join(dir, name), '');
-    send(1);
-    assert.match((await launcher.look(id)).text, /First close each tab in Herdr that has an EA of this desk\. Only then move all files named handover\.\* out of that folder\. Your next message then starts a new EA\.$/, what);
-
     for (const running of [watch, next]) {
       running?.child.kill();
       await running?.ended;
     }
+    send(1);
+    assert.match((await launcher.look(id)).text, /First close each tab in Herdr that has an EA of this desk\. Only then move all files named handover\.\* out of that folder\. Your next message then starts a new EA\.$/, what);
     await old.end();
     await fresh.end();
     terminals.clear();
