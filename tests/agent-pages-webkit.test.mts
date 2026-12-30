@@ -177,17 +177,19 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await page.tap('[id="a/c/Yes"]');
     await page.evaluate(() => scrollBy({ top: document.getElementById('a/d/summary')!.getBoundingClientRect().top - innerHeight / 2 + 60, behavior: 'instant' }));
     const place = await top();
+    // The page scrolls by whole pixels, and the item can stand between two.
+    const isInPlace = async () => Math.abs(await top() - place) <= 1;
     // Playwright scrolls to a sticky button before it taps it.
     await page.evaluate(() => document.querySelector<HTMLElement>('#send .primary')!.click());
     await until(() => texts(page, '.item[data-state=sent] .state'), ['✓ Sent: Yes']);
-    await until(top, place);
+    await until(isInPlace, true);
     await sleep(400);
     await page.evaluate(() => { location.hash = 'b'; });
     await until(() => texts(page, '.workstream h2'), ['b']);
     await page.evaluate(() => history.back());
-    await until(top, place);
+    await until(isInPlace, true);
     await sleep(400);
     await page.reload();
-    await until(top, place);
+    await until(isInPlace, true);
   });
 });
