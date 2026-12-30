@@ -9,7 +9,15 @@ repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root" || exit
 
 gitleaks_config="$repo_root/.gitleaks.toml"
-[ -f "$repo_root/.gitleaks.private.toml" ] && gitleaks_config="$repo_root/.gitleaks.private.toml"
+# The private file is git-ignored, so a worktree seldom has one. Git lists the main checkout first.
+# Its relative extend.path resolves from the current directory, so it extends the worktree's .gitleaks.toml.
+main_checkout="$(git worktree list --porcelain | sed -n '1s/^worktree //p')"
+for checkout in "$repo_root" "$main_checkout"; do
+  if [ -f "$checkout/.gitleaks.private.toml" ]; then
+    gitleaks_config="$checkout/.gitleaks.private.toml"
+    break
+  fi
+done
 
 run_gitleaks() {
   local mode="$1"

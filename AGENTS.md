@@ -50,6 +50,7 @@ npm run vendor                   # Copy the installed Preact and htm into agent-
 bash tests/topic-page-hook.test.sh  # Feed the topic-page Stop hook fake transcripts
 bash tests/agy-hooks.test.sh     # Feed the agy hooks fake payloads, with stubs for Herdr and Rex
 bash tests/merge-and-install.test.sh  # Merge and install a PR, with stubs for gh and setup-home.sh
+bash tests/gitleaks-hooks.test.sh  # Commit and push from a worktree with invented private terms
 bash tests/agent-shell.test.sh   # Aliases and word splitting in an agent's zsh and a person's
 bash tests/git-cleanup.sh        # Branch cleanup script against a throwaway bare repo
 bash tests/secrets.sh            # Lazy secret wrappers in 01-secrets.zsh with a stub secret binary
