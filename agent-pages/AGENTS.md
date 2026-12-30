@@ -96,7 +96,7 @@ The label `ea.handover` of a terminal tells the EA after handover `h` from the o
 
 ## Linear tickets (`linear.mts`)
 
-`linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads.
+`linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads. The same read brings the state of the tickets that the briefs name (`tickets` of a workstream), whoever they belong to. `ea/ticket-state.mjs` says when work and ticket disagree, and the page asks it, so a new brief needs no new read. When Linear refuses the query with the named tickets, the server asks once more without them, so that the list goes on.
 
 Four rules hold there:
 

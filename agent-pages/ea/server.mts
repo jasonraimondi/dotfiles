@@ -1075,7 +1075,7 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
     case 'GET api/tickets':
       return sendTickets(res, site, tenant, id, `${at}api/`);
     case 'POST api/tickets/refresh':
-      return sendTickets(res, site, tenant, id, `${at}api/`, true);
+      return sendTickets(res, site, tenant, id, `${at}api/`, { refresh: true });
     case 'POST api/message': {
       const body = await readJsonBody(req);
       parseKey(body);
@@ -1104,11 +1104,13 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
 const ticketsLink = ({ linear }: Site, tenant: string | undefined, at: string): Links =>
   tenant && linear.isOn(tenantKey(tenant)) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
 
+const ticketsIn = (dir: string): string[] => currentBrief(dir)?.brief.workstreams.flatMap(({ tickets = [] }) => tickets) ?? [];
+
 /** Sends what the server knows now of the tickets of a tenant. The page `id` hears when there is more. */
-function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string | undefined, id: string, at: string, refresh = false): void {
+function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string | undefined, id: string, at: string, asks: { refresh?: boolean; linked?: string[] } = {}): void {
   const key = tenant && tenantKey(tenant);
   if (!key || !linear.isOn(key)) throw new HttpError(404, 'Linear is off here');
-  const { canRefresh, tickets, ...list } = linear.tickets(key, id, { refresh });
+  const { canRefresh, tickets, ...list } = linear.tickets(key, id, asks);
   const start = { href: `${at}message`, method: 'POST' as const };
   sendJson(res, {
     ...list,
@@ -1492,9 +1494,9 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/view':
       return sendJson(res, view(id, dir, site, query.get('all')));
     case 'GET api/tickets':
-      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`);
+      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, { linked: ticketsIn(dir) });
     case 'POST api/tickets/refresh':
-      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, true);
+      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, { refresh: true, linked: ticketsIn(dir) });
     case 'GET api/unread':
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':

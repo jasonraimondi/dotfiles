@@ -12,7 +12,8 @@ export const KEY = 'lin_api_FAKE_read_only';
 /** A ticket as Linear sends it. */
 export const issue = (identifier: string, title: string, { team = SHOP, state = ['Todo', 'unstarted'], ...extra }: Record<string, any> = {}) => ({
   identifier, title, url: `https://linear.app/plants/issue/${identifier}`, updatedAt: '2026-01-02T00:00:00.000Z',
-  priority: 0, priorityLabel: 'No priority', dueDate: null, state: { name: state[0], type: state[1] }, team: { id: team.id }, ...extra,
+  priority: 0, priorityLabel: 'No priority', dueDate: null, state: { name: state[0], type: state[1] }, team: { id: team.id },
+  previousIdentifiers: [], trashed: null, archivedAt: null, ...extra,
 });
 
 export const issues = [
@@ -34,7 +35,20 @@ export async function turnOn(root: string, ...teams: { id: string }[]) {
   for (const { id } of teams) await send('api/linear', { team: id, isPicked: true });
 }
 
-type Asked = { key: string | undefined; query: string; teams: string[] | undefined };
+/** The tickets that the second part of the query asks for, with only the fields that it names. Nothing when it has no such part. */
+function named(query: string, variables: Record<string, any>, all: any[]) {
+  const part = query.match(/^  issues\(([^\n]*)\)(?: @include\(if: \$(\w+)\))? \{\n    nodes \{ ([^\n]*) \}\n/m);
+  if (!part || (part[2] && !variables[part[2]])) return {};
+  const [, args, , selection] = part;
+  const wanted: string[] = variables[args.match(/filter: \{ id: \{ in: \$(\w+) \} \}/)?.[1] ?? ''] ?? [];
+  const fields = selection.replace(/\{[^}]*\}/g, '').split(/\s+/);
+  const nodes = all
+    .filter((node) => [node.identifier, ...node.previousIdentifiers].some((number) => wanted.includes(number)))
+    .filter((node) => !node.archivedAt || args.includes('includeArchived: true'));
+  return { issues: { nodes: nodes.map((node) => Object.fromEntries(fields.flatMap((field) => (field in node ? [[field, node[field]]] : [])))) } };
+}
+
+type Asked = { key: string | undefined; query: string; teams: string[] | undefined; linked: string[] | undefined };
 /** What Linear does with a request, in place of an answer. */
 type Fault = (res: ServerResponse, asked: Asked) => void;
 
@@ -66,6 +80,10 @@ Date.now = () => now() + Number(readFileSync(${JSON.stringify(ahead)}, 'utf8'));
   const linear = {
     env: { AGENT_PAGES_LINEAR_URL: '', AGENT_PAGES_LINEAR_SECRET: program, NODE_OPTIONS: `--import=${pathToFileURL(clock)}` },
     issues: [...issues] as object[],
+    /** Tickets that are not assigned to the user. */
+    others: [] as object[],
+    /** Numbers that Linear answers with an error, and with nothing else. */
+    refuses: [] as string[],
     teams: [SHOP, WAREHOUSE, ATLAS] as object[],
     hasMore: false,
     /** Each request so far. */
@@ -82,7 +100,7 @@ Date.now = () => now() + Number(readFileSync(${JSON.stringify(ahead)}, 'utf8'));
   };
   const server = createServer(async (req, res) => {
     const { query, variables } = JSON.parse(Buffer.concat(await req.toArray()).toString());
-    const request = { key: req.headers.authorization, query, teams: variables.teams };
+    const request = { key: req.headers.authorization, query, teams: variables.teams, linked: variables.linked };
     asked.push(request);
     if (fault) return fault(res, request);
     const isDone = ({ state }: any) => ['completed', 'canceled', 'duplicate'].includes(state.type);
@@ -93,7 +111,11 @@ Date.now = () => now() + Number(readFileSync(${JSON.stringify(ahead)}, 'utf8'));
           pageInfo: { hasNextPage: linear.hasMore },
         },
       },
+      ...named(query, variables, [...linear.issues, ...linear.others]),
     };
+    if ('issues' in data && variables.linked.some((number: string) => linear.refuses.includes(number))) {
+      return status(200, { data: null, errors: [{ message: 'Argument Validation Error' }] })(res, request);
+    }
     status(200, { data })(res, request);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
