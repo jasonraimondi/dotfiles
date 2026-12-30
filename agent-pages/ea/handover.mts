@@ -294,7 +294,7 @@ export function claimOutcome(dir: string, caller: Caller): Record<string, unknow
   if (place === 'out') {
     return {
       handover: { outcome: 'taken' },
-      howToAnswer: 'A fresh EA has taken this desk over, so you are out of it. Do nothing more on the desk or for its work, start no ea-page wait, and end your turn. If the page started this terminal, it ends it. If not, the page asks the user to close it.',
+      howToAnswer: 'A fresh EA has taken this desk over, so you are out of it. Do nothing more on the desk or for its work, start no ea-page wait, and end your turn. If the page started this terminal, it ends it. If not, the page asks the user to close it, or closes it itself when he has set that.',
     };
   }
   if (place === 'stopped') {

@@ -245,6 +245,15 @@ function isAlive(pid: number): boolean {
   }
 }
 
+/** Whether a process is suspended, as with Ctrl-Z, or null where `ps` cannot say. */
+export function isSuspended(pid: number): boolean | null {
+  try {
+    return execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).startsWith('T');
+  } catch {
+    return null;
+  }
+}
+
 /** When a process started, or null where `ps` cannot say, as in a sandbox. */
 export function processStart(pid: number): number | null {
   try {

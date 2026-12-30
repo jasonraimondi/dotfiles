@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { after, test, type TestContext } from 'node:test';
-import { Caller, claimHandover, claimInPlace, type Handover, isMarked, placeOf, readHandover, settle, updateHandover, writeHandover } from '../agent-pages/ea/handover.mts';
+import { Caller, claimHandover, claimInPlace, type Handover, isMarked, placeOf, readHandover, setMark, settle, updateHandover, writeHandover } from '../agent-pages/ea/handover.mts';
 import { type Launcher, recordFirstWrite, recordPane } from '../agent-pages/ea/launch.mts';
 import { eaOf, recordEa } from '../agent-pages/ea/memory.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -1589,3 +1589,247 @@ function recordInHome(home: string, dir: string, agent: Agent) {
   mkdirSync(join(home, 'eas'), { recursive: true });
   writeFileSync(join(home, 'eas', `${dirId(dir)}.json`), JSON.stringify({ at: ago(0), pid: agent.pid, terminal: agent.terminal }));
 }
+
+/** The shapes in which Claude Code logs what a session got: between two turns, and during one. */
+const typed = { type: 'user', origin: { kind: 'human' }, promptSource: 'typed', message: { role: 'user', content: 'Go on.' } };
+const queued = (attachment: object) => ({ type: 'attachment', attachment: { type: 'queued_command', prompt: 'Go on.', ...attachment } });
+const afterwards = () => ago(-1_000);
+
+/** A desk that the EA in `t1`, which the user started, handed over to the one in `t9`, which has written on it. */
+function replaced(t: TestContext, { own = false } = {}) {
+  const set = fullEa(t, { own });
+  const { dir, old, terminals, herdr, id, launcher } = set;
+  const fresh = agentIn(t, 't9');
+  terminals.set('t9', { address: 't9', status: { state: 'idle' }, program: 'claude', labels: { 'ea.desk': id, 'ea.by': 'page', 'ea.handover': '1' } });
+  const at = ago(0);
+  writeHandover(dir, { h: 1, from: { pid: old.pid, at, terminal: 't1' }, own, tokens: 250_000, askedAt: at, offeredAt: at, launchedAt: at, to: 't9' });
+  set.session.log('old', { ...typed, timestamp: at }, { ...reply(250_000), timestamp: at });
+  settle(dir, set.hand()!, { outcome: 'taken', to: { pid: fresh.pid, at, terminal: 't9' } });
+  setMark(dir, 1, 'said');
+  // What an EA gets after it lost the desk, although nobody writes to it.
+  set.session.log('old', ...[
+    { type: 'user', origin: { kind: 'task-notification', producer: 'x' }, promptSource: 'system', message: { role: 'user', content: 'The wait ended.' } },
+    queued({ commandMode: 'task-notification', origin: { kind: 'task-notification' } }),
+    { type: 'user', origin: { kind: 'peer', from: 'x' }, message: { role: 'user', content: 'A helper is done.' } },
+    queued({ commandMode: 'prompt', isMeta: true, origin: { kind: 'peer', from: 'x' } }),
+    { type: 'user', isMeta: true, message: { role: 'user', content: 'A reminder.' } },
+    { type: 'user', isCompactSummary: true, message: { role: 'user', content: 'A summary.' } },
+    { type: 'user', toolUseResult: {}, message: { role: 'user', content: [{ type: 'tool_result', content: 'x' }] } },
+    reply(250_000),
+  ].map((entry) => ({ ...entry, timestamp: afterwards() })));
+  const kills = () => herdr.calls.filter(([command]) => command === 'kill').map(([, address]) => address);
+  const news = () => {
+    const now = launcher.news(id, null);
+    return now?.state === 'taken' ? [now.close, now.endable] : now;
+  };
+  return { ...set, fresh, kills, news };
+}
+async function stop({ pid }: Agent) {
+  process.kill(pid, 'SIGSTOP');
+  await until(() => spawnSync('/bin/ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout[0], 'T');
+}
+const saveSetting = (text: string) => writeFileSync(join(process.env.AGENT_PAGES_HOME!, 'close-old.json'), text);
+
+/** Each thing that keeps the terminal of an old EA open, and what the page then says. */
+const HOLDS: Record<string, [(set: ReturnType<typeof replaced>, t: TestContext) => unknown, RegExp]> = {
+  'a turn': [({ terminals }) => { terminals.get('t1')!.status = { state: 'working' }; }, /it is working/],
+  'a prompt': [({ terminals }) => { terminals.get('t1')!.status = { state: 'blocked' }; }, /it waits on a prompt/],
+  'no state': [({ terminals }) => { terminals.get('t1')!.status = null; }, /does not say what it does/],
+  'a state of a newer Herdr': [({ terminals }) => { terminals.get('t1')!.status = { state: 'dreaming' }; }, /does not say what it does/],
+  'a shell in front of it': [({ terminals }) => { terminals.get('t1')!.program = 'zsh'; }, /a shell is in front/],
+  'an unknown program in front of it': [({ terminals }) => { terminals.get('t1')!.program = null; }, /a shell is in front/],
+  'a helper': [({ terminals }) => { terminals.get('t1')!.records = { a: { state: 'working', title: 'Fix the menu' } }; }, /still runs in it: Fix the menu/],
+  'a terminal that it started': [({ terminals }) => {
+    terminals.set('t2', { address: 't2', status: null, program: 'sleep', labels: {}, parent: 't1' });
+  }, /still run: t2/],
+  'its work on another desk': [({ addDesk, old }) => recordEa(addDesk(), envOf(old)), /it is the EA of another brief/],
+  'a wait on another desk': [({ addDesk, waitIn }) => { waitIn('t1', addDesk()); }, /it is the EA of another brief/],
+  'a stop, with another session in front of it': [({ old }) => stop(old), /it is suspended in its tab/],
+  'a turn that began during the checks': [({ terminals, herdr }) => {
+    herdr.instead = ([command, option]) => {
+      if (command === 'ls' && option === '--json') terminals.get('t1')!.status = { state: 'working' };
+      return undefined;
+    };
+  }, /it is working/],
+  'a silent Herdr': [({ herdr }) => { herdr.instead = () => silent; }, /Herdr does not answer/],
+  'a Herdr that lists nothing': [({ herdr }) => { herdr.instead = ([command]) => (command === 'ls' ? silent : undefined); }, /Herdr does not say/],
+  'another process': [({ old }) => old.end(), /has already ended, but its tab is still open/],
+  'an unclear process': [({ root, old }, t) => withoutStart(t, root, old.pid), /cannot tell/],
+};
+
+test('the user can end an old EA that he started himself, once, however often he asks', async (t) => {
+  const { dir, id, launcher, terminals, kills, news } = replaced(t);
+  assert.deepEqual(news(), ['t1', 1]);
+  await Promise.all([launcher.closeOld(id, 1), launcher.closeOld(id, 1)]);
+  await launcher.closeOld(id, 1);
+  assert.deepEqual([[...terminals.keys()], kills(), isMarked(dir, 1, 'ended'), news()], [['t9'], ['t1'], true, [undefined, undefined]]);
+
+  const gone = replaced(t);
+  gone.terminals.delete('t1');
+  await gone.launcher.closeOld(gone.id, 1);
+  assert.deepEqual([gone.kills(), gone.news()], [[], [undefined, undefined]], 'he closed the tab himself');
+});
+
+for (const [what, [prepare, why]] of Object.entries(HOLDS)) {
+  test(`an old EA held by ${what} stays, with and without the setting, and the page says why`, async (t) => {
+    const set = replaced(t);
+    saveSetting('{"on":true}');
+    await prepare(set, t);
+    await assert.rejects(set.launcher.closeOld(set.id, 1), why);
+    await set.tend();
+    assert.deepEqual([set.terminals.has('t1'), set.kills(), isMarked(set.dir, 1, 'ended')], [true, [], false]);
+  });
+}
+
+for (const [what, use] of Object.entries<(set: ReturnType<typeof replaced>) => unknown>({
+  'has a message': ({ session }) => session.log('old', { ...typed, timestamp: afterwards() }),
+  'has a message from during a turn': ({ session }) => session.log('old', { ...queued({ commandMode: 'prompt', origin: { kind: 'human' } }), timestamp: afterwards() }),
+  'has an entry of an unknown origin': ({ session }) => session.log('old', { ...typed, origin: { kind: 'new' }, timestamp: afterwards() }),
+  'has an entry without an origin, such as a command of the shell': ({ session }) => session.log('old', { ...typed, origin: undefined, timestamp: afterwards() }),
+  'has a command such as /rename': ({ session }) => session.log('old', { type: 'system', subtype: 'local_command', content: '<command-name>/rename</command-name>', timestamp: afterwards() }),
+  'has a message without a time': ({ session }) => session.log('old', typed, { ...typed, timestamp: ago(0) }),
+  'has a damaged line': ({ session }) => appendFileSync(session.log('old'), '{"type":"user","mess\n'),
+  'has a line that was cut before it names its kind': ({ session }) => appendFileSync(session.log('old'), '{"parentUuid":"x","ty\n'),
+  'is new since a /clear': ({ session, old }) => {
+    session.is('cleared', old.pid);
+    session.log('cleared', { ...reply(1_000), timestamp: afterwards() });
+  },
+  'is of a conversation from before': ({ session, old }) => {
+    session.is('resumed', old.pid);
+    session.log('resumed', { ...reply(1_000), timestamp: ago(60 * MINUTE) });
+  },
+  'is missing': ({ session }) => rmSync(session.log('old')),
+  'is not known': ({ home, old }) => rmSync(join(home, '.claude', 'sessions', `${old.pid}.json`)),
+})) {
+  test(`an old EA whose log ${what} after the handover ends only when the user asks`, async (t) => {
+    const set = replaced(t);
+    saveSetting('{"on":true}');
+    use(set);
+    await set.tend();
+    assert.deepEqual([set.kills(), isMarked(set.dir, 1, 'ended')], [[], false]);
+    await set.launcher.closeOld(set.id, 1);
+    assert.deepEqual(set.kills(), ['t1']);
+  });
+}
+
+test('an old EA that was used on another desk before ends once that desk has another EA', async (t) => {
+  const { addDesk, old, fresh, id, launcher, kills } = replaced(t);
+  const other = addDesk();
+  recordEa(other, envOf(old));
+  await assert.rejects(launcher.closeOld(id, 1), /another brief/);
+  recordEa(other, envOf(fresh));
+  await launcher.closeOld(id, 1);
+  assert.deepEqual(kills(), ['t1']);
+});
+
+test('of several old EAs the page offers one that it can end, and else the oldest', async (t) => {
+  const { dir, old, fresh, news } = replaced(t);
+  const third = agentIn(t, 't3');
+  writeFileSync(join(dir, 'handover.2.outcome'), JSON.stringify({
+    h: 2, outcome: 'taken', at: ago(0), own: false, offered: true, from: { pid: third.pid, at: ago(0), terminal: 't3' }, to: { pid: fresh.pid, at: ago(0), terminal: 't9' },
+  }));
+  setMark(dir, 2, 'said');
+  assert.deepEqual(news(), ['t1', 1]);
+  await old.end();
+  assert.deepEqual(news(), ['t3', 2]);
+  await third.end();
+  assert.deepEqual(news(), ['t1', undefined]);
+});
+
+test('an old EA that the page started ends without a look at its log, but not while Herdr gives no state', async (t) => {
+  const { terminals, tend, kills, session } = replaced(t, { own: true });
+  session.log('old', { ...typed, timestamp: afterwards() });
+  terminals.get('t1')!.status = null;
+  await tend();
+  assert.deepEqual(kills(), []);
+  terminals.get('t1')!.status = { state: 'done' };
+  await tend();
+  assert.deepEqual(kills(), ['t1']);
+});
+
+test('an old EA whose terminal does not end is not reported as closed', async (t) => {
+  const { dir, id, herdr, launcher, terminals } = replaced(t);
+  herdr.instead = ([command]) => (command === 'kill' ? silent : undefined);
+  await assert.rejects(launcher.closeOld(id, 1), /did not end/);
+  herdr.instead = () => undefined;
+  assert.equal(isMarked(dir, 1, 'ended'), false);
+  await launcher.closeOld(id, 1);
+  assert.equal(terminals.has('t1'), false, 'a second try');
+});
+
+test('only an EA that lost the desk to one that has spoken can be ended', async (t) => {
+  const set = replaced(t);
+  const { dir, id, launcher, kills, news } = set;
+  await assert.rejects(launcher.closeOld(id, 2), /no old session/, 'a handover that never was');
+  rmSync(join(dir, 'handover.1.said'));
+  assert.deepEqual(news(), [undefined, undefined]);
+  await assert.rejects(launcher.closeOld(id, 1), /no old session/, 'the next EA has not spoken');
+  writeFileSync(join(dir, 'handover.1.said'), '');
+  const outcome = set.outcome();
+  writeFileSync(join(dir, 'handover.1.outcome'), JSON.stringify({ ...outcome, outcome: 'called off' }));
+  await assert.rejects(launcher.closeOld(id, 1), /no old session/, 'it kept the desk');
+  writeFileSync(join(dir, 'handover.1.outcome'), '');
+  await assert.rejects(launcher.closeOld(id, 1), /cannot be read/);
+  assert.deepEqual(kills(), []);
+});
+
+test('an old EA whose process has ended leaves nothing for the page to end', async (t) => {
+  const { old, news } = replaced(t);
+  await old.end();
+  assert.deepEqual(news(), ['t1', undefined]);
+});
+
+test('the server ends an old EA that the user started only with the setting on', async (t) => {
+  for (const [text, ends] of [
+    [null, false], ['{"on":false}', false], ['{"on":tr', false], ['', false], ['{"on":"true"}', false], ['true', false], ['[]', false], ['{"on":true}', true],
+  ] as const) {
+    const { kills, tend, terminals } = replaced(t);
+    if (text !== null) saveSetting(text);
+    await tend();
+    assert.deepEqual([terminals.has('t1'), kills()], ends ? [false, ['t1']] : [true, []], String(text));
+  }
+  const own = replaced(t, { own: true });
+  await own.tend();
+  assert.deepEqual(own.kills(), ['t1'], 'one that the page started ends without it');
+});
+
+test('a page ends an old EA by the number of its handover alone, and sets the switch for every device', async (t) => {
+  const { pages, url, dir } = await served(t, { offeredAt: ago(1), launchedAt: ago(1), to: 't9', own: false });
+  const { origin } = new URL(url);
+  const send = async (href: string, body: object = {}, headers: Record<string, string> = { origin }) => {
+    const res = await fetch(new URL(href, url), { method: 'POST', headers, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, text, json: () => JSON.parse(text) };
+  };
+  const look = async () => (await (await fetch(`${url}api/ea`)).json()).handover;
+  for (const address of ['t5', 't6', 't9']) pages.herdr.place(address, dir, { state: 'working' });
+  settle(dir, readHandover(dir)!, { outcome: 'taken', to: { pid: agentIn(t, 't9').pid, at: ago(0), terminal: 't9' } });
+  assert.deepEqual([(await look()).close, (await look()).links], [undefined, {}], 'before the next EA has spoken');
+  setMark(dir, 1, 'said');
+  const { close, links, ...rest } = await look();
+  assert.deepEqual([close, links.close.method, Object.keys(rest)], ['t5', 'POST', ['state', 'at']]);
+  assert.ok(!links.close.href.includes('t5'));
+
+  assert.equal((await send(links.close.href, {}, {})).status, 403, 'not from a page');
+  const busy = await send(links.close.href, { terminal: 't6' });
+  assert.deepEqual([busy.status, /it is working/.test(busy.text)], [409, true]);
+  for (const other of ['2', '', 'x', 't6']) {
+    assert.equal((await send(links.close.href.replace(/=1$/, `=${other}`))).status, 409, other);
+  }
+  pages.herdr.place('t5', dir, { state: 'idle' });
+  const closed = await send(links.close.href, { terminal: 't6' });
+  assert.deepEqual([closed.status, closed.json().handover], [200, { state: 'taken', at: rest.at, links: {} }]);
+  assert.deepEqual(['t5', 't6', 't9'].map(pages.herdr.isPlaced), [false, true, true]);
+  assert.equal((await send(links.close.href)).status, 200, 'the same press again');
+
+  const setting = url.replace(/t\/[^/]+\/ea\/.*/, 'ea/api/close-old');
+  const read = async (from = setting) => (await fetch(from)).json();
+  assert.equal((await read()).on, false);
+  assert.equal((await send(setting, { on: true }, {})).status, 403);
+  assert.equal((await send(setting, { on: 'yes' })).status, 400);
+  assert.equal((await read()).on, false);
+  assert.equal((await send((await read()).links.choose.href, { on: true })).json().on, true);
+  assert.equal((await read(url.replace(/ea\/[^/]+\/$/, 'ea/api/close-old'))).on, true, 'also from the page of a tenant');
+  writeFileSync(join(pages.folder('home'), 'close-old.json'), '{');
+  assert.equal((await read()).on, false, 'a damaged file');
+});

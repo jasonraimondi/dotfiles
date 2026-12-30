@@ -195,6 +195,8 @@
   :is(.ea-state, .handover) .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); }
   :is(.ea-state, .handover) .status::before { line-height: var(--lh); }
   :is(.ea-state, .handover) .status:not([data-status]) { color: var(--muted); }
+  .handover .status:empty::before { content: none; }
+  .handover { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
   .meter { font-size: var(--fs-note); color: var(--muted); }
   .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .saved-ideas, .tickets { min-width: 0; font-size: var(--fs-note); }
@@ -431,6 +433,8 @@ let view = null;
 // Whether an EA is open for this desk, as the server last said.
 let ea = null;
 let startError = '';
+let closeError = '';
+let isClosing = false;
 let askedEa = false;
 // The place of the start button that the user pressed, which stays there with the focus while the EA starts.
 let startedAt = null;
@@ -1130,7 +1134,7 @@ function inWork({ since, changed }) {
 const about = (n) => (Math.round(n / 1000) * 1000).toLocaleString();
 
 /** How the change from a full EA to a fresh one goes, and the status whose mark it borrows. */
-function handoverLine({ state, tokens, at, why, isLate, silent, close, lost }) {
+function handoverLine({ state, tokens, at, why, isLate, silent, close, lost, links }) {
   const full = () => `Your EA’s memory is nearly full (about ${about(tokens)} tokens)`;
   switch (state) {
     case 'asked': return {
@@ -1139,12 +1143,29 @@ function handoverLine({ state, tokens, at, why, isLate, silent, close, lost }) {
     case 'cannot': return { mark: 'unread', text: `${full()}, and this page cannot replace it: ${why}` };
     case 'taken': return {
       mark: silent ? 'unread' : 'done',
-      text: `A fresh EA took over at ${clockTime(at)}.${silent ? ` It has written nothing here yet. Look at it in Herdr on your Mac (${silent}).` : ''}${close ? ` The old one does nothing more. You can close its tab in Herdr on your Mac (${close}).` : ''}`,
+      text: `A fresh EA took over at ${clockTime(at)}.${silent ? ` It has written nothing here yet. Look at it in Herdr on your Mac (${silent}).` : ''}${
+        !close ? '' : links?.close
+          ? ` The old one has no more work on this desk, but its tab in Herdr is still open (${close}). Closing it ends that session, also if you went on to use it, and loses text that you typed there and did not send.`
+          : ` The old one has no more work on this desk. You can close its tab in Herdr on your Mac (${close}).`}`,
     };
     case 'failed': return {
       text: `The change to a fresh EA failed at ${clockTime(at)}: ${why}. ${lost ? 'This page starts another one.' : 'Your EA goes on as before, and this page does not try again with it.'} You need to do nothing.`,
     };
   }
+}
+
+async function closeOld() {
+  if (isClosing) return;
+  isClosing = true;
+  closeError = '';
+  draw();
+  const next = await follow(ea.handover.links.close, {}).catch((err) => {
+    closeError = lostConnection(err) ? 'No answer from the server, so this page cannot tell whether it closed.' : `Not closed: ${err.message}.`;
+  });
+  isClosing = false;
+  if (next) return showEa(next);
+  draw();
+  askEaLater(0);
 }
 
 /** How full the memory of the EA is. It names no share, because Claude Code records the size at which it cuts only once it has. */
@@ -1551,7 +1572,15 @@ function Brief() {
               ${isRetry ? startButton('retry') : null}
             </div>
             <p class="meter">${meter()}</p>
-            ${handover ? html`<p class="handover"><span class="status" data-status=${handover.mark}>${handover.text}</span></p>` : null}
+            ${handover ? html`
+              <div class="handover">
+                <span class="status" data-status=${handover.mark}>${handover.text}</span>
+                ${ea.handover.links?.close ? html`
+                  <button type="button" class="close-old" aria-label=${isClosing ? null : 'Close the old session'} aria-disabled=${isClosing} onClick=${closeOld}>${isClosing ? 'Closing…' : 'Close'}</button>
+                ` : null}
+                <span class="status" role="status" data-status=${closeError ? 'blocked' : null}>${closeError}</span>
+              </div>
+            ` : null}
           ` : null}
           <${linear.Tickets} open=${openFolds.has('tickets')} onToggle=${toggleTickets} />
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
@@ -1914,11 +1943,12 @@ const askEaLater = askLater(async () => {
   showEa(next);
 });
 function showEa(next) {
-  const pressed = document.activeElement?.closest('.start-ea');
+  const pressed = document.activeElement?.closest('.start-ea, .close-old');
+  if (next.handover?.links?.close?.href !== ea?.handover?.links?.close?.href) closeError = '';
   ea = next;
   if (ea.state !== 'starting') startedAt = null;
   keepPlace(draw);
-  if (pressed && !pressed.isConnected) ($('.start-ea') ?? $('.new-request'))?.focus({ preventScroll: true });
+  if (pressed && !pressed.isConnected) ((pressed.matches('.start-ea') && $('.start-ea')) || $('.new-request'))?.focus({ preventScroll: true });
   askEaLater(ea.askAgainIn);
 }
 

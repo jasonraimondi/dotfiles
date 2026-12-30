@@ -1,6 +1,6 @@
 /**
- * How full the memory of a desk's EA is, from the log that Claude Code keeps of each session. The log holds private
- * text, so only numbers leave this file.
+ * How full the memory of a desk's EA is, and whether the user still uses an old one, from the log that Claude Code keeps
+ * of each session. The log holds private text, so only numbers, a yes or a no leave this file.
  */
 import { readdirSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -23,8 +23,12 @@ export type Memory = {
 type Log = Memory & {
   ino: number;
   offset: number;
-  /** The ids of the answers and cuts so far. */
+  /** The ids of the answers, cuts and messages so far. */
   seen: Set<unknown>;
+  /** When each answer came. */
+  answers: number[];
+  /** When the user last wrote, or NaN once that cannot be told. */
+  usedAt: number;
 };
 
 const READ_BYTES = 1024 * 1024;
@@ -65,13 +69,28 @@ export async function readMemory(dir: string, terminal: string | undefined): Pro
   if (typeof ea.pid !== 'number') return null;
   const runs = matchesWaiter(ea.pid, ea.at);
   if (!runs) return runs === false ? undefined : null;
-  const session = readJson(join(homedir(), '.claude', 'sessions', `${ea.pid}.json`));
+  const log = await readSession(ea.pid);
+  if (!log) return null;
+  const { tokens, cuts, cutFrom } = log;
+  return tokens === null && cuts === 0 ? null : { tokens, cuts, ...(cutFrom !== undefined && { cutFrom }) };
+}
+
+/** Whether the user wrote in the session of an old EA after it lost the desk at `end`, or null when that is not known. */
+export async function isUsedSince({ pid, at }: { pid: number; at: string }, end: string): Promise<boolean | null> {
+  const log = await readSession(pid);
+  const [from, to] = [Date.parse(at), Date.parse(end)];
+  // An EA answers between its last wait and the end of the handover. A log without that is of another conversation, as after a /clear.
+  if (!log?.answers.some((answer) => answer >= from && answer <= to) || Number.isNaN(log.usedAt)) return null;
+  return log.usedAt > to;
+}
+
+/** The log of the session that a process of Claude Code is in now, or null when it is not known. */
+async function readSession(pid: number): Promise<Log | null> {
+  const session = readJson(join(homedir(), '.claude', 'sessions', `${pid}.json`));
   if (!isRecord(session) || typeof session.sessionId !== 'string' || !/^[\w-]+$/.test(session.sessionId)) return null;
   try {
     const path = logOf(session.sessionId);
-    if (!path) return null;
-    const { tokens, cuts, cutFrom } = await readLog(path);
-    return tokens === null && cuts === 0 ? null : { tokens, cuts, ...(cutFrom !== undefined && { cutFrom }) };
+    return path ? await readLog(path) : null;
   } catch {
     return null;
   }
@@ -104,7 +123,7 @@ async function readOn(path: string, before: Log | null): Promise<Log> {
     // A log that was cut short in place can have grown past the old end since.
     const goesOn = before?.ino === ino && before.offset <= size &&
       (before.offset === 0 || ((await file.read(chunk, 0, 1, before.offset - 1)).bytesRead === 1 && chunk[0] === NEWLINE));
-    const log: Log = goesOn ? { ...before } : { ino, offset: 0, tokens: null, cuts: 0, seen: new Set() };
+    const log: Log = goesOn ? { ...before } : { ino, offset: 0, tokens: null, cuts: 0, seen: new Set(), answers: [], usedAt: -Infinity };
     let rest = Buffer.alloc(0);
     for (let at = log.offset; at < size;) {
       const { bytesRead } = await file.read(chunk, 0, READ_BYTES, at);
@@ -123,12 +142,19 @@ async function readOn(path: string, before: Log | null): Promise<Log> {
 }
 
 function take(log: Log, line: string): void {
+  if (line && !line.endsWith('}')) {
+    log.usedAt = NaN;
+    return;
+  }
   // Most of a log is other lines, some of several megabytes.
-  if (!line.includes('"assistant"') && !line.includes('"compact_boundary"')) return;
+  // The result of a tool is an entry of the user too.
+  const canBeMessage = ['"user"', '"queued_command"', '"local_command"'].some((mark) => line.includes(mark)) && !line.includes('"toolUseResult"');
+  if (!canBeMessage && !line.includes('"assistant"') && !line.includes('"compact_boundary"')) return;
   let entry: unknown;
   try {
     entry = JSON.parse(line);
   } catch {
+    if (canBeMessage) log.usedAt = NaN;
     return;
   }
   if (!isRecord(entry) || entry.isSidechain) return;
@@ -141,10 +167,27 @@ function take(log: Log, line: string): void {
     log.tokens = null;
     log.cutFrom = typeof from === 'number' ? from : undefined;
   }
+  if (canBeMessage && isOfUser(entry)) log.usedAt = Math.max(log.usedAt, Date.parse(String(entry.timestamp)));
+  if (entry.type === 'assistant') log.answers.push(Date.parse(String(entry.timestamp)));
   if (entry.type === 'assistant' && isRecord(entry.message) && isRecord(entry.message.usage)) {
     const { input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens } = entry.message.usage;
     const size = [input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens]
       .reduce((sum: number, n) => sum + (typeof n === 'number' ? n : 0), 0);
     if (size > 0) log.tokens = size;
   }
+}
+
+/**
+ * Whether an entry can be something that the user wrote. Claude Code also logs what it gives a session itself as entries
+ * of the user, and marks those that it knows of, so an entry with no such mark counts as his.
+ */
+function isOfUser(entry: Record<string, unknown>): boolean {
+  // Some commands, such as /rename, are logged only in this way.
+  if (entry.type === 'system' && entry.subtype === 'local_command') return true;
+  // What comes during a turn is logged as an attachment.
+  const isQueued = entry.type === 'attachment' && isRecord(entry.attachment) && entry.attachment.type === 'queued_command';
+  const input = isQueued ? entry.attachment as Record<string, unknown> : entry;
+  if (!isQueued && entry.type !== 'user') return false;
+  const kind = isRecord(input.origin) ? input.origin.kind : undefined;
+  return !(input.isMeta || input.isCompactSummary || kind === 'task-notification' || kind === 'peer');
 }

@@ -282,8 +282,10 @@ cat "hc.$2.json"
     status: (address: string, status: object | null, statusMs = Date.now()) =>
       event('status', address, { status, status_ms: statusMs }),
     /** What `hc get` answers for a terminal. */
-    place: (address: string, cwd: string) =>
-      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify({ state: 'live', ...terminal(address, cwd, null) })),
+    place: (address: string, cwd: string, status: object | null = null) =>
+      writeFileSync(join(folder, `hc.${address}.json`), JSON.stringify({ state: 'live', ...terminal(address, cwd, status) })),
+    /** Whether `hc get` finds a terminal. */
+    isPlaced: (address: string) => existsSync(join(folder, `hc.${address}.json`)),
     /** The process id and the arguments of each `hc events` so far. */
     starts: () => lines(starts).map((line) => ({ pid: Number(line.split(' ')[0]), args: line.split(' ').slice(1).join(' ') })),
     focused: () => lines(focused),

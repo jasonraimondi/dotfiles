@@ -79,6 +79,12 @@
     <label class="option">Notifications from Grills and Briefs <input id="notifications" type="checkbox" role="switch" aria-describedby="notifications-about"></label>
     <p id="notifications-about" class="about" role="status"></p>
   </section>
+  <section aria-labelledby="close-old-heading">
+    <h2 id="close-old-heading">Old EA sessions</h2>
+    <label class="option">Close them without asking <input id="close-old" type="checkbox" role="switch" aria-disabled="true" aria-describedby="close-old-about"></label>
+    <p id="close-old-about" class="about">For all repositories, on every device. Once a fresh EA has taken over and the old one is at rest, its tab in Herdr closes, unless you wrote there since or it is the EA of another brief. Text that you typed there and did not send is lost. Turning this on also closes the old ones that are open now. An EA that this page started closes with this off, too.</p>
+    <div class="problem"><p id="close-old-problem" role="status"></p></div>
+  </section>
   <section id="linear" aria-labelledby="linear-heading"></section>
 </main>
 <script type="importmap">
@@ -122,6 +128,44 @@ notifications.addEventListener('change', async () => {
   draw();
   await asked;
   draw();
+});
+
+// Whether the server ends the old session of an EA by itself. It counts on every device.
+const closeOldSwitch = document.querySelector('#close-old');
+let closeOld = null;
+let isSavingCloseOld = false;
+
+function drawCloseOld(problem) {
+  closeOldSwitch.checked = closeOld?.on ?? false;
+  closeOldSwitch.setAttribute('aria-disabled', String(isSavingCloseOld || !closeOld));
+  document.querySelector('#close-old-problem').textContent = problem;
+}
+async function loadCloseOld(failure = '') {
+  if (isSavingCloseOld) return;
+  const asked = closeOld;
+  let problem = failure;
+  const next = await request('./ea/api/close-old').catch((err) => { problem ||= `This cannot be set now: ${err.message}.`; });
+  // A change since then has a newer answer.
+  if (isSavingCloseOld || closeOld !== asked) return;
+  closeOld = next ?? closeOld;
+  drawCloseOld(problem);
+}
+closeOldSwitch.addEventListener('click', (e) => {
+  if (closeOldSwitch.getAttribute('aria-disabled') === 'true') e.preventDefault();
+});
+closeOldSwitch.addEventListener('change', async () => {
+  const { on, links } = closeOld;
+  closeOld = { on: !on, links };
+  isSavingCloseOld = true;
+  drawCloseOld('');
+  let problem = '';
+  closeOld = await follow(links.choose, { on: !on }).catch((err) => {
+    problem = `Not saved: ${err.message}.`;
+    return { on, links };
+  });
+  isSavingCloseOld = false;
+  drawCloseOld(problem);
+  if (problem) loadCloseOld(problem);
 });
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
@@ -246,8 +290,9 @@ if (new URL(document.referrer || 'about:blank').origin === location.origin) {
 followScheme();
 addEventListener('storage', draw);
 // The user can come back from the browser's settings, or from another tab.
-addEventListener('focus', () => { draw(); loadLinear(); });
+addEventListener('focus', () => { draw(); loadCloseOld(); loadLinear(); });
 draw();
+loadCloseOld();
 drawLinear();
 loadLinear();
 </script>

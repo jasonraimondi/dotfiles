@@ -48,7 +48,7 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Its Linear section is the exception: that choice belongs to a tenant and counts on every device, so the server keeps it.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Two choices count on every device, so the server keeps them: Linear, for each tenant, and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
 
 ## Blocked and working agents
 
@@ -76,7 +76,7 @@ Herdr's unique name `ea-<desk id>` is what keeps a second server from starting a
 
 ## Memory of an EA (`ea/memory.mts`)
 
-`ea/memory.mts` reads how full the memory of a desk's EA is. `ea-page wait` writes the process and the terminal of the agent that waits to `~/.cache/grill-page/eas/<desk id>.json`, Claude Code names the session of that process in `~/.claude/sessions/`, and the log of that session holds the sizes. The log is private text, so only numbers leave that file, and a session that cannot be found gives no number instead of an old one.
+`ea/memory.mts` reads how full the memory of a desk's EA is. `ea-page wait` writes the process and the terminal of the agent that waits to `~/.cache/grill-page/eas/<desk id>.json`, Claude Code names the session of that process in `~/.claude/sessions/`, and the log of that session holds the sizes. The log is private text, so only numbers, a yes or a no leave that file, and a session that cannot be found gives no number instead of an old one.
 
 The page also shows none while the terminal that waited last is not the one whose state it tells and the last one that worked on the desk, because a new EA can start before the one before it ends.
 
