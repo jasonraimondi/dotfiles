@@ -3,12 +3,13 @@ import { appendFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Attachment, isAttachment } from '../attach.mts';
 import { InputError, isRecord, readRegularFile } from '../http.mts';
+import { isTicketRef, type TicketRef } from '../linear.mts';
 import type { Brief } from './brief.mts';
 
-export const MODES = ['auto', 'brainstorm', 'research', 'build', 'later'] as const;
+export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later'] as const;
 export type Mode = (typeof MODES)[number];
 /** `isNew` says that the message starts a request, whose id the server made. */
-export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[] };
+export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef };
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
 
@@ -30,6 +31,7 @@ const isId = (value: unknown): value is string => typeof value === 'string' && I
 export const isMessage = (value: unknown): value is Message =>
   isRecord(value) && isId(value.workstream) && typeof value.isNew === 'boolean' &&
   MODES.some((mode) => mode === value.mode) && typeof value.text === 'string' &&
+  (value.ticket === undefined || isTicketRef(value.ticket)) &&
   (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every(isAttachment)));
 
 const isEntry = (value: unknown): value is Entry =>
@@ -113,18 +115,19 @@ function parseAttachments(dir: string, value: unknown, text: string): Attachment
   });
 }
 
-/** Reads a message of the user. `n` is the number it will have, and `known` holds the ids that are taken. */
+/** Reads a message of the user. `n` is the number it will have, `known` holds the ids that are taken, and `ticket` is what it starts. */
 export function parseMessage(
   dir: string,
   body: Record<string, unknown>,
-  { n, known, messages }: { n: number; known: Set<string>; messages: SentMessage[] },
+  { n, known, messages, ticket }: { n: number; known: Set<string>; messages: SentMessage[]; ticket?: TicketRef },
 ): Message {
   const mode = MODES.find((m) => m === body.mode);
   if (!mode) throw new InputError(`"mode" must be one of ${MODES.join(', ')}`);
   const text = parseText(body.text, MAX_TEXT);
   const attachments = parseAttachments(dir, body.attachments, text);
-  const message = { mode, text, ...(attachments.length && { attachments }) };
+  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }) };
   const { workstream } = body;
+  if (ticket && (typeof workstream === 'string' || mode === 'later')) throw new InputError('only a new request that begins now can start a ticket');
   if (workstream === undefined || workstream === null) {
     let id = `request-${n}`;
     while (known.has(id)) id += '-new';
@@ -149,6 +152,9 @@ export type Line = {
   text: string;
   key?: string;
   mode?: Mode;
+  /** Stands for the mode `plan`, because an open page of an older version cannot draw a mode that it does not know. */
+  isPlan?: true;
+  ticket?: TicketRef;
   attachments?: Attachment[];
   state?: State;
   /** When the message got its state, in milliseconds. */
@@ -163,13 +169,16 @@ export type Conversations = {
   /** New requests that he saved for later and has not started. */
   saved: (Line & { workstream: string; answer: string })[];
   folded: Record<string, string>;
+  /** The workstream of each ticket that is in work, by its number. */
+  ticketWork: Record<string, string>;
   ids: Set<string>;
   unreadable: number;
 };
 
-function titleOf(text: string): string {
+function titleOf({ text, ticket }: Line): string {
   const line = text.trim().split('\n')[0];
-  return line.length > 60 ? `${line.slice(0, 60).replace(/\s+\S*$/, '')}…` : line;
+  const title = line.length > 60 ? `${line.slice(0, 60).replace(/\s+\S*$/, '')}…` : line;
+  return ticket && !title.includes(ticket.id) ? `${ticket.id}: ${title}` : title;
 }
 
 export function conversationsOf(
@@ -200,7 +209,8 @@ export function conversationsOf(
     const id = resolve(message.workstream);
     const state = handled ? 'acted' : deliveredAt !== null ? 'received' : 'sent';
     add(id, {
-      id: `m${n}`, at, from: 'user', kind: 'message', text: message.text, mode: message.mode,
+      id: `m${n}`, at, from: 'user', kind: 'message', text: message.text,
+      ...(message.mode === 'plan' ? { isPlan: true } : { mode: message.mode }), ...(message.ticket && { ticket: message.ticket }),
       ...(key && { key }), ...(message.attachments && { attachments: message.attachments }),
       state, since: Date.parse(state === 'received' ? deliveredAt! : at),
     });
@@ -225,14 +235,18 @@ export function conversationsOf(
     }
     offBrief.push({
       id,
-      name: names.get(id) ?? titleOf(found[0].text),
+      name: names.get(id) ?? titleOf(found[0]),
       status: !names.has(id) || found.some(waits) ? 'request' : 'left',
       conversation: of(id),
     });
   }
   const folded = Object.fromEntries([...folds.keys()].filter((id) => resolve(id) !== id).map((id) => [id, resolve(id)]));
+  const ticketWork = Object.fromEntries([
+    ...messages.flatMap(({ message: { ticket, workstream } }) => (ticket ? [[ticket.id, resolve(workstream)]] : [])),
+    ...brief.workstreams.flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
+  ]);
   return {
-    of, offBrief, saved, folded, unreadable,
+    of, offBrief, saved, folded, ticketWork, unreadable,
     ids: new Set([
       ...onBrief, ...names.keys(), ...entries.map((e) => e.workstream), ...messages.map((m) => m.message.workstream),
     ]),

@@ -10,9 +10,14 @@ function dueDay(day) {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(isThisYear ? {} : { year: 'numeric' }) });
 }
 
-/** `getLink` gives the link to the tickets from the last view, or nothing while Linear is off, and `draw` draws the page. */
-export function tickets({ getLink, draw }) {
+/**
+ * `getLink` gives the link to the tickets from the last view, or nothing while Linear is off, `workOf` the workstream
+ * that a ticket is in, `talk` the conversations, and `draw` draws the page.
+ */
+export function tickets({ getLink, workOf, talk, draw }) {
   let list = null;
+  let rows = [];
+  let drawn = null;
   let gotAt = 0;
   let isPressed = false;
   let failed = '';
@@ -53,6 +58,21 @@ export function tickets({ getLink, draw }) {
     }
   }
 
+  /**
+   * The tickets in the order of the server. While the form of one is open no row moves and that ticket stays, because
+   * a field that moves in the document loses the focus.
+   */
+  function arrange() {
+    const all = list?.tickets ?? [];
+    const open = talk.openTickets();
+    const held = open.length || list === drawn ? [...rows.map(({ number }) => number), ...open] : [];
+    const find = (tickets, number) => tickets.find((ticket) => ticket.number === number);
+    rows = [...new Set([...held, ...all.map(({ number }) => number)])].flatMap((number) =>
+      find(all, number) ?? (open.includes(number) ? { ...find(rows, number), number, links: {} } : []));
+    drawn = list;
+    return rows;
+  }
+
   /** What is wrong, in words. */
   function trouble({ problem, readAt }, age) {
     if (!problem) return failed;
@@ -65,25 +85,35 @@ export function tickets({ getLink, draw }) {
     }[problem.kind];
   }
 
-  const Ticket = ({ ticket: { number, title, url, state, isStarted, priority, due } }) => html`
-    <li>
-      <p>${url ? html`<a href=${url} target="_blank" rel="noreferrer">${number}</a>` : number} ${title}</p>
-      <p class="facts">
-        <span class="status" data-status=${isStarted ? 'in-progress' : undefined}>${state}</span>
-        ${priority ? html`<span>${priority}</span>` : null}
-        ${due ? html`<span>${`Due ${dueDay(due)}`}</span>` : null}
-      </p>
-    </li>
-  `;
+  function Ticket({ ticket: { number, title, url, state, isStarted, priority, due, links } }) {
+    const ws = workOf(number);
+    return html`
+      <li>
+        <div class="what">
+          <p>${url ? html`<a href=${url} target="_blank" rel="noreferrer">${number}</a>` : number} ${title}</p>
+          <p class="facts">
+            ${state ? html`<span class="status" data-status=${isStarted ? 'in-progress' : undefined}>${state}</span>` : null}
+            ${priority ? html`<span>${priority}</span>` : null}
+            ${due ? html`<span>${`Due ${dueDay(due)}`}</span>` : null}
+            ${ws ? html`<span class="work">${ws.status === 'done' ? 'Done' : 'In work'}: <a href=${`#${encodeURIComponent(ws.id)}`}>${ws.name}</a></span>` : null}
+          </p>
+        </div>
+        <${talk.TicketStart} number=${number} canStart=${Boolean(links?.start)} ws=${ws} />
+      </li>
+    `;
+  }
 
   function Tickets({ open, onToggle }) {
-    if (!getLink()) return null;
+    if (!getLink()) list = null;
+    const shown = arrange();
+    if (!getLink() && !shown.length) return null;
     const { teams = [], tickets: all = null, links = {}, readAt = null, hasMore } = list ?? {};
     const hasTeams = list === null || teams.length > 0;
     const age = readAt === null ? 0 : list.now - readAt + performance.now() - gotAt;
     const wrong = list && hasTeams ? trouble(list, age) : '';
     const isStale = Boolean(hasTeams && list?.problem);
-    const line = !hasTeams ? 'No team is picked yet.'
+    const line = !getLink() ? 'Linear is off here.'
+      : !hasTeams ? 'No team is picked yet.'
       : wrong ? ''
       : all === null ? 'Loading your tickets from Linear…'
       : `Assigned to you and not done, in ${names.format(teams)}. Updated ${duration(age)} ago.`;
@@ -101,7 +131,7 @@ export function tickets({ getLink, draw }) {
             <button type="button" aria-disabled=${isPressed} onClick=${refresh}>${isPressed ? 'Asking Linear…' : isStale ? 'Try again' : 'Refresh'}</button>
           ` : null}
         </div>
-        ${hasTeams && all?.length ? html`<ul>${all.map((ticket) => html`<${Ticket} key=${ticket.number} ticket=${ticket} />`)}</ul>` : null}
+        ${shown.length ? html`<ul>${shown.map((ticket) => html`<${Ticket} key=${ticket.number} ticket=${ticket} />`)}</ul>` : null}
         ${hasTeams && hasMore ? html`<p class="notes">There can be more: only the 100 that changed last are read.</p>` : null}
       </details>
     `;
@@ -111,9 +141,8 @@ export function tickets({ getLink, draw }) {
     Tickets,
     /** Follows a new view, which has the link only while Linear is on. */
     follow() {
-      if (!getLink()) list = null;
       // A list that waits for a change elsewhere plans no request, and the page can have missed the news of that change.
-      else if (list?.askAgainIn === undefined) askTicketsLater(0);
+      if (getLink() && list?.askAgainIn === undefined) askTicketsLater(0);
     },
     ask: () => askTicketsLater(0),
   };

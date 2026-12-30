@@ -22,6 +22,7 @@ import {
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { HttpError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
+import { isTicketNumber, TICKET_WARNING, ticketRef, type TicketRef } from '../linear.mts';
 import { isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
@@ -939,25 +940,43 @@ const parseKey = ({ key }: Record<string, unknown>): string => {
   return key;
 };
 
-/** Stores one message as a submission. A page that did not get the answer sends the same `key` again. */
-const sendMessage = (dir: string, body: Record<string, unknown>) => {
+/** Gives a ticket of the list that the server has, or throws. */
+type FindTicket = (number: string) => TicketRef;
+
+const parseTicket = ({ ticket }: Record<string, unknown>): string | undefined => {
+  if (ticket !== undefined && !isTicketNumber(ticket)) throw new HttpError(400, '"ticket" must be the number of a ticket');
+  return ticket;
+};
+
+/**
+ * Stores one message as a submission. A page that did not get the answer sends the same `key` again, and two devices
+ * that start the same ticket with the same words make one message. Other words are refused, so that they are not lost.
+ */
+const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket) => {
   const key = parseKey(body);
   const messages = messagesIn(dir);
   const known = messages.find((m) => m.key === key);
   if (known) return { n: known.n, workstream: known.message.workstream };
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
-  const { ids, folded } = conversationsIn(dir, current.brief);
+  const { ids, folded, ticketWork } = conversationsIn(dir, current.brief);
+  const number = parseTicket(body);
+  if (number) {
+    const same = messages.find(({ message: m }) => m.ticket?.id === number && m.text === body.text && m.mode === body.mode);
+    if (same) return { n: same.n, workstream: ticketWork[number] };
+    if (ticketWork[number]) throw new HttpError(409, `${number} is already in work`);
+  }
+  const ticket = number ? findTicket(number) : undefined;
   const folder = join(dir, 'submissions');
   const n = (numbered(folder).at(-1) ?? 0) + 1;
   const workstream = typeof body.workstream === 'string' ? folded[body.workstream] ?? body.workstream : body.workstream;
-  const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages });
+  const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages, ticket });
   const submission: Submission = {
     submittedAt: new Date().toISOString(),
     notes: '',
     workstreams: [],
     message,
-    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not mention messages, read the skill again before you change anything.`,
+    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. ${ticket ? `With it he starts work on the Linear ticket ${ticket.id}. ${TICKET_WARNING} ` : ''}To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not have the mode ${message.mode}, read the skill again before you change anything.`,
   };
   writeJson(join(folder, `${n}.json`), { brief: current.n, key, submission });
   return { n, workstream: message.workstream };
@@ -1056,13 +1075,15 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
       const body = await readJsonBody(req);
       parseKey(body);
       const request = { ...body, workstream: undefined, attachments: undefined };
+      const find: FindTicket = (number) => findTicket(site, tenant, id, number);
       // Another device can have made the desk while the body arrived.
       let dir = shownDesks(key).at(-1)?.dir;
       if (!dir) {
-        parseMessage('/', request, { n: 1, known: new Set(), messages: [] });
+        const number = parseTicket(body);
+        parseMessage('/', request, { n: 1, known: new Set(), messages: [], ticket: number ? find(number) : undefined });
         dir = makeDesk(tenant);
       }
-      const sent = sendMessage(dir, request);
+      const sent = sendMessage(dir, request, find);
       site.tabs.send(id, { kind: 'conversation' });
       site.tabs.send(deskId(dir), { kind: 'conversation' });
       site.tabs.linksChanged();
@@ -1082,14 +1103,27 @@ const ticketsLink = ({ linear }: Site, tenant: string | undefined, at: string): 
 function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string | undefined, id: string, at: string, refresh = false): void {
   const key = tenant && tenantKey(tenant);
   if (!key || !linear.isOn(key)) throw new HttpError(404, 'Linear is off here');
-  const { canRefresh, ...list } = linear.tickets(key, id, { refresh });
+  const { canRefresh, tickets, ...list } = linear.tickets(key, id, { refresh });
+  const start = { href: `${at}message`, method: 'POST' as const };
   sendJson(res, {
     ...list,
+    tickets: tickets?.map((ticket) => ({ ...ticket, ...(ticketRef(ticket) && { links: { start } satisfies Links }) })) ?? null,
     links: {
       ...(canRefresh && { refresh: { href: `${at}tickets/refresh`, method: 'POST' } }),
       settings: { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' },
     } satisfies Links,
   });
+}
+
+function findTicket({ linear }: Site, tenant: string | undefined, id: string, number: string): TicketRef {
+  const key = tenant && tenantKey(tenant);
+  if (!key || !linear.isOn(key)) throw new HttpError(409, 'Linear is off here');
+  const { tickets, isReading } = linear.tickets(key, id);
+  const listed = tickets?.find((ticket) => ticket.number === number);
+  const ticket = listed && ticketRef(listed);
+  if (ticket) return ticket;
+  if (!tickets && isReading) throw new HttpError(503, 'the tickets are still loading');
+  throw new HttpError(409, tickets ? `${number} is not in your list of tickets now` : 'the server has no list of tickets now');
 }
 
 /** Stores what the EA writes in a conversation. */
@@ -1308,7 +1342,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const { counts, unreadable } = pastCounts(dir, desk);
   // Before the conversations: a `wait` that takes a message in between then leaves the page asking for its new state.
   const unread = unreadIn(dir);
-  const { of, offBrief, saved, folded, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
+  const { of, offBrief, saved, folded, ticketWork, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
   const history = historyOf(dir, numbered(join(dir, 'briefs')));
   const shownLine = <T extends Line | Kept>(line: T) =>
     line.attachments ? { ...line, attachments: line.attachments.map((a) => attachmentView(a, at)) } : line;
@@ -1372,6 +1406,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     offBrief: offBrief.map((card) => ({ ...card, conversation: shownLines(card.conversation) })),
     saved: saved.map(shownLine),
     folded,
+    ticketWork,
     ...(lostLines && { lostLines }),
     maxMessage: MAX_TEXT,
     now: Date.now(),
@@ -1479,7 +1514,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     }
     case 'POST api/message': {
       const body = await readJsonBody(req);
-      const sent = sendMessage(dir, body);
+      const sent = sendMessage(dir, body, (number) => findTicket(site, desks()[id].tenant, id, number));
       tabs.send(id, { kind: 'conversation' });
       startFor(id, req, body);
       return sendJson(res, sent);

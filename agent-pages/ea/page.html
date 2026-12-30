@@ -194,6 +194,9 @@
   .saved-ideas, .tickets { min-width: 0; font-size: var(--fs-note); }
   :is(.saved-ideas, .tickets) > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
   .saved-ideas li, .tickets li { padding: 0.6rem 0.25rem; border-block-start: 1px solid var(--line-soft); }
+  .tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+  .tickets .what { flex: 1; min-width: 0; }
+  .tickets .composer { flex: 1 0 100%; min-width: 0; }
   .tickets > summary .late { margin-inline-start: auto; }
   .tickets .about { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.25rem 0.6rem; }
   .tickets .about p { flex: 1; min-width: 0; }
@@ -469,9 +472,21 @@ const talk = conversations({
     location.hash = encodeURIComponent(id);
     return true;
   },
+  showTickets() {
+    openFolds.add('tickets');
+    // Preact does not know that he closed the fold since it last drew.
+    $('.tickets')?.setAttribute('open', '');
+  },
+  goTo: goToMessage,
 });
+if (talk.openTickets().length) openFolds.add('tickets');
 
-const linear = tickets({ getLink: () => view?.links.tickets, draw: () => keepPlace(draw) });
+const linear = tickets({
+  getLink: () => view?.links.tickets,
+  workOf: (number) => view.workstreams.find((ws) => ws.id === view.ticketWork?.[number]),
+  talk,
+  draw: () => keepPlace(draw),
+});
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const savedLine = (target, field = 'notes') => {
@@ -1342,13 +1357,7 @@ function Brief() {
   const hasNews = isTold || refused || (isUnread && !isStarting) || (isStarting && startedAt === 'bar') || cleared > 0 || left.length > 0;
   function goToTyped(e) {
     e.preventDefault();
-    if (left[0] !== NEW && left[0] !== current) {
-      current = left[0];
-      history.pushState(null, '', `#${encodeURIComponent(current)}`);
-      seenHash = location.hash;
-      draw();
-    }
-    talk.goTo(left[0]);
+    goToMessage(left[0]);
   }
   const parts = GROUPS
     .map((g) => [open.filter((answer) => answer.kind === g.kind).length, g])
@@ -1529,6 +1538,16 @@ function Brief() {
       <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
+}
+
+function goToMessage(id) {
+  if (id !== NEW && id !== current) {
+    current = id;
+    history.pushState(null, '', `#${encodeURIComponent(current)}`);
+    seenHash = location.hash;
+    draw();
+  }
+  talk.goTo(id);
 }
 
 /** The button that opens the workstream list on a narrow screen. Its markup is in the page, for `drawer`. */

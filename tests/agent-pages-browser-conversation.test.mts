@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test, type TestContext } from 'node:test';
 import { dirId } from '../agent-pages/store.mts';
+import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
   type Browser, caret, chrome, decision, focused, type Page, questions, startBrowser, startPages,
   until, workstream,
@@ -608,5 +610,262 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await until(() => page.texts('#send .unread'), ['No agent has read this yet Copy message for an agent Try again']);
     assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
     assert.match((await page.texts('#send .count'))[0], /^Sent 1 answer at /);
+  });
+
+  /** A brief with the tickets of Shop, which each page has open. */
+  async function withTickets(t: TestContext) {
+    const folder = mkdtempSync(join(tmpdir(), 'conversation-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    const pages = await startPages(t, linear.env);
+    const url = await pages.brief('shop', workstream('api', decision));
+    const root = new URL('../..', url).href;
+    await turnOn(root, SHOP);
+    const open = async (options = {}) => {
+      const page = await browser.page(t, url, { width: 390, ...options });
+      await page.click('.tickets > summary');
+      await until(async () => (await rows(page)).length, 3);
+      return page;
+    };
+    let minutes = 0;
+    return {
+      pages, open,
+      message: (n = 1) => pages.submission('shop', n).submission.message,
+      count: () => [1, 2, 3].filter((n) => existsSync(join(pages.folder('shop'), 'submissions', `${n}.json`))).length,
+      /** Gives Linear these tickets, and has the open pages ask for them. */
+      async news(...issues: object[]) {
+        linear.issues = issues;
+        linear.ahead(++minutes * 60_000);
+        await fetch(`${root}api/linear/check`, { method: 'POST' });
+      },
+      off: () => fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ on: false }) }),
+    };
+  }
+  const rows = (page: Page) => page.eval(() => [...document.querySelectorAll('.tickets li')].map((e) => /[A-Z]+-\d+/.exec(e.textContent!)![0]));
+  const openStart = '[id="ticket/SHOP-131/steer/open"]';
+  const TICKET = 'ticket/SHOP-131/steer';
+  const field = `[id="${TICKET}"]`;
+  const primary = '.tickets .composer .primary';
+  const inWork = (page: Page) => page.texts('.tickets .facts .work');
+  /** Whether the user is in the field with this text and the caret at this place. */
+  const holds = async (page: Page, text: string, at: number) =>
+    assert.deepEqual([await page.eval(focused), await page.value(field), await page.eval(caret)], [TICKET, text, at]);
+
+  test('Start on a ticket plans first unless he says otherwise, and the row then leads to the work', async (t) => {
+    const { pages, open, message } = await withTickets(t);
+    const page = await open();
+    await page.click(openStart);
+    assert.equal(await page.eval(focused), TICKET);
+    assert.deepEqual(await page.eval(() => [...document.querySelectorAll('.tickets .composer option')].map((e) => e.textContent)), ['Plan first', 'Build', 'Brainstorm']);
+    assert.equal(await page.value('.tickets .composer select'), 'plan');
+    assert.deepEqual(await page.texts('.tickets .composer .notes'), [
+      'Anything to add for your EA? You can leave this empty.',
+      'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.',
+    ]);
+    assert.deepEqual(await page.texts(primary), ['Start SHOP-131']);
+    await page.click(primary);
+    await until(() => inWork(page), ['In work: Work on SHOP-131']);
+    assert.deepEqual(message(), {
+      mode: 'plan', text: 'Work on SHOP-131', ticket: { id: 'SHOP-131', url: 'https://linear.app/plants/issue/SHOP-131' }, workstream: 'request-1', isNew: true,
+    });
+    assert.deepEqual(await page.texts('#drawer-toggle .current'), ['api'], 'he stays with the list');
+    assert.equal(await page.eval((id) => document.getElementById(id), `${TICKET}/open`), null);
+    await page.click('.tickets .facts .work a');
+    await until(() => page.texts('#drawer-toggle .current'), ['Work on SHOP-131']);
+    assert.deepEqual(await page.texts('.lines .mine .tag'), ['SHOP-131', 'Plan first']);
+
+    await pages.write('shop', { kind: 'fold', workstream: 'request-1', into: 'api' });
+    await until(() => inWork(page), ['In work: api']);
+    await pages.brief('shop', workstream('api', { ...decision, name: 'Points', status: 'done', tickets: ['SHOP-131'] }));
+    await until(() => inWork(page), ['Done: Points']);
+  });
+
+  test('what he types for a ticket keeps its place, text and caret, whatever the list or the brief does', async (t) => {
+    const { pages, open, news, off } = await withTickets(t);
+    const page = await open();
+    const [a, b, c] = ['SHOP-88', 'SHOP-131', 'SHOP-140'];
+    assert.deepEqual(await rows(page), [a, b, c]);
+    await page.click(openStart);
+    await page.type('ab');
+    await page.press('ArrowLeft');
+    await page.eval(() => document.activeElement!.setAttribute('data-same', ''));
+    const top = () => page.eval(() => document.activeElement!.getBoundingClientRect().top);
+    const at = await top();
+    const same = async (what: string, numbers: string[]) => {
+      await until(() => rows(page), numbers);
+      await holds(page, 'ab', 1);
+      assert.equal(await page.eval(() => document.activeElement!.hasAttribute('data-same')), true, what);
+      // A scroll place is a whole number of pixels.
+      assert.ok(Math.abs(await top() - at) <= 1, `${what} moved it from ${at} to ${await top()}`);
+    };
+    // In the order of the server the new ticket is first and SHOP-131 last.
+    await news(issue(b, 'Old', { updatedAt: '2025-01-01T00:00:00.000Z' }), issue(c, 'Pots'), issue('SHOP-200', 'Newest', { state: ['Doing', 'started'] }));
+    await same('another order', [b, c, 'SHOP-200']);
+    await news(issue('SHOP-200', 'Newest'), issue(c, 'Pots'));
+    await same('the ticket is gone', [b, c, 'SHOP-200']);
+    await until(() => page.texts('.tickets .composer .problem'), ['SHOP-131 is not in your list now, so it cannot start.']);
+    await pages.brief('shop', workstream('api', { ...decision, headline: 'Pushed.' }));
+    await until(() => page.texts('.headline'), ['Pushed.']);
+    await same('a push', [b, c, 'SHOP-200']);
+    await off();
+    const start = performance.now();
+    await same('Linear is off', [b]);
+    assert.ok(performance.now() - start < 8_000, 'the change shows at once, and not with the next look of the page');
+    await page.type('X');
+    await page.reload();
+    await until(() => page.value(field), 'aXb');
+    assert.deepEqual(await page.texts('.tickets .composer textarea'), ['']);
+  });
+
+  test('a start whose reply is lost is one message, and one that is refused gives his words back', async (t) => {
+    const { open, message, count } = await withTickets(t);
+    const page = await open();
+    const refused = page.fault('api/message', 409);
+    await page.click(openStart);
+    await page.type('Only the balance');
+    await page.click(primary);
+    await refused.hit();
+    await until(() => page.texts('.requests .pending .delivery'), ['Not sent: refused']);
+    await page.click('.tickets > summary');
+    await page.click('.pending button', 'Edit');
+    await holds(page, 'Only the balance', 16);
+    assert.equal(count(), 0);
+    const lost = page.fault('api/message', 'lost-reply');
+    await page.click(primary);
+    await lost.hit();
+    await until(() => inWork(page), ['In work: SHOP-131: Only the balance']);
+    await until(() => page.texts('.pending'), []);
+    assert.deepEqual([count(), message().text, message().mode], [1, 'Only the balance', 'plan']);
+  });
+
+  test('two devices that start a ticket make one message, and the words of the second go on to the workstream', async (t) => {
+    const { open, message, count } = await withTickets(t);
+    const [mine, other] = [await open(), await open()];
+    for (const page of [mine, other]) await page.click(openStart);
+    const slow = other.fault('api/message', 'hold');
+    await other.type('Earning too');
+    await other.click(primary);
+    await slow.hit();
+    await mine.click(primary);
+    await until(() => inWork(mine), ['In work: Work on SHOP-131']);
+    slow.end();
+    await until(() => other.texts('.pending .delivery'), ['Not sent: SHOP-131 is already in work']);
+    await other.click('.pending button', 'Edit');
+    await holds(other, 'Earning too', 11);
+    assert.deepEqual(await other.texts('.tickets .composer .problem'), ['SHOP-131 is already in work. You can go on with your text there, and pick the mode again.']);
+    await other.click(primary, 'Go on there');
+    await until(() => other.texts('#drawer-toggle .current'), ['Work on SHOP-131']);
+    assert.deepEqual([await other.eval(focused), await other.value('[id="request-1/steer"]')], ['request-1/steer', 'Earning too']);
+    assert.deepEqual(await other.texts('.tickets .composer'), []);
+    await other.click('.workstream .composer .primary');
+    await until(count, 2);
+    assert.deepEqual([message().text, message(2).workstream, message(2).text, message(2).mode], ['Work on SHOP-131', 'request-1', 'Earning too', 'auto']);
+  });
+
+  test('a start that Linear being off refuses keeps his words in reach', async (t) => {
+    const { open, off, count } = await withTickets(t);
+    const page = await open();
+    const offline = page.fault('api/message', 'lost-request', Infinity);
+    await page.click(openStart);
+    await page.click(primary);
+    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again.']);
+    assert.deepEqual(await page.texts(openStart), ['Starting…']);
+    await off();
+    await until(() => page.texts('.tickets'), []);
+    offline.end();
+    await until(() => page.texts('.pending .delivery'), ['Not sent: Linear is off here']);
+    await page.click('.pending button', 'Edit');
+    assert.equal(await page.value(field), 'Work on SHOP-131');
+    assert.deepEqual(await page.texts('.tickets .about'), ['Linear is off here.']);
+    assert.equal(count(), 0);
+  });
+
+  test('a server of an older version, which can start no ticket, gets no Start', async (t) => {
+    const { open } = await withTickets(t);
+    const page = await open({
+      before: () => {
+        const parse = JSON.parse;
+        JSON.parse = (text: string) => parse(text, function (this: any, key, value) {
+          return key === 'ticketWork' || (key === 'links' && this.number) ? undefined : value;
+        });
+      },
+    });
+    assert.deepEqual(await page.texts('.tickets li button'), []);
+  });
+
+  /** Picks a mode in the form of a ticket, as the user does. */
+  const pick = (page: Page, mode: string) => page.eval((value) => {
+    const select = document.querySelector<HTMLSelectElement>('.tickets .composer select')!;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, mode);
+  /** What the browser keeps of the texts that were not sent. */
+  const stored = (page: Page) => page.eval(() => Object.keys(localStorage).filter((name) => name.startsWith('ea-typed:')).map((name) => name.split(':')[2]));
+
+  test('a start that waits for the connection is still one of that ticket in another tab', async (t) => {
+    const { pages, open, message, count } = await withTickets(t);
+    const page = await open();
+    const offline = page.fault('api/message', 'lost-request', Infinity);
+    await page.click(openStart);
+    await pick(page, 'build');
+    await page.type('Only the balance');
+    await page.click(primary);
+    await until(() => page.texts('.pending .delivery'), ['Not sent yet: no connection. Trying again.']);
+    const other = await browser.page(t, await pages.brief('shop', workstream('api', decision)), { width: 390, context: page, waitForEventSource: false });
+    await until(count, 1);
+    await until(() => other.texts('.pending'), []);
+    offline.end();
+    await until(() => page.texts('.pending'), []);
+    assert.deepEqual([count(), message().ticket?.id, message().mode, message().text], [1, 'SHOP-131', 'build', 'Only the balance']);
+  });
+
+  test('a refused start gives its mode back, and the next form plans first again', async (t) => {
+    const { open } = await withTickets(t);
+    const page = await open();
+    const refused = page.fault('api/message', 409);
+    await page.click(openStart);
+    await pick(page, 'build');
+    await page.type('Only the balance');
+    await page.click(primary);
+    await refused.hit();
+    await until(() => page.texts('.pending .delivery'), ['Not sent: refused']);
+    assert.deepEqual(await page.texts(openStart), ['Start']);
+    await page.click(openStart);
+    assert.equal(await page.value('.tickets .composer select'), 'plan');
+    await page.click('.pending button', 'Edit');
+    assert.deepEqual([await page.value('.tickets .composer select'), await page.value(field)], ['build', 'Only the balance']);
+  });
+
+  test('"Go on there" adds his words to those that wait there, and leaves none behind', async (t) => {
+    const { pages, open } = await withTickets(t);
+    const page = await open();
+    await page.click('.steer button');
+    await page.type('First');
+    await page.click(openStart);
+    await page.type('Then');
+    assert.deepEqual((await stored(page)).sort(), ['api', 'ticket/SHOP-131']);
+    await pages.brief('shop', workstream('api', { ...decision, tickets: ['SHOP-131'] }));
+    await until(() => inWork(page), ['In work: api']);
+    await page.click(primary, 'Go on there');
+    await until(() => page.eval(focused), 'api/steer');
+    assert.deepEqual([await page.value('[id="api/steer"]'), await stored(page)], ['First\n\nThen', ['api']]);
+  });
+
+  test('after Start he stays with the list, and Submit names no text of a ticket', async (t) => {
+    const { pages, open } = await withTickets(t);
+    const page = await open();
+    await page.click(openStart);
+    await page.click(primary);
+    await until(() => page.texts('.landed'), ['Sent: open Work on SHOP-131']);
+    assert.deepEqual(await page.texts('#drawer-toggle .current'), ['api']);
+    await page.click('[id="ticket/SHOP-88/steer/open"]');
+    await page.type('Guests first');
+    await pages.brief('shop', workstream('api', { ...decision, headline: 'Pushed.' }));
+    await until(() => page.texts('.headline'), ['Pushed.']);
+    assert.deepEqual(await page.eval(() => [...document.querySelectorAll('a[id$="/tab"]')].map(({ id }) => id).sort()), ['api/tab', 'request-1/tab']);
+    await page.click('.option');
+    await page.click('#send .primary');
+    await until(async () => /^Sent 1 answer/.test((await page.texts('#send .count'))[0]), true);
+    assert.doesNotMatch((await page.texts('#send'))[0], /message|SHOP/i);
   });
 });

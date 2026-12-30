@@ -1,4 +1,5 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
+import { TICKET_WARNING } from '../linear.mts';
 import { pictureLines } from '../pictures.mts';
 import type { Question } from '../question.mts';
 import { attachmentLines, written } from '../written.mts';
@@ -110,7 +111,12 @@ export function submissionLog(answered: Answered): string {
   const { message } = submission;
   if (message) {
     const name = brief.workstreams.find((ws) => ws.id === message.workstream)?.name ?? message.workstream;
-    out.push(`### Message on ${name}`, '', `- Mode: ${message.mode}`, ...written('Text', message.text), ...attachmentLines(message.attachments), '');
+    const { ticket } = message;
+    out.push(
+      `### Message on ${name}`, '', `- Mode: ${message.mode}`,
+      ...(ticket ? [`- Ticket: ${ticket.id}, ${ticket.url}. ${TICKET_WARNING}`] : []),
+      ...written('Text', message.text), ...attachmentLines(message.attachments), '',
+    );
   }
   if (submission.notes.trim()) out.push(...written('Note', submission.notes), ...attachmentLines(submission.attachments), '');
   for (const { ws, kind, item, answer } of repliesOf(answered)) {

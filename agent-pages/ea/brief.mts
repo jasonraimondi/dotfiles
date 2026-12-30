@@ -3,6 +3,7 @@ import { isAbsolute } from 'node:path';
 import { line, list, oneOf, optionalFlag, optionalText, record, text } from '../fields.mts';
 import type { Context } from '../excerpt.mts';
 import { InputError } from '../http.mts';
+import { isTicketNumber } from '../linear.mts';
 import { isPicture, parsePicture, type Picture } from '../pictures.mts';
 import { parseQuestion, type Question } from '../question.mts';
 
@@ -69,6 +70,8 @@ export type Workstream = {
   settled?: Settled[];
   sessions: AgentSession[];
   sources: Source[];
+  /** The numbers of its Linear tickets. Left out when there are none. */
+  tickets?: string[];
   /** The document for the next agent. Left out when there is none, as in a workstream stored before there were any. */
   handoff?: string;
 };
@@ -270,6 +273,11 @@ function filePath(from: Record<string, unknown>, key: string, at: string): strin
   return path;
 }
 
+function parseTicket(value: unknown, at: string): string {
+  if (!isTicketNumber(value)) throw new InputError(`${at} must be the number of a Linear ticket, such as SHOP-131`);
+  return value;
+}
+
 function parseHandoff(w: Record<string, unknown>, at: string): { handoff?: string } {
   if (w.handoff === undefined) return {};
   if (w.status !== 'done') throw new InputError(`${at}handoff is only for a workstream with the status done`);
@@ -282,6 +290,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
   const at = `workstream "${id}": `;
   const next = w.nextStep == null ? null : record(w.nextStep, `${at}nextStep`);
   const settled = list(w, 'settled', at, parseSettled);
+  const tickets = list(w, 'tickets', at, parseTicket);
   const progress = w.progress === undefined ? {} : record(w.progress, `${at}progress`);
   const ws: Workstream = {
     id,
@@ -323,6 +332,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
       };
     }),
     sources: list(w, 'sources', at, parseSource),
+    ...(tickets.length ? { tickets } : {}),
     ...parseHandoff(w, at),
   };
   refuseDuplicates(itemsOf(ws).map((i) => i.item.id), at);
