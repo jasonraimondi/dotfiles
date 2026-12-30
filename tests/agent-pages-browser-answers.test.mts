@@ -405,6 +405,53 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     }
   });
 
+  test('where the note tools need two rows, the buttons stay together', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('narrow-tools', questions('a')), { width: 320, touch: true });
+    await page.eval((sans) => document.documentElement.style.setProperty('--sans', sans), WIDE);
+    await page.click('input[value=Yes]');
+    await until(() => page.eval(() => {
+      const row = document.querySelector('.question-tools')!;
+      const tops = [...row.querySelectorAll('button:not([hidden])')].map((e) => e.getBoundingClientRect().top);
+      return [tops.length, new Set(tops).size, row.scrollWidth <= row.clientWidth];
+    }), [3, 1, true]);
+  });
+
+  test('the word "Notes" and its buttons share one row without frames, and the field keeps the full width', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = [await pages.round('tools', questions('a')), await pages.brief('tools-desk', workstream('a', { ...decision, ...action('Hi') }))];
+    for (const [options, url, item, tools] of [
+      [{ width: 360, touch: true }, grill, '.question', '.question-tools'], [{ width: 390 }, grill, '.question', '.question-tools'],
+      [{ width: 360, touch: true }, brief, '.item', '.tools'], [{ width: 390 }, brief, '.item', '.tools'],
+    ] as const) {
+      const page = await browser.page(t, url, options);
+      await page.click('input[value=Yes]');
+      const seen = await page.eval((item, tools) => [...document.querySelectorAll(item)].map((card) => {
+        const row = card.querySelector(tools)!;
+        const parts = [row.querySelector('.notes')!, ...row.querySelectorAll('button:not([hidden])')];
+        const middles = parts.map((e) => { const { top, bottom } = e.getBoundingClientRect(); return Math.round((top + bottom) / 2); });
+        return {
+          isOneRow: Math.max(...middles) - Math.min(...middles) <= 1,
+          isInCard: row.scrollWidth <= row.clientWidth,
+          frames: parts.slice(1).filter((e) => !/(, 0\)|\/ 0\)|transparent)$/.test(getComputedStyle(e).borderTopColor)).map((e) => e.textContent),
+          isFull: card.querySelector('textarea')!.offsetWidth === card.querySelector<HTMLElement>('fieldset')!.offsetWidth,
+        };
+      }), item, tools);
+      const good = { isOneRow: true, isInCard: true, frames: [], isFull: true };
+      assert.deepEqual(seen, item === '.item' ? [good, good] : [good], `${tools} at ${options.width}px`);
+      await page.click('button', 'Explain this');
+      const pressed = () => page.eval(() => {
+        const button = document.querySelector('.explain')!;
+        const [own, card] = [button, button.parentElement!].map((e) => getComputedStyle(e).backgroundColor);
+        return button.getAttribute('aria-pressed') === 'true' && own !== card && own !== 'rgba(0, 0, 0, 0)';
+      });
+      await until(pressed, true);
+      // The next page shows what this one saved.
+      await page.click('button', 'Explain this');
+      await until(async () => (await page.texts('.saved')).includes('Saved'), true);
+    }
+  });
+
   test('a short heading of a brief shares its line with the state on a narrow phone', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('short', workstream('a', questions('Points'))), { width: 320, touch: true });

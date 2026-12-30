@@ -50,8 +50,8 @@
   .top time { font-size: var(--small); color: var(--muted); }
   .top .pane { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; font-size: var(--small); color: var(--muted); }
   .top .pane button { color: var(--text); }
-  .top .summary { margin-block: 0.5rem 0.75rem; font-size: var(--fs-lead); }
-  .tally { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
+  .top .summary { margin-block: 0.6rem 0.75rem; font-size: var(--fs-lead); }
+  .tally { margin-block-start: 0.5rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
   .tally .waiting { font-size: var(--fs-note); padding: 0.1rem 0.7rem; }
   .tally button.waiting { border-color: transparent; }
   .tally .nothing { font-weight: 600; }
@@ -138,7 +138,7 @@
 
   fieldset.across { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; min-height: 1.75rem; }
-  .tools .notes { flex: 1 1 100%; margin-inline-end: auto; }
+  .tools .notes { margin-inline-end: auto; }
   /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
   .tools .wide { display: none; }
   .notes { font-size: var(--small); color: var(--muted); }
@@ -268,7 +268,6 @@
     .next dd { margin: 0; }
     .item { --pad: 1rem; }
     .overall .tools { flex-wrap: nowrap; gap: 0.75rem; }
-    .overall .tools .notes { flex: 0 1 auto; }
     .count .where { max-width: 20rem; }
     .submit-hint { display: none; }
   }
@@ -288,7 +287,6 @@
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
     .tools { flex-wrap: nowrap; gap: 0.75rem; }
-    .tools .notes { flex: 0 1 auto; }
     .tools .wide { display: inline; }
     [data-state="sent"] .state { flex: 0 1 auto; margin-inline-start: auto; max-width: 50%; }
     .ln { padding-inline: 0.75rem; }
@@ -328,8 +326,9 @@
     .tally .nothing { line-height: var(--tap); }
     .tally .parts { min-height: 1lh; }
     @container content (width < 36rem) { .tally .parts { flex-basis: 100%; } }
-    .tools { gap: 0.25rem 0.35rem; }
-    .tools button { padding-inline: 0.65rem; }
+    .tools { gap: 0.25rem; }
+    .tools button { padding-inline: 0.4rem; }
+    .ways button { padding-inline: 0.65rem; }
     #drawer :is(a, .tickets-row) { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
@@ -1016,14 +1015,14 @@ function Item({ answer }) {
         <label class="notes" for=${notesId}>
           Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
-        <button type="button" class=${answer.picked.length ? null : 'reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+        <button type="button" class=${answer.picked.length ? 'quiet' : 'quiet reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
-          <button type="button" class="explain" aria-pressed=${String(answer.unclear)}
+          <button type="button" class="quiet explain" aria-pressed=${String(answer.unclear)}
             title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
         ${canAttach ? html`
-          <button type="button" class="attach" onClick=${() => picker.current.click()}>Attach</button>
+          <button type="button" class="quiet attach" onClick=${() => picker.current.click()}>Attach</button>
           <input type="file" multiple hidden ref=${picker} onChange=${choose} />
         ` : null}
         <button type="button" hidden=${!isLocked} onClick=${change}>Change</button>
@@ -1284,6 +1283,9 @@ function Workstream({ ws }) {
   const vetoes = settled.filter((answer) => answer.picked.length > 0).length;
   const related = relatedLists(ws);
   const links = ws.sources.filter((s) => s.url);
+  const figures = html`<${Figures} contexts=${view.contexts[ws.id]} />`;
+  // Not whether one is open: the last answer would then move the picture.
+  const hasItems = own.length > settled.length;
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
   return html`
     <section class="workstream" aria-labelledby=${headingId}>
@@ -1295,7 +1297,7 @@ function Workstream({ ws }) {
       <p class="headline">${rich(ws.headline)}</p>
       <${talk.Steer} ws=${ws} />
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
-      <${Figures} contexts=${view.contexts[ws.id]} />
+      ${hasItems ? null : figures}
       ${ws.handoff ? html`
         <section class="handoff">
           <h3>Handoff</h3>
@@ -1312,6 +1314,7 @@ function Workstream({ ws }) {
           </section>
         `;
       })}
+      ${hasItems ? figures : null}
       <section class="group" hidden=${settled.length === 0}>
         <h3>Decided without you<span>${vetoes ? `${vetoes} vetoed` : 'veto what you do not want'}</span></h3>
         <ul class="settled">${settled.map((answer) => html`<${Settled} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}</ul>
@@ -1505,6 +1508,9 @@ function Brief() {
       ea.state === 'none' || isStarting ? 'Start your EA' : 'Try again'}</button>
   ` : null);
 
+  // A second try stands beside the text that says what went wrong, and stays there while it runs.
+  const isRetry = isStarting ? startedAt === 'retry' : ea?.state !== 'none';
+
   const activeWs = view?.workstreams.find((ws) => ws.id === current) ?? null;
   const kept = keptTexts();
   const handover = ea?.handover && handoverLine(ea.handover);
@@ -1527,21 +1533,22 @@ function Brief() {
             <span class="pane">${`Agent pane: ${view.agentPane.label}`}<${GoButton} link=${view.links.focus} label=${view.agentPane.label} /></span>
           ` : null}
         </div>
-        <p class="summary">${rich(view.summary)}</p>
         <div class="tally">
           ${open.length
             ? html`<button class="waiting" type="button" title="Go to the first open item" onClick=${goToWaiting}>${`${open.length} waiting on you`}</button>`
             : html`<span class="nothing">Nothing waits on you</span>`}
           <span class="parts" hidden=${!toAnswer}>${parts}</span>
         </div>
+        <p class="summary">${rich(view.summary)}</p>
         <div class="requests">
           <${talk.NewRequest} current=${current}>
             <${linear.TicketsButton} id="open-tickets" onClick=${goToTickets} />
+            ${isRetry ? null : startButton('top')}
           <//>
           ${view.links.ea ? html`
             <div class="ea-state">
               <span class="status" role="status" data-status=${startError ? 'blocked' : ea?.state === 'none' && isUnread ? 'unread' : EA_MARKS[ea?.state]}>${startError || ea?.text}</span>
-              ${startButton('top')}
+              ${isRetry ? startButton('retry') : null}
             </div>
             <p class="meter">${meter()}</p>
             ${handover ? html`<p class="handover"><span class="status" data-status=${handover.mark}>${handover.text}</span></p>` : null}
@@ -1565,7 +1572,7 @@ function Brief() {
           Note with your answers${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
         ${canAttach ? html`
-          <button type="button" class="attach" onClick=${() => overallPicker.current.click()}>Attach</button>
+          <button type="button" class="quiet attach" onClick=${() => overallPicker.current.click()}>Attach</button>
           <input type="file" multiple hidden ref=${overallPicker} onChange=${chooseOverall} />
         ` : null}
       </div>
@@ -1899,7 +1906,10 @@ const askUnreadLater = askLater(async () => {
 
 const askEaLater = askLater(async () => {
   if (!view?.links.ea) return;
+  const asked = ea;
   const next = await request(view.links.ea.href);
+  // A press or its answer in the meantime is newer, and plans the next request.
+  if (ea !== asked) return;
   if (next.state !== ea?.state) startError = '';
   showEa(next);
 });
@@ -1908,7 +1918,7 @@ function showEa(next) {
   ea = next;
   if (ea.state !== 'starting') startedAt = null;
   keepPlace(draw);
-  if (pressed && !pressed.isConnected) document.querySelector('.start-ea, .new-request')?.focus({ preventScroll: true });
+  if (pressed && !pressed.isConnected) ($('.start-ea') ?? $('.new-request'))?.focus({ preventScroll: true });
   askEaLater(ea.askAgainIn);
 }
 
