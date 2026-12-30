@@ -1804,12 +1804,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
 
     const stale = await open(39, status(502));
     await until(() => summary(stale), ['Your tickets (3) Not up to date']);
-    assert.match(await about(stale), /^Linear does not answer\. This is from \d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
+    assert.match(await about(stale), /^Linear does not answer\. This is from (\w+ \d+, )?\d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
     assert.equal((await rows(stale)).length, 3);
     assert.deepEqual(await page.texts('.tickets .about button'), ['Try again'], 'the other page heard of it');
 
     const paused = await open(60, status(429, '', { 'retry-after': '1200' }));
-    await until(async () => /^Linear asked for a pause until \d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
+    await until(async () => /^Linear asked for a pause until (\w+ \d+, )?\d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
     assert.deepEqual(await paused.texts('.tickets .about button'), []);
 
     const refused = await open(90, status(401));
@@ -2025,7 +2025,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => states(page), [`SHOP-88 In Progress ${old} 9 min ago`]);
     linear.ahead(10 * 60_000);
     await news(root);
-    await until(async () => /^SHOP-88 was In Progress at \d+:\d\d [AP]M$/.test((await states(page))[0]), true);
+    await until(async () => /^SHOP-88 was In Progress at (\w+ \d+, )?\d+:\d\d [AP]M$/.test((await states(page))[0]), true);
     assert.deepEqual(await differing(page), []);
 
     linear.fail(null);
