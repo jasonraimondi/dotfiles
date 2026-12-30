@@ -126,6 +126,8 @@ notifications.addEventListener('change', async () => {
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
 let linear = null;
+/** The last answer of the server, without the changes that it has not taken yet. */
+let confirmed = null;
 let linearError = '';
 let changes = Promise.resolve();
 let left = 0;
@@ -147,13 +149,14 @@ function change(send) {
     let next = null;
     let failure = '';
     try {
-      next = await send();
+      next = confirmed = await send();
     } catch (err) {
       failure = `Not saved: ${err.message}.`;
     }
     left -= 1;
     if (left > 0) return;
-    if (next) linear = next;
+    linear = confirmed;
+    linearError = failure;
     drawLinear();
     if (next) loadTeams();
     else loadLinear(failure);
@@ -165,7 +168,7 @@ async function loadTeams() {
   if (!asked?.links.teams) return;
   const next = await request(asked.links.teams.href).catch(() => ({ ...asked, problem: { kind: 'silent' } }));
   if (linear !== asked || left > 0) return;
-  linear = next;
+  linear = confirmed = next;
   drawLinear();
 }
 
@@ -175,10 +178,10 @@ async function loadLinear(failure = '') {
   try {
     const next = await request('./api/linear');
     if (linear !== asked || left > 0) return;
-    linear = next;
+    linear = confirmed = next;
     linearError = failure;
   } catch (err) {
-    linearError = `Linear cannot be set now: ${err.message}.`;
+    linearError = failure || `Linear cannot be set now: ${err.message}.`;
   }
   drawLinear();
   await loadTeams();

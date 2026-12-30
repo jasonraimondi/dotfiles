@@ -961,6 +961,8 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const url = await pages.brief('shop-desk', workstream('checkout', decision));
     return { linear, pages, url, root: new URL('../..', url).href };
   }
+  /** Tells the open pages to ask for their tickets. */
+  const news = (root: string) => fetch(`${root}api/linear/check`, { method: 'POST' });
   const summary = (page: Page) => page.texts('.tickets > summary');
   const about = async (page: Page) => (await page.texts('.tickets .about p'))[0];
   const rows = (page: Page) => page.texts('.tickets li');
@@ -1053,11 +1055,51 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.click('.tickets button', 'Refresh');
     await lost.hit();
     await until(() => about(page), 'Not refreshed: refused.');
-    linear.ahead(10_000);
+    linear.issues = linear.issues.slice(1);
+    linear.ahead(60_000);
+    await news(root);
+    await until(() => summary(page), ['Your tickets (2)']);
+    assert.match(await about(page), /^Assigned to you/, 'a newer answer ends the message');
+    linear.ahead(70_000);
     linear.issues = [];
     await page.click('.tickets button', 'Refresh');
     await until(() => summary(page), ['Your tickets (0)']);
     assert.match(await about(page), /^Assigned to you/);
+  });
+
+  test('"Try again" right after a failure waits for its turn and then asks', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    linear.fail(status(502));
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets Not loaded']);
+    linear.fail(null);
+    await page.click('.tickets button', 'Try again');
+    await page.until(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('tickets/refresh')), true);
+    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    await until(() => summary(page), ['Your tickets (3)']);
+    assert.deepEqual(await page.texts('.tickets button'), ['Refresh']);
+  });
+
+  test('an answer that comes after a newer one changes nothing', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url);
+    await until(() => summary(page), ['Your tickets (3)']);
+    const old = page.fault('api/tickets', 'hold-reply');
+    await news(root);
+    await old.hit();
+    linear.issues = [];
+    linear.ahead(60_000);
+    await news(root);
+    await until(() => summary(page), ['Your tickets (0)']);
+    const answers = () => page.eval(() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('api/tickets')).length);
+    const before = await answers();
+    old.end();
+    await until(async () => await answers() > before, true);
+    await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(await summary(page), ['Your tickets (0)']);
   });
 
   test('tickets that arrive late move neither the field that the user types in nor its caret', async (t) => {

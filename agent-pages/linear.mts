@@ -61,6 +61,9 @@ const TICKETS = `query Tickets($teams: [ID!]) {
 
 const TEAMS = 'query Teams { teams(first: 250) { nodes { id name } } }';
 
+/** How far `at` is from now. It can lie ahead, because the clock can be set back. */
+const sinceOrUntil = (at: number) => Math.abs(Date.now() - at);
+
 const choicesPath = () => join(home(), 'linear.json');
 
 const isTeam = (value: unknown): value is Team =>
@@ -139,9 +142,10 @@ function parseTickets({ viewer }: Record<string, unknown>) {
 
 const parseTeams = ({ teams }: Record<string, unknown>): Team[] => nodesOf(teams).filter(isTeam).map(({ id, name }) => ({ id, name }));
 
-const codesOf = (body: unknown): unknown[] =>
+/** What Linear calls its errors. Its documentation names a `code`, and its own SDK reads a `type`. */
+const faultsOf = (body: unknown): unknown[] =>
   isRecord(body) && Array.isArray(body.errors)
-    ? body.errors.map((error) => (isRecord(error) && isRecord(error.extensions) ? error.extensions.code : undefined))
+    ? body.errors.flatMap((error) => (isRecord(error) && isRecord(error.extensions) ? [error.extensions.code, error.extensions.type] : [undefined]))
     : [];
 
 /** How long Linear asks to wait. Never less than a minute, because the pages ask again as soon as it is over. */
@@ -177,7 +181,7 @@ export class Linear {
     const { on, teams: picked } = choiceOf(key);
     const all = this.#teams?.all ?? [];
     const isIn = (teams: Team[], { id }: Team) => teams.some((team) => team.id === id);
-    const isOld = !this.#teams || Date.now() - this.#teams.at >= FRESH_MS;
+    const isOld = !this.#teams || sinceOrUntil(this.#teams.at) >= FRESH_MS;
     return {
       on,
       teams: [...all, ...picked.filter((team) => !isIn(all, team))].map((team) => ({ ...team, isPicked: isIn(picked, team) })),
@@ -231,7 +235,11 @@ export class Linear {
     const picked = new Set(teams.map(({ id }) => id));
     const known = () => (this.#last && picked.isSubsetOf(this.#last.teams) ? this.#last : null);
     const canRefresh = teams.length > 0 && !this.#isHeld();
-    const isDue = refresh ? Date.now() - this.#askedAt >= REFRESH_EVERY_MS : this.#isDue(known()?.at);
+    const wait = REFRESH_EVERY_MS - sinceOrUntil(this.#askedAt);
+    if (refresh && wait > 0 && this.#problem?.kind === 'silent') {
+      this.#problem = { kind: 'silent', until: Math.min(this.#problem.until, Date.now() + wait) };
+    }
+    const isDue = refresh ? wait <= 0 : this.#isDue(known()?.at);
     if (canRefresh && !this.#isReading && isDue) void this.#read();
     const now = Date.now();
     const last = known();
@@ -241,6 +249,8 @@ export class Linear {
       hasMore: last?.hasMore ?? false,
       readAt: last?.at ?? null,
       isReading: this.#isReading,
+      /** Whether the next try is as near as a refresh can bring it. */
+      isSoon: this.#problem?.kind === 'silent' && this.#problem.until - now <= REFRESH_EVERY_MS,
       problem: this.#problem,
       now,
       askAgainIn: teams.length ? this.#askAgainIn(now, last?.at) : undefined,
@@ -255,7 +265,7 @@ export class Linear {
 
   #isDue(readAt = 0): boolean {
     if (this.#problem && 'until' in this.#problem) return Date.now() >= this.#problem.until;
-    return Date.now() - readAt >= FRESH_MS;
+    return sinceOrUntil(readAt) >= FRESH_MS;
   }
 
   #askAgainIn(now: number, readAt = now): number | undefined {
@@ -339,10 +349,11 @@ async function post(url: string, key: string, body: object): Promise<Record<stri
   try {
     answer = JSON.parse(text);
   } catch {}
-  const codes = codesOf(answer);
-  if (res.ok && codes.length === 0 && isRecord(answer) && isRecord(answer.data)) return answer.data;
-  const kind = res.status === 429 || codes.includes('RATELIMITED') ? 'paused'
-    : res.status === 401 || res.status === 403 || codes.includes('AUTHENTICATION_ERROR') ? 'refused'
+  const faults = faultsOf(answer);
+  if (res.ok && faults.length === 0 && isRecord(answer) && isRecord(answer.data)) return answer.data;
+  const isNamed = (...names: string[]) => names.some((name) => faults.includes(name));
+  const kind = res.status === 429 || isNamed('RATELIMITED', 'ratelimited') ? 'paused'
+    : res.status === 401 || isNamed('AUTHENTICATION_ERROR', 'authentication error') ? 'refused'
     : 'silent';
   console.error(`linear: ${kind}, status ${res.status}`);
   throw new Fault(kind, kind === 'paused' ? Date.now() + pauseOf(res) : undefined);

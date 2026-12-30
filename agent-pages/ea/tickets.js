@@ -26,8 +26,9 @@ export function tickets({ getLink, draw }) {
     if (number < shown || !getLink()) return;
     shown = number;
     list = next;
+    failed = '';
     gotAt = performance.now();
-    if (!list.isReading) isPressed = false;
+    if (!list.isReading && !list.isSoon) isPressed = false;
     draw();
     askTicketsLater(list.askAgainIn);
   }
@@ -108,7 +109,8 @@ export function tickets({ getLink, draw }) {
     /** Follows a new view, which has the link only while Linear is on. */
     follow() {
       if (!getLink()) list = null;
-      else if (list === null) askTicketsLater(0);
+      // A list that waits for a change elsewhere plans no request, and the page can have missed the news of that change.
+      else if (list?.askAgainIn === undefined) askTicketsLater(0);
     },
     ask: () => askTicketsLater(0),
   };

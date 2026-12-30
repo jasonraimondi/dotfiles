@@ -70,6 +70,7 @@ test('a tenant gets the open tickets of its teams, those in work first and then 
   await turnOn('shop', SHOP, WAREHOUSE);
   const first = tickets();
   assert.deepEqual([first.tickets, first.isReading, first.readAt], [null, true, null], 'the page does not wait');
+  assert.equal(first.askAgainIn, 10_000, 'it asks again even if it never hears of the answer');
   const list = await read();
   assert.deepEqual(numbers(list), ['SHOP-88', 'SHOP-131', 'SHOP-140', 'WARE-17']);
   assert.deepEqual(list.tickets![1], {
@@ -153,6 +154,39 @@ test('a Linear that fails keeps the last list and is asked again after 2, 4, 8 a
   assert.equal((await read('shop', { refresh: true })).problem, null, '"Try again" does not wait');
 });
 
+test('"Try again" right after a failure brings the next try forward, however often it is pressed', async (t) => {
+  const { fake, turnOn, tickets, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.fail(status(502));
+  assert.equal((await read()).isSoon, false);
+  later(3_000);
+  for (let press = 0; press < 20; press += 1) {
+    const { isReading, isSoon, askAgainIn } = tickets('shop', { refresh: true });
+    assert.deepEqual([isReading, isSoon, askAgainIn], [false, true, 7_000]);
+  }
+  later(6_999);
+  tickets('shop', { refresh: true });
+  assert.equal(tickets().askAgainIn, 1);
+  assert.equal(fake.askedFor('Tickets').length, 1);
+  later(1);
+  fake.fail(null);
+  assert.equal(numbers(await read())?.length, 3, 'the page only has to ask again');
+  assert.equal(fake.askedFor('Tickets').length, 2);
+});
+
+test('a clock that was set back stops no read', async (t) => {
+  const { fake, turnOn, read, later, linear } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await read();
+  later(-60 * MINUTE);
+  assert.equal(linear.settings('shop').canLoadTeams, true);
+  await read('shop', { refresh: true });
+  assert.equal(fake.askedFor('Tickets').length, 2, '"Refresh" works');
+  later(-60 * MINUTE);
+  assert.equal((await read()).askAgainIn, 2 * MINUTE);
+  assert.equal(fake.askedFor('Tickets').length, 3);
+});
+
 test('an answer that is no list of tickets is a failure and keeps the last list', async (t) => {
   const { fake, turnOn, read, later } = await setUp(t);
   await turnOn('shop', SHOP);
@@ -183,8 +217,10 @@ test('a pause that Linear asks for holds for every request, also those of the us
   for (const [fault, wait] of [
     [status(429, '', { 'retry-after': '1080' }), 18 * MINUTE],
     [status(400, { errors: [{ extensions: { code: 'RATELIMITED' } }] }, { 'retry-after': '1080' }), 18 * MINUTE],
+    [status(400, { errors: [{ extensions: { type: 'ratelimited' } }] }), 15 * MINUTE],
     [status(429), 15 * MINUTE],
     [status(429, '', { 'retry-after': '0' }), MINUTE],
+    [status(429, '', { 'retry-after': '9999999' }), 24 * 60 * MINUTE],
   ] as const) {
     await t.test(`of ${wait / MINUTE} minutes`, async (t) => {
       const { fake, turnOn, tickets, read, later, linear } = await setUp(t);
@@ -206,7 +242,11 @@ test('a pause that Linear asks for holds for every request, also those of the us
 });
 
 test('a refused key is read once more, and then nothing is asked until the user checks it', async (t) => {
-  for (const fault of [status(401), status(400, { errors: [{ extensions: { code: 'AUTHENTICATION_ERROR' } }] })]) {
+  for (const fault of [
+    status(401),
+    status(400, { errors: [{ extensions: { code: 'AUTHENTICATION_ERROR' } }] }),
+    status(400, { errors: [{ extensions: { type: 'authentication error' } }] }),
+  ]) {
     await t.test(async (t) => {
       const { fake, turnOn, tickets, read, later, linear } = await setUp(t);
       await turnOn('shop', SHOP);
@@ -226,6 +266,25 @@ test('a refused key is read once more, and then nothing is asked until the user 
       assert.deepEqual([(await read()).problem, numbers(tickets())?.length], [null, 3]);
     });
   }
+});
+
+test('a request that is forbidden says nothing about the key, so it is tried again', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.fail(status(403, { errors: [{ extensions: { type: 'forbidden' } }] }));
+  const list = await read();
+  assert.deepEqual([list.problem?.kind, list.askAgainIn, list.canRefresh], ['silent', 2 * MINUTE, true]);
+  assert.equal(fake.keyCalls().length, 1);
+});
+
+test('"Check again" forgets the teams that the key before it could see', async (t) => {
+  const { fake, turnOn, linear } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.teams = [SHOP];
+  await linear.check();
+  assert.equal(linear.settings('shop').canLoadTeams, true);
+  await linear.loadTeams('shop');
+  assert.deepEqual(linear.settings('shop').teams.map(({ name }) => name), ['Shop']);
 });
 
 test('a new key in the place of a refused one works without a word', async (t) => {
