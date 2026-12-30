@@ -30,6 +30,7 @@
       "Bash(./node_modules/.bin/igrp force-deploy *)",
       "Bash(./node_modules/.bin/igrp infra-deploy *)",
       "Bash(./node_modules/.bin/igrp push *)",
+      "Bash(gh pr merge *)",
       "Bash(igai deploy *)",
       "Bash(igbe deploy *)",
       "Bash(igext deploy *)",
