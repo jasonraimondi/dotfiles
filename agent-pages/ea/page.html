@@ -94,7 +94,7 @@
   main [open] > summary::before { content: '▾'; }
   .item:not([open]) { padding-block-end: 0; }
   .item:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 0 5px 5px 0; }
-  .item h4 { flex: 1 1 50%; min-width: 0; }
+  .item h4 { flex: 1 1 50%; min-width: 0; overflow-wrap: anywhere; }
   .item[data-state="sent"] h4 { font-weight: 500; color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; color: var(--accent); }
   [data-state="ready"] .state { color: var(--ok); }
@@ -924,7 +924,7 @@ function Item({ answer }) {
         <button type="button" class=${answer.picked.length ? null : 'reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
           <button type="button" class="explain" aria-pressed=${String(answer.unclear)}
-            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
+            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
         ${canAttach ? html`

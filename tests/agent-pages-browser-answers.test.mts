@@ -416,6 +416,19 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     }
   });
 
+  test('a long word in a heading of a brief breaks before it reaches the state', async (t) => {
+    const pages = await startPages(t);
+    const title = 'agentPagesBrowserAnswersOnANarrowPhone';
+    const url = await pages.brief('long-word', workstream('a', {
+      questions: [{ ...questions('q').questions[0], header: title }],
+      concerns: [{ id: 'risk', level: 'medium', title, proposal: 'Rename it.' }],
+    }));
+    for (const width of [320, 412]) {
+      const page = await browser.page(t, url, { width, touch: true });
+      assert.deepEqual(await page.eval(() => [...document.querySelectorAll('.item > summary > h4')].map((e) => e.scrollWidth > e.clientWidth)), [false, false], `${width}px`);
+    }
+  });
+
   test('each state of an open answer takes the same width in any font, and only its own words are there to read', async (t) => {
     const pages = await startPages(t);
     const reworded = { ...questions('a').questions[0], question: 'Reworded?' };

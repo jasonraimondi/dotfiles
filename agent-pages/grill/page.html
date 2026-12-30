@@ -722,7 +722,7 @@ function Question({ round, q, number }) {
         </label>
         <button type="button" class=${selected.length ? null : 'reserved'} hidden=${!open} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
-          title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
+          title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
           onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
         ${canAttach ? html`
           <button type="button" class="attach" onClick=${() => picker.current.click()}>Attach</button>
