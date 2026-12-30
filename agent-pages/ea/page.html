@@ -94,13 +94,13 @@
   main [open] > summary::before { content: '▾'; }
   .item:not([open]) { padding-block-end: 0; }
   .item:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 0 5px 5px 0; }
-  .item h4 { flex: 1 1 60%; min-width: 0; }
+  .item h4 { flex: 1 1 50%; min-width: 0; overflow-wrap: anywhere; }
   .item[data-state="sent"] h4 { font-weight: 500; color: var(--muted); }
-  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; color: var(--accent); }
+  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; color: var(--accent); }
   [data-state="ready"] .state { color: var(--ok); }
   [data-state="conflict"] .state { color: var(--error); }
-  [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .item .state.fresh { padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
+  [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state .fresh { display: inline-block; padding-inline: 0.5em; border-radius: 3px; color: var(--editor); background: var(--accent); }
   .item p { margin-block-end: 0.5rem; white-space: pre-wrap; }
   .tag { --tag: var(--muted); flex: none; display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--tag); border-radius: 3px; background: color-mix(in srgb, var(--tag) 14%, var(--editor)); }
   .tag.high { --tag: var(--error); font-weight: 600; color: var(--editor); background: var(--tag); }
@@ -130,7 +130,7 @@
   .message ul { list-style: disc; }
   .message ul ul { list-style: circle; }
   .message pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
-  .message pre code { padding: 0; font: inherit; background: none; overflow-wrap: normal; }
+  .message pre code { padding: 0; font: inherit; background: none; }
 
   fieldset.across { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 0.25rem 0.5rem; min-height: 1.75rem; }
@@ -173,7 +173,7 @@
   .formatted :is(ul, ol) { padding-inline-start: 1.5rem; }
   .formatted ul { list-style: disc; }
   .formatted pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
-  .formatted pre code { padding: 0; font: inherit; background: none; overflow-wrap: normal; }
+  .formatted pre code { padding: 0; font: inherit; background: none; }
   .composer .chips { margin-block-end: 0.4rem; }
   .composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.4rem 0.2rem; }
   .composer-tools > :last-child { margin-inline-start: auto; }
@@ -236,7 +236,7 @@
   .settled :is(textarea, .saved) { grid-column: 2; }
   .settled .sent { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; font-size: var(--small); color: var(--muted); }
   .settled .sent span { min-width: 0; white-space: pre-wrap; }
-  .veto { display: flex; align-items: center; align-self: start; gap: 0.3rem; min-width: 4em; min-height: 1.5rem; font-size: var(--small); color: var(--muted); white-space: nowrap; }
+  .veto { display: flex; align-items: center; align-self: start; gap: 0.3rem; min-width: 4em; font-size: var(--small); color: var(--muted); white-space: nowrap; }
   .vetoed span.veto { font-weight: 600; color: var(--text); }
 
   /* Each part takes its wide form when its own box has the room, wherever the window ends. */
@@ -339,7 +339,7 @@ import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
   requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -381,8 +381,8 @@ const GROUPS = [
   { kind: 'concern', title: 'Concerns', one: 'concern', many: 'concerns', items: (ws) => ws.concerns },
 ];
 const RESPONSES = [
-  { label: 'Agree', description: 'Agree with the proposal as a plan.' },
-  { label: 'Leave it', description: 'Take no action.' },
+  { label: 'Agree', description: 'The plan is right. This does not approve sending, merging or changing anything.' },
+  { label: 'Leave it', description: 'Do nothing about this concern.' },
   { label: 'Talk it through', description: 'Discuss it before anything happens.' },
 ];
 
@@ -899,8 +899,8 @@ function Item({ answer }) {
       <summary id=${`${key}/summary`}>
         ${parts.before}
         <h4>${parts.title}</h4>
-        <span class=${state !== 'sent' && !hasConflict && answer.badge != null ? 'state fresh' : 'state'} title=${state === 'sent' ? sent : ''}>
-          ${hasConflict ? 'Not saved' : state === 'sent' ? sent : answer.badge ?? (state === 'ready' ? '✓ Ready to submit' : parts.todo)}
+        <span class="state" title=${state === 'sent' ? sent : ''}>
+          ${hasConflict ? 'Not saved' : state === 'sent' ? sent : answer.badge != null ? html`<span class="fresh">${answer.badge}</span>` : state !== 'ready' ? parts.todo : unclear ? 'To explain' : '✓ Ready'}
         </span>
       </summary>
       ${parts.body}
@@ -921,10 +921,10 @@ function Item({ answer }) {
         <label class="notes" for=${notesId}>
           Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
-        <button type="button" hidden=${isLocked || kind === 'action' || answer.picked.length === 0} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+        <button type="button" class=${answer.picked.length ? null : 'reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
-          <button type="button" aria-pressed=${String(answer.unclear)}
-            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
+          <button type="button" class="explain" aria-pressed=${String(answer.unclear)}
+            title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
         ${canAttach ? html`
@@ -937,7 +937,7 @@ function Item({ answer }) {
         onInput=${type} onBlur=${leaveField(answer)} onPaste=${paste}
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
-      ${!isLocked && answer.unclear && answer.picked.length ? html`<div class="unsent">Marked as unclear, so Submit does not send your pick.</div>` : null}
+      ${!isLocked && answer.unclear ? html`<div class="unsent">${willExplain(answer.notes)}</div>` : null}
       <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'notes')}</div>
       <${ItemConflict} answer=${answer} name=${conflictName} field=${answer.editing ? `${key}/message` : notesId} />
     </details>

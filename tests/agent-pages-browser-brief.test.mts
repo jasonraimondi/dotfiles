@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
-  type Browser, caret, chrome, claude, decision, focused, label, type Page, question, questions, reply, settled,
+  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, question, questions, reply, settled,
   startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -152,6 +152,39 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       await page.eval(() => new Promise(requestAnimationFrame));
       assert.deepEqual(await place(), waiting);
     }
+  });
+
+  test('a draft wraps in its box on a phone, and a file excerpt keeps its lines and scrolls', async (t) => {
+    const pages = await startPages(t);
+    const long = 'Search the order by its email address, then use the normal refund button. '.repeat(2);
+    const file = join(pages.notebook, 'refund.ts');
+    writeFileSync(file, `const first = 1;\n// ${long}\n`);
+    const context = [{ label: 'Message', code: `Hello,\n  ${long}\n${'x'.repeat(90)}` }, { path: file, lines: '1-2' }];
+    const asked = { ...decision.questions[0], context };
+    const [grill, brief] = await Promise.all([
+      pages.round('draft', { questions: [asked] }).then((url) => browser.page(t, url, { width: 390 })),
+      pages.brief('draft-desk', workstream('a', { questions: [asked], ...action(`Hi\n\n\`\`\`\n${long}\n\`\`\``) }))
+        .then((url) => browser.page(t, url, { width: 390 })),
+    ]);
+    const boxes = (selector: string) => [...document.querySelectorAll(selector)].map((e) => e.scrollWidth > e.clientWidth);
+    for (const page of [grill, brief]) {
+      assert.deepEqual(await page.eval(boxes, 'figure pre'), [false, true], 'a draft fits, an excerpt scrolls');
+      const lines = await page.eval(() => [...document.querySelectorAll('.ln')].map((e) =>
+        Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))));
+      assert.deepEqual([lines[0], lines[1] > 1, lines[2] > 1, ...lines.slice(3)], [1, true, true, 1, 1]);
+      const [indent, char] = await page.eval(() => {
+        const [first, second] = [...document.querySelectorAll('.ln')].map((line) => {
+          const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode() as Text;
+          const word = document.createRange();
+          word.setStart(text, text.data.search(/\S/));
+          word.setEnd(text, text.data.search(/\S/) + 5);
+          return word.getBoundingClientRect();
+        });
+        return [second.left - first.left, first.width / 5];
+      });
+      assert.equal(Math.round(indent), Math.round(2 * char), 'the second line starts two characters in');
+    }
+    assert.deepEqual(await brief.eval(boxes, '.message pre'), [false], 'a code block of a message fits');
   });
 
   test('a picture opens in full in a new tab, and one that does not load shows its label', async (t) => {
@@ -721,6 +754,19 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => desktop.texts('.conflict button'), ['Keep mine', 'Take theirs']);
     const conflictBorder = await desktop.eval(() => getComputedStyle(document.querySelector('.item')!).borderInlineStartColor);
     assert.notEqual(conflictBorder, openBorder, 'conflict item border must stand out from open accent border');
+  });
+
+  test('the list bar on a phone is a flat bar over the full width, on both pages', async (t) => {
+    const pages = await startPages(t);
+    for (const url of [await pages.brief('bar', workstream('a', decision)), await pages.round('bar-grill', { questions: decision.questions })]) {
+      const page = await browser.page(t, url, { width: 390, touch: true });
+      assert.deepEqual(await page.eval(() => {
+        const bar = document.querySelector('#drawer-toggle')!;
+        const { borderTopWidth, borderRadius, fontSize, fontWeight } = getComputedStyle(bar);
+        const { left, width, height } = bar.getBoundingClientRect();
+        return { borderTopWidth, borderRadius, fontSize, fontWeight, left, width, height };
+      }), { borderTopWidth: '0px', borderRadius: '0px', fontSize: '16px', fontWeight: '600', left: 0, width: 390, height: 44 });
+    }
   });
 
   test('the workstream drawer on a phone opens over the page, stays open through a push, and closes on each way out', async (t) => {
