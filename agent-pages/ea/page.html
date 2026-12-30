@@ -234,7 +234,7 @@
   .settled .why { color: var(--muted); }
   .settled .vetoed .decision { text-decoration: line-through; }
   .settled :is(textarea, .saved) { grid-column: 2; }
-  .settled .sent { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; font-size: var(--small); color: var(--muted); }
+  .settled .sent { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 0.75rem; font-size: var(--small); color: var(--muted); }
   .settled .sent span { min-width: 0; white-space: pre-wrap; }
   .veto { display: flex; align-items: center; align-self: start; gap: 0.3rem; min-width: 4em; font-size: var(--small); color: var(--muted); white-space: nowrap; }
   .vetoed span.veto { font-weight: 600; color: var(--text); }

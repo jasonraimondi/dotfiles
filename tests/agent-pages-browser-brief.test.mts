@@ -193,7 +193,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
   }
 
   /** Takes a brief and a grill with `words` everywhere through their states, and calls `check` in each. */
-  async function eachState(t: TestContext, words: string, width: number, touch: boolean, check: (page: Page, where: string) => Promise<void>) {
+  async function eachState(t: TestContext, words: string, width: number, touch: boolean, check: (page: Page, where: string) => Promise<void>, font?: string) {
     const pages = await startPages(t);
     const file = join(pages.notebook, `${words.replaceAll('/', '-')}.md`);
     writeFileSync(file, `${words}\n`);
@@ -206,7 +206,8 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const [page, grill] = await Promise.all([desk, round].map((url) => browser.page(t, url, { width, touch })));
     const see = async (page: Page, where: string) => {
       await unfold(page);
-      await check(page, `${where} at ${width}px`);
+      if (font) await page.eval((font) => document.documentElement.style.setProperty('--sans', font), font);
+      await check(page, `${where} at ${width}px${font ? ` in ${font}` : ''}`);
     };
     await see(page, 'the brief');
     await clickAll(page, '[id="api/send/edit"], [id="api/settled/one/veto"], [id="new-request/open"], [id="api/steer/open"]');
@@ -271,11 +272,14 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       return found;
     };
     for (const [width, touch] of [[320, true], [390, true], [800, true], [1280, false]] as const) {
-      await eachState(t, 'Move the subscription documentation', width, touch, async (page, where) => {
-        // Its titles share a line with a state that does not wrap, so a narrow phone breaks them.
-        if (where.startsWith('the start page')) return;
-        assert.deepEqual(await page.eval(broken), [], where);
-      });
+      // Text is wider in the fonts of some machines than in those of a Mac.
+      for (const font of [undefined, 'Verdana, "DejaVu Sans"']) {
+        await eachState(t, 'Move the subscription documentation', width, touch, async (page, where) => {
+          // Its titles share a line with a state that does not wrap, so a narrow phone breaks them.
+          if (where.startsWith('the start page')) return;
+          assert.deepEqual(await page.eval(broken), [], where);
+        }, font);
+      }
     }
   });
 
