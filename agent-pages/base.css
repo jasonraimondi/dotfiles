@@ -636,6 +636,7 @@
   .explain::after { content: '✓ Explain this'; font-weight: 600; }
   .state::after { content: 'To explain\A To answer\A Not saved\A \2003Updated'; }
   :is([data-state="sent"], [data-state="past"]) .state::after { content: none; }
+  .address { display: none; }
   /* Here and not in the shell layer, where the look of a button would win. */
   #drawer-toggle { padding: 0.25rem 0.75rem; font-size: var(--fs); font-weight: 600; background: var(--panel); border: 0; border-radius: 0; }
 
@@ -792,6 +793,12 @@
   @media (pointer: coarse) {
     button { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.9rem; }
     .drop-hint { display: none; }
+    .address { display: inline-block; vertical-align: middle; }
+    .address:disabled { visibility: hidden; }
+    :is(b, code):has(+ .address) { display: none; }
+    /* The hidden label alone sets the width, so that a longer result moves nothing. */
+    .address span { display: block; contain: inline-size; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .address::after { content: attr(data-label); display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
     .chip-remove { min-width: var(--tap); min-height: var(--tap); padding-inline: 0.5rem; }
     .option, .conflict summary { padding-block: 0.65rem; }
     .option input, .veto input { width: 1.25rem; height: 1.25rem; margin-block-start: 0.1rem; }

@@ -716,6 +716,25 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     ];
   }, item, saved, color);
 
+  test('an older load of a grill that answers after a lost Submit does not end the wait for whether it arrived', async (t) => {
+    const { open, pick, submit, bar, saved, load } = PAGES.grill;
+    const pages = await startPages(t);
+    const page = await browser.page(t, await open(pages));
+    await page.click(pick);
+    await until(() => page.texts(saved), ['Saved']);
+    const older = page.fault(load, 'hold-reply');
+    await page.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await older.hit();
+    const offline = page.fault(load, 'lost-request', Infinity);
+    page.fault('api/submit', 'lost-request');
+    await page.click(submit);
+    await until(() => page.texts(bar), [NO_REPLY]);
+    await offline.hit();
+    older.end();
+    offline.end();
+    await until(() => page.texts(bar), [NOT_ARRIVED]);
+  });
+
   for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent, received, item, tellsSent, sentWords }] of Object.entries(PAGES)) {
     test(`Submit on a ${name} without a reply does not say "Not submitted", and a second one sends nothing twice`, async (t) => {
       const pages = await startPages(t);

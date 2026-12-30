@@ -61,8 +61,10 @@ function reportedPane(value: unknown): AgentPane | null {
 }
 
 type Options = {
-  /** Called when `alerts()` or `working()` gives something else than before. */
+  /** Called when `alerts()` or `working()` gives something else than before, or a terminal of an alert starts or ends. */
   onChange(): void;
+  /** Called with the terminals for which `isLive()` gives something else than before. It comes at most every `pauseMs`, and not beside an `onChange`. */
+  onLive?: (terminals: ReadonlySet<string>) => void;
   /** Whether a page shows this tenant. Work in any other one is not told. */
   lists?: (tenant: string) => boolean;
   hc?: () => string | undefined;
@@ -78,6 +80,7 @@ type Options = {
 /** Which agents work, and which wait on the user now: what Herdr tells while a page is open, and what the hooks of agents send. */
 export class Attention {
   #onChange: () => void;
+  #onLive: (terminals: ReadonlySet<string>) => void;
   #hc: () => string | undefined;
   #graceMs: number;
   #retryMs: number;
@@ -99,6 +102,10 @@ export class Attention {
   /** The last question to `hc` about each terminal. An answer to an earlier one can come after it, and is old. */
   #asked = new Map<string, symbol>();
   #shownWork = new Map<string, number>();
+  /** The live terminals of the last list. They stay while nobody follows Herdr, so that a page does not lose them for a moment at each start. */
+  #live = new Set<string>();
+  #toldLive = this.#live;
+  #livePause: NodeJS.Timeout | undefined;
   #toldAt = 0;
   #later: NodeJS.Timeout | undefined;
 
@@ -113,10 +120,11 @@ export class Attention {
   #retry: NodeJS.Timeout | undefined;
 
   constructor({
-    onChange, lists = () => true, hc = () => which('hc'),
+    onChange, onLive = () => {}, lists = () => true, hc = () => which('hc'),
     graceMs = 20_000, retryMs = 1_000, ttlMs = 10 * 60_000, pauseMs = 3_000, silentMs = 45_000,
   }: Options) {
     this.#onChange = onChange;
+    this.#onLive = onLive;
     this.#hc = hc;
     this.#graceMs = graceMs;
     this.#retryMs = retryMs;
@@ -137,6 +145,20 @@ export class Attention {
       counts.set(tenant, (counts.get(tenant) ?? 0) + 1);
     }
     return counts;
+  }
+
+  /** Whether Herdr said last that this terminal runs. A session outside Herdr never does. */
+  isLive = (terminal: string): boolean => this.#live.has(terminal);
+
+  #tellLive(): void {
+    const moved = this.#live.symmetricDifference(this.#toldLive);
+    if (!moved.size || this.#livePause) return;
+    this.#toldLive = this.#live;
+    this.#livePause = setTimeout(() => {
+      this.#livePause = undefined;
+      this.#tellLive();
+    }, this.#pauseMs).unref();
+    this.#onLive(moved);
   }
 
   /** The longest wait comes first. A terminal shows once, with the words of its hook where it has one. */
@@ -238,7 +260,7 @@ export class Attention {
     for (const [id, report] of this.#reports) {
       if (report.expires <= Date.now() && !blocked.has(paneKey(report.pane))) this.#reports.delete(id);
     }
-    const now = JSON.stringify(this.alerts());
+    const now = JSON.stringify(this.alerts().map((alert) => [alert, alert.terminal !== null && this.isLive(alert.terminal)]));
     const work = this.working();
     if (now === this.#shown) {
       const moved = [...new Set([...work.keys(), ...this.#shownWork.keys()])].filter((t) => work.get(t) !== this.#shownWork.get(t));
@@ -256,6 +278,7 @@ export class Attention {
         return;
       }
     }
+    this.#toldLive = this.#live;
     this.#shown = now;
     this.#shownWork = work;
     this.#toldAt = Date.now();
@@ -321,15 +344,19 @@ export class Attention {
       this.#blocks = new Map();
       this.#folders.clear();
       this.#asked.clear();
+      const live = new Set<string>();
       for (const terminal of params.terminals) {
         if (!isRecord(terminal) || typeof terminal.address !== 'string') continue;
+        if (terminal.state !== 'finished') live.add(terminal.address);
         this.#status(terminal.address, terminal.status, terminal.status_ms, before.get(terminal.address));
         this.#place(terminal);
       }
+      this.#live = live;
       for (const terminal of this.#seen.keys()) if (!this.#blocks.has(terminal)) this.#seen.delete(terminal);
       for (const terminal of this.#workers.keys()) if (!this.#folders.has(terminal)) this.#workers.delete(terminal);
       this.#listed.resolve();
-      return this.#changed();
+      this.#changed();
+      return this.#tellLive();
     }
     if (message.method !== 'event' || typeof params.terminal !== 'string' || seq <= this.#seq) return;
     const { terminal, type } = params;
@@ -340,8 +367,12 @@ export class Attention {
       if ((this.#works(terminal) && !worked) || (this.#blocks.has(terminal) && !before)) this.#locate(terminal);
     } else if (type === 'finished' || type === 'removed' || type === 'lost') {
       this.#status(terminal, null, Date.now(), this.#blocks.get(terminal));
+      this.#live = this.#live.difference(new Set([terminal]));
+    } else if (type === 'created' || type === 'restarted') {
+      this.#live = this.#live.union(new Set([terminal]));
     }
     this.#changed();
+    this.#tellLive();
   }
 
   #works = (terminal: string) => this.#workers.get(terminal) === Infinity;

@@ -390,6 +390,68 @@ test('a burst of agents that start is told once or twice, and nothing is told of
   await until(() => changes(), before + 1);
 });
 
+test('the start and the end of a terminal are told by name, and an hc that ends leaves the last list', async (t) => {
+  const told: string[][] = [];
+  const { herdr, attention, changes } = follow(t, {
+    pauseMs: 0, retryMs: 60_000, lists: () => false, onLive: (terminals) => told.push([...terminals].sort()),
+  });
+  const live = () => ['t1', 't2', 't3'].filter((address) => attention.isLive(address));
+  herdr.snapshot(terminal('t1', tmpdir(), null), { ...terminal('t3', tmpdir(), null), state: 'finished' });
+  attention.tabsOpen(1);
+  await until(live, ['t1']);
+  await until(() => told, [['t1']]);
+  herdr.event('created', 't2');
+  await until(() => told.at(-1), ['t2']);
+  assert.deepEqual(live(), ['t1', 't2']);
+  herdr.event('lost', 't1');
+  await until(() => told.at(-1), ['t1']);
+  assert.deepEqual(live(), ['t2']);
+  herdr.event('restarted', 't1');
+  await until(live, ['t1', 't2']);
+  await until(() => told.length, 4);
+  herdr.snapshot(terminal('t2', tmpdir(), working));
+  await until(live, ['t2']);
+  await until(() => told.at(-1), ['t1']);
+  assert.equal(attention.working().size, 1);
+  process.kill(herdr.starts()[0].pid);
+  await until(() => attention.working().size, 0);
+  assert.deepEqual(live(), ['t2']);
+  assert.equal(changes(), 0);
+});
+
+test('terminals that end together are told once or twice, and one that comes back at once is not', async (t) => {
+  const told: string[][] = [];
+  const { herdr, attention } = follow(t, { pauseMs: 400, onLive: (terminals) => told.push([...terminals]) });
+  const all = Array.from({ length: 20 }, (_, i) => `t${i + 1}`);
+  herdr.snapshot(...all.map((address) => terminal(address, tmpdir(), null)));
+  attention.tabsOpen(1);
+  await until(() => told.length, 1);
+  await sleep(500);
+  for (const address of all) herdr.event('finished', address);
+  await until(() => told.slice(1).flat().sort(), [...all].sort());
+  assert.ok(told.length <= 3, `${told.length - 1} times`);
+  await sleep(500);
+  const before = told.length;
+  herdr.event('created', 't30');
+  await until(() => told.length, before + 1);
+  herdr.event('created', 't31');
+  herdr.event('lost', 't31');
+  await until(() => attention.isLive('t31'), false);
+  await sleep(500);
+  assert.equal(told.length, before + 1);
+});
+
+test('a blocked agent that only its hook told of is told again once Herdr lists its terminal', async (t) => {
+  const { herdr, attention, shown, changes } = follow(t);
+  attention.report(report());
+  assert.equal(changes(), 1);
+  herdr.snapshot(terminal('t1', tmpdir(), null, 1_000));
+  attention.tabsOpen(1);
+  await until(() => attention.isLive('t1'), true);
+  assert.deepEqual(shown(), [['t1', 'permission', 'Bash: make deploy']]);
+  assert.equal(changes(), 2);
+});
+
 test('a short pause between two turns is not told, and a longer one is', async (t) => {
   const { herdr, attention, changes } = follow(t, { pauseMs: 1_000 });
   herdr.snapshot(terminal('t1', tmpdir(), working));
@@ -482,7 +544,7 @@ test('the server scopes alerts to a tenant, counts them, and focuses a pane by t
   assert.deepEqual(counts, [['All tenants', 3], ['blog', 1], ['shop', 2]]);
 
   const [first] = await get(`${shopRoot}api/attention`);
-  assert.deepEqual(Object.keys(first).sort(), ['agent', 'id', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
+  assert.deepEqual(Object.keys(first).sort(), ['address', 'agent', 'id', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
   assert.equal(new URL(first.tenantHref, root).href, `${shopRoot}ea/`);
 
   const start = await (await fetch(new URL('/', root), {

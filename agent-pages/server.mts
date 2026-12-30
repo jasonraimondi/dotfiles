@@ -159,6 +159,8 @@ export type Site = {
   base: string;
   /** What the other pages hold about the agent in a terminal. */
   related(terminal: string | undefined): ({ page: string } & Related)[];
+  /** The address to find a session by in Herdr, as a field to spread, or nothing when it does not run there. */
+  addressOf(terminal: string | undefined): { address?: string };
   /** The tenants that own something on any page. */
   tenants(): string[];
   linear: Linear;
@@ -191,6 +193,8 @@ export type Page = {
   canBegin?(tenant: string): boolean;
   /** The tenants that own something the page holds. */
   tenants(): string[];
+  /** Tells the tabs that show the agent session in one of these terminals, which started or ended, and no other tab. */
+  tellLive(tabs: Tabs, terminals: ReadonlySet<string>): void;
   /** Each link starts at `root` and goes to the tenant of what it shows. */
   related(terminal: string, root: string): Related[];
   /** What the user can enter now, for every tenant, with links like those of `related`. */
@@ -234,8 +238,13 @@ export async function serve(pages: Page[]): Promise<void> {
     } catch {}
     return assets;
   };
-  const attention = new Attention({ onChange: () => tabs.linksChanged(), lists: (tenant) => allTenants().includes(tenant) });
+  const attention = new Attention({
+    onChange: () => tabs.linksChanged(),
+    onLive: (terminals) => { for (const page of pages) page.tellLive(tabs, terminals); },
+    lists: (tenant) => allTenants().includes(tenant),
+  });
   const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, currentAssets, (open) => attention.tabsOpen(open));
+  const addressOf: Site['addressOf'] = (terminal) => (terminal !== undefined && attention.isLive(terminal) ? { address: terminal } : {});
   const linear = new Linear((channel) => tabs.send(channel, { kind: 'tickets' }));
   const prefix = `/${token}/`;
 
@@ -360,6 +369,7 @@ export async function serve(pages: Page[]): Promise<void> {
       const known = new Set(allTenants());
       return sendJson(res, readBlocked()(tenant).map(({ pane, tenant: owner, ...alert }) => ({
         ...alert,
+        ...addressOf(alert.terminal ?? undefined),
         tenantName: owner && tenantName(owner),
         tenantHref: owner && known.has(owner) ? prefix + keyPath(tenantKey(owner)) + landing(tenantKey(owner)) : null,
         links: pane ? { focus: { href: `${base}api/attention/focus`, method: 'POST' } satisfies Link } : {},
@@ -454,7 +464,7 @@ export async function serve(pages: Page[]): Promise<void> {
       terminal === undefined ? [] : pages
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
-    const site = { tabs, root: prefix, base, related, tenants: allTenants, linear };
+    const site = { tabs, root: prefix, base, related, addressOf, tenants: allTenants, linear };
     rememberDevice(req, res, token);
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };
