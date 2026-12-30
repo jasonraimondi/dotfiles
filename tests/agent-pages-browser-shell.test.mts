@@ -13,6 +13,9 @@ import {
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
+/** The widths of phones, each in the usual font and in a wide one like that of Linux. */
+const PHONES = [390, 320].flatMap((width) => ['', 'Verdana, "DejaVu Sans"'].map((font) => [width, font] as const));
+
 let browser: Browser;
 
 describe('what all pages share in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
@@ -1632,37 +1635,50 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       ...decision, name: 'The checkout for guests and all that comes after it', sessions: [{ terminal: 't42', name: 'Build', agent: 'claude' }],
     }));
     pages.herdr.snapshot(terminal('t42', tmpdir(), null));
-    const page = await browser.page(t, await pages.round('ways', questions('a'), undefined, { agentPane }), { width: 390, touch: true });
-    await until(() => page.texts('.session-bar .address'), ['Copy t42']);
-    const seen = () => page.eval(() => {
-      const [bar, link, address, go] = ['.session-bar', '.session-bar a', '.session-bar .address', '.session-bar .go'].map((s) => document.querySelector(s)!.getBoundingClientRect());
-      return {
-        isOneRow: [address, go].every(({ top, bottom }) => link.top < bottom && top < link.bottom) && bar.height < 60,
-        isInBar: go.right <= 390, isFree: link.left < address.left && address.right < go.left, isHigh: address.height >= 44,
-        isLinkSeen: document.elementFromPoint(link.left + 30, link.top + 3)?.matches('.session-bar a') && link.height >= 41,
-      };
-    });
-    await until(seen, { isOneRow: true, isInBar: true, isFree: true, isHigh: true, isLinkSeen: true });
-    assert.deepEqual(await page.texts('.session-bar .go'), ['Go to session']);
+    const url = await pages.round('ways', questions('a'), undefined, { agentPane });
+    for (const [width, font] of PHONES) {
+      const page = await browser.page(t, url, { width, touch: true });
+      await page.eval((font) => document.documentElement.style.setProperty('--sans', font), font);
+      await until(() => page.texts('.session-bar .address'), ['Copy t42']);
+      const seen = () => page.eval(() => {
+        const [bar, link, address, go] = ['.session-bar', '.session-bar a', '.session-bar .address', '.session-bar .go'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+        return {
+          isOneRow: [address, go].every(({ top, bottom }) => link.top < bottom && top < link.bottom) && bar.height < 60,
+          isInBar: go.right <= innerWidth, isFree: link.left < address.left && address.right < go.left, isHigh: address.height >= 44,
+          isLinkSeen: document.elementFromPoint(link.left + 30, link.top + 3)?.matches('.session-bar a') && link.height >= 41,
+        };
+      });
+      await until(seen, { isOneRow: true, isInBar: true, isFree: true, isHigh: true, isLinkSeen: true });
+      assert.deepEqual(await page.texts('.session-bar .go'), ['Go to session']);
+    }
   });
 
-  test('the button for the address of a session comes to a grill without a brief and goes again, and moves nothing', async (t) => {
+  test('the button for the address of a session comes to a grill and goes again, and moves nothing', async (t) => {
     const pages = await startPages(t);
-    const agentPane = { host: 'herdr', id: 't42', label: 'Herdr t42', bin: '/x/herdr-app', raise: ['-b', 'x'] };
-    const url = await pages.round('alone', questions('a'), undefined, { agentPane });
-    const narrow = await browser.page(t, url, { width: 320, touch: true });
-    const boxes = () => narrow.eval(() => ['.session-bar', '.session-bar .go', '.session-title'].map((s) => {
-      const { right, y, height } = document.querySelector(s)!.getBoundingClientRect();
-      return [right, y, height].map(Math.round);
-    }));
-    await until(() => narrow.texts('.session-bar .pane'), ['Agent pane: Herdr t42 Go to session']);
-    const before = await boxes();
-    pages.herdr.snapshot(terminal('t42', tmpdir(), null));
-    await until(() => narrow.texts('.address'), ['Copy t42']);
-    assert.deepEqual(await boxes(), before);
-    pages.herdr.event('finished', 't42');
-    await until(() => narrow.texts('.address'), []);
-    assert.deepEqual(await boxes(), before);
+    const agentPane = (id: string) => ({ host: 'herdr', id, label: `Herdr ${id}`, bin: '/x/herdr-app', raise: ['-b', 'x'] });
+    await pages.brief('desk', workstream('checkout', { ...decision, sessions: [{ terminal: 't43', name: 'Build', agent: 'claude' }] }));
+    const grills = [['alone', 't42', 'Agent pane: Herdr t42 Go to session'], ['listed', 't43', 'Go to session']] as const;
+    const urls = await Promise.all(grills.map(([name, id]) => pages.round(name, questions('a'), undefined, { agentPane: agentPane(id) })));
+    const shown = await Promise.all(grills.flatMap(([name, id, text], i) => PHONES.map(async ([width, font]) => {
+      const page = await browser.page(t, urls[i], { width, touch: true });
+      await page.eval((font) => document.documentElement.style.setProperty('--sans', font), font);
+      await until(() => page.texts('.session-bar .pane'), [text]);
+      const boxes = () => page.eval(() => ['.session-bar', '.session-bar .related', '.session-bar a', '.session-bar .go', '.session-title'].map((s) => {
+        const box = document.querySelector(s)?.getBoundingClientRect();
+        return box && [s.endsWith('.go') ? box.right : box.x, box.y, box.height].map(Math.round);
+      }));
+      return { page, id, boxes, before: await boxes(), what: `${name} at ${width} px in ${font || 'the usual font'}` };
+    })));
+    pages.herdr.snapshot(terminal('t42', tmpdir(), null), terminal('t43', tmpdir(), null));
+    for (const { page, id, boxes, before, what } of shown) {
+      await until(() => page.texts('.address'), [`Copy ${id}`]);
+      assert.deepEqual(await boxes(), before, what);
+    }
+    for (const id of ['t42', 't43']) pages.herdr.event('finished', id);
+    for (const { page, boxes, before, what } of shown) {
+      await until(() => page.texts('.address'), []);
+      assert.deepEqual(await boxes(), before, what);
+    }
   });
 
   test('"Go to session" on a grill focuses the agent pane, and says when the pane is gone', async (t) => {

@@ -156,7 +156,7 @@
     .session-bar:has(.related + .pane .go) {
       flex-wrap: nowrap;
       .related { flex: 1; }
-      .related span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .related > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .related a:focus-visible { outline-offset: -2px; }
       .pane { flex: none; }
       .where { display: none; }
@@ -203,11 +203,12 @@
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     /* Beside two buttons only an inline link can end in an ellipsis. One that is a block would go as a whole. */
     @container content (width < 36rem) {
-      .session-bar:has(.address) {
-        .where { display: none; }
-        .pane { gap: 0.25rem; }
+      .session-bar:has(.go) {
+        .pane { flex-wrap: nowrap; gap: 0.25rem; min-width: 0; }
+        .pane .where { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .where:has(+ .address) { display: none; }
         button { padding-inline: 0.5rem; }
-        .related span { line-height: var(--tap); }
+        .related > span { line-height: var(--tap); }
         .related a { display: inline; }
       }
     }
@@ -1062,7 +1063,7 @@ function Session() {
   return html`
     <${ConnectionBanner} status=${connectionStatus} hasContent=${shown !== null} isUnsaved=${anyUnsaved()} updateAvailable=${updateAvailable} />
     <div class="session-bar">
-      ${related.length ? html`<div class="related">${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}</div>` : null}
+      ${related.length ? html`<div class="related">${related.map((r) => html`<span><span class="where">${`${r.page}: `}</span><a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}</div>` : null}
       ${agentPane ? html`<span class="pane"><span class="where">${`Agent pane: ${agentPane.label}`}</span><${AddressButton} address=${agentPane.address} /><${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
     </div>
     <h1 class="session-title">${rich(topic)}</h1>
