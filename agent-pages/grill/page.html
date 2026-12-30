@@ -88,7 +88,7 @@
   .submit-hint { margin-block: 0 0.75rem; font-size: var(--small); }
   .submit-hint:empty, .closed .submit-hint { display: none; }
   .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
-  .actions:empty { display: none; }
+  .ending { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin-block-end: 1rem; font-size: var(--small); }
   .count { font-size: var(--small); flex: 1; }
   .count:has(+ .cancel-upload) { min-width: 9rem; }
   .count .full { display: none; }
@@ -152,15 +152,10 @@
     .question-tools .wide { display: inline; }
   }
 
-  /* A narrow bar has room for the question that Abort asks only if the count gives way, and the buttons must not move under the finger. */
   @container content (width < 36rem) {
     .actions .primary { flex: none; max-width: 8em; line-height: 1.25; text-wrap: balance; }
     .actions:has([role="status"]:not(:empty)) { justify-content: end; }
     .actions:has([role="status"]:not(:empty)) .count { flex-basis: 100%; }
-    .actions:has([data-confirm]) { flex-wrap: nowrap; justify-content: end; }
-    .actions:has([data-confirm]) .count { display: none; }
-    .actions:has([data-confirm]) button { flex: none; }
-    .actions:has([data-confirm]) [data-confirm] { flex: 0 1 auto; min-width: 0; }
   }
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. */
@@ -242,7 +237,7 @@ import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, failedLine,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED, PanelAnswers,
-  peerTags, removeMarker, request, requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, SUBMIT_AGAIN,
+  peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, SUBMIT_AGAIN,
   UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from './ui.js';
 
@@ -830,8 +825,14 @@ function refusal() {
 /** Whether the page shows that the round with this key is over. */
 const isOver = (key) => shown?.rounds.some((round) => !isOpen(round) && submitKey(round) === key) ?? false;
 
+// A second tap this soon is part of the first one.
+const DOUBLE_TAP_MS = 500;
+const ASKED_MS = 10_000;
+
+/** The end of an open round: what ends the whole grill, and the bar. */
 function Actions({ round, answered, blankHint, hint }) {
   const [confirming, setConfirming] = useState(false);
+  const asked = useRef({ at: 0, timer: null });
   const [submitting, setSubmitting] = useState(false);
   const [isSlow, setSlow] = useState(false);
   const [waitsFor, setWaitsFor] = useState('');
@@ -862,19 +863,29 @@ function Actions({ round, answered, blankHint, hint }) {
     // The session can show that one without an answer arrived. It can take long, so nothing waits for it.
     if (failedAt) loadSession();
   }
-  async function abort() {
-    if (confirming) {
-      const key = submitKey(round);
-      try {
-        await end(round.links.abort, scrollY);
-      } catch (err) {
-        setConfirming(false);
-        await fail(key, 'aborted', err);
-      }
+  function stopAsking() {
+    clearTimeout(asked.current.timer);
+    setConfirming(false);
+  }
+  async function abort(e) {
+    if (!confirming) {
+      // Safari gives a button that is pressed no focus, and then nothing would tell that the user went elsewhere.
+      e.currentTarget.focus();
+      asked.current = { at: performance.now(), timer: setTimeout(stopAsking, ASKED_MS) };
+      return setConfirming(true);
+    }
+    const now = performance.now();
+    if (now - asked.current.at < DOUBLE_TAP_MS) {
+      asked.current.at = now;
       return;
     }
-    setConfirming(true);
-    setTimeout(() => setConfirming(false), 4000);
+    stopAsking();
+    const key = submitKey(round);
+    try {
+      await end(round.links.abort, scrollY);
+    } catch (err) {
+      await fail(key, 'aborted', err);
+    }
   }
   async function submit(e) {
     if (submitting) return;
@@ -922,16 +933,20 @@ function Actions({ round, answered, blankHint, hint }) {
   }
   const failed = refused?.key === submitKey(round) ? refusal() : '';
   return html`
-    <span class="count">
-      <span class="short">${blankHint}</span>
-      <span class="full">${[blankHint, hint].filter(Boolean).join(' ')}</span>
-      ${' '}<span role="status">${submitting && isSlow ? waitsFor : failed}</span>
-    </span>
-    ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
-    <button class="danger" type="button" data-confirm=${confirming ? '' : null} onClick=${abort}>
-      ${confirming ? 'Click again to abort the grill' : 'Abort'}
-    </button>
-    <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(answered, round.questions.length)}</button>
+    <div class="part ending">
+      <button class="danger" type="button" onClick=${abort} onBlur=${stopAsking}>End grill</button>
+      <span role="status">${confirming ? 'Press again to end. Nothing is sent.' : ''}</span>
+    </div>
+    <p class="submit-hint">${hint}</p>
+    <div class="actions">
+      <span class="count">
+        <span class="short">${blankHint}</span>
+        <span class="full">${[blankHint, hint].filter(Boolean).join(' ')}</span>
+        ${' '}<span role="status">${submitting && isSlow ? waitsFor : failed}</span>
+      </span>
+      ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
+      <button class="primary" type="button" aria-disabled=${submitting} onClick=${submit}>${submitLabel(answered, round.questions.length)}</button>
+    </div>
   `;
 }
 
@@ -984,10 +999,7 @@ function Round({ round, before }) {
         `)}
       </div>
       <div class="part" hidden=${hidden(noteKey(round))}><${RoundNote} round=${round} /></div>
-      <p class="submit-hint">${hint}</p>
-      <div class="actions">
-        ${open ? html`<${Actions} round=${round} answered=${answered} blankHint=${blankHint} hint=${hint} />` : null}
-      </div>
+      ${open ? html`<${Actions} round=${round} answered=${answered} blankHint=${blankHint} hint=${hint} />` : null}
     </section>
   `;
 }
@@ -1209,6 +1221,7 @@ function notify(message) {
 }
 
 drawHeader();
+const returnToPlace = rememberPlace();
 drawer($('#drawer-toggle'), $('#drawer'));
 // Preact takes over the line in the markup, which it can remove only once it has drawn it.
 render(html`<${Session} />`, $('#main'));

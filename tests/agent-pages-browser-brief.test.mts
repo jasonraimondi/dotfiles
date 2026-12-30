@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import {
   action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, question, questions, reply, settled,
-  startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
+  startBrowser, startPages, threeKinds, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { fakeLinear, hang, issue, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
@@ -16,6 +16,77 @@ let browser: Browser;
 describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
   before(async () => { browser = await startBrowser(); });
   after(() => browser?.stop());
+
+  test('Next goes through every open item, on to the next workstreams, and round again', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('next', workstream('a', questions('p', 'q', 'r')), workstream('b'), workstream('c', threeKinds));
+    // On the high screen the last items cannot come to the top.
+    for (const [width, height] of [[390, 844], [1280, 1600]]) {
+      const page = await browser.page(t, `${url}#a`, { width, height });
+      await until(() => page.texts('.next-open'), ['Next ↓ 8 open']);
+      await page.click('[id="a/q/summary"]');
+      for (const key of ['a/p', 'a/q', 'a/r', 'c/send', 'c/a', 'c/b', 'c/c', 'c/risk', 'a/p']) {
+        await page.click('.next-open');
+        await page.until(focused, `${key}/summary`);
+        assert.deepEqual(await page.eval((id) => {
+          const summary = document.getElementById(id)!;
+          const { left, top, bottom } = summary.getBoundingClientRect();
+          const isOnTop = [top + 2, bottom - 2].every((y) => summary.contains(document.elementFromPoint(left + 20, y)));
+          return [(summary.parentElement as HTMLDetailsElement).open, isOnTop];
+        }, `${key}/summary`), [true, true], `${key} at ${width}px`);
+      }
+      // From where the user has gone himself, and past what he has answered.
+      await page.eval(() => document.getElementById('a/q/summary')!.scrollIntoView({ behavior: 'instant' }));
+      await page.eval(() => document.getElementById('a/r/Yes')!.click());
+      await until(() => page.texts('.next-open'), ['Next ↓ 7 open']);
+      if (width === 390) {
+        await page.click('.next-open');
+        await page.until(focused, 'c/send/summary');
+        await page.eval(() => { location.hash = 'a'; });
+        await page.until(focused, 'a/heading');
+      }
+      await page.click('.item[data-answer="a/r"] .tools button');
+      await until(() => page.texts('.next-open'), ['Next ↓ 8 open']);
+    }
+  });
+
+  test('Next is gone when nothing is open', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('none-open', workstream('a', decision)), { width: 390 });
+    await until(() => page.texts('.next-open'), ['Next ↓ 1 open']);
+    await page.click('[id="a/gate/Yes"]');
+    await until(() => page.texts('.next-open'), []);
+    assert.deepEqual(await page.texts('#send .primary'), ['Submit 1 answer']);
+  });
+
+  test('the bar of a phone is one row, with the usual words below the note and news in a row above', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('one-row', workstream('a', questions(...'abcdefghijklmnopqrstuvwx')));
+    const first = await browser.page(t, url);
+    await first.eval(() => { for (const id of 'abcdefghijkl') document.getElementById(`a/${id}/Yes`)!.click(); });
+    await until(() => first.eval(() => [...document.querySelectorAll('.item .saved')].filter((el) => el.textContent === 'Saved').length), 12);
+    for (const [width, font] of [[320, ''], [320, 'Verdana, "DejaVu Sans"'], [390, '']] as const) {
+      const page = await browser.page(t, url, { width, touch: true });
+      await page.eval((sans) => { if (sans) document.documentElement.style.setProperty('--sans', sans); }, font);
+      const bar = () => page.eval(() => {
+        const box = (s: string) => document.querySelector(`#send ${s}`)!.getBoundingClientRect();
+        const [next, submit, words] = [box('.next-open'), box('.primary'), box('.count')];
+        return {
+          height: Math.round(document.querySelector('#send')!.getBoundingClientRect().height),
+          isOneRow: next.top === submit.top && next.right < submit.left, isAbove: words.height > 0 && words.bottom <= next.top,
+          width: document.documentElement.scrollWidth,
+        };
+      });
+      await until(() => page.texts('#send .primary'), ['Submit 12 answers']);
+      assert.deepEqual(await bar(), { height: 56, isOneRow: true, isAbove: false, width });
+      assert.deepEqual(await page.texts('.submit-hint'), ['12 answers in a ready to submit. Blank items stay open.']);
+      page.fault('api/submit', 503);
+      await page.click('#send .primary');
+      await until(() => page.texts('#send .count'), ['Not submitted: refused']);
+      const failed = await bar();
+      assert.deepEqual([failed.isOneRow, failed.isAbove, failed.width], [true, true, width]);
+    }
+  });
 
   test('a done workstream moves into a fold, and takes neither the caret nor the focus of the user', async (t) => {
     const pages = await startPages(t);

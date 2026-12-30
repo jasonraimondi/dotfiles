@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
+  action, type Browser, caret, chrome, conflict, decision, confirmEnd, focused, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
   questions, settled, spots, startBrowser, startPages, threeKinds, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
@@ -104,7 +105,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('[id="beta/gate/Yes"]');
     await page.eval(() => { location.hash = 'alpha'; });
     await until(() => page.texts('.workstream h2'), ['alpha']);
-    await until(() => page.texts('#send .count'), ['1 answer in beta ready to submit. Blank items stay open.']);
+    await until(() => page.texts('.submit-hint'), ['1 answer in beta ready to submit. Blank items stay open.']);
   });
 
   test('the save of a field the user leaves moves nothing under his click', async (t) => {
@@ -950,14 +951,73 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('#q-1-a .explain');
     // Abort does not wait for a save.
     await until(() => page.texts('#q-1-a .saved'), ['Saved']);
-    await page.click('.actions .danger');
-    await page.click('.actions .danger', 'Click again to abort the grill');
+    await page.click('.ending .danger');
+    await confirmEnd(page);
     await page.until(focused, 'fold');
     await page.click('.fold');
     await page.click('#q-1-a > summary');
     await until(() => page.texts('.question > summary .state'), ['Not sent: Asked to explain']);
     await until(() => page.texts('#q-1-a .explain'), ['Explain this']);
     assert.deepEqual(await page.texts('.unsent'), []);
+  });
+
+  test('"End grill" asks first, counts no double tap, and forgets the question when the focus leaves', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('ending', questions('a', 'b')), { width: 320, touch: true });
+    const asks = () => page.texts('.ending [role=status]');
+    const ASKED = ['Press again to end. Nothing is sent.'];
+    const ended = page.fault('api/abort', 503);
+    assert.deepEqual(await page.texts('.actions button'), ['Submit 0 of 2 answers']);
+    // As a held Enter key does, for longer than one double tap.
+    await page.eval(async () => {
+      for (let i = 0; i < 9; i += 1) {
+        document.querySelector<HTMLElement>('.ending button')!.click();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    });
+    assert.deepEqual(await asks(), ASKED);
+    await page.click(NOTES);
+    await until(asks, ['']);
+    await page.click('.ending button');
+    await until(asks, ASKED);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
+    assert.deepEqual(await page.texts('.round:not(.closed) .actions button'), ['Submit 0 of 2 answers']);
+    // Longer than a double tap, and than the four seconds that the question used to stay.
+    await sleep(4_500);
+    assert.deepEqual(await asks(), ASKED);
+    await page.click('.ending button');
+    await ended.hit();
+    await until(() => page.texts('.actions [role=status]'), ['Not aborted: refused']);
+    assert.deepEqual(await asks(), ['']);
+  });
+
+  test('Submit on a brief leaves the item in the middle of the screen where it is', async (t) => {
+    const pages = await startPages(t);
+    for (const width of [390, 1280]) {
+      const page = await browser.page(t, await pages.brief(`stay-${width}`, workstream('a', questions(...'abcdefgh'))), { width });
+      await page.click('[id="a/c/Yes"]');
+      const top = () => page.eval(() => Math.round(document.getElementById('a/d/summary')!.getBoundingClientRect().top));
+      await page.eval(() => scrollBy({ top: document.getElementById('a/d/summary')!.getBoundingClientRect().top - 415, behavior: 'instant' }));
+      const place = await top();
+      await page.click('#send .primary');
+      await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
+      await sleep(300);
+      assert.equal(await top(), place, `${width}px`);
+    }
+  });
+
+  test('an item in the middle of the screen that Submit folds stays in sight', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('folds', workstream('a', questions(...'abcdefgh'))), { width: 390 });
+    for (const id of 'abcd') await page.click(`[id="a/${id}/Yes"]`);
+    await page.eval(() => scrollBy({ top: document.getElementById('a/d/summary')!.getBoundingClientRect().top - 450, behavior: 'instant' }));
+    await page.click('#send .primary');
+    await until(() => page.texts('.item[data-state=sent] .state'), Array(4).fill('✓ Sent: Yes'));
+    await sleep(300);
+    assert.equal(await page.eval(() => {
+      const { top, bottom } = document.getElementById('a/c/summary')!.getBoundingClientRect();
+      return top >= document.querySelector('#drawer-toggle')!.getBoundingClientRect().bottom && bottom < document.querySelector('#send')!.getBoundingClientRect().top;
+    }), true);
   });
 
   test('a sent answer, a missing one and one that never went look different once a round is over', async (t) => {
@@ -975,8 +1035,8 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await until(() => page.texts('#q-1-a .saved'), ['Saved']);
     }
     await sent.click('.actions .primary');
-    await aborted.click('.actions .danger');
-    await aborted.click('.actions .danger', 'Click again to abort the grill');
+    await aborted.click('.ending .danger');
+    await confirmEnd(aborted);
     for (const page of [sent, aborted]) {
       await page.until(focused, 'fold');
       await page.click('.fold');
