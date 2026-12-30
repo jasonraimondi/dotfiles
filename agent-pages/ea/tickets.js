@@ -103,15 +103,37 @@ export function tickets({ getLink, workOf, talk, draw }) {
     `;
   }
 
-  function Tickets({ open, onToggle }) {
+  /** What there is to show, or nothing while there is no list. `count` is empty while it is not known. */
+  function look() {
     if (!getLink()) list = null;
     const shown = arrange();
     if (!getLink() && !shown.length) return null;
-    const { teams = [], tickets: all = null, links = {}, readAt = null, hasMore } = list ?? {};
+    const { teams = [], tickets: all = null, hasMore } = list ?? {};
     const hasTeams = list === null || teams.length > 0;
+    const isStale = Boolean(hasTeams && list?.problem);
+    return {
+      shown, all, hasTeams, isStale,
+      count: hasTeams && all ? `${all.length}${hasMore ? '+' : ''}` : '',
+      late: isStale ? html`<span class="delivery late">${all ? 'Not up to date' : 'Not loaded'}</span>` : null,
+    };
+  }
+
+  /** A way to the list from elsewhere on the page, there for as long as the list is. */
+  function TicketsButton({ id, class: name, onClick }) {
+    const seen = look();
+    if (!seen) return null;
+    return html`
+      <button type="button" id=${id} class=${name} onClick=${onClick}>Your tickets${seen.count ? html` <span class="total">${seen.count}</span>` : null}${seen.late ? [' ', seen.late] : null}</button>
+    `;
+  }
+
+  function Tickets({ open, onToggle }) {
+    const seen = look();
+    if (!seen) return null;
+    const { shown, all, hasTeams, isStale, count, late } = seen;
+    const { teams = [], links = {}, readAt = null, hasMore } = list ?? {};
     const age = readAt === null ? 0 : list.now - readAt + performance.now() - gotAt;
     const wrong = list && hasTeams ? trouble(list, age) : '';
-    const isStale = Boolean(hasTeams && list?.problem);
     const line = !getLink() ? 'Linear is off here.'
       : !hasTeams ? 'No team is picked yet.'
       : wrong ? ''
@@ -121,8 +143,8 @@ export function tickets({ getLink, workOf, talk, draw }) {
     return html`
       <details class="tickets" open=${open} onToggle=${onToggle}>
         <summary>
-          <span>${hasTeams && all ? `Your tickets (${all.length}${hasMore ? '+' : ''})` : 'Your tickets'}</span>
-          ${isStale ? html`<span class="delivery late">${all ? 'Not up to date' : 'Not loaded'}</span>` : null}
+          <span>${count ? `Your tickets (${count})` : 'Your tickets'}</span>
+          ${late}
         </summary>
         <div class="about">
           <p class="notes">${line}<span class="delivery late" role="status">${wrong}</span></p>
@@ -138,7 +160,7 @@ export function tickets({ getLink, workOf, talk, draw }) {
   }
 
   return {
-    Tickets,
+    Tickets, TicketsButton,
     /** Follows a new view, which has the link only while Linear is on. */
     follow() {
       // A list that waits for a change elsewhere plans no request, and the page can have missed the news of that change.

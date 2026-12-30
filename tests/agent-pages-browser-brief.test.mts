@@ -1047,14 +1047,140 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
   const about = async (page: Page) => (await page.texts('.tickets .about p'))[0];
   const rows = (page: Page) => page.texts('.tickets li .what');
 
+  const BUTTON = '#open-tickets';
+  const ROW = '#drawer .tickets-row';
+  const pot = (n: number) => issue(`SHOP-${n}`, `Pot ${n}`);
+  /** Whether the list is open with the focus on its heading, and the heading stands right below what sticks to the top. */
+  const atList = (page: Page) => page.eval(() => {
+    const heading = document.querySelector('.tickets[open] > summary');
+    if (!heading) return 'closed';
+    const { top } = heading.getBoundingClientRect();
+    const bars = ['#drawer-toggle', '#attention', '.app-banners'].map((s) => document.querySelector(s)!.getBoundingClientRect().bottom);
+    const gap = Math.round(top - Math.max(0, ...bars));
+    return [document.activeElement === heading ? 'focused' : 'not focused', gap >= 0 && gap <= 12 ? 'in view' : `${gap} px below the bars`];
+  });
+
+  test('a button beside "New request" and a row in the menu lead to the tickets on a phone', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    linear.issues = Array.from({ length: 30 }, (_, i) => pot(i + 1));
+    linear.hasMore = true;
+    const page = await browser.page(t, url, { width: 390, touch: true });
+    const both = async () => {
+      await page.click('#drawer-toggle');
+      const shown = [await page.texts(BUTTON), await page.texts(ROW)];
+      await page.press('Escape');
+      return shown;
+    };
+    assert.deepEqual(await both(), [[], []], 'neither is there while Linear is off');
+    await turnOn(root, SHOP);
+    await until(() => page.texts(BUTTON), ['Your tickets 30+']);
+    assert.deepEqual(await both(), [['Your tickets 30+'], ['Your tickets 30+']]);
+    assert.deepEqual(await page.texts('.tickets'), [], 'the closed list is not a third way');
+    assert.equal(await page.eval(() => {
+      const [a, b] = ['.new-request', '#open-tickets'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+      return a.top === b.top && a.right < b.left;
+    }), true, 'the two stand side by side');
+
+    await page.click(BUTTON);
+    assert.deepEqual(await atList(page), ['focused', 'in view']);
+    assert.deepEqual(await page.texts('.tickets > summary'), ['Your tickets (30+)']);
+    await page.type(' ');
+    await page.until(focused, 'open-tickets');
+    assert.deepEqual(await page.texts('.tickets'), []);
+
+    await page.eval(() => scrollTo({ top: 0, behavior: 'instant' }));
+    await page.click('#drawer-toggle');
+    await page.click(ROW);
+    assert.equal(await page.eval(() => document.querySelector('#drawer')!.checkVisibility()), false);
+    assert.deepEqual(await atList(page), ['focused', 'in view']);
+
+    await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ on: false }) });
+    await until(both, [[], []]);
+  });
+
+  test('the row in the sidebar leads to the tickets on a wide window, also from far down and when they are open', async (t) => {
+    const { linear, pages, url, root } = await withLinear(t);
+    linear.issues = Array.from({ length: 30 }, (_, i) => pot(i + 1));
+    await pages.brief('shop-desk', workstream('checkout', questions('a', 'b', 'c', 'd', 'e')), workstream('old', { status: 'done' }));
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url, { width: 1280 });
+    await until(() => page.texts(ROW), ['Your tickets 30']);
+    assert.deepEqual(await page.texts(`${ROW} .waiting`), []);
+    for (const state of ['closed', 'open']) {
+      await page.eval(() => scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }));
+      await page.click(ROW);
+      assert.deepEqual(await atList(page), ['focused', 'in view'], state);
+    }
+  });
+
+  test('the ways to the tickets say what the list says of zero tickets and of a fault', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    const page = await browser.page(t, url);
+    const both = async () => [...await page.texts(BUTTON), ...await page.texts(ROW)];
+    await turnOn(root);
+    await until(both, ['Your tickets', 'Your tickets']);
+    linear.fail(status(502));
+    await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ team: SHOP.id, isPicked: true }) });
+    await until(both, ['Your tickets Not loaded', 'Your tickets Not loaded']);
+    linear.fail(null);
+    linear.ahead(60_000);
+    await news(root);
+    await until(both, ['Your tickets 3', 'Your tickets 3']);
+    linear.fail(status(502));
+    linear.ahead(600_000);
+    await news(root);
+    await until(both, ['Your tickets 3 Not up to date', 'Your tickets 3 Not up to date']);
+    for (const width of [390, 1280]) {
+      const wide = await browser.page(t, url, { width, touch: width === 390 });
+      await wide.eval(() => document.documentElement.style.setProperty('--sans', 'Verdana, "DejaVu Sans"'));
+      await until(() => wide.texts(BUTTON), ['Your tickets 3 Not up to date']);
+      if (width === 390) await wide.click('#drawer-toggle');
+      assert.deepEqual(await wide.texts(ROW), ['Your tickets 3 Not up to date']);
+      assert.deepEqual([await wide.eval(() => document.documentElement.scrollWidth <= innerWidth), await wide.eval(broken)], [true, []]);
+    }
+    linear.fail(null);
+    linear.issues = [];
+    linear.ahead(1_200_000);
+    await news(root);
+    await until(both, ['Your tickets 0', 'Your tickets 0']);
+  });
+
+  test('the ways to the tickets come and change without taking the focus or typed text', async (t) => {
+    const { linear, pages, url, root } = await withLinear(t);
+    const page = await browser.page(t, url, { width: 390, touch: true });
+    await page.click('button', 'New request');
+    await page.type('Half a sent');
+    await page.press('ArrowLeft');
+    const typing = () => page.eval(() => {
+      const field = document.activeElement as HTMLTextAreaElement;
+      return [field.id, field.value, field.selectionStart];
+    });
+    const top = () => page.eval(() => document.activeElement!.getBoundingClientRect().top);
+    const was = await top();
+    await turnOn(root, SHOP);
+    await until(() => page.texts(BUTTON), ['Your tickets 3']);
+    assert.deepEqual(await typing(), ['new-request', 'Half a sent', 10]);
+    assert.ok(Math.abs(await top() - was) <= 1, `the field moved from ${was} to ${await top()}`);
+
+    await page.click(BUTTON);
+    linear.issues = linear.issues.slice(1);
+    linear.ahead(60_000);
+    await news(root);
+    await pages.brief('shop-desk', workstream('checkout', { ...decision, headline: 'Two.' }));
+    await until(() => page.texts('.headline'), ['Two.']);
+    await until(() => page.texts('.tickets > summary'), ['Your tickets (2)']);
+    assert.equal(await page.eval(() => document.activeElement!.matches('.tickets[open] > summary')), true);
+    assert.equal(await page.value('#new-request'), 'Half a sent');
+  });
+
   test('the tickets are folded, open with their state, and come and go with the choice of another device', async (t) => {
     const { linear, url, root } = await withLinear(t);
     linear.issues.push(issue('SHOP-9', '<img src=x onerror="document.title=1"> **bold**', { updatedAt: '2025-01-01T00:00:00.000Z' }));
     const page = await browser.page(t, url);
     assert.deepEqual(await summary(page), [], 'nothing shows while it is off');
     await turnOn(root);
-    await until(() => summary(page), ['Your tickets']);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
+    assert.deepEqual(await summary(page), ['Your tickets']);
     await until(() => page.texts('.tickets .about'), ['No team is picked yet. Open Settings']);
     await turnOn(root, SHOP, WAREHOUSE);
     await until(() => summary(page), ['Your tickets (5)']);
@@ -1087,13 +1213,13 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root, SHOP);
     linear.fail(hang);
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => page.texts('.tickets .about'), ['Loading your tickets from Linear…']);
     const open = async (minutes: number, next: Parameters<typeof linear.fail>[0]) => {
       linear.fail(next);
       linear.ahead(minutes * 60_000);
       const page = await browser.page(t, url);
-      await page.click('.tickets > summary');
+      await page.click('#open-tickets');
       return page;
     };
     // The answer that hangs ends after 10 seconds, and the user need not wait for the next try.
@@ -1129,7 +1255,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const { linear, url, root } = await withLinear(t);
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets (3)']);
     const lost = page.fault('api/tickets/refresh', 500);
     await page.click('.tickets button', 'Refresh');
@@ -1152,7 +1278,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root, SHOP);
     linear.fail(status(502));
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets Not loaded']);
     linear.fail(null);
     await page.click('.tickets button', 'Try again');
@@ -1167,7 +1293,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root, SHOP);
     linear.fail(status(502));
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets Not loaded']);
     await page.click('.tickets button', 'Try again');
     await page.until(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('tickets/refresh')), true);
@@ -1180,7 +1306,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const { linear, url, root } = await withLinear(t);
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets (3)']);
     await page.eval(() => {
       const timeout = AbortSignal.timeout.bind(AbortSignal);
@@ -1201,7 +1327,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const { linear, url, root } = await withLinear(t);
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
-    await page.click('.tickets > summary');
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets (3)']);
     // One look finds the read on its way, and one finds what it brought.
     const looks = [page.fault('api/tickets', 'hold-reply'), page.fault('api/tickets', 'hold-reply')];
@@ -1221,6 +1347,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const { linear, url, root } = await withLinear(t);
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
+    await page.click('#open-tickets');
     await until(() => summary(page), ['Your tickets (3)']);
     const old = page.fault('api/tickets', 'hold-reply');
     await news(root);
@@ -1256,7 +1383,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
         },
       });
       await page.eval(() => { document.documentElement.style.overflowAnchor = 'none'; });
-      await page.click('.tickets > summary');
+      await page.click('#open-tickets');
       await until(() => linear.askedFor('Tickets').length, before + 1);
       if (field === 'new-request') await page.click('button', 'New request');
       else await page.eval((id) => { const e = document.getElementById(id)!; e.scrollIntoView({ block: 'center', behavior: 'instant' }); e.focus({ preventScroll: true }); }, field);
@@ -1283,7 +1410,11 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       await page.eval(() => document.documentElement.style.setProperty('--sans', 'Verdana, "DejaVu Sans"'));
       assert.deepEqual([await page.eval(() => document.documentElement.scrollWidth), await page.eval(broken)], [320, []], where);
     };
-    await page.click('.tickets > summary');
+    await until(() => page.texts(BUTTON), ['Your tickets 5']);
+    await look('the button');
+    await page.click('#drawer-toggle');
+    await look('the menu');
+    await page.click(ROW);
     await until(() => summary(page), ['Your tickets (5)']);
     await look('the list');
     await page.click('[id="ticket/WAREHOUSE-10131/steer/open"]');
@@ -1297,6 +1428,9 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.click('.tickets button', 'Refresh');
     await until(() => summary(page), ['Your tickets (5) Not up to date']);
     await look('the old list');
+    await page.click('#drawer-toggle');
+    await look('the menu with an old list');
+    await page.press('Escape');
     await page.click('#header-icons a[aria-label=Settings]');
     await page.until(() => document.querySelectorAll('#linear li').length, 4);
     await look('the settings');
