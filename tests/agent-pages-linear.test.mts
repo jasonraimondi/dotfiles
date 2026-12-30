@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { numbered } from '../agent-pages/ea/server.mts';
+import { difference } from '../agent-pages/ea/ticket-state.mjs';
 import { Linear } from '../agent-pages/linear.mts';
 import { tenantKey, tenantPath } from '../agent-pages/tenant.mts';
 import { ATLAS, fakeLinear, hang, issue, KEY, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
@@ -45,7 +46,7 @@ async function setUp(t: TestContext) {
       for (const { id } of teams) await linear.choose(tenant, { team: id, isPicked: true });
     },
     /** Asks as a page does, waits until a read that this began is over, and gives what the page gets then. */
-    async read(tenant = 'shop', options = {}) {
+    async read(tenant = 'shop', options: { refresh?: boolean; linked?: string[] } = {}) {
       tickets(tenant, options);
       // A read that ended makes nothing due, so this second look begins none.
       const settled = new Promise<void>((resolve, reject) => {
@@ -58,7 +59,7 @@ async function setUp(t: TestContext) {
         poll();
       });
       await settled;
-      return tickets(tenant);
+      return tickets(tenant, { linked: options.linked });
     },
   };
 }
@@ -407,6 +408,164 @@ test('the key is in no text that the server prints, gives a page, or passes to a
   }
 });
 
+test('the work of a workstream and its ticket disagree in three ways', () => {
+  const done = { status: 'done', tasks: [{ state: 'done' }] };
+  const doing = { status: 'in-progress', tasks: [{ state: 'todo' }, { state: 'doing' }] };
+  const waiting = { status: 'waiting-on-you', tasks: [{ state: 'todo' }] };
+  const isDone = (state: string) => `The work here is done, but the ticket is still ${state}.`;
+  const hasBegun = (state: string) => `Work has begun, but the ticket is still ${state}.`;
+  const isClosed = 'The ticket is closed, but work here is open.';
+  for (const [state, type, ofDone, ofDoing, ofWaiting] of [
+    ['Triage', 'triage', isDone('Triage'), hasBegun('Triage'), ''],
+    ['Backlog', 'backlog', isDone('Backlog'), hasBegun('Backlog'), ''],
+    ['Todo', 'unstarted', isDone('Todo'), hasBegun('Todo'), ''],
+    ['In Progress', 'started', isDone('In Progress'), '', ''],
+    ['Done', 'completed', '', isClosed, isClosed],
+    ['Canceled', 'canceled', '', isClosed, isClosed],
+    ['Duplicate', 'duplicate', '', isClosed, isClosed],
+    ['Dreaming', 'a type of tomorrow', '', '', ''],
+  ]) {
+    const ticket = { state, type };
+    assert.deepEqual([done, doing, waiting].map((ws) => difference(ws, ticket, 0)), [ofDone, ofDoing, ofWaiting], state);
+  }
+  assert.equal(difference({ status: 'done', tasks: [{ state: 'doing' }] }, { state: 'Todo', type: 'unstarted' }, 0), isDone('Todo'));
+  assert.equal(difference({ status: 'done', tasks: [] }, { state: 'Waiting for the supplier', type: 'started' }, 0), isDone('Waiting for the supp…'));
+  const started = { state: 'In Progress', type: 'started' };
+  assert.equal(difference(done, started, 599_999), isDone('In Progress'));
+  assert.equal(difference(done, started, 600_000), '', 'an old state says nothing');
+  assert.equal(difference(done, started, -600_000), '', 'the clock was set back');
+  assert.equal(difference(done, undefined, 0), '', 'a state that nobody knows says nothing');
+});
+
+test('a ticket that a page names has a state, also when it is done, of somebody else or of a team that is not picked', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.issues.push(issue('SHOP-7', 'Old news', { state: ['Done', 'completed'] }));
+  fake.others = [
+    issue('SHOP-9', 'Of somebody else', { state: ['In Review', 'started'], url: 'https://evil.example/SHOP-9' }),
+    issue('WARE-3', 'x', { team: WAREHOUSE, state: ['a'.repeat(100), 'backlog'] }), issue('SHOP-10', 'Named by nobody'),
+  ];
+  const list = await read('shop', { linked: ['SHOP-7', 'SHOP-9', 'WARE-3', 'SHOP-404'] });
+  assert.deepEqual(list.linked, [
+    { number: 'SHOP-7', url: 'https://linear.app/plants/issue/SHOP-7', state: 'Done', type: 'completed' },
+    { number: 'SHOP-9', url: null, state: 'In Review', type: 'started' },
+    { number: 'WARE-3', url: 'https://linear.app/plants/issue/WARE-3', state: `${'a'.repeat(60)}…`, type: 'backlog' },
+  ]);
+  assert.deepEqual(numbers(list), ['SHOP-88', 'SHOP-131', 'SHOP-140'], 'the list of the user stays his own');
+  assert.equal(fake.askedFor('Tickets').length, 1);
+});
+
+test('a named ticket is found when it is archived and by its number from before it moved, and not when it is in the trash', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.others = [
+    issue('SHOP-7', 'Old news', { state: ['Done', 'completed'], archivedAt: '2026-01-01T00:00:00.000Z' }),
+    issue('WARE-30', 'Moved', { previousIdentifiers: ['SHOP-8', 'ATL-8'] }),
+    issue('SHOP-9', 'Thrown away', { trashed: true, archivedAt: '2026-01-01T00:00:00.000Z' }),
+  ];
+  assert.deepEqual((await read('shop', { linked: ['SHOP-7', 'SHOP-8', 'SHOP-9'] })).linked, [
+    { number: 'SHOP-7', url: 'https://linear.app/plants/issue/SHOP-7', state: 'Done', type: 'completed' },
+    { number: 'SHOP-8', url: 'https://linear.app/plants/issue/WARE-30', state: 'Todo', type: 'unstarted' },
+  ]);
+});
+
+test('a named ticket that Linear refuses stops no list, and is not tried at each read', async (t) => {
+  const { fake, turnOn, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await turnOn('atlas', ATLAS);
+  fake.refuses = ['SHOP-1'];
+  const shop = () => read('shop', { linked: ['SHOP-1', 'SHOP-88'] });
+  const sent = () => fake.askedFor('Tickets').map(({ linked }) => linked!.length);
+  const first = await shop();
+  assert.deepEqual([numbers(first), first.problem, first.linked, first.isAsking], [['SHOP-88', 'SHOP-131', 'SHOP-140'], null, [], false]);
+  assert.deepEqual([numbers(await read('atlas')), sent()], [['ATL-5'], [2, 0]]);
+  for (let minutes = 2; minutes < 15; minutes += 2) {
+    later(2 * MINUTE);
+    await shop();
+  }
+  assert.deepEqual(sent(), [2, 0, 0, 0, 0, 0, 0, 0, 0]);
+  fake.refuses = [];
+  later(MINUTE);
+  assert.deepEqual((await shop()).linked.map(({ number }) => number), ['SHOP-88'], 'it is tried again after 15 minutes');
+
+  fake.refuses = ['SHOP-1'];
+  later(2 * MINUTE);
+  await shop();
+  later(10_000);
+  assert.deepEqual((await read('shop', { linked: ['SHOP-88'] })).linked.length, 0);
+  later(MINUTE);
+  assert.deepEqual((await read('shop', { linked: ['SHOP-88'] })).linked.length, 1, 'the brief without it is tried at the next read');
+});
+
+test('an error that does not come from the named tickets is one failure, and a fault of the network is not sent twice', async (t) => {
+  const { fake, turnOn, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  for (const [fault, requests] of [[status(200, { errors: [{ message: 'Down' }] }), 2], [status(502), 1], [status(200, { errors: [{ message: 'Down' }] }), 1]] as const) {
+    const before = fake.askedFor('Tickets').length;
+    fake.fail(fault);
+    assert.equal((await read('shop', { linked: ['SHOP-88'] })).problem?.kind, 'silent');
+    assert.equal(fake.askedFor('Tickets').length - before, requests);
+    later(4 * MINUTE);
+  }
+});
+
+test('the numbers of a page that is gone are not asked for any more', async (t) => {
+  const { fake, turnOn, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await turnOn('atlas', ATLAS);
+  await read('shop', { linked: ['SHOP-88'] });
+  later(2 * MINUTE);
+  await read('atlas', { linked: ['ATL-5'] });
+  later(3 * MINUTE);
+  await read('atlas', { linked: ['ATL-5'] });
+  assert.deepEqual(fake.askedFor('Tickets').map(({ linked }) => linked), [['SHOP-88'], ['ATL-5', 'SHOP-88'], ['ATL-5']]);
+});
+
+test('newly named tickets wait until 10 seconds after the last request', async (t) => {
+  const { fake, turnOn, read, tickets, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await read('shop', { linked: ['SHOP-88'] });
+  later(3_000);
+  for (const number of ['SHOP-1', 'SHOP-2', 'SHOP-131']) {
+    const { isReading, isAsking, askAgainIn, linked } = tickets('shop', { linked: ['SHOP-88', number] });
+    assert.deepEqual([isReading, isAsking, askAgainIn, linked.length], [false, true, 7_000, 1]);
+  }
+  later(7_000);
+  const list = await read('shop', { linked: ['SHOP-88', 'SHOP-131'] });
+  assert.deepEqual([list.linked.length, list.isAsking, fake.askedFor('Tickets').length], [2, false, 2]);
+});
+
+test('a page that names another ticket has Linear asked, once, and no page gets the tickets of another', async (t) => {
+  const { fake, turnOn, read, linear, tickets, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await turnOn('atlas', ATLAS);
+  await read('shop', { linked: ['SHOP-88'] });
+  later(10_000);
+  assert.deepEqual(numbers(tickets('shop', { linked: ['SHOP-404'] })), ['SHOP-88', 'SHOP-131', 'SHOP-140'], 'the list stays meanwhile');
+  await read('shop', { linked: ['SHOP-404'] });
+  later(10_000);
+  const atlas = await read('atlas', { linked: ['ATL-5'] });
+  assert.deepEqual(atlas.linked.map(({ number }) => number), ['ATL-5']);
+  assert.deepEqual(tickets('shop', { linked: ['SHOP-404'] }).linked, []);
+  assert.deepEqual(fake.askedFor('Tickets').map(({ linked }) => linked), [['SHOP-88'], ['SHOP-404'], ['ATL-5', 'SHOP-404']]);
+  later(MINUTE);
+  await read('shop', { linked: ['SHOP-404'] });
+  assert.deepEqual(fake.askedFor('Tickets').at(-1)!.linked, ['SHOP-404', 'ATL-5'], 'those of the page that asked last come first');
+  await linear.choose('atlas', { on: false });
+  later(10_000);
+  await read('shop', { linked: ['SHOP-131'] });
+  assert.deepEqual(fake.askedFor('Tickets').at(-1)!.linked, ['SHOP-131'], 'a tenant that has it off has nothing asked');
+});
+
+test('more tickets than Linear gives at once are not asked for again and again', async (t) => {
+  const { fake, turnOn, read, tickets } = await setUp(t);
+  await turnOn('shop', SHOP);
+  const linked = Array.from({ length: 101 }, (_, i) => `SHOP-${i + 1}`);
+  await read('shop', { linked });
+  assert.equal(fake.askedFor('Tickets')[0].linked!.length, 100);
+  assert.equal(tickets('shop', { linked }).isReading, false);
+});
+
 test('a changed address never gets the real key, and the real program gets only the name of the secret', async (t) => {
   const { fake, home } = await setUp(t);
   const copy = join(home, 'checkout');
@@ -511,6 +670,19 @@ describe('Linear on the server', { concurrency: 4 }, () => {
     const texts = [await start.text(), ...await Promise.all(['api/tenants', 'api/pages', 'api/attention', 'api/view'].map(async (path) => JSON.stringify((await get(grill + path)).body)))];
     for (const text of texts) assert.doesNotMatch(text, /SHOP-|Loyalty|Warehouse/);
     assert.match(texts[0], /plants-grill/);
+  });
+
+  test('the tickets of a brief come with their state in the answer for the tickets, and the view does not change', async (t) => {
+    const { fake, pages, desk, root, get, post } = await serve(t);
+    await pages.brief('shop-desk', workstream('checkout', { tickets: ['SHOP-88'] }), workstream('points', { tickets: ['SHOP-9'] }));
+    fake.others = [issue('SHOP-9', 'Of somebody else')];
+    await turnOn(root, SHOP);
+    await get(`${desk}api/tickets`);
+    const linked = async () => (await get(`${desk}api/tickets`)).body.linked.map(({ number, state }: any) => [number, state]);
+    await until(linked, [['SHOP-88', 'In Progress'], ['SHOP-9', 'Todo']]);
+    const { body } = await post(`${desk}api/tickets/refresh`);
+    assert.deepEqual(body.linked.map(({ number }: any) => number), ['SHOP-88', 'SHOP-9'], '"Refresh" keeps them');
+    assert.doesNotMatch(JSON.stringify((await get(`${desk}api/view`)).body), /In Progress/);
   });
 
   /** A desk whose server has read the tickets of Shop, and what a device sends to start one of them. */

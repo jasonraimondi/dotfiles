@@ -9,6 +9,8 @@ const ANSWER_MS = 10_000;
 const FRESH_MS = 60_000;
 /** How often a page that stays open asks. */
 const READ_EVERY_MS = 2 * 60_000;
+/** How long the numbers of a page count that asks no more. One that stays open asks more often. */
+const NAMED_MS = 5 * 60_000;
 const REFRESH_EVERY_MS = 10_000;
 const RETRY_MS = [2, 4, 8, 15].map((minutes) => minutes * 60_000);
 const MAX_PAUSE_MS = 24 * 60 * 60_000;
@@ -31,6 +33,8 @@ type Ticket = {
 };
 /** A ticket that the user started, without its title. */
 export type TicketRef = { id: string; url: string };
+/** The state of a ticket that a brief names. `type` is what Linear calls the kind of state. */
+type LinkedTicket = { url: string | null; state: string; type: string };
 type OwnedTicket = Ticket & { team: string; changedAt: string };
 
 export const isTicketNumber = (value: unknown): value is string => typeof value === 'string' && /^[A-Z][A-Z0-9]*-[0-9]+$/.test(value);
@@ -55,14 +59,17 @@ export type Problem = { kind: 'silent' | 'paused'; until: number } | { kind: 're
 class Fault extends Error {
   kind: Problem['kind'];
   until: number | undefined;
-  constructor(kind: Problem['kind'], until?: number) {
+  /** Whether Linear answered and named an error, so that another query can work. */
+  isOfQuery: boolean;
+  constructor(kind: Problem['kind'], until?: number, isOfQuery = false) {
     super(kind);
     this.kind = kind;
     this.until = until;
+    this.isOfQuery = isOfQuery;
   }
 }
 
-const TICKETS = `query Tickets($teams: [ID!]) {
+const TICKETS = `query Tickets($teams: [ID!], $linked: [ID!], $hasLinked: Boolean!) {
   viewer {
     assignedIssues(first: ${MAX_TICKETS}, orderBy: updatedAt, filter: {
       team: { id: { in: $teams } }
@@ -71,6 +78,9 @@ const TICKETS = `query Tickets($teams: [ID!]) {
       nodes { identifier title url updatedAt priority priorityLabel dueDate state { name type } team { id } }
       pageInfo { hasNextPage }
     }
+  }
+  issues(first: ${MAX_TICKETS}, includeArchived: true, filter: { id: { in: $linked } }) @include(if: $hasLinked) {
+    nodes { identifier previousIdentifiers trashed url state { name type } }
   }
 }`;
 
@@ -130,13 +140,15 @@ function nodesOf(connection: unknown): Record<string, unknown>[] {
   return connection.nodes;
 }
 
+const linearUrl = (url: unknown) => (typeof url === 'string' && url.startsWith('https://linear.app/') ? url : null);
+
 function parseTicket(node: Record<string, unknown>): OwnedTicket {
   const { state, team, url, dueDate } = node;
   if (!isRecord(state) || !isRecord(team) || typeof team.id !== 'string') throw new Fault('silent');
   return {
     number: cut(node.identifier, MAX_WORDS),
     title: cut(node.title, MAX_TITLE),
-    url: typeof url === 'string' && url.startsWith('https://linear.app/') ? url : null,
+    url: linearUrl(url),
     state: cut(state.name, MAX_WORDS),
     isStarted: state.type === 'started',
     priority: node.priority === 0 ? null : cut(node.priorityLabel, MAX_WORDS),
@@ -146,13 +158,24 @@ function parseTicket(node: Record<string, unknown>): OwnedTicket {
   };
 }
 
+/** The named tickets by each number that they have or had. One that cannot be read is left out, because the list does not need it. */
+function parseLinked(issues: unknown): Map<unknown, LinkedTicket> {
+  const nodes = isRecord(issues) && Array.isArray(issues.nodes) ? issues.nodes.filter(isRecord) : [];
+  return new Map(nodes.flatMap(({ identifier, previousIdentifiers, trashed, url, state }) => {
+    if (trashed || !isRecord(state) || typeof state.name !== 'string' || typeof state.type !== 'string') return [];
+    const ticket = { url: linearUrl(url), state: cut(state.name, MAX_WORDS), type: state.type };
+    const before = Array.isArray(previousIdentifiers) ? previousIdentifiers : [];
+    return [...before, identifier].map((number) => [number, ticket] as const);
+  }));
+}
+
 const inWorkThenNewest = (a: OwnedTicket, b: OwnedTicket) =>
   Number(b.isStarted) - Number(a.isStarted) || b.changedAt.localeCompare(a.changedAt);
 
-function parseTickets({ viewer }: Record<string, unknown>) {
+function parseTickets({ viewer, issues: linked }: Record<string, unknown>) {
   const issues = isRecord(viewer) ? viewer.assignedIssues : null;
   const tickets = nodesOf(issues).map(parseTicket).sort(inWorkThenNewest);
-  return { tickets, hasMore: isRecord(issues) && isRecord(issues.pageInfo) && issues.pageInfo.hasNextPage === true };
+  return { tickets, linked: parseLinked(linked), hasMore: isRecord(issues) && isRecord(issues.pageInfo) && issues.pageInfo.hasNextPage === true };
 }
 
 const parseTeams = ({ teams }: Record<string, unknown>): Team[] => nodesOf(teams).filter(isTeam).map(({ id, name }) => ({ id, name }));
@@ -177,9 +200,13 @@ function pauseOf(res: Response): number {
 export class Linear {
   #tell: (page: string) => void;
   #pages = new Set<string>();
+  /** The tenant and the ticket numbers of each page that names some, the page that asked last at the end. */
+  #named = new Map<string, { key: string; numbers: string[]; at: number }>();
+  /** The numbers that Linear answered with an error the last time. Which of them it was is not known. */
+  #refused: { at: number; numbers: Set<string> } | null = null;
   #key: string | null = null;
   #teams: { at: number; all: Team[] } | null = null;
-  #last: { at: number; teams: Set<string>; tickets: OwnedTicket[]; hasMore: boolean } | null = null;
+  #last: { at: number; teams: Set<string>; named: Set<string>; tickets: OwnedTicket[]; linked: Map<unknown, LinkedTicket>; hasMore: boolean } | null = null;
   #problem: Problem | null = null;
   #failures = 0;
   #isReading = false;
@@ -243,9 +270,17 @@ export class Linear {
     }
   }
 
-  /** What the server knows now of the tickets of a tenant. When that is old it asks Linear, and tells `page` later. */
-  tickets(key: string, page: string, { refresh = false } = {}) {
+  /**
+   * What the server knows now of the tickets of a tenant, and of those that `page` names in `linked`. When that is old it
+   * asks Linear, and tells `page` later.
+   */
+  tickets(key: string, page: string, { refresh = false, linked }: { refresh?: boolean; linked?: string[] } = {}) {
     this.#pages.add(page);
+    if (linked) {
+      this.#named.delete(page);
+      this.#named.set(page, { key, numbers: linked, at: Date.now() });
+    }
+    const numbers = linked ?? [];
     const teams = choiceOf(key).teams;
     const picked = new Set(teams.map(({ id }) => id));
     const known = () => (this.#last && picked.isSubsetOf(this.#last.teams) ? this.#last : null);
@@ -254,13 +289,20 @@ export class Linear {
     if (refresh && wait > 0 && this.#problem?.kind === 'silent') {
       this.#problem = { kind: 'silent', until: Math.min(this.#problem.until, Date.now() + wait) };
     }
-    const isDue = refresh ? wait <= 0 : this.#isDue(known()?.at);
+    const lacksSome = () => numbers.some((number) => !known()?.named.has(number));
+    const isDue = refresh ? wait <= 0 : this.#isDue(known()?.at) || (lacksSome() && wait <= 0 && this.#isDue());
     if (canRefresh && !this.#isReading && isDue) void this.#read();
     const now = Date.now();
     const last = known();
     return {
       teams: teams.map(({ name }) => name),
       tickets: last?.tickets.filter(({ team }) => picked.has(team)).map(({ team, changedAt, ...ticket }) => ticket) ?? null,
+      linked: numbers.flatMap((number) => {
+        const ticket = last?.linked.get(number);
+        return ticket ? [{ number, ...ticket }] : [];
+      }),
+      /** Whether a state that is not in `linked` can still come with the next answer. */
+      isAsking: lacksSome() && !this.#problem,
       hasMore: last?.hasMore ?? false,
       readAt: last?.at ?? null,
       isReading: this.#isReading,
@@ -268,7 +310,7 @@ export class Linear {
       isSoon: teams.length > 0 && this.#problem?.kind === 'silent' && this.#problem.until - now <= REFRESH_EVERY_MS,
       problem: this.#problem,
       now,
-      askAgainIn: teams.length ? this.#askAgainIn(now, last?.at) : undefined,
+      askAgainIn: teams.length ? this.#askAgainIn(now, last?.at, lacksSome() ? wait : undefined) : undefined,
       canRefresh,
     };
   }
@@ -283,10 +325,11 @@ export class Linear {
     return sinceOrUntil(readAt) >= FRESH_MS;
   }
 
-  #askAgainIn(now: number, readAt = now): number | undefined {
+  /** `wait` is how long tickets that Linear was not asked for have to wait. */
+  #askAgainIn(now: number, readAt = now, wait = Infinity): number | undefined {
     // The page hears of the answer, unless its connection was lost at that moment.
     if (this.#isReading) return ANSWER_MS;
-    if (!this.#problem) return Math.max(readAt + READ_EVERY_MS - now, 0);
+    if (!this.#problem) return Math.max(Math.min(readAt + READ_EVERY_MS - now, wait), 0);
     return 'until' in this.#problem ? Math.max(this.#problem.until - now, 0) : undefined;
   }
 
@@ -295,12 +338,16 @@ export class Linear {
   }
 
   async #read(): Promise<void> {
-    const teams = [...new Set(Object.values(readChoices()).filter(({ on }) => on).flatMap((choice) => choice.teams.map(({ id }) => id)))];
+    const choices = readChoices();
+    const teams = [...new Set(Object.values(choices).filter(({ on }) => on).flatMap((choice) => choice.teams.map(({ id }) => id)))];
+    for (const [page, { key, at }] of this.#named) if (!choices[key]?.on || sinceOrUntil(at) >= NAMED_MS) this.#named.delete(page);
+    // Each is asked for once, those of the page that asked last first, because Linear gives only so many.
+    const named = [...new Set([...this.#named.values()].reverse().flatMap(({ numbers }) => numbers))];
     this.#isReading = true;
     this.#askedAt = Date.now();
     try {
-      const answer = await this.#ask(TICKETS, { teams }, parseTickets);
-      this.#last = { at: Date.now(), teams: new Set(teams), ...answer };
+      const answer = await this.#askTickets(teams, named.slice(0, MAX_TICKETS));
+      this.#last = { at: Date.now(), teams: new Set(teams), named: new Set(named), ...answer };
       this.#problem = null;
       this.#failures = 0;
     } catch (err) {
@@ -309,6 +356,20 @@ export class Linear {
     }
     this.#isReading = false;
     this.#news();
+  }
+
+  /** Asks without the named tickets when Linear refuses the query with them, and then leaves them out for a while. */
+  async #askTickets(teams: string[], linked: string[]) {
+    const send = (linked: string[]) => this.#ask(TICKETS, { teams, linked, hasLinked: linked.length > 0 }, parseTickets);
+    const isRefused = this.#refused !== null && sinceOrUntil(this.#refused.at) < RETRY_MS.at(-1)! && this.#refused.numbers.isSubsetOf(new Set(linked));
+    if (isRefused || !linked.length) return send([]);
+    try {
+      return await send(linked);
+    } catch (err) {
+      if (!(err instanceof Fault) || !err.isOfQuery) throw err;
+      this.#refused = { at: Date.now(), numbers: new Set(linked) };
+      return send([]);
+    }
   }
 
   #fail(err: unknown): void {
@@ -371,5 +432,5 @@ async function post(url: string, key: string, body: object): Promise<Record<stri
     : res.status === 401 || isNamed('AUTHENTICATION_ERROR', 'authentication error') ? 'refused'
     : 'silent';
   console.error(`linear: ${kind}, status ${res.status}`);
-  throw new Fault(kind, kind === 'paused' ? Date.now() + pauseOf(res) : undefined);
+  throw new Fault(kind, kind === 'paused' ? Date.now() + pauseOf(res) : undefined, kind === 'silent' && faults.length > 0);
 }

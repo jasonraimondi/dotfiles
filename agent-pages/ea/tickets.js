@@ -1,6 +1,10 @@
 // The tickets of the user in Linear, which a brief lists while its tenant has Linear on.
 import { ANSWER_MS, askLater, follow, html, request } from '../ui.js';
 import { clockTime, duration } from './conversation.js';
+import { difference, isFresh } from './ticket-state.mjs';
+
+// The status whose mark each kind of state borrows.
+const MARKS = { started: 'in-progress', completed: 'done', canceled: 'dropped', duplicate: 'dropped' };
 
 const names = new Intl.ListFormat('en', { type: 'conjunction' });
 
@@ -12,9 +16,9 @@ function dueDay(day) {
 
 /**
  * `getLink` gives the link to the tickets from the last view, or nothing while Linear is off, `workOf` the workstream
- * that a ticket is in, `talk` the conversations, and `draw` draws the page.
+ * that a ticket is in, `getNamed` the numbers of the tickets that the brief names, `talk` the conversations, and `draw` draws the page.
  */
-export function tickets({ getLink, workOf, talk, draw }) {
+export function tickets({ getLink, workOf, getNamed, talk, draw }) {
   let list = null;
   let rows = [];
   let drawn = null;
@@ -25,15 +29,19 @@ export function tickets({ getLink, workOf, talk, draw }) {
   // An answer that comes after a newer one says nothing new.
   let asked = 0;
   let shown = 0;
+  // The tickets that the brief named when the page last asked.
+  let named = '';
 
   async function take(ask) {
     const number = ++asked;
+    named = getNamed().join();
     const next = await ask;
     if (number < shown || !getLink()) return;
     shown = number;
     list = next;
     if (number > failedAt) failed = '';
-    gotAt = performance.now();
+    // The clock of the page can stand still while the computer sleeps, and an old state would then count as new.
+    gotAt = Date.now();
     if (!list.isReading && !list.isSoon) isPressed = false;
     draw();
     askTicketsLater(list.askAgainIn);
@@ -72,6 +80,8 @@ export function tickets({ getLink, workOf, talk, draw }) {
     drawn = list;
     return rows;
   }
+
+  const ageOfList = () => (list?.readAt == null ? 0 : list.now - list.readAt + Date.now() - gotAt);
 
   /** What is wrong, in words. */
   function trouble({ problem, readAt }, age) {
@@ -132,7 +142,7 @@ export function tickets({ getLink, workOf, talk, draw }) {
     if (!seen) return null;
     const { shown, all, hasTeams, isStale, count, late } = seen;
     const { teams = [], links = {}, readAt = null, hasMore } = list ?? {};
-    const age = readAt === null ? 0 : list.now - readAt + performance.now() - gotAt;
+    const age = ageOfList();
     const wrong = list && hasTeams ? trouble(list, age) : '';
     const line = !getLink() ? 'Linear is off here.'
       : !hasTeams ? 'No team is picked yet.'
@@ -159,12 +169,34 @@ export function tickets({ getLink, workOf, talk, draw }) {
     `;
   }
 
+  /** The state of each ticket that a workstream names. Its height is the same before the state comes. */
+  function TicketStates({ ws }) {
+    if (!getLink() || !ws.tickets) return null;
+    const age = ageOfList();
+    return html`
+      <ul class="ticket-states">${[...new Set(ws.tickets)].map((number) => {
+        const ticket = list?.linked?.find((ticket) => ticket.number === number);
+        const differs = difference(ws, ticket, age);
+        const isNew = isFresh(age);
+        return html`
+          <li key=${number} class=${differs ? 'differs' : undefined}>
+            ${ticket?.url ? html`<a href=${ticket.url} target="_blank" rel="noreferrer">${number}</a>` : html`<span class="number">${number}</span>`}
+            <span class="status" data-status=${isNew ? MARKS[ticket?.type] : undefined}><span>${
+              ticket ? `${isNew ? '' : 'was '}${ticket.state}` : !list ? 'Asking Linear…' : !list.teams.length ? 'No team is picked yet' : list.isAsking ? 'Asking Linear…' : 'State not known'}</span></span>
+            <p>${differs ? html`<span>${differs}</span> ` : null}${
+              ticket ? html`<span class="age">${!isNew ? `at ${clockTime(list.readAt)}` : age < 60_000 ? 'just now' : `${duration(age)} ago`}</span>` : null}</p>
+          </li>
+        `;
+      })}</ul>
+    `;
+  }
+
   return {
-    Tickets, TicketsButton,
+    Tickets, TicketsButton, TicketStates,
     /** Follows a new view, which has the link only while Linear is on. */
     follow() {
       // A list that waits for a change elsewhere plans no request, and the page can have missed the news of that change.
-      if (getLink() && list?.askAgainIn === undefined) askTicketsLater(0);
+      if (getLink() && (list?.askAgainIn === undefined || getNamed().join() !== named)) askTicketsLater(0);
     },
     ask: () => askTicketsLater(0),
   };

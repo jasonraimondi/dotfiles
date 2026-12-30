@@ -212,6 +212,15 @@
   .tickets .about p { flex: 1; min-width: 0; }
   .tickets .facts { display: flex; flex-wrap: wrap; gap: 0 0.75rem; margin-block-start: 0.15rem; font-size: var(--small); color: var(--muted); }
 
+  .workstream > .ticket-states { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-block-start: 0.75rem; }
+  .ticket-states li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; padding: 0.35rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; }
+  .ticket-states .differs { border-color: var(--warn); }
+  .ticket-states .status { flex: 1; min-width: 0; }
+  .ticket-states .status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* The words come later than the brief. They have their two rows from the start, so that nothing below them moves. */
+  .ticket-states p { flex: 1 1 100%; min-width: 0; min-height: 2lh; font-size: var(--small); }
+  .ticket-states .age { color: var(--muted); white-space: nowrap; }
+
   .past { border-block-start: 1px solid var(--line-soft); font-size: var(--fs-note); }
   .past > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
   .past > :is(p, ul) { padding-inline: 1.4rem 0.5rem; }
@@ -284,6 +293,14 @@
   @container content (width < 22rem) {
     .next-open .unit { display: none; }
   }
+  @container content (width < 24rem) {
+    .ticket-states p { min-height: 3lh; }
+  }
+  @container content (width >= 52rem) {
+    .ticket-states .status { flex: 0 1 auto; max-width: 14rem; }
+    .ticket-states p { flex: 1; display: flex; gap: 0.6rem; min-height: 0; }
+    .ticket-states .age { margin-inline-start: auto; }
+  }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
@@ -333,7 +350,7 @@
     #drawer :is(a, .tickets-row) { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
-    .related a, .links a, .tasks li a, .tickets a { padding-block: 0.65rem; }
+    .related a, .links a, .tasks li a, .tickets a, .ticket-states :is(a, .number) { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
 }
@@ -509,6 +526,7 @@ if (talk.openTickets().length) openFolds.add('tickets');
 const linear = tickets({
   getLink: () => view?.links.tickets,
   workOf: (number) => view.workstreams.find((ws) => ws.id === view.ticketWork?.[number]),
+  getNamed: () => view.workstreams.flatMap((ws) => ws.tickets ?? []),
   talk,
   draw: () => keepPlace(draw),
 });
@@ -1296,6 +1314,7 @@ function Workstream({ ws }) {
         <span class="waiting" hidden=${open === 0}>${`${open} waiting on you`}</span>
       </header>
       <p class="headline">${rich(ws.headline)}</p>
+      <${linear.TicketStates} ws=${ws} />
       <${talk.Steer} ws=${ws} />
       ${links.length ? html`<ul class="links">${links.map((s) => html`<li>${sourceLink(s)}</li>`)}</ul>` : null}
       ${hasItems ? null : figures}
