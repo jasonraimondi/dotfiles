@@ -201,6 +201,16 @@
     .question-tools button { padding-inline: 0.4rem; }
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
+    /* Beside two buttons only an inline link can end in an ellipsis. One that is a block would go as a whole. */
+    @container content (width < 36rem) {
+      .session-bar:has(.address) {
+        .where { display: none; }
+        .pane { gap: 0.25rem; }
+        button { padding-inline: 0.5rem; }
+        .related span { line-height: var(--tap); }
+        .related a { display: inline; }
+      }
+    }
     .stays { display: revert; }
     .done-banner a { display: inline-block; padding-block: 0.65rem; }
   }
@@ -249,7 +259,7 @@ import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { refreshAttention } from './attention.js';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
-  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, failedLine,
+  AddressButton, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, failedLine,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED, PanelAnswers,
   peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, SUBMIT_AGAIN,
   UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
@@ -1053,7 +1063,7 @@ function Session() {
     <${ConnectionBanner} status=${connectionStatus} hasContent=${shown !== null} isUnsaved=${anyUnsaved()} updateAvailable=${updateAvailable} />
     <div class="session-bar">
       ${related.length ? html`<div class="related">${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}</div>` : null}
-      ${agentPane ? html`<span class="pane"><span class="where">${`Agent pane: ${agentPane.label}`}</span><${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
+      ${agentPane ? html`<span class="pane"><span class="where">${`Agent pane: ${agentPane.label}`}</span><${AddressButton} address=${agentPane.address} /><${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
     </div>
     <h1 class="session-title">${rich(topic)}</h1>
     ${done ? html`<${DoneBanner} />` : null}
@@ -1282,7 +1292,7 @@ connectEvents({
   onOpen: () => { refresh(); refreshPages(); refreshAttention(); },
   onLinks: () => { refresh(); refreshPages(); refreshAttention(); },
   onMessage: async (message) => {
-    if (message.kind === 'draft') {
+    if (message.kind === 'draft' || message.kind === 'live') {
       if (message.session === current && message.page !== PAGE) await loadSession();
       return;
     }

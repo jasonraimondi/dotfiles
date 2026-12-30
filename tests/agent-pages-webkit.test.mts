@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
-  action, caret, decision, focused, NOTES, picksOfAll, questions, spots, startPages, threeKinds, until, workstream,
+  action, caret, decision, focused, NOTES, picksOfAll, questions, spots, startPages, terminal, threeKinds, until, workstream,
 } from './page-harness.mts';
 import { button, fault, openPage, skip, startWebKit, texts } from './webkit-harness.mts';
 
@@ -166,6 +166,37 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await page.tap('.tickets > summary');
     await until(() => texts(page, '.tickets'), []);
     await page.waitForFunction(() => document.activeElement?.id === 'open-tickets');
+  });
+
+  test('a tap on the address of a session copies it on a phone, and the button keeps its size', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t42', '/', null));
+    const ws = workstream('a', { ...decision, sessions: [{ terminal: 't42', name: 'Build' }] });
+    const page = await openPage(t, browser, await pages.brief('address', ws), 'phone');
+    await page.tap('.reference summary');
+    await until(() => texts(page, '.address'), ['Copy t42']);
+    const box = () => page.evaluate(() => {
+      const { width, height } = document.querySelector('.address')!.getBoundingClientRect();
+      return [width, height];
+    });
+    const before = await box();
+    assert.ok(before.every((side) => side >= 44), String(before));
+    await page.evaluate(() => {
+      document.execCommand = () => {
+        document.title = document.querySelector<HTMLTextAreaElement>('body > textarea')!.value;
+        return document.title === 't42';
+      };
+      Object.defineProperty(window, 'isSecureContext', { value: false });
+    });
+    await page.tap('.address');
+    await until(() => texts(page, '.address'), ['Copied']);
+    assert.equal(await page.title(), 't42');
+    assert.deepEqual(await box(), before);
+    await until(() => texts(page, '.address'), ['Copy t42']);
+    await page.evaluate(() => { document.execCommand = () => false; });
+    await page.tap('.address');
+    await until(() => texts(page, '.address'), ['Failed: the browser did not allow the copy']);
+    assert.deepEqual(await box(), before);
   });
 
   test('Submit, Back and a reload keep the item of a brief where it is', async (t) => {

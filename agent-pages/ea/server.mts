@@ -669,6 +669,13 @@ function doing(tenant: string): number {
   return (brief?.workstreams ?? []).flatMap((ws) => ws.tasks).filter((t) => t.state === 'doing').length;
 }
 
+const tellLive: Page['tellLive'] = (tabs, terminals) => {
+  for (const { id, dir, agentPane } of shownDesks(null)) {
+    const sessions = safeCurrentBrief(dir)?.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal)) ?? [];
+    if ([agentPane?.id, ...sessions].some((terminal) => terminal !== undefined && terminals.has(terminal))) tabs.send(id, { kind: 'live' });
+  }
+};
+
 /** The workstreams that list the agent session in a terminal. */
 function related(terminal: string, root: string): Related[] {
   return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
@@ -1341,7 +1348,7 @@ const answerView = <T extends Answer>(
 };
 
 const view = (id: string, dir: string, site: Site, all: string | null) => {
-  const { base, related } = site;
+  const { base, related, addressOf } = site;
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
@@ -1389,12 +1396,13 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     undone: desk.undone,
     ...(desk.kept?.length && { kept: desk.kept.map(shownLine) }),
     submitKeys: submitKeys(dir),
-    ...(agentPane && { agentPane }),
+    ...(agentPane && { agentPane: { ...agentPane, ...addressOf(agentPane.id) } }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
       const count = counts.get(ws.id) ?? 0;
       return {
         ...ws,
+        sessions: ws.sessions.map((s) => ({ ...s, ...addressOf(s.terminal) })),
         ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
         ...((count > 0 || unreadable > 0) && {
           past: { count, ...(unreadable > 0 && { unreadable }), href: ofWorkstream('past', ws) },
@@ -1573,6 +1581,7 @@ export const eaPage: Page = {
   doing,
   canBegin,
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
+  tellLive,
   related,
   openItems,
   handle,

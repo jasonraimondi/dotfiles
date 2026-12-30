@@ -56,6 +56,8 @@ The server tells open tabs of changed page files with the next keepalive or stre
 
 It runs one `hc events --json` while a tab is open and for 20 seconds after the last one or after a look at `/`, which waits at most a second for the first list, and `claude/hooks/agent-pages-attention.sh` adds the command that a Claude Code session asks about through `api/attention`, which takes a POST from this machine only.
 
+The same list says which terminals are live. The server adds an `address` to a session only while its terminal is one of them, so an `address` means that the session ran when Herdr last answered, and a phone offers to copy it. The start or end of a terminal goes through `tellLive()` of each page, only to the tabs that show the session and at most every 3 seconds, because each telling loads the brief or grill again.
+
 `attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
 
 ## Conversations
