@@ -549,6 +549,7 @@ test('a repository without a brief takes a request, which makes one desk for any
   const tenant = pages.repository('shop');
   const url = await withoutBrief(pages, tenant);
   assert.match(url, /\/ea\/new-shop-[0-9a-f]{6}\/$/);
+  assert.equal((await (await fetch(`${url}api/view`)).json()).links.parallel, undefined, 'no desk to keep the choice');
   const listed = await (await fetch(url.replace(/\/ea\/.*/, '/api/pages'))).json();
   assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Briefs', 'Grills']);
   assert.equal((await send(url, { text: ' ' })).status, 400);

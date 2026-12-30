@@ -50,6 +50,132 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     }
   });
 
+  /** Whether "Work in parallel" is on, whether it takes a press, and what is wrong. */
+  const parallel = async (page: Page) => [
+    ...await page.eval(() => {
+      const input = document.querySelector<HTMLInputElement>('.parallel [role=switch]');
+      return [input?.checked, input?.getAttribute('aria-disabled')];
+    }),
+    (await page.texts('.parallel [role=status]')).join(''),
+  ];
+  const PARALLEL = '.parallel label';
+
+  test('"Work in parallel" is one row for a finger, off at first, and a press counts on each device and for the next brief', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('switch', workstream('a', decision));
+    const [phone, other] = [await browser.page(t, url, { width: 320, touch: true }), await browser.page(t, url)];
+    await until(() => parallel(phone), [false, 'false', '']);
+    const { row, target, isAbove, width } = await phone.eval(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return { row: box('.parallel').height, target: box('.parallel label').height, isAbove: box('.parallel').bottom <= box('.item').top, width: document.documentElement.scrollWidth };
+    });
+    assert.deepEqual([row, target, isAbove, width], [44, 44, true, 320]);
+    await phone.tap(PARALLEL, undefined, { y: 20 });
+    for (const page of [phone, other]) await until(() => parallel(page), [true, 'false', '']);
+    await pages.brief('switch', workstream('a', { ...decision, headline: 'Pushed.' }));
+    await until(() => phone.texts('.headline'), ['Pushed.']);
+    assert.deepEqual(await parallel(phone), [true, 'false', '']);
+    await other.click(PARALLEL);
+    for (const page of [phone, other]) await until(() => parallel(page), [false, 'false', '']);
+  });
+
+  test('a double tap on "Work in parallel" is one press, and a late reply does not hide what another device chose since', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('twice', workstream('a', decision));
+    const [page, other] = [await browser.page(t, url, { width: 390, touch: true }), await browser.page(t, url)];
+    await until(() => parallel(page), [false, 'false', '']);
+    const slow = page.fault('api/parallel', 'hold-reply');
+    await page.tap(PARALLEL);
+    await page.tap(PARALLEL);
+    await slow.hit();
+    await until(() => parallel(other), [true, 'false', '']);
+    assert.deepEqual(await parallel(page), [true, 'true', '']);
+    await other.click(PARALLEL);
+    await until(() => parallel(other), [false, 'false', '']);
+    slow.end();
+    for (const shown of [page, other]) await until(() => parallel(shown), [false, 'false', '']);
+    await page.tap(PARALLEL);
+    for (const shown of [page, other]) await until(() => parallel(shown), [true, 'false', '']);
+  });
+
+  test('"Work in parallel" shows what the server holds after a lost request, a lost reply or a refusal, and says when it was not saved', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('lost', workstream('a', decision));
+    const [page, other] = [await browser.page(t, url, { width: 390, touch: true }), await browser.page(t, url)];
+    const press = async (outcome: 'lost-request' | 'lost-reply' | number) => {
+      const fault = page.fault('api/parallel', outcome);
+      await page.tap(PARALLEL);
+      await fault.hit();
+    };
+    await press('lost-request');
+    await until(() => parallel(page), [false, 'false', 'Not saved. Try again.']);
+    await press(500);
+    await until(() => parallel(page), [false, 'false', 'Not saved. Try again.']);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+    await other.click(PARALLEL);
+    await until(() => parallel(page), [true, 'false', '']);
+    await press('lost-reply');
+    await until(() => parallel(page), [false, 'false', '']);
+    await until(() => parallel(other), [false, 'false', '']);
+
+    const views = page.fault('api/view', 'lost-request', Infinity);
+    await press('lost-request');
+    await until(() => parallel(page), [false, 'false', 'Perhaps not saved.']);
+    views.end();
+    await until(() => parallel(page), [false, 'false', 'Not saved. Try again.']);
+  });
+
+  test('a failure of "Work in parallel" moves nothing on a small phone, and goes with a later push once he could read it', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('still', workstream('a', decision));
+    const page = await browser.page(t, url, { width: 320, touch: true });
+    await until(() => parallel(page), [false, 'false', '']);
+    const top = () => page.eval(() => document.querySelector('.item')!.getBoundingClientRect().top);
+    const before = await top();
+    const views = page.fault('api/view', 'lost-request', Infinity);
+    page.fault('api/parallel', 'lost-request');
+    await page.tap(PARALLEL);
+    await until(() => parallel(page), [false, 'false', 'Perhaps not saved.']);
+    assert.equal(await top(), before);
+    views.end();
+    await until(() => parallel(page), [false, 'false', 'Not saved. Try again.']);
+    assert.equal(await top(), before);
+
+    const push = async (headline: string) => {
+      await pages.brief('still', workstream('a', { ...decision, headline }));
+      await until(() => page.texts('.headline'), [headline]);
+    };
+    await push('At once.');
+    assert.deepEqual(await parallel(page), [false, 'false', 'Not saved. Try again.']);
+    await page.eval(() => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 10_000;
+    });
+    await push('Later.');
+    assert.deepEqual(await parallel(page), [false, 'false', '']);
+  });
+
+  test('"Work in parallel" stays on when it was saved and the next look fails, and takes a press again after one without an answer', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('slow', workstream('a', decision)));
+    await until(() => parallel(page), [false, 'false', '']);
+    const views = page.fault('api/view', 'lost-request', Infinity);
+    await page.click(PARALLEL);
+    await until(() => parallel(page), [true, 'false', '']);
+    views.end();
+
+    await page.eval(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => timeout(ms === 15_000 ? 1_000 : ms);
+    });
+    const held = page.fault('api/parallel', 'hold');
+    await page.click(PARALLEL);
+    await held.hit();
+    await until(() => parallel(page), [true, 'false', 'Not saved. Try again.']);
+    await page.click(PARALLEL);
+    await until(() => parallel(page), [false, 'false', '']);
+  });
+
   test('Next is gone when nothing is open', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('none-open', workstream('a', decision)), { width: 390 });

@@ -11,6 +11,7 @@ import { after, test, type TestContext } from 'node:test';
 import { Caller, claimHandover, claimInPlace, type Handover, isMarked, placeOf, readHandover, setMark, settle, updateHandover, writeHandover } from '../agent-pages/ea/handover.mts';
 import { type Launcher, recordFirstWrite, recordPane } from '../agent-pages/ea/launch.mts';
 import { eaOf, recordEa } from '../agent-pages/ea/memory.mts';
+import { setParallel } from '../agent-pages/ea/parallel.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { liveWaiters } from '../agent-pages/waiter.mts';
 import { setUp } from './ea-harness.mts';
@@ -475,6 +476,22 @@ test('the first wait in the terminal of the fresh EA takes the desk without a se
   assert.equal(next.child.exitCode, null);
   assert.match((await page(fresh, 'next', dir).ended).out, new RegExp(`^do reply on the desk that you took it over, .*: ${note}\n`));
   assert.match((await page(old, 'next', dir).ended).out, /^note you handed this desk to a fresh EA[^\n]*\n$/);
+});
+
+test('an EA that is to hand over is not asked to work in parallel, and the fresh EA is', async (t) => {
+  const { dir, old, tend, wait, page, launched } = fullEa(t);
+  await tend();
+  assert.ok(JSON.parse((await wait(old).ended).out).handover);
+  writeFileSync(join(dir, 'briefs', '1.json'), JSON.stringify({
+    ...BRIEF, workstreams: [workstream('api', { tasks: [{ id: 'build', text: 'Build it', state: 'todo', needs: [], waitsOn: '', url: '' }], actions: [], questions: [], concerns: [] })],
+  }));
+  setParallel(dir, true);
+  assert.equal((await wait(old, '--timeout', '0').ended).code, 2);
+  assert.doesNotMatch((await page(old, 'next', dir).ended).out, /side by side|in parallel/);
+  const { fresh } = await launched();
+  const first = JSON.parse((await wait(fresh, '--timeout', '20').ended).out);
+  assert.deepEqual(first.parallel, { on: true });
+  assert.match((await page(fresh, 'next', dir).ended).out, /side by side/);
 });
 
 test('an old wait that hangs is stopped by the fresh EA, which needs no --replace', async (t) => {
@@ -1374,12 +1391,13 @@ test('the repair of a damaged file that the page names leaves one EA on the desk
     const { dir, id, root, old, terminals, herdr, launcher, tend, send, wait, ...set } = fullEa(t);
     const { watch, fresh, next } = when === 'taken' ? await set.taken() : { ...await set.launched(), next: undefined };
     writeFileSync(join(dir, name), '');
+    send(1);
+    assert.match((await launcher.look(id)).text, /First close each tab in Herdr that has an EA of this desk\. Only then move all files named handover\.\* out of that folder\. Your next message then starts a new EA\.$/, what);
+
     for (const running of [watch, next]) {
       running?.child.kill();
       await running?.ended;
     }
-    send(1);
-    assert.match((await launcher.look(id)).text, /First close each tab in Herdr that has an EA of this desk\. Only then move all files named handover\.\* out of that folder\. Your next message then starts a new EA\.$/, what);
     await old.end();
     await fresh.end();
     terminals.clear();

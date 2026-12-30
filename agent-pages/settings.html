@@ -24,12 +24,7 @@
   .option { display: flex; align-items: center; gap: 0.6rem; }
   .option:has([aria-disabled="true"]) { color: var(--muted); cursor: default; }
   :where(.option) input { flex: none; margin: 0; }
-  [role="switch"] { appearance: none; position: relative; width: 2.25rem; height: 1.25rem; margin-inline-start: auto; border: 1px solid var(--muted); border-radius: 999px; background: var(--editor); cursor: inherit; }
-  [role="switch"]::before { content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: 0.2rem; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); translate: 0 -50%; }
-  [role="switch"]:checked { border-color: var(--text); background: var(--text); }
-  [role="switch"]:checked::before { inset-inline: auto 0.2rem; background: var(--editor); }
-  [role="switch"]:focus-visible { outline-offset: 2px; }
-  [role="switch"][aria-disabled="true"] { opacity: 0.5; }
+  [role="switch"] { margin-inline-start: auto; }
   .about { margin-block-start: 0.4rem; }
   #linear h3 { margin: 1rem 0 0.5rem; font-size: var(--fs); font-weight: 600; }
   #linear ul { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
@@ -48,13 +43,6 @@
   @media (pointer: coarse) {
     .option { min-height: 2.75rem; }
     .option input:not([role="switch"]) { width: 1.25rem; height: 1.25rem; }
-  }
-  /* The browser replaces every background, so the switch sets its own to show its state. */
-  @media (forced-colors: active) {
-    [role="switch"] { forced-color-adjust: none; border-color: ButtonText; background: ButtonFace; }
-    [role="switch"]::before { background: ButtonText; }
-    [role="switch"]:checked { background: Highlight; }
-    [role="switch"]:checked::before { background: HighlightText; }
   }
 }
 </style>

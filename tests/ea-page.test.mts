@@ -947,6 +947,102 @@ test('next puts a submission before the tasks, and a task is nothing to answer',
   assert.equal(await post(url, 'draft', { brief: 1, key: 'api/a', picked: ['Done'], notes: '' }), 404);
 });
 
+/** Presses "Work in parallel" as a page does. */
+const setParallel = async (url: string, on: unknown, headers: Record<string, string> = { origin: new URL(url).origin }) =>
+  (await fetch(`${url}api/parallel`, { method: 'POST', headers, body: JSON.stringify({ on }) })).status;
+
+test('"Work in parallel" is off at first, only a page sets it, for one brief, and it outlives a brief, a Submit and a restart', async () => {
+  const dir = join(scratch, 'parallel-kept');
+  let url = await push(dir, workstream());
+  const other = await push(join(scratch, 'parallel-other'), workstream());
+  assert.equal((await view(url)).parallel, false);
+  assert.equal(await setParallel(url, true, {}), 403);
+  assert.equal(await setParallel(url, 'yes'), 400);
+  assert.equal((await view(url)).parallel, false);
+  assert.equal(await setParallel(url, true), 200);
+  assert.deepEqual([(await view(url)).parallel, (await view(other)).parallel], [true, false]);
+  await answer(url, 1, 'api/gate', ['Yes']);
+  await push(dir, workstream({ headline: 'Pushed.' }));
+  await run('stop');
+  url = await push(dir, workstream({ headline: 'Restarted.' }));
+  assert.equal((await view(url)).parallel, true);
+});
+
+test('a wait tells the EA once of each change of "Work in parallel" that lasts, after what the user sent', async () => {
+  const dir = join(scratch, 'parallel-wait');
+  const url = await push(dir, workstream());
+  await setParallel(url, true);
+  await answer(url, 1, 'api/gate', ['Yes']);
+  assert.equal(JSON.parse((await wait(dir)).stdout).n, 1);
+  const on = JSON.parse((await wait(dir)).stdout);
+  assert.deepEqual(on.parallel, { on: true });
+  assert.match(on.howToAnswer, /First run ea-page wait '.*needs.*ea-page next '.*a worktree of its own for each task on this brief that he already approved.*did not approve, a merge, an install and anything that is sent still need his own answer/s);
+  assert.equal((await wait(dir)).code, 2);
+  await setParallel(url, false);
+  await setParallel(url, true);
+  assert.equal((await wait(dir)).code, 2, 'nothing changed for the EA');
+  await setParallel(url, false);
+  const off = JSON.parse((await wait(dir)).stdout);
+  assert.deepEqual(off.parallel, { on: false });
+  assert.match(off.howToAnswer, /First run ea-page wait '.*Stop nothing that runs, and make no new worktree.*you choose again/s);
+  assert.equal((await wait(dir)).code, 2);
+});
+
+test('an EA that learned from next that "Work in parallel" is on hears from a wait that it went off, once', async () => {
+  const dir = join(scratch, 'parallel-said');
+  const url = await push(dir, workstream());
+  await setParallel(url, true);
+  assert.match(await next(dir), /"Work in parallel" is on/);
+  await setParallel(url, false);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).parallel, { on: false });
+  assert.equal((await wait(dir)).code, 2);
+
+  await setParallel(url, true);
+  assert.match(await next(dir), /"Work in parallel" is on/);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).parallel, { on: true }, 'next does not say what the wait does');
+  assert.equal((await wait(dir)).code, 2);
+});
+
+test('next asks for tasks side by side while "Work in parallel" is on and fewer than three are in work', async () => {
+  const dir = join(scratch, 'side-by-side');
+  const tasks = (doing: number, extra: unknown[] = []) => quiet({
+    tasks: [
+      ...['a', 'b', 'c', 'd'].map((id, i) => task(id, { state: i < doing ? 'doing' : 'todo' })),
+      task('last', { needs: ['a'] }),
+      ...extra,
+    ],
+  });
+  const lines = async () => (await next(dir)).split('\n').filter((line) => /task|parallel/i.test(line));
+  const last = 'wait task last: Task last (after "Task a")';
+  const inWork = (...ids: string[]) => ids.map((id) => `note task ${id} is in work: Task ${id}`);
+  const isOn = 'note "Work in parallel" is on: at most 3 tasks in work at once. It approves no task, merge, install or message';
+
+  const url = await push(dir, tasks(1));
+  const before = ['do start task b: Task b', 'do start task c: Task c', 'do start task d: Task d', last, ...inWork('a')];
+  assert.deepEqual(await lines(), before);
+  await setParallel(url, true);
+  const beside = (n: number) =>
+    `do start up to ${n} of the tasks below now, side by side, each in its own checkout, and only what he approved: nobody works on them`;
+  assert.deepEqual(await lines(), [beside(2), ...before, isOn]);
+
+  // A task that waits for somebody has no helper.
+  await push(dir, tasks(2, [task('merge', { state: 'doing', waitsOn: 'your answer on the merge' })]));
+  assert.deepEqual((await lines()).slice(0, 3), [beside(1), 'do start task c: Task c', 'do start task d: Task d']);
+
+  await push(dir, tasks(3));
+  assert.deepEqual(await lines(), [
+    'wait task d: Task d (3 tasks are in work, the most at once)', last, ...inWork('a', 'b', 'c'), isOn,
+  ]);
+  await setParallel(url, false);
+  assert.deepEqual(await lines(), ['do start task d: Task d', last, ...inWork('a', 'b', 'c')]);
+  await push(dir, tasks(1));
+  assert.deepEqual(await lines(), before, 'as before the first press');
+
+  await setParallel(url, true);
+  await push(dir, quiet({ tasks: [task('a', { state: 'done' })] }));
+  assert.equal(await next(dir), `note nothing to do\n${isOn}\n${latestLine(dir, 5)}`);
+});
+
 test('the page gets the names of the unfinished tasks each task comes after', async () => {
   const url = await push(
     join(scratch, 'tasks-view'),
