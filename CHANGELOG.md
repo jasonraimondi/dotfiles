@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-29: Herdr core gets a PATH with `node` and `pi`
+
+The `herdr-core-serve` launchd agent now sets a PATH, so `hc run pi` works without a shell around it and finds the tools from Nix and Homebrew, like `gh` and `rg`. A core that is already running keeps its old PATH, also after a plain `hc server restart`.
+
+From the checkout, run `bash setup-home.sh`. The next login starts the core with the new PATH. To change a running core before that, run `hc server restart --fresh` in a terminal outside Herdr, which gives the core that terminal's environment.
+
 ## 2026-12-27: the agent pages show which agents are blocked
 
 Briefs and Grills show a banner while an agent waits for a permission, an answer or a sign-in, and a count on its tenant. Agents in Herdr appear without any setup. For Claude Code, `claude/settings.json` also runs the new `claude/hooks/agent-pages-attention.sh`, which sends the command that waits and covers other terminals. Until the hook is linked, it does nothing.
