@@ -52,5 +52,6 @@ fi
 
 mise install --yes
 mise reshim
+bash agent-pages/install.sh
 
 echo "✅ SUCCESS"

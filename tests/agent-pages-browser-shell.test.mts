@@ -202,6 +202,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const home = join(scratch, 'home');
     const copy = join(scratch, 'agent-pages');
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
 
@@ -1015,6 +1016,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-restart-')));
     const [home, copy] = ['home', 'agent-pages'].map((name) => join(scratch, name));
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
     const holder = createServer();
