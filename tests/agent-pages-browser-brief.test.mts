@@ -172,7 +172,17 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       const lines = await page.eval(() => [...document.querySelectorAll('.ln')].map((e) =>
         Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))));
       assert.deepEqual([lines[0], lines[1] > 1, lines[2] > 1, ...lines.slice(3)], [1, true, true, 1, 1]);
-      assert.equal(await page.eval(() => document.querySelectorAll('.ln')[1].textContent!.startsWith('  Search')), true);
+      const [indent, char] = await page.eval(() => {
+        const [first, second] = [...document.querySelectorAll('.ln')].map((line) => {
+          const text = document.createTreeWalker(line, NodeFilter.SHOW_TEXT).nextNode() as Text;
+          const word = document.createRange();
+          word.setStart(text, text.data.search(/\S/));
+          word.setEnd(text, text.data.search(/\S/) + 5);
+          return word.getBoundingClientRect();
+        });
+        return [second.left - first.left, first.width / 5];
+      });
+      assert.equal(Math.round(indent), Math.round(2 * char), 'the second line starts two characters in');
     }
     assert.deepEqual(await brief.eval(boxes, '.message pre'), [false], 'a code block of a message fits');
   });

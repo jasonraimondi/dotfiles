@@ -10,7 +10,13 @@ import { png } from './picture-files.mts';
 
 let browser: Browser;
 
-const TO_EXPLAIN = 'The agent will explain and ask again. Your note is sent; no option is.';
+const TO_EXPLAIN = 'The agent will explain and ask again. Submit does not send an option.';
+const TO_EXPLAIN_WITH_NOTE = 'The agent will explain and ask again. Your note is sent; no option is.';
+
+// Each has the same widths on macOS as on Linux. The wide one is about as wide as any font that a page falls back to.
+const NARROW = 'Arial, "Liberation Sans"';
+const WIDE = 'Verdana, "DejaVu Sans"';
+const setFont = (page: Page, font: string) => page.eval((f) => document.documentElement.style.setProperty('--sans', f), font);
 
 describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
   before(async () => { browser = await startBrowser(); });
@@ -235,7 +241,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await mine.click('button', 'Explain this');
     assert.deepEqual(await pressed(mine), ['true']);
     assert.deepEqual(await mine.texts('.item:has([id="a/gate/notes"]) .state'), ['To explain']);
-    assert.deepEqual(await mine.texts('.unsent'), [TO_EXPLAIN]);
+    assert.deepEqual(await mine.texts('.unsent'), [TO_EXPLAIN_WITH_NOTE]);
     await until(() => pressed(other), ['true']);
     assert.deepEqual(await label(other), ['Submit 1 answer']);
     await other.click('[id="a/gate/No"]');
@@ -384,19 +390,66 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
         const tops = [...document.querySelectorAll(`${s} button:not([hidden])`)].map((e) => e.getBoundingClientRect().top);
         return { height: document.querySelector(s)!.getBoundingClientRect().height, rows: new Set(tops).size };
       }, tools);
+      await setFont(page, NARROW);
       const before = await row();
       assert.equal(before.rows, 1);
       await page.click('input[value=Yes]');
       await page.click('button', 'Explain this');
       assert.deepEqual(await page.texts(`${tools} button`), ['Clear', 'Explain this', 'Attach']);
       assert.deepEqual(await row(), before);
+      await setFont(page, WIDE);
+      const pressed = await row();
+      await page.click('button', 'Explain this');
+      assert.deepEqual(await row(), pressed, 'in a wide font');
+    }
+  });
+
+  test('a short heading of a brief shares its line with the state on a narrow phone', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('short', workstream('a', questions('Points'))), { width: 320, touch: true });
+    for (const font of [NARROW, WIDE]) {
+      await setFont(page, font);
+      assert.equal(await page.eval(() => {
+        const [heading, state] = ['h4', '.state'].map((s) => document.querySelector(`.item > summary > ${s}`)!.getBoundingClientRect());
+        return state.top < heading.bottom;
+      }), true, font);
+    }
+  });
+
+  test('each state of an open answer takes the same width in any font, and only its own words are there to read', async (t) => {
+    const pages = await startPages(t);
+    const reworded = { ...questions('a').questions[0], question: 'Reworded?' };
+    const grillUrl = await pages.round('width', questions('a'));
+    const briefUrl = await pages.brief('width-desk', workstream('a', questions('a')));
+    const [grill, brief] = await Promise.all([browser.page(t, grillUrl), browser.page(t, briefUrl)]);
+    await pages.brief('width-desk', workstream('a', { questions: [reworded, ...questions('b').questions] }));
+    await until(() => brief.texts('.item .state'), ['Updated', 'New']);
+    for (const [page, waiting] of [[grill, ['To answer']], [brief, ['Updated', 'New']]] as const) {
+      const widths: Record<string, number[]> = { [NARROW]: [], [WIDE]: [] };
+      const measure = async () => {
+        for (const [font, all] of Object.entries(widths)) {
+          await setFont(page, font);
+          all.push(...await page.eval(() => [...document.querySelectorAll('.state')].map((e) => e.getBoundingClientRect().width)));
+        }
+      };
+      await measure();
+      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('input[value=Yes]')) e.click(); });
+      await until(() => page.texts('.state'), waiting.map(() => '✓ Ready'));
+      await measure();
+      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('[aria-pressed]')) e.click(); });
+      await until(() => page.texts('.state'), waiting.map(() => 'To explain'));
+      await measure();
+      for (const [font, all] of Object.entries(widths)) assert.ok(Math.max(...all) - Math.min(...all) < 0.1, `${font}: ${all}`);
+      // Hidden like this, the words that hold the width are not there for a screen reader.
+      assert.deepEqual(await page.eval(() => ['.state', '[aria-pressed]'].map((s) =>
+        getComputedStyle(document.querySelector(s)!, '::after').visibility)), ['hidden', 'hidden']);
     }
   });
 
   test('a pick and "Explain this" move no heading, option or button, at any width and for any title', async (t) => {
     const pages = await startPages(t);
     // Titles of many lengths, so that at each width some of them just fill their line.
-    const asked = Array.from({ length: 12 }, (_, i) => ({ ...questions(`q${i}`).questions[0], header: 'Points on the order '.repeat(3).slice(0, 14 + 3 * i) }));
+    const asked = Array.from({ length: 8 }, (_, i) => ({ ...questions(`q${i}`).questions[0], header: 'Points on the order '.repeat(3).slice(0, 14 + 4 * i) }));
     // The place of each part in the list of questions, or in its own item.
     const places = (item: string, own: boolean) => {
       const start = own ? null : document.querySelector(item)!.getBoundingClientRect().top;
@@ -408,20 +461,24 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
         });
       });
     };
-    for (const [width, touch] of [[320, true], [360, true], [375, true], [390, true], [390, false], [800, true], [1280, false]] as const) {
+    for (const [width, touch, font] of [
+      [320, true, NARROW], [320, true, WIDE], [360, true, WIDE], [390, true, WIDE], [390, false, NARROW], [800, true, NARROW], [1280, false, NARROW],
+    ] as const) {
+      const where = `at ${width}px${touch ? ' with touch' : ''} in ${font}`;
       const [grill, brief] = await Promise.all([
-        pages.round(`still-${width}-${touch}`, { questions: asked }).then((url) => browser.page(t, url, { width, touch })),
-        pages.brief(`still-desk-${width}-${touch}`, workstream('a', { questions: asked })).then((url) => browser.page(t, url, { width, touch })),
+        pages.round(`still-${where}`, { questions: asked }).then((url) => browser.page(t, url, { width, touch })),
+        pages.brief(`still-desk-${where}`, workstream('a', { questions: asked })).then((url) => browser.page(t, url, { width, touch })),
       ]);
       for (const [page, item, own] of [[grill, '.question', false], [brief, '.item', true]] as const) {
+        await setFont(page, font);
         const [before, inItem] = [await page.eval(places, item, own), await page.eval(places, item, true)];
         await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} input[value=Yes]`)) e.click(); }, item);
         await until(() => page.texts(`${item} .state`), asked.map(() => '✓ Ready'));
-        assert.deepEqual(await page.eval(places, item, own), before, `${item} after a pick at ${width}px${touch ? ' with touch' : ''}`);
+        assert.deepEqual(await page.eval(places, item, own), before, `${item} after a pick ${where}`);
         await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} [aria-pressed]`)) e.click(); }, item);
         await until(() => page.texts(`${item} .state`), asked.map(() => 'To explain'));
         // The line that says what "Explain this" does stands below the parts of an item, and so moves only the next ones.
-        assert.deepEqual(await page.eval(places, item, true), inItem, `${item} after "Explain this" at ${width}px${touch ? ' with touch' : ''}`);
+        assert.deepEqual(await page.eval(places, item, true), inItem, `${item} after "Explain this" ${where}`);
       }
     }
   });
@@ -527,6 +584,27 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('#send .primary');
     await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain']);
     assert.deepEqual(await hint(), []);
+  });
+
+  test('"Explain this" says that a note is sent only when there is one', async (t) => {
+    const pages = await startPages(t);
+    const [grill, brief] = await Promise.all([
+      pages.round('note', questions('a')).then((url) => browser.page(t, url, { width: 390 })),
+      pages.brief('note-desk', workstream('a', decision)).then((url) => browser.page(t, url, { width: 390 })),
+    ]);
+    for (const page of [grill, brief]) {
+      await page.click('button', 'Explain this');
+      await until(() => page.texts('.unsent'), [TO_EXPLAIN]);
+      const height = () => page.eval(() => document.querySelector<HTMLElement>('.unsent')!.offsetHeight);
+      const before = await height();
+      await page.click(':is(.question, .item) textarea');
+      await page.type('  ');
+      assert.equal(await page.value(':is(.question, .item) textarea'), '  ');
+      assert.deepEqual(await page.texts('.unsent'), [TO_EXPLAIN], 'a note of only spaces');
+      await page.type('why');
+      assert.deepEqual(await page.texts('.unsent'), [TO_EXPLAIN_WITH_NOTE]);
+      assert.equal(await height(), before, 'the first letter of a note moves nothing below');
+    }
   });
 
   for (const picked of [true, false]) {
@@ -798,7 +876,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     for (const page of [mine, other]) {
       await until(() => page.value(NOTES), 'what is a?');
       assert.equal(await picked(page), 'No');
-      assert.deepEqual(await page.texts('.unsent'), [TO_EXPLAIN]);
+      assert.deepEqual(await page.texts('.unsent'), [TO_EXPLAIN_WITH_NOTE]);
       assert.deepEqual(await page.texts('.question > summary .state'), ['To explain', 'To answer']);
     }
     await other.click(EXPLAIN);

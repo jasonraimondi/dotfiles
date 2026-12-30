@@ -94,14 +94,13 @@
   main [open] > summary::before { content: '▾'; }
   .item:not([open]) { padding-block-end: 0; }
   .item:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 0 5px 5px 0; }
-  .item h4 { flex: 1 1 60%; min-width: 0; }
+  .item h4 { flex: 1 1 50%; min-width: 0; }
   .item[data-state="sent"] h4 { font-weight: 500; color: var(--muted); }
-  /* Each state has the same width, so a pick cannot wrap the title or the heading in another way. */
-  .state { flex: none; min-width: 5.5em; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; color: var(--accent); }
+  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; color: var(--accent); }
   [data-state="ready"] .state { color: var(--ok); }
   [data-state="conflict"] .state { color: var(--error); }
-  [data-state="sent"] .state { flex: 1 1 100%; min-width: 0; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .state .fresh { display: inline-block; padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
+  [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state .fresh { display: inline-block; padding-inline: 0.5em; border-radius: 3px; color: var(--editor); background: var(--accent); }
   .item p { margin-block-end: 0.5rem; white-space: pre-wrap; }
   .tag { --tag: var(--muted); flex: none; display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--tag); border-radius: 3px; background: color-mix(in srgb, var(--tag) 14%, var(--editor)); }
   .tag.high { --tag: var(--error); font-weight: 600; color: var(--editor); background: var(--tag); }
@@ -340,7 +339,7 @@ import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
   requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, WILL_EXPLAIN,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -924,7 +923,7 @@ function Item({ answer }) {
         </label>
         <button type="button" class=${answer.picked.length ? null : 'reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
-          <button type="button" aria-pressed=${String(answer.unclear)}
+          <button type="button" class="explain" aria-pressed=${String(answer.unclear)}
             title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends your note, but no pick."
             onClick=${() => changed(answer, { unclear: !answer.unclear }, 0)}>Explain this</button>
         ` : null}
@@ -938,7 +937,7 @@ function Item({ answer }) {
         onInput=${type} onBlur=${leaveField(answer)} onPaste=${paste}
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
-      ${!isLocked && answer.unclear ? html`<div class="unsent">${WILL_EXPLAIN}</div>` : null}
+      ${!isLocked && answer.unclear ? html`<div class="unsent">${willExplain(answer.notes)}</div>` : null}
       <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'notes')}</div>
       <${ItemConflict} answer=${answer} name=${conflictName} field=${answer.editing ? `${key}/message` : notesId} />
     </details>

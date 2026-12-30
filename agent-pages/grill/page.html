@@ -64,18 +64,17 @@
   .question:not([open]) > summary { margin-block-end: 0; border-block-end: 0; border-radius: 5px; }
   .question h3 { flex: 1 1 50%; margin: 0; font-size: var(--fs); font-weight: 600; }
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
-  /* Each state has the same width, so a pick cannot wrap the title or the heading in another way. */
-  .state { flex: none; min-width: 5.5em; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; }
+  .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; }
   .question:is([data-state="new"], [data-state="unanswered"]) { border-inline-start: 3px solid var(--accent); }
   .question[data-state="conflict"] { border-inline-start: 3px solid var(--error); }
   .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
-  .state .fresh { display: inline-block; padding-inline: 0.4rem; border-radius: 3px; color: var(--editor); background: var(--accent); }
+  .state .fresh { display: inline-block; padding-inline: 0.5em; border-radius: 3px; color: var(--editor); background: var(--accent); }
   [data-state="unanswered"] .state { color: var(--accent); }
   [data-state="conflict"] .state { color: var(--error); }
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
-  .closed .state { flex: 1 1 100%; min-width: 0; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .closed .state { flex: 1 1 100%; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .text { white-space: pre-wrap; margin: 0 0 0.5rem; }
   fieldset { margin: 0.75rem 0; }
   label.notes { display: block; font-size: var(--small); color: var(--muted); }
@@ -241,7 +240,7 @@ import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
   GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
   requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, WILL_EXPLAIN,
+  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -734,7 +733,7 @@ function Question({ round, q, number }) {
         onInput=${(e) => changed(card, { notes: e.currentTarget.value }, 600)} onBlur=${() => leave(card)}
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${attachments} notes=${notes} onRemove=${open ? removeAttachment : null} />
-      ${unclear && open ? html`<div class="unsent">${WILL_EXPLAIN}</div>` : null}
+      ${unclear && open ? html`<div class="unsent">${willExplain(notes)}</div>` : null}
       ${unclear && !open && selected.length ? html`<div class="unsent">Marked as unclear, so your pick was not sent.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
