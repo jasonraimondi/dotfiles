@@ -407,6 +407,7 @@ function Conflict({ card, name }) {
   function choose(e, settle) {
     const box = e.currentTarget.parentElement.parentElement;
     settle(card);
+    card.draft.outdate();
     card.saved = '';
     refused = null;
     if (changedInput(card).length) card.draft.changed(0);

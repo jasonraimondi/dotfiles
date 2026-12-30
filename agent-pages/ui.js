@@ -86,6 +86,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
   let number = 0;
   // The body of the save that is on its way.
   let saving = null;
+  let outdated = null;
   let lost = false;
   let retrying = false;
   let failedState = false;
@@ -126,7 +127,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         lost = false;
         failedState = false;
         attempts = 0;
-        if (blocked()) {
+        if (blocked() || sent === outdated) {
           dirty ||= !isCancelled;
           say('');
           return;
@@ -172,6 +173,13 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
         longest = null;
         send();
       }, LONGEST_UNSAVED_MS);
+    },
+    /**
+     * Call it when the user chooses between this input and a newer answer. The reply to a save that is on its way tells
+     * of the time before that answer, so it must not settle his choice.
+     */
+    outdate() {
+      outdated = saving ?? outdated;
     },
     pause() {
       lost = false;

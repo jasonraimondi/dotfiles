@@ -790,6 +790,7 @@ function ItemConflict({ answer, name, field }) {
   if (conflicts(answer).length === 0) return null;
   function choose(settle) {
     settle(answer);
+    answer.draft.outdate();
     if (locked(answer) || settle === takeTheirs) answer.typesReason = false;
     answer.saved = '';
     refused = null;
@@ -811,6 +812,7 @@ function OverallConflict() {
   if (conflicts(overall).length === 0) return null;
   function choose(settle) {
     settle(overall);
+    overallDraft.outdate();
     overall.saved = '';
     refused = null;
     if (changedInput(overall).length) overallDraft.changed(0);
