@@ -1664,7 +1664,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
         return {
           isOneRow: [address, go].every(({ top, bottom }) => link.top < bottom && top < link.bottom) && bar.height < 60,
           isInBar: go.right <= innerWidth, isFree: link.left < address.left && address.right < go.left, isHigh: address.height >= 44,
-          isLinkSeen: document.elementFromPoint(link.left + 30, link.top + 3)?.matches('.session-bar a') && link.height >= 41,
+          isLinkSeen: [-21, 0, 21].every((y) => document.elementFromPoint(link.left + 30, (link.top + link.bottom) / 2 + y)?.matches('.session-bar a')),
         };
       });
       await until(seen, { isOneRow: true, isInBar: true, isFree: true, isHigh: true, isLinkSeen: true });
