@@ -25,7 +25,7 @@ export const elements = (nodes) =>
 /** Turns the marks an agent may write in a text (code, bold, a link) into elements. */
 export const rich = (text) => elements(inline(text));
 
-const ANSWER_MS = 15_000;
+export const ANSWER_MS = 15_000;
 
 /**
  * The `status` of an error is the one the server sent, or 0 when no answer came. Only a plain load has a time limit:

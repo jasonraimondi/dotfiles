@@ -91,6 +91,8 @@ Secrets live in 1Password, in the `dotfiles` item of the `Agents` vault, and nev
 newtool() { local key; key="$(secret NEW_TOKEN)" || return; NEW_TOKEN="$key" command newtool "$@"; }
 ```
 
+The agent pages read one secret by themselves: `LINEAR_READ_KEY`, with which Briefs lists your open Linear tickets for the repositories where you turn that on in the settings of the pages. It is off until then. Make a personal API key for it in Linear under Settings, Account, Security & Access, limit it to **Read** and to the teams that the pages may show, and store it as the field `LINEAR_READ_KEY` of `Agents/dotfiles`, beside the `LINEAR_API_KEY` of the `linear` command. Then press "Check again" in the settings if they said that the key is missing. A server that was started over SSH may not reach the Keychain: run `ea-page stop`, and start it again from a terminal on the Mac.
+
 The service account cannot open `Private`, so anything kept there still needs Touch ID through `op read --account raimondi.1password.com`.
 
 On each new machine, copy the service account's token from 1Password into the login Keychain, then check that agents can read their keys:

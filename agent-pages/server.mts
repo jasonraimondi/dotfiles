@@ -11,6 +11,7 @@ import { Attention } from './attention.mts';
 import { repositoryLinks } from './github.mts';
 import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
+import { Linear } from './linear.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
@@ -160,6 +161,7 @@ export type Site = {
   related(terminal: string | undefined): ({ page: string } & Related)[];
   /** The tenants that own something on any page. */
   tenants(): string[];
+  linear: Linear;
 };
 
 export type Request = {
@@ -198,7 +200,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'ea/tickets.js', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 /** The stylesheets a page may load. */
@@ -234,6 +236,7 @@ export async function serve(pages: Page[]): Promise<void> {
   };
   const attention = new Attention({ onChange: () => tabs.linksChanged(), lists: (tenant) => allTenants().includes(tenant) });
   const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, currentAssets, (open) => attention.tabsOpen(open));
+  const linear = new Linear((channel) => tabs.send(channel, { kind: 'tickets' }));
   const prefix = `/${token}/`;
 
   const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
@@ -373,6 +376,39 @@ export async function serve(pages: Page[]): Promise<void> {
       if (!pane) throw new HttpError(404, 'that agent no longer waits, or has no pane');
       return sendJson(res, { result: await focusPane(pane) });
     }
+    if (rest === 'api/linear' || rest.startsWith('api/linear/')) {
+      const owner = allTenants().find((t) => tenantKey(t) === tenant);
+      // The choice is that of one tenant, so the settings of all of them can only say so.
+      if (!owner && req.method === 'GET' && rest === 'api/linear') return sendJson(res, { links: {} });
+      if (!owner) throw new HttpError(404, 'no such tenant');
+      const key = tenantKey(owner);
+      switch (`${req.method} ${rest}`) {
+        case 'GET api/linear':
+          break;
+        case 'POST api/linear':
+          await linear.choose(key, await readJsonBody(req));
+          tabs.linksChanged();
+          break;
+        case 'POST api/linear/check':
+          await linear.check();
+          break;
+        case 'GET api/linear/teams':
+          await linear.loadTeams(key);
+          break;
+        default:
+          return sendText(res, 404, 'not found');
+      }
+      const { canLoadTeams, ...settings } = linear.settings(key);
+      return sendJson(res, {
+        name: tenantName(owner),
+        ...settings,
+        links: {
+          choose: { href: `${base}api/linear`, method: 'POST' },
+          check: { href: `${base}api/linear/check`, method: 'POST' },
+          ...(canLoadTeams && { teams: { href: `${base}api/linear/teams`, method: 'GET' } }),
+        } satisfies Links,
+      });
+    }
     if (SHARED_SCRIPTS.has(rest)) {
       return sendAsset(res, 'javascript', join(import.meta.dirname, rest));
     }
@@ -418,7 +454,7 @@ export async function serve(pages: Page[]): Promise<void> {
       terminal === undefined ? [] : pages
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
-    const site = { tabs, root: prefix, base, related, tenants: allTenants };
+    const site = { tabs, root: prefix, base, related, tenants: allTenants, linear };
     rememberDevice(req, res, token);
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };

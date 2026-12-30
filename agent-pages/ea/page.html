@@ -191,9 +191,13 @@
   :is(.ea-state, .handover) .status:not([data-status]) { color: var(--muted); }
   .meter { font-size: var(--fs-note); color: var(--muted); }
   .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
-  .saved-ideas { min-width: 0; font-size: var(--fs-note); }
-  .saved-ideas > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
-  .saved-ideas li { padding: 0.6rem 0.25rem; border-block-start: 1px solid var(--line-soft); }
+  .saved-ideas, .tickets { min-width: 0; font-size: var(--fs-note); }
+  :is(.saved-ideas, .tickets) > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
+  .saved-ideas li, .tickets li { padding: 0.6rem 0.25rem; border-block-start: 1px solid var(--line-soft); }
+  .tickets > summary .late { margin-inline-start: auto; }
+  .tickets .about { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.25rem 0.6rem; }
+  .tickets .about p { flex: 1; min-width: 0; }
+  .tickets .facts { display: flex; flex-wrap: wrap; gap: 0 0.75rem; margin-block-start: 0.15rem; font-size: var(--small); color: var(--muted); }
 
   .past { border-block-start: 1px solid var(--line-soft); font-size: var(--fs-note); }
   .past > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
@@ -302,8 +306,8 @@
     .tools button { padding-inline: 0.65rem; }
     #drawer a { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
-    :is(.reference, .tasks, .past, .saved-ideas) summary { padding-block: 0.7rem; }
-    .related a, .links a, .tasks li a { padding-block: 0.65rem; }
+    :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
+    .related a, .links a, .tasks li a, .tickets a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
 }
@@ -343,6 +347,7 @@ import {
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
+import { tickets } from '../../ea/tickets.js';
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
@@ -465,6 +470,8 @@ const talk = conversations({
     return true;
   },
 });
+
+const linear = tickets({ getLink: () => view?.links.tickets, draw: () => keepPlace(draw) });
 
 const savedClass = (draft) => (draft.unsaved() ? 'saved due' : 'saved');
 const savedLine = (target, field = 'notes') => {
@@ -1478,6 +1485,7 @@ function Brief() {
             <p class="meter">${meter()}</p>
             ${handover ? html`<p class="handover"><span class="status" data-status=${handover.mark}>${handover.text}</span></p>` : null}
           ` : null}
+          <${linear.Tickets} open=${openFolds.has('tickets')} onToggle=${toggleFold('tickets')} />
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>
       ` : null}
@@ -1826,6 +1834,7 @@ function load({ resend = true } = {}) {
       offlineLoad = false;
       problem = null;
       askViewLater();
+      linear.follow();
       // A save the server refused, or one made on the brief before this one.
       if (resend) retryPending();
       if (!askedEa) {
@@ -2023,6 +2032,7 @@ connectEvents({
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
   onMessage: ({ kind, page }) => {
     if (kind === 'ea') return askEaLater(0);
+    if (kind === 'tickets') return linear.ask();
     if (page !== PAGE) load({ resend: kind !== 'draft' && kind !== 'conversation' });
   },
   onWake: ({ online }) => { load({ resend: online }).then(talk.flush); refreshPages(); refreshAttention(); },

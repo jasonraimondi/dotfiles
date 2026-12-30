@@ -7,6 +7,7 @@ import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
+import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 import {
   action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
@@ -735,6 +736,152 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await chosen(), ['', true, '']);
   });
 
+  test('the Linear section that comes late moves no other setting', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('late-settings', workstream('a', decision)));
+    const late = page.fault('api/linear', 'hold');
+    await page.click('#header-icons a[aria-label=Settings]');
+    await late.hit();
+    const places = () => page.eval(() => [...document.querySelectorAll('input[name=scheme], #notifications')].map((e) => e.getBoundingClientRect().top));
+    const before = await places();
+    late.end();
+    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    assert.deepEqual(await places(), before);
+  });
+
+  test('Linear turns on only with a key, and each team is a choice of its own that every device sees', async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    linear.setKey(null);
+    const pages = await startPages(t, linear.env);
+    const url = await pages.brief('linear-desk', workstream('a', decision));
+    const page = await browser.page(t, url, { width: 390, touch: true });
+    const toSettings = async (page: Page) => {
+      await page.click('#header-icons a[aria-label=Settings]');
+      await page.until(() => document.querySelector('#linear-on, #linear .about') !== null, true);
+    };
+    const state = (page: Page) => page.eval(() => {
+      const input = document.querySelector<HTMLInputElement>('#linear-on');
+      return [input?.checked, input?.getAttribute('aria-disabled')];
+    });
+    const teams = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll('#linear li')].map((li) => `${li.textContent} ${li.querySelector('input')!.checked}`));
+    await toSettings(page);
+    await until(() => page.texts('#linear h2'), ['Linear for shop']);
+    assert.deepEqual([await state(page), linear.keyCalls()], [[false, 'false'], []], 'a look at the settings reads no key');
+
+    await page.click('#linear-on');
+    await until(() => state(page), [false, 'true']);
+    assert.match((await page.texts('#linear .problem p'))[0], /cannot read a key.*LINEAR_READ_KEY/);
+    const calls = linear.keyCalls().length;
+    await page.click('#linear-on');
+    assert.deepEqual([await state(page), linear.keyCalls().length], [[false, 'true'], calls]);
+    linear.setKey('lin_api_FAKE');
+    await page.click('#linear button', 'Check again');
+    await until(() => state(page), [false, 'false']);
+    assert.equal(linear.asked.length, 0, 'nothing is asked while it is off');
+
+    await page.click('#linear-on');
+    await until(() => teams(page), ['Shop false', 'Warehouse false', 'Atlas false']);
+    assert.deepEqual(await state(page), [true, 'false']);
+    // Two quick picks, the first of which is slow.
+    const slow = page.fault('api/linear', 'hold');
+    await page.click('#linear li label', 'Shop');
+    await slow.hit();
+    await page.click('#linear li label', 'Warehouse');
+    assert.deepEqual(await teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+    slow.end();
+    const other = await browser.page(t, url);
+    await toSettings(other);
+    await until(async () => {
+      await other.eval(() => { dispatchEvent(new Event('focus')); });
+      return teams(other);
+    }, ['Shop true', 'Warehouse true', 'Atlas false']);
+    assert.deepEqual(await teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+
+    const refused = page.fault('api/linear', 500);
+    await page.click('#linear li label', 'Shop');
+    await refused.hit();
+    await until(() => teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+    assert.deepEqual(await page.texts('#linear .problem p'), ['Not saved: refused.']);
+
+    // The first of two changes is saved, and then the server answers nothing more.
+    const first = page.fault('api/linear', 'hold');
+    await page.click('#linear li label', 'Atlas');
+    await first.hit();
+    await page.click('#linear-on');
+    const down = page.fault('api/linear', 500, Infinity);
+    first.end();
+    await down.hit();
+    await until(() => page.texts('#linear .problem p'), ['Not saved: refused.']);
+    await until(async () => [(await state(page))[0], await teams(page)], [true, ['Shop true', 'Warehouse true', 'Atlas true']]);
+    down.end();
+
+    await other.click('#linear-on');
+    await until(() => state(other), [false, 'false']);
+    await other.eval(() => { location.href = location.pathname.replace(/t\/[^/]+\//, ''); });
+    await until(() => other.texts('#linear .about'), ['Linear is set for each tenant. Open one, then its settings.']);
+  });
+
+  /** The settings with a look at Linear on its way, which is the oldest request of the page that has not ended. */
+  async function withOldLook(t: TestContext, outcome: 'hold' | 'hold-reply') {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const pages = await startPages(t, (await fakeLinear(t, folder)).env);
+    const page = await browser.page(t, await pages.brief('linear-desk', workstream('a', decision)));
+    await page.click('#header-icons a[aria-label=Settings]');
+    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    const old = page.fault('api/linear', outcome);
+    return {
+      page, old,
+      async look() {
+        await page.eval(() => { dispatchEvent(new Event('focus')); });
+        await old.hit();
+      },
+      state: async () => [await page.eval(() => document.querySelector<HTMLInputElement>('#linear-on')!.checked), ...await page.texts('#linear .problem p')],
+    };
+  }
+
+  for (const [outcome, isOn, message] of [[500, false, 'Not saved: refused.'], ['lost-reply', true, 'Not saved: Failed to fetch.']] as const) {
+    test(`an old look at Linear that ends after a change that failed (${outcome}) shows nothing`, async (t) => {
+      const { page, old, look, state } = await withOldLook(t, 'hold-reply');
+      page.fault('api/linear', outcome);
+      const newer = page.fault('api/linear', 'hold-reply');
+      await look();
+      await page.click('#linear-on');
+      await newer.hit();
+      assert.deepEqual(await state(), [false, message]);
+      const answers = () => page.eval(() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('api/linear')).length);
+      const before = await answers();
+      old.end();
+      await until(async () => await answers() > before, true);
+      await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.deepEqual(await state(), [false, message]);
+      newer.end();
+      await until(state, [isOn, message]);
+    });
+  }
+
+  test('an old look at Linear that gets no answer leaves the message of a change that failed after it', async (t) => {
+    const { page, look, state } = await withOldLook(t, 'hold');
+    page.fault('api/linear', 500);
+    await page.eval(() => {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      AbortSignal.timeout = (ms) => {
+        const signal = timeout(ms === 15_000 ? 3_000 : ms);
+        signal.addEventListener('abort', () => { (window as any).__isOver = true; });
+        return signal;
+      };
+    });
+    await look();
+    await page.click('#linear-on');
+    await until(state, [false, 'Not saved: refused.']);
+    await page.until(() => (window as any).__isOver, true);
+    await page.eval(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.deepEqual(await state(), [false, 'Not saved: refused.']);
+  });
+
   test('the start page opens again after a reload, and lists what is new with the focus kept when the user comes back', async (t) => {
     const pages = await startPages(t);
     const url = await pages.brief('start-desk', workstream('a', decision));
@@ -757,7 +904,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
   });
 
   /** A server of a copy of the pages, which can stop, change and start again at the same address. */
-  async function restartable(t: TestContext) {
+  async function restartable(t: TestContext, env: Record<string, string> = {}) {
     const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-restart-')));
     const [home, copy] = ['home', 'agent-pages'].map((name) => join(scratch, name));
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
@@ -776,6 +923,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       AGENT_PAGES_URL: '',
       AGENT_PAGES_PORT: String(port),
       PATH: `${scratch}:${process.env.PATH}`,
+      ...env,
     });
     let server = start();
     t.after(async () => {
@@ -845,6 +993,54 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     for (const [page] of open) {
       assert.deepEqual([await page.eval(() => (window as any).__old), await page.eval(caret)], [true, 2]);
     }
+  });
+
+  test('a Brief that says that the key cannot be read lists the tickets once a new server can read it', async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    const server = await restartable(t, linear.env);
+    const url = await server.brief({});
+    const root = new URL('../..', url).href;
+    await turnOn(root, SHOP);
+    linear.setKey(null);
+    await fetch(`${root}api/linear/check`, { method: 'POST' });
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => page.texts('.tickets .about p'), ['The server cannot read the key.']);
+    await page.eval(() => { (window as any).__old = true; });
+    await server.stop();
+    linear.setKey('lin_api_FAKE');
+    const [asked, keys] = [linear.asked.length, linear.keyCalls().length];
+    server.start();
+    await until(() => page.texts('.tickets > summary'), ['Your tickets (3)']);
+    assert.equal(await page.eval(() => (window as any).__old), true, 'without a reload');
+    assert.deepEqual([linear.asked.length - asked, linear.keyCalls().length - keys], [1, 1]);
+  });
+
+  test('a Brief that waits for a key asks once for each view, and nothing goes to Linear', async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    const pages = await startPages(t, linear.env);
+    const push = (headline: string) => pages.brief('waiting-desk', workstream('a', { headline }));
+    const url = await push('View 0');
+    const root = new URL('../..', url).href;
+    await turnOn(root, SHOP);
+    linear.setKey(null);
+    await fetch(`${root}api/linear/check`, { method: 'POST' });
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => page.texts('.tickets .about p'), ['The server cannot read the key.']);
+    const count = (path: string) => page.eval((end) => performance.getEntriesByType('resource').filter(({ name }) => name.includes(end)).length, path);
+    const [asked, keys, tickets, views] = [linear.asked.length, linear.keyCalls().length, await count('api/tickets'), await count('api/view')];
+    for (const n of [1, 2, 3]) {
+      await push(`View ${n}`);
+      await until(() => page.texts('.headline'), [`View ${n}`]);
+    }
+    await until(async () => await count('api/tickets') > tickets, true);
+    assert.ok(await count('api/tickets') - tickets <= await count('api/view') - views);
+    assert.deepEqual([linear.asked.length, linear.keyCalls().length], [asked, keys]);
   });
 
   test('a Grill with text that is not saved offers the update of a new server, and one without reloads', async (t) => {

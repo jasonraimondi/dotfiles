@@ -264,8 +264,12 @@ test('a push that replaces the server opens no tab when an open one connects aga
   const { scratch, pushRound, pushBrief, opened } = scratchAgents(t, await freePort());
   const pages = olderPages(scratch);
   const grills = pageOf(await pushRound('first', { pages }));
+  const serverPid = async () => (await (await fetch(`${grills}api/ping`)).json()).pid;
+  const older = await serverPid();
   const tab = await openTab(grills);
   const reconnected = tab.ended.then(async () => {
+    await until(() => serverPid().then((pid) => pid !== older, () => false), true);
+    // A browser takes a while too, so the push asks for open tabs before this one is back.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     return openTab(grills);
   });
