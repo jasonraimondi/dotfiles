@@ -1201,7 +1201,8 @@ async function loadSession() {
   // An older answer that arrives late lacks the newest questions, and would take their cards off the page.
   if (id !== current || load < newestShown) return;
   newestShown = load;
-  askSessionLater();
+  // This answer can be older than a load that failed, whose next try must stay.
+  if (load === loads) askSessionLater();
   const isFirst = shown === null;
   show(data, isFirst, asked);
   if (isFirst) returnToPlace();
