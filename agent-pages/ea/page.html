@@ -421,6 +421,7 @@ let waitsFor = '';
 let submitted = null;
 // Whether a view has changed what Submit sends since the user pressed it.
 let isOutdated = false;
+let isPressed = false;
 let connectionStatus = 'connecting';
 let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
@@ -483,6 +484,25 @@ const leaveField = (target, draft = target.draft, release = releaseAnswer) => ()
     draw();
   }
 };
+const isHolding = (target) => Object.keys(target.held).length > 0;
+/** Shows what another page saved in the fields that the user is not in, and returns whether there was any. */
+function releaseHeld(activeId) {
+  let isReleased = false;
+  for (const answer of answers.values()) {
+    if (!isHolding(answer)) continue;
+    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
+    releaseAnswer(answer);
+    answer.saved = '';
+    answer.editSaved = '';
+    isReleased = true;
+  }
+  if (isHolding(overall) && activeId !== 'overall-notes') {
+    releaseInput(overall);
+    overall.saved = '';
+    isReleased = true;
+  }
+  return isReleased;
+}
 const toggleFold = (key) => (e) => {
   if (e.currentTarget.open) openFolds.add(key);
   else openFolds.delete(key);
@@ -1496,7 +1516,7 @@ function Brief() {
         ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
-      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+      <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
     </div>
   `;
 }
@@ -1884,6 +1904,13 @@ function tellSent() {
   refused = null;
 }
 
+/** Runs before the field that he is in loses the focus. Losing it shows what another page saved there, too late for him to read. */
+function pressSubmit() {
+  if (sending) return;
+  isPressed = true;
+  isOutdated = [overall, ...answers.values()].some(isHolding);
+}
+
 async function submit(e) {
   if (sending) return;
   const button = e.currentTarget;
@@ -1893,7 +1920,8 @@ async function submit(e) {
   let mine = null;
   sending = true;
   refused = null;
-  isOutdated = false;
+  if (!isPressed) isOutdated = false;
+  isPressed = false;
   isSlow = false;
   waitsFor = WAITS_FOR_SAVE;
   const slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
@@ -1915,7 +1943,8 @@ async function submit(e) {
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'some answers did not save');
     }
     requireUploaded(uploadTargets());
-    if (isOutdated) throw new Error(OUTDATED);
+    // A field that he is still in can show a text that the server no longer has.
+    if (releaseHeld(null) || isOutdated) throw new Error(OUTDATED);
     const keys = [...answers].filter(([, a]) => ready(a)).map(([key]) => key);
     // A view that came in the meantime has shown that the server took the Submit he repeats.
     if (!submitted && keys.length === 0 && !overall.input.notes.trim()) {
@@ -1964,17 +1993,7 @@ draw();
 addEventListener('hashchange', () => {
   if (!view) return;
   const activeId = document.hasFocus() ? document.activeElement?.id : null;
-  for (const answer of answers.values()) {
-    if (!answer.held || Object.keys(answer.held).length === 0) continue;
-    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
-    releaseAnswer(answer);
-    answer.saved = '';
-    answer.editSaved = '';
-  }
-  if (Object.keys(overall.held).length > 0 && activeId !== 'overall-notes') {
-    releaseInput(overall);
-    overall.saved = '';
-  }
+  releaseHeld(activeId);
   select();
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);

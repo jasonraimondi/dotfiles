@@ -1134,3 +1134,33 @@ test('a draft that another device clears does not stay as if it were saved, and 
   releaseAnswer(answer);
   assert.deepEqual([locked(answer), answer.picked, answer.notes], [true, ['Yes'], 'old']);
 });
+
+test('an answer that another device clears stays whole while the user is in one of its texts, and is saved as he sees it', () => {
+  const item = action('One');
+  const sent = { picked: ['Yes'], notes: 'old', edit: edit('Sent'), at: '10:00' };
+  const texts = { notes: { notes: 'mine yet' }, edit: { edit: edit('Mine yet') } };
+  for (const [busy, typed] of Object.entries(texts)) {
+    const answer = Object.assign(shown({ item, sent }), { kind: 'action' });
+    enter(answer, { picked: [], notes: 'mine', edit: edit('Mine'), unclear: true });
+    save(answer, 2);
+    for (const asked of [3, 4]) {
+      Object.assign(answer, merge(answer, { item, sent }, asked, [busy], true));
+      assert.deepEqual([answer.picked, answer.notes, answer.edit?.text, answer.unclear], [[], 'mine', 'Mine', true], busy);
+    }
+    assert.equal(ready(answer), false);
+
+    const left = structuredClone(answer);
+    releaseAnswer(left);
+    assert.deepEqual([locked(left), left.picked, left.notes, left.edit?.text, left.unclear], [true, ['Yes'], 'old', 'Sent', false], busy);
+
+    enter(answer, typed);
+    assert.deepEqual(conflicts(answer), [busy]);
+    keepMine(answer);
+    const { picked, notes, edit: message, unclear, changed } = toSave(answer);
+    assert.deepEqual(
+      { picked, notes, message: message?.text, unclear, changed: changed.toSorted() },
+      { picked: [], notes: 'mine', message: 'Mine', unclear: true, ...(busy === 'notes' ? { notes: 'mine yet' } : { message: 'Mine yet' }), changed: ['edit', 'notes', 'picked', 'unclear'] },
+      busy,
+    );
+  }
+});

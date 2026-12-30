@@ -789,18 +789,21 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
   test('a brief draws cleanly from a server that has no attach link', async (t) => {
     const pages = await startPages(t);
     const brief = (id: string) => pages.brief('older-attach', workstream(id, decision));
-    const page = await browser.page(t, await brief('now'));
+    // In place before the page asks for its first view, because one that is still on its way can bring the next brief.
+    const page = await browser.page(t, await brief('now'), {
+      before: () => {
+        const real = window.fetch;
+        window.fetch = async (...args) => {
+          const res = await real(...args);
+          if (!String(args[0]).endsWith('api/view') || !(window as any).__isOlder) return res;
+          const { links: { attach, ...links }, ...view } = await res.json();
+          return Response.json({ ...view, links });
+        };
+      },
+    });
     assert.equal((await page.texts('button.attach')).length, 2);
 
-    await page.eval(() => {
-      const real = window.fetch;
-      window.fetch = async (...args) => {
-        const res = await real(...args);
-        if (!String(args[0]).endsWith('api/view')) return res;
-        const { links: { attach, ...links }, ...view } = await res.json();
-        return Response.json({ ...view, links });
-      };
-    });
+    await page.eval(() => { (window as any).__isOlder = true; });
     await brief('later');
     await until(() => page.texts('.workstream h2'), ['later']);
     assert.deepEqual(await page.texts('button.attach'), []);

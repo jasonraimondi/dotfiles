@@ -111,7 +111,7 @@ export const showsSent = (answer) => {
 
 /** Whether Submit sends this answer. */
 export const ready = (answer) =>
-  !locked(answer) && answered(answer) && !showsSent(answer) && conflicts(answer).length === 0;
+  !locked(answer) && answered(answer) && (answer.hasServerDraft || unsaved(answer)) && conflicts(answer).length === 0;
 
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
@@ -300,21 +300,25 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
   const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
   const allSaved = !FIELDS.some(isUnsaved);
-  // A saved text whose draft is gone was cleared on another page, so it is no longer the user's own.
+  // A saved text whose draft is gone was cleared on another page, so it is no longer the user's own once he leaves it.
+  // Until then the whole answer stays, because what he types next is saved with the pick that he sees beside it.
+  const holdsAll = sameReopened && allSaved && !locked(old) && !isCleared(old) && busy.length > 0 &&
+    FIELDS.some((field) => !same(fieldValue(old, field), server[field]));
   const own = (field) => isUnsaved(field) || (sameReopened && (!allSaved || isCleared(old)));
+  const keeps = (field) => own(field) || holdsAll;
   const remote = draft ?? sent;
 
-  let notes = own('notes') ? old.notes : remote?.notes ?? '';
-  if (!own('notes') && !locked(old) && busy.includes('notes') && old.item !== null && !same(notes, old.notes)) {
-    held.notes = notes;
+  let notes = keeps('notes') ? old.notes : remote?.notes ?? '';
+  if (!own('notes') && !locked(old) && busy.includes('notes') && old.item !== null && (holdsAll || !same(notes, old.notes))) {
+    held.notes = remote?.notes ?? '';
     notes = old.notes;
   }
 
-  let edit = mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit'));
+  let edit = mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit') || (holdsAll && !busy.includes('edit')));
   if (!isUnsaved('edit') && !locked(old) && busy.includes('edit') && old.item !== null) {
     const oldText = edited(old) ? old.edit.text : null;
     const nextText = edit && isEdit(item.message, edit.text) ? edit.text : null;
-    if (!same(nextText, oldText)) {
+    if (holdsAll || !same(nextText, oldText)) {
       held.edit = edit;
       edit = old.edit;
     }
@@ -333,8 +337,8 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     item,
     mode: 'open',
     // A pick answers the exact words it was made on, and "Explain this" is about them.
-    picked: !own('picked') ? remote?.picked ?? [] : asksOther ? [] : old.picked,
-    unclear: !own('unclear') ? remote?.unclear ?? false : !asksOther && old.unclear,
+    picked: !keeps('picked') ? remote?.picked ?? [] : asksOther ? [] : old.picked,
+    unclear: !keeps('unclear') ? remote?.unclear ?? false : !asksOther && old.unclear,
     notes,
     edit,
     editing: old.editing,
@@ -343,7 +347,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     agentText,
     attachments: mergeAttachments(
       remote?.attachments,
-      own('notes') || draft || 'notes' in held ? old.attachments : [],
+      keeps('notes') || draft || 'notes' in held ? old.attachments : [],
     ),
     known,
     base,
