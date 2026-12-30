@@ -100,8 +100,18 @@ export const answered = (answer) =>
   (answer.kind !== 'decision' && (answer.notes.trim() !== '' || edited(answer) || answer.unclear));
 export const unsaved = (answer) => FIELDS.some((field) => field in answer.base);
 
+const isCleared = (answer) => FIELDS.every((field) => isBlank(fieldValue(answer, field)));
+
+/** Whether an answer that is open shows only what the agent holds already. */
+export const showsSent = (answer) => {
+  if (locked(answer) || answer.hasServerDraft || !answer.sent || unsaved(answer)) return false;
+  const sent = serverValues(null, answer.sent);
+  return FIELDS.every((field) => same(fieldValue(answer, field), sent[field]));
+};
+
 /** Whether Submit sends this answer. */
-export const ready = (answer) => !locked(answer) && answered(answer) && conflicts(answer).length === 0;
+export const ready = (answer) =>
+  !locked(answer) && answered(answer) && !showsSent(answer) && conflicts(answer).length === 0;
 
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
@@ -145,7 +155,7 @@ export function enter(answer, values) {
  * server takes a mark that is left out from the sent answer, so a save always names one that was taken back.
  */
 export function toSave(answer) {
-  answer.triedBlank ||= FIELDS.every((field) => isBlank(fieldValue(answer, field)));
+  answer.triedBlank ||= isCleared(answer);
   const changed = Object.keys(answer.base);
   /** @type {Record<string, unknown[]>} */
   const base = {};
@@ -230,13 +240,15 @@ function mergeAttachments(saved = [], local = []) {
  * Returns what changes in `old` when a view shows this item, draft, sent answer and undone message. `asked` is the time
  * the page asked for the view: it cannot hold what the server confirmed later.
  * Whatever is not saved wins and keeps the item open. Whatever is saved follows the server, except fields in `busy`
- * whose incoming change is held until the user leaves the field.
+ * whose incoming change is held until the user leaves the field. An answer that the user opened again stays open while
+ * he `isIn` it, so that what he types next has a place to go.
  * @param {ReturnType<typeof emptyAnswer>} old
  * @param {{ item: any; draft?: any; sent?: any; undone?: string }} view
  * @param {number} asked
  * @param {string[]} [busy]
+ * @param {boolean} [isIn]
  */
-export function merge(old, { item, draft = null, sent = null, undone = undefined }, asked, busy = []) {
+export function merge(old, { item, draft = null, sent = null, undone = undefined }, asked, busy = [], isIn = false) {
   const agentText = undone ?? sent?.edit?.text ?? null;
   const server = serverValues(draft, sent);
   const known = { ...old.known };
@@ -287,7 +299,9 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   unsure ||= hasServerDraft !== Boolean(draft);
   const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
   const sameReopened = Boolean(!draft && sent && old.reopened !== undefined && sent.at === old.reopened);
-  const own = (field) => isUnsaved(field) || sameReopened;
+  const allSaved = !FIELDS.some(isUnsaved);
+  // A saved text whose draft is gone was cleared on another page, so it is no longer the user's own.
+  const own = (field) => isUnsaved(field) || (sameReopened && (!allSaved || isCleared(old)));
   const remote = draft ?? sent;
 
   let notes = own('notes') ? old.notes : remote?.notes ?? '';
@@ -307,7 +321,8 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   }
 
   const hasHeld = Object.keys(held).length > 0;
-  if (!draft && sent && !FIELDS.some(isUnsaved) && !hasHeld) {
+  const onlySent = !draft && sent && allSaved && !hasHeld;
+  if (onlySent && !(isIn && !locked(old) && old.reopened !== undefined)) {
     return {
       item, mode: sent.at, picked: sent.picked, notes: sent.notes, edit: sent.edit ?? null, unclear: sent.unclear ?? false,
       editing: false, reopened: undefined, sent, agentText, attachments: sent.attachments ?? [],
@@ -323,7 +338,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     notes,
     edit,
     editing: old.editing,
-    reopened: draft && sent ? sent.at : old.reopened,
+    reopened: (draft && sent) || onlySent ? sent.at : old.reopened,
     sent: sent ?? null,
     agentText,
     attachments: mergeAttachments(

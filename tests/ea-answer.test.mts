@@ -1076,3 +1076,61 @@ test('merge does not hold or unlock a locked submitted answer even when its read
   releaseAnswer(answer);
   assert.equal(locked(answer), true);
 });
+
+/** A sent answer that the user opened with Change and cleared, as the server then has it. */
+function clearedAnswer(sent: { picked: string[]; notes: string; at: string }) {
+  const answer = Object.assign(shown({ item: action('One'), sent }), { kind: 'question' });
+  enter(answer, { picked: sent.picked, notes: sent.notes, edit: null, unclear: false });
+  save(answer, 2);
+  enter(answer, { picked: [], notes: '' });
+  save(answer, 3);
+  return answer;
+}
+
+test('a cleared answer stays open while the user is in it, takes what he types next, and closes once he has left', () => {
+  const sent = { picked: ['Yes'], notes: 'old', at: '10:00' };
+  const view = { item: action('One'), sent };
+  const answer = clearedAnswer(sent);
+  for (const asked of [4, 5]) {
+    Object.assign(answer, merge(answer, view, asked, ['notes'], true));
+    assert.equal(locked(answer), false);
+    assert.deepEqual([answer.picked, answer.notes, answer.held], [[], '', {}]);
+    assert.equal(keepsSent(answer), true);
+    assert.equal(unsaved(answer), false);
+  }
+
+  const typing = structuredClone(answer);
+  enter(typing, { notes: 'x' });
+  assert.deepEqual(conflicts(typing), []);
+  const { picked, notes, changed, base } = toSave(typing);
+  assert.deepEqual({ picked, notes, changed }, { picked: [], notes: 'x', changed: ['notes', 'picked'] });
+  assert.deepEqual([base.notes[0], base.picked[0]], ['old', ['Yes']]);
+
+  arrive(answer, view, 6);
+  assert.deepEqual([locked(answer), answer.picked, answer.notes], [true, ['Yes'], 'old']);
+});
+
+test('an answer that another device sends does not close the one the user has open, and is not to be sent again', () => {
+  const answer = clearedAnswer({ picked: ['Yes'], notes: '', at: '10:00' });
+  const newer = { item: action('One'), sent: { picked: ['No'], notes: '', at: '10:05' } };
+  Object.assign(answer, merge(answer, newer, 4, ['notes'], true));
+  assert.deepEqual([locked(answer), answer.picked, answer.reopened], [false, ['No'], '10:05']);
+  assert.equal(ready(answer), false);
+
+  enter(answer, { notes: 'because' });
+  assert.equal(ready(answer), true);
+  assert.deepEqual(conflicts(answer), []);
+  const { picked, notes, changed } = toSave(answer);
+  assert.deepEqual({ picked, notes, changed }, { picked: ['No'], notes: 'because', changed: ['notes'] });
+});
+
+test('a draft that another device clears does not stay as if it were saved, and its text waits until the user leaves', () => {
+  const sent = { picked: ['Yes'], notes: 'old', at: '10:00' };
+  const answer = Object.assign(shown({ item: action('One'), sent }), { kind: 'question' });
+  enter(answer, { picked: [], notes: 'mine' });
+  save(answer, 2);
+  Object.assign(answer, merge(answer, { item: action('One'), sent }, 3, ['notes'], true));
+  assert.deepEqual([locked(answer), answer.notes, answer.held], [false, 'mine', { notes: 'old' }]);
+  releaseAnswer(answer);
+  assert.deepEqual([locked(answer), answer.picked, answer.notes], [true, ['Yes'], 'old']);
+});

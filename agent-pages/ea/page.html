@@ -337,7 +337,7 @@ import { blocks, clipboardTypes } from '../../message.mjs';
 import {
   agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
   followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, statusBesideCount, takeNewer,
+  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, showsSent, statusBesideCount, takeNewer,
   takeTheirs, toSave, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
@@ -642,13 +642,13 @@ const toSend = (answer) =>
   !locked(answer) && answered(answer) ? JSON.stringify([answer.picked, answer.notes, edited(answer) && answer.edit.text, answer.unclear]) : '';
 
 /** Brings the answer of one item up to the view just loaded, which was asked for at time `asked`. */
-function updateAnswer(key, kind, item, asked, newBrief, busy = []) {
+function updateAnswer(key, kind, item, asked, newBrief, busy, isIn) {
   const old = answers.get(key);
   const answer = old ?? makeAnswer(key, kind);
   const { item: before, mode } = answer;
   const shownBefore = toSend(answer);
   const hadConflict = conflicts(answer).length > 0;
-  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy));
+  Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy, isIn && !answer.isSubmitted));
   answers.set(key, answer);
   if (old && !locked(answer) && toSend(answer) !== shownBefore) isOutdated = true;
   const reworded = old && !sameWords(before, item);
@@ -799,6 +799,7 @@ function OverallConflict() {
 
 function changed(answer, values, delay, target = 'notes', keepUploadError = false) {
   answer.savedTarget = target;
+  answer.isSubmitted = false;
   if (target !== 'edit' && !keepUploadError) answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
@@ -815,7 +816,7 @@ function Item({ answer }) {
   const canAttach = Boolean(view.links.attach) && !isLocked;
   const kept = keepsSent(answer);
   const hasConflict = conflicts(answer).length > 0;
-  const state = hasConflict ? 'conflict' : isLocked || kept ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const state = hasConflict ? 'conflict' : isLocked || kept || showsSent(answer) ? 'sent' : answered(answer) ? 'ready' : 'open';
   const conflictName = kind === 'question' ? (item.header || item.question) : kind === 'concern' ? item.title : item.text;
   const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
@@ -902,7 +903,7 @@ function Item({ answer }) {
   }
 
   return html`
-    <details class="item" open=${answer.opened} data-state=${state} onToggle=${(e) => { answer.opened = e.currentTarget.open; }}>
+    <details class="item" data-answer=${key} open=${answer.opened} data-state=${state} onToggle=${(e) => { answer.opened = e.currentTarget.open; }}>
       <summary id=${`${key}/summary`}>
         ${parts.before}
         <h4>${parts.title}</h4>
@@ -978,7 +979,7 @@ function Settled({ answer }) {
   }
 
   return html`
-    <li class=${vetoed ? 'vetoed' : null}>
+    <li data-answer=${key} class=${vetoed ? 'vetoed' : null}>
       ${isLocked
         ? html`<span class="veto">Vetoed</span>`
         : html`<label class="veto"><input type="checkbox" id=${box} aria-describedby=${words} checked=${vetoed} onChange=${toggle} />Veto</label>`}
@@ -1649,6 +1650,8 @@ function show(next, asked) {
   const release = holdComposer();
   const focused = document.activeElement;
   const activeId = document.hasFocus() ? focused?.id : null;
+  // The caret is still in the field when the user comes back from another window.
+  const inKey = focused?.closest('[data-answer]')?.dataset.answer;
   const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const before = view;
   const newBrief = before !== null && next.n !== before.n;
@@ -1680,7 +1683,7 @@ function show(next, asked) {
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
       const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
-      if (updateAnswer(key, kind, item, asked, newBrief, busy)) wsFresh += 1;
+      if (updateAnswer(key, kind, item, asked, newBrief, busy, key === inKey)) wsFresh += 1;
     }
     if (wsFresh > 0) {
       fresh.push(ws);
@@ -1921,6 +1924,8 @@ async function submit(e) {
       return;
     }
     for (const target of uploadTargets()) target.uploadError = '';
+    // On a phone the focus stays in the field when he taps Submit.
+    for (const key of keys) answers.get(key).isSubmitted = true;
     const body = { brief: view.n, edits, seen: seenSnapshot() };
     // The same answers without a save since are the same Submit, which the server must not take twice.
     const content = JSON.stringify([body, uploadTargets().map((a) => a.savedAt ?? a.confirmedAt)]);

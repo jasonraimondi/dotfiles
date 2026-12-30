@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions,
-  startBrowser, startPages, until, vetoes, workstream,
+  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
+  startBrowser, startPages, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
@@ -1047,13 +1047,140 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     assert.equal(drafted(), undefined);
     await pages.brief('both', workstream('a', { actions: [{ id: 'gate', text: 'Send it.' }], headline: 'Pushed.' }));
     await until(() => page.texts('.headline'), ['Pushed.']);
-    // A view that the page asks for after the reply closes the answer again, and "Saved" goes with it.
-    page.fault('api/view', 'hold', Infinity);
     held.end();
     await until(() => page.texts('.item .saved'), ['Saved']);
     assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Blank, so your sent answer stays: Done · old']);
     assert.equal(await page.eval(() => (document.getElementById('a/gate/Done') as HTMLInputElement).checked), false);
     assert.equal(drafted(), undefined);
+  });
+
+  /** Sends a pick and a note, opens the answer again with Change and leaves both empty, with the focus in the note. */
+  async function clearSent(page: Page, pages: Pages, note: string) {
+    const drafted = () => deskOf(pages, 'both').drafts['a/gate'];
+    await page.click('[id="a/gate/Yes"]');
+    if (note) {
+      await page.click('[id="a/gate/notes"]');
+      await page.type(note);
+    }
+    await page.click('#send .primary');
+    await until(() => sentLine(page), 'Sent 1 answer');
+    await page.click('.item summary');
+    await page.click('.item button', 'Change');
+    await until(() => drafted()?.picked, ['Yes']);
+    await page.click('.item button', 'Clear selection');
+    await page.click('[id="a/gate/notes"]');
+    if (note) {
+      await page.eval(() => (document.activeElement as HTMLTextAreaElement).select());
+      await page.press('Backspace');
+    }
+    await until(drafted, undefined);
+    await until(() => page.texts('.item .saved'), ['Saved']);
+  }
+  const push = async (page: Page, pages: Pages, headline: string) => {
+    await pages.brief('both', workstream('a', { ...decision, headline }));
+    await until(() => page.texts('.headline'), [headline]);
+  };
+
+  test('a push leaves a cleared answer open while the user is in its note, and closes it once he has left', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await clearSent(page, pages, 'old');
+    const stays = ['Blank, so your sent answer stays: Yes · old'];
+    for (const headline of ['One.', 'Two.']) {
+      await push(page, pages, headline);
+      assert.deepEqual(await page.texts('.item .state'), stays);
+      assert.equal(await page.eval(focused), 'a/gate/notes');
+    }
+    assert.equal(deskOf(pages, 'both').drafts['a/gate'], undefined);
+    await page.type('new');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'new' });
+    assert.equal(await page.value('[id="a/gate/notes"]'), 'new');
+
+    for (const _ of 'new') await page.press('Backspace');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], undefined);
+    await until(() => page.texts('.item .saved'), ['Saved']);
+    await page.click('.headline');
+    await push(page, pages, 'Three.');
+    await until(() => page.texts('.item .state'), ['Sent: Yes · old']);
+    assert.equal(await page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
+  });
+
+  test('a push leaves an answer open while the user is on the pick or the "Explain this" that he took back', async (t) => {
+    for (const control of ['pick', 'explain']) {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await PAGES.brief.open(pages));
+      await clearSent(page, pages, '');
+      const desk = () => deskOf(pages, 'both').drafts['a/gate'];
+      const press = () => (control === 'pick' ? page.click('[id="a/gate/No"]') : page.click('.item .explain'));
+      const here = () => page.eval((name) => document.activeElement!.matches(name === 'pick' ? '[id="a/gate/No"]' : '.explain'), control);
+      await press();
+      await until(() => desk() !== undefined, true);
+      await press();
+      await until(desk, undefined);
+      await until(() => page.texts('.item .saved'), ['Saved']);
+      await push(page, pages, 'Pushed.');
+      assert.equal(await here(), true, control);
+      assert.deepEqual(await page.texts('.item .state'), ['Blank, so your sent answer stays: Yes'], control);
+      await page.press(' ');
+      await until(() => desk() !== undefined, true);
+    }
+  });
+
+  test('a push leaves a veto open while the user is in the reason that he emptied', async (t) => {
+    const pages = await startPages(t);
+    const brief = (headline: string) => pages.brief('both', workstream('a', { settled, headline }));
+    const page = await browser.page(t, await brief('One.'));
+    const desk = () => deskOf(pages, 'both').drafts['a/settled/gate'];
+    const reason = '[id="a/settled/gate/notes"]';
+    await page.click(vetoBox);
+    await page.type('why');
+    await page.click('#send .primary');
+    await until(() => page.texts('[id="a/settled/gate/change"]'), ['Change']);
+    await page.click('[id="a/settled/gate/change"]');
+    await until(() => desk()?.picked, ['Veto']);
+    await page.click(vetoBox);
+    await page.click(reason);
+    await page.eval(() => (document.activeElement as HTMLTextAreaElement).select());
+    await page.press('Backspace');
+    await until(desk, undefined);
+    await until(async () => (await page.texts('.settled .saved'))[0], 'Saved');
+    await brief('Two.');
+    await until(() => page.texts('.headline'), ['Two.']);
+    assert.equal(await page.eval(focused), 'a/settled/gate/notes');
+    await page.type('more');
+    await until(() => desk()?.notes, 'more');
+  });
+
+  test('an answer that another device sends leaves the one open that the user is in, and his next words go on top of it', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await clearSent(mine, pages, '');
+    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await other.click('.item summary');
+    await other.click('.item button', 'Change');
+    await until(() => PAGES.brief.picked(pages), ['Yes']);
+    await other.click('[id="a/gate/No"]');
+    await until(() => PAGES.brief.picked(pages), ['No']);
+    await other.click('#send .primary');
+    await until(() => mine.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    assert.equal(await mine.eval(focused), 'a/gate/notes');
+    assert.deepEqual(await mine.texts('#send .primary'), ['Submit']);
+    await mine.type('because');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: ['No'], notes: 'because' });
+    assert.deepEqual(await conflict(mine), []);
+  });
+
+  test('Submit closes an answer that was opened again, also when the focus stays in its note', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await PAGES.brief.open(pages));
+    await clearSent(page, pages, 'old');
+    await page.type('new');
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: [], notes: 'new' });
+    // Safari on a phone leaves the focus where it is when the user taps a button.
+    await page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.click());
+    await until(() => page.texts('.item .state'), ['Sent: new']);
+    await until(() => page.eval(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).readOnly), true);
   });
 
   test('a brief does not say "Sent" when Submit never arrived and another device sends another answer', async (t) => {
