@@ -1,6 +1,6 @@
 // What the pages share to draw themselves with Preact.
 import { h } from 'preact';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 import { lostConnection } from './answer.mjs';
 import { diffRows, inline } from './message.mjs';
@@ -225,7 +225,7 @@ export function autosave({ link, body, show, confirmed = () => {}, failed = () =
 }
 
 /** Copies `text`, or `types` / lazy `getTypes`, the same content for each type a paste may ask for. */
-export function CopyButton({ label, text, types, getTypes, name }) {
+export function CopyButton({ label, text, types, getTypes, name, class: className, buttonRef }) {
   const [result, setResult] = useState(null);
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -242,9 +242,29 @@ export function CopyButton({ label, text, types, getTypes, name }) {
     timer.current = setTimeout(() => setResult(null), 2000);
   }
   return html`
-    <button type="button" aria-label=${name} onClick=${copy}>${result ?? label}</button>
+    <button ref=${buttonRef} class=${className} data-label=${label} type="button" aria-label=${name} onClick=${copy}><span>${result ?? label}</span></button>
     <span class="sr-only" role="status" aria-live="polite">${result ?? ''}</span>
   `;
+}
+
+/**
+ * Copies the address of a session on a phone, where no link can lead to it in the Herdr app. Without an `address`, the
+ * session does not run, and `place` keeps the room of its button, so that nothing the user is about to tap moves.
+ */
+export function AddressButton({ address, place }) {
+  if (address) return html`<${LiveAddress} key=${address} address=${address} />`;
+  return place ? html`<button class="address" data-label=${`Copy ${place}`} type="button" disabled><span>${`Copy ${place}`}</span></button>` : null;
+}
+
+function LiveAddress({ address }) {
+  const button = useRef(null);
+  // The end of a session must not send a user of a keyboard or a screen reader back to the top of the page.
+  useLayoutEffect(() => () => {
+    if (document.activeElement !== button.current) return;
+    const next = button.current.closest('.pane, li').querySelector('.go') ?? button.current.closest('details')?.querySelector('summary');
+    next?.focus({ preventScroll: true });
+  }, []);
+  return html`<${CopyButton} buttonRef=${button} class="address" label=${`Copy ${address}`} text=${address} />`;
 }
 
 /** Brings the user back to the agent's terminal pane. */

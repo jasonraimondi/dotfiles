@@ -408,7 +408,7 @@ import { clockTime, conversations, duration, NEW } from '../../ea/conversation.j
 import { tickets } from '../../ea/tickets.js';
 import { ticketsOf } from '../../ea/ticket-state.mjs';
 import {
-  ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
+  AddressButton, ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
   PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS,
   SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
@@ -1178,7 +1178,7 @@ function Reference({ ws }) {
     block('In flight', inFlight.map(rich)),
     block('Done', done.map(rich)),
     block('Sessions', ws.sessions.map((s) => [
-      html`<strong>${s.name}</strong>`, ' ', html`<code>${s.terminal}</code>`,
+      html`<strong>${s.name}</strong>`, ' ', html`<code>${s.terminal}</code><${AddressButton} address=${s.address} />`,
       [s.agent, s.worktree].filter(Boolean).map((x) => ` · ${x}`),
       s.state ? html`<div>${rich(s.state)}</div>` : null,
       s.closeWhen ? html`<div>Close when: ${rich(s.closeWhen)}</div>` : null,
@@ -1625,7 +1625,7 @@ function Brief() {
             })}
           </time>` : null}
           ${view.links.focus && view.agentPane ? html`
-            <span class="pane">${`Agent pane: ${view.agentPane.label}`}<${GoButton} link=${view.links.focus} label=${view.agentPane.label} /></span>
+            <span class="pane">${`Agent pane: ${view.agentPane.label}`}<${GoButton} link=${view.links.focus} label=${view.agentPane.label} /><${AddressButton} address=${view.agentPane.address} place=${view.agentPane.host === 'herdr' && view.agentPane.id} /></span>
           ` : null}
         </div>
         <div class="tally">
@@ -2355,7 +2355,7 @@ connectEvents({
   onMessage: ({ kind, page }) => {
     if (kind === 'ea') return askEaLater(0);
     if (kind === 'tickets') return linear.ask();
-    if (page !== PAGE) load({ resend: kind !== 'draft' && kind !== 'conversation' });
+    if (page !== PAGE) load({ resend: !['draft', 'conversation', 'live'].includes(kind) });
   },
   onWake: ({ online }) => { load({ resend: online }).then(talk.flush); refreshPages(); refreshAttention(); },
   onStatus: (next) => { connectionStatus = next; draw(); },

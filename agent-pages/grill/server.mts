@@ -618,6 +618,13 @@ const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
   for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
 };
 
+const tellLive: Page['tellLive'] = (tabs, terminals) => {
+  for (const session of readSessions()) {
+    if (!session.agentPane || !terminals.has(session.agentPane.id)) continue;
+    for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'live' });
+  }
+};
+
 /** Returns what the reply says besides `ok`: a page whose save was `late` may show what is no longer so. */
 const saveDraft = async (tabs: Tabs, req: Request['req']): Promise<{ late?: true }> => {
   const body = await readJsonBody(req);
@@ -749,7 +756,7 @@ const move = async (tabs: Tabs, req: Request['req']) => {
   announce(tabs, session, { kind: 'moved' });
 };
 
-const sessionView = (id: string | null, { base, related }: Site) => {
+const sessionView = (id: string | null, { base, related, addressOf }: Site) => {
   const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
   const pictureHref = (name: string) => `${base}api/picture?${new URLSearchParams({ session: session.id, name })}`;
@@ -770,6 +777,7 @@ const sessionView = (id: string | null, { base, related }: Site) => {
   }));
   return {
     ...session,
+    ...(session.agentPane && { agentPane: { ...session.agentPane, ...addressOf(session.agentPane.id) } }),
     links: sessionLinks(session, base),
     related: related(session.agentPane?.id),
     rounds,
@@ -847,6 +855,7 @@ export const grillPage: Page = {
   localOnly: ['api/push', 'api/done', 'api/close'],
   waiting,
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
+  tellLive,
   related,
   openItems,
   handle,

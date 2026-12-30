@@ -2,7 +2,7 @@
 import { render } from 'preact';
 import { announce } from './pages.js';
 import { notificationState } from './settings.mjs';
-import { GoButton, html, sendNotification } from './ui.js';
+import { AddressButton, GoButton, html, sendNotification } from './ui.js';
 
 const TICK_MS = 30_000;
 const NOTIFIED = 'notified-block:';
@@ -30,7 +30,7 @@ const Row = ({ alert }) => html`
   <li data-kind=${alert.kind}>
     <strong>${headline(alert)}</strong>
     <span class="who">
-      ${alert.terminal && html`<b>${alert.terminal}</b>`} ${alert.agent} ${alert.tenantName && html`<span class="where">
+      ${alert.terminal && html`<b>${alert.terminal}</b><${AddressButton} address=${alert.address} />`} ${alert.agent} ${alert.tenantName && html`<span class="where">
         in ${alert.tenantHref ? html`<a href=${alert.tenantHref}>${alert.tenantName}</a>` : alert.tenantName}
       </span>`}
     </span>

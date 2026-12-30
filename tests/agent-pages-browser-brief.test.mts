@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action, type Browser, caret, chrome, claude, decision, focused, label, measureColors, type Page, pasteFile, picksOfAll, question, questions, reply, settled,
-  startBrowser, startPages, threeKinds, threeTenantBriefs, until, update, vetoBox, vetoes, workstream,
+  startBrowser, startPages, terminal, threeKinds, threeTenantBriefs, until, update, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { numbered } from '../agent-pages/ea/server.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -1174,6 +1175,108 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.deepEqual([await desktop.eval(focused), await desktop.value('[id="a/gate/notes"]'), await desktop.eval(caret)], ['a/gate/notes', 'haXlf', 3]);
   });
 
+  test('on a phone each session that runs in Herdr has a button that copies its address, and nothing moves when its words change', async (t) => {
+    const pages = await startPages(t);
+    const agentPane = { host: 'herdr', id: 't5', label: 'Herdr t5', bin: '/x/herdr-app', raise: ['-b', 'x'] };
+    const sessions = [['t42', 'Build'], ['t43', 'Ended'], ['F0C2-11', 'In Rex']].map(([address, name]) => ({ terminal: address, name, agent: 'claude' }));
+    const url = await pages.briefWith('addresses', { agentPane }, workstream('a', { ...decision, sessions }));
+    pages.herdr.snapshot(terminal('t42', tmpdir(), null), terminal('t5', tmpdir(), null), { ...terminal('t43', tmpdir(), null), state: 'finished' });
+    const open = (touch: boolean, width = 390) => browser.page(t, url, {
+      width, touch,
+      before: () => {
+        // Over plain HTTP a page gets no clipboard, and the copy goes through a selected field.
+        Object.defineProperty(window, 'isSecureContext', { value: false });
+        document.execCommand = () => {
+          (window as any).copied = document.querySelector<HTMLTextAreaElement>('body > textarea')!.value;
+          return !(window as any).isRefused;
+        };
+      },
+    });
+    const [phone, desktop, narrow] = await Promise.all([open(true), open(false), open(true, 320)]);
+    for (const page of [phone, desktop]) await page.click('.reference summary', 'Sessions (3)');
+    await until(() => phone.texts('.address'), ['Copy t5', 'Copy t42']);
+    assert.deepEqual(await phone.texts('.reference li'), ['Build Copy t42 · claude', 'Ended t43 · claude', 'In Rex F0C2-11 · claude']);
+
+    const boxes = () => phone.eval(() => [...document.querySelectorAll('.top .pane, .address, .reference li')].map((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y + scrollY, width, height];
+    }));
+    const before = await boxes();
+    assert.deepEqual(await phone.eval(() => [...document.querySelectorAll('.address')].map((el) => {
+      const { width, height } = el.getBoundingClientRect();
+      return width >= 44 && height >= 44;
+    })), [true, true]);
+    for (const [i, address] of ['t5', 't42'].entries()) {
+      await phone.click('.address', `Copy ${address}`);
+      await until(async () => (await phone.texts('.address'))[i], 'Copied');
+      assert.equal(await phone.eval(() => (window as any).copied), address);
+      assert.deepEqual(await boxes(), before);
+    }
+    await until(() => phone.texts('.address'), ['Copy t5', 'Copy t42']);
+    await phone.eval(() => { (window as any).isRefused = true; });
+    await phone.click('.address', 'Copy t42');
+    await until(async () => (await phone.texts('.address'))[1], 'Failed: the browser did not allow the copy');
+    assert.deepEqual(await boxes(), before);
+
+    assert.deepEqual(await desktop.texts('.address'), []);
+    assert.deepEqual(await desktop.texts('.reference li'), ['Build t42 · claude', 'Ended t43 · claude', 'In Rex F0C2-11 · claude']);
+    pages.herdr.event('finished', 't42');
+    await until(() => phone.texts('.address'), ['Copy t5']);
+    await until(() => narrow.texts('.address'), ['Copy t5']);
+    const top = (page: Page) => page.eval(() => [...document.querySelectorAll('.top :is(h1, .pane, .go, .waiting, .summary, .requests)')].map((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y + scrollY, width, height];
+    }));
+    const shown = await Promise.all([phone, narrow].map(top));
+    await phone.eval(() => document.querySelector<HTMLElement>('.top .address')!.focus());
+    pages.herdr.event('finished', 't5');
+    for (const page of [phone, narrow]) await until(() => page.texts('.address'), []);
+    assert.deepEqual(await phone.texts('.top .pane'), ['Agent pane: Herdr t5 Go to session']);
+    assert.deepEqual(await Promise.all([phone, narrow].map(top)), shown);
+    assert.equal(await phone.eval(focused), 'go');
+    pages.herdr.event('restarted', 't5');
+    for (const page of [phone, narrow]) await until(() => page.texts('.address'), ['Copy t5']);
+    assert.deepEqual(await Promise.all([phone, narrow].map(top)), shown);
+
+    await phone.click('.top .address');
+    await until(() => phone.texts('.top .address'), ['Failed: the browser did not allow the copy']);
+    pages.herdr.event('created', 't6');
+    await pages.briefWith('addresses', { agentPane: { ...agentPane, id: 't6', label: 'Herdr t6' } }, workstream('a', { ...decision, sessions }));
+    await phone.until(() => document.querySelector('.top .pane')!.textContent!.includes('Herdr t6'), true);
+    assert.deepEqual(await phone.texts('.top .address'), ['Copy t6']);
+  });
+
+  test('sessions that end together load only the pages that show one of them, and once or twice', async (t) => {
+    const pages = await startPages(t);
+    const pane = (id: string) => ({ agentPane: { host: 'herdr', id, label: `Herdr ${id}`, bin: '/x/herdr-app', raise: ['-b', 'x'] } });
+    const listed = Array.from({ length: 15 }, (_, i) => ({ terminal: `t${i + 1}`, name: `Build ${i + 1}`, agent: 'claude' }));
+    const urls = [
+      await pages.briefWith('crowd', {}, workstream('a', { ...decision, sessions: listed })),
+      await pages.round('one', questions('a'), undefined, pane('t1')),
+      await pages.briefWith('others', pane('t30'), workstream('a', { ...decision, sessions: [{ terminal: 't31', name: 'Build', agent: 'claude' }] })),
+      await pages.round('other', questions('a'), undefined, pane('t32')),
+    ];
+    pages.herdr.snapshot(...[...listed.map((s) => s.terminal), 't30', 't31', 't32'].map((address) => terminal(address, tmpdir(), null)));
+    const open = await Promise.all(urls.map((url) => browser.page(t, url, { width: 390, touch: true })));
+    const [crowd, one, others, other] = open;
+    for (const page of [crowd, others]) await page.click('.reference summary');
+    await until(async () => (await crowd.texts('.reference .address')).length, 15);
+    for (const [page, address] of [[one, 't1'], [other, 't32']] as const) await until(() => page.texts('.session-bar .address'), [`Copy ${address}`]);
+    await until(() => others.texts('.address'), ['Copy t30', 'Copy t31']);
+    // What the first list and the opening of the pages told has to be over.
+    await sleep(3_500);
+    for (const page of open) await page.eval(() => performance.clearResourceTimings());
+    const asked = () => Promise.all(open.map((page) => page.eval(() => performance.getEntriesByType('resource').length)));
+
+    for (const { terminal: address } of listed) pages.herdr.event('finished', address);
+    await until(() => crowd.texts('.address'), []);
+    await until(() => one.texts('.address'), []);
+    await sleep(3_500);
+    const [ofCrowd, ...rest] = await asked();
+    assert.ok(ofCrowd >= 1 && ofCrowd <= 2, `${ofCrowd} requests`);
+    assert.deepEqual(rest, [1, 0, 0]);
+  });
+
   test('a brief without an agent pane loads cleanly with no "Go to session" button', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('no-pane', workstream('a', decision)));
@@ -1702,12 +1805,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
 
     const stale = await open(39, status(502));
     await until(() => summary(stale), ['Your tickets (3) Not up to date']);
-    assert.match(await about(stale), /^Linear does not answer\. This is from \d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
+    assert.match(await about(stale), /^Linear does not answer\. This is from (\w+ \d+, )?\d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
     assert.equal((await rows(stale)).length, 3);
     assert.deepEqual(await page.texts('.tickets .about button'), ['Try again'], 'the other page heard of it');
 
     const paused = await open(60, status(429, '', { 'retry-after': '1200' }));
-    await until(async () => /^Linear asked for a pause until \d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
+    await until(async () => /^Linear asked for a pause until (\w+ \d+, )?\d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
     assert.deepEqual(await paused.texts('.tickets .about button'), []);
 
     const refused = await open(90, status(401));
@@ -1974,7 +2077,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => states(page), [`SHOP-88 In Progress Draft an update ${old} 9 min ago`]);
     linear.ahead(10 * 60_000);
     await news(root);
-    await until(async () => /^SHOP-88 was In Progress at \d+:\d\d [AP]M$/.test((await states(page))[0]), true);
+    await until(async () => /^SHOP-88 was In Progress at (\w+ \d+, )?\d+:\d\d [AP]M$/.test((await states(page))[0]), true);
     assert.deepEqual(await differing(page), []);
 
     linear.fail(null);
