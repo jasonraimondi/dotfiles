@@ -18,6 +18,9 @@ in
   # pinentry, so GPG signing and `docker login` fail. Starting it at GUI login
   # keeps it in the Aqua session.
   #
+  # Every program the core starts without a shell inherits this PATH, because
+  # `serve` does not read the login shell's.
+  #
   # Tests activate into throwaway homes, but the launchd domain is per user, so
   # loading the agent there would collide with, or replace, the real one.
   launchd.agents.herdr-core-serve = lib.mkIf darwinOutsideTests {
@@ -27,6 +30,7 @@ in
         "${home}/.local/bin/herdr-core"
         "serve"
       ];
+      EnvironmentVariables.PATH = "${home}/.local/share/mise/shims:${home}/.local/bin:${home}/Library/pnpm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
       LimitLoadToSessionType = "Aqua";
       RunAtLoad = true;
       KeepAlive = false;
