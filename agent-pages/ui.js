@@ -346,13 +346,15 @@ function Diff({ rows }) {
   })}</pre>`;
 }
 
+const isTall = ({ picture }) => Boolean(picture) && picture.height > picture.width;
+
 function Figure({ context }) {
   const { caption, picture } = context;
   if (picture) {
     // An image that gets a new address keeps the proportions of the old picture until the new one loads, so the key
     // gives it a new element.
     return html`
-      <figure class="picture">
+      <figure class=${isTall(context) ? 'picture tall' : 'picture'}>
         <figcaption>${caption}</figcaption>
         <a href=${picture.href} target="_blank" rel="noreferrer">
           <img key=${picture.href} src=${picture.href} alt=${caption} width=${picture.width} height=${picture.height} />
@@ -382,8 +384,12 @@ function Figure({ context }) {
 }
 
 /** The code and pictures that go with a text. A server from before pictures sends none for most texts. */
-export const Figures = ({ contexts }) =>
-  contexts?.length ? html`<div class="figures">${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>` : null;
+export function Figures({ contexts }) {
+  if (!contexts?.length) return null;
+  const tall = contexts.filter(isTall);
+  const isPair = tall.length === 2 && contexts.indexOf(tall[1]) === contexts.indexOf(tall[0]) + 1;
+  return html`<div class=${isPair ? 'figures pair' : 'figures'}>${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>`;
+}
 
 /** The answers of other agents to a question. */
 export function PanelAnswers({ panel }) {
@@ -574,23 +580,88 @@ export function ConnectionBanner({ status, hasContent, isUnsaved, updateAvailabl
 const FIRST_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 30_000;
 
-const PLACE_KEY = 'agent-pages-place';
+const LEAST_SEEN_PX = 48;
 
-function reloadInPlace() {
-  try {
-    sessionStorage.setItem(PLACE_KEY, JSON.stringify([location.href, scrollY]));
-  } catch {}
-  location.reload();
+/** The items or questions on the screen or beyond it, without those in a folded round. */
+const cards = () => [...document.querySelectorAll('main :is(.item, .question)')].filter((card) => card.getClientRects().length > 0);
+const cardKey = (card) => card.dataset.answer ?? card.id;
+
+/** Whether enough of a card is below the bars at the top for the user to see it. */
+function isInSight(card) {
+  const edge = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) + parseFloat(getComputedStyle(card).scrollMarginTop);
+  return card.getBoundingClientRect().bottom >= edge + LEAST_SEEN_PX;
 }
 
-/** Goes back to where the page was scrolled when it reloaded by itself. A page calls it once its content is drawn. */
-export function returnToPlace() {
-  try {
-    const [href, top] = JSON.parse(sessionStorage.getItem(PLACE_KEY)) ?? [];
-    sessionStorage.removeItem(PLACE_KEY);
-    // The address names what the page shows, which can be gone since.
-    if (href === location.href) scrollTo({ top, behavior: 'instant' });
-  } catch {}
+/**
+ * Where the user is: at the card in the middle of the screen, or below the last one before it. The top of the first
+ * stays in place, and the bottom of the second, because it can fold above what the user reads.
+ */
+function placeNow() {
+  const middle = innerHeight / 2;
+  const card = cards().findLast((c) => c.getBoundingClientRect().top <= middle);
+  if (!card) return { hash: location.hash, scrollY };
+  const box = card.getBoundingClientRect();
+  const edge = box.bottom < middle ? 'bottom' : 'top';
+  return { hash: location.hash, scrollY, key: cardKey(card), edge, y: box[edge], wasInSight: isInSight(card) };
+}
+
+function goToPlace(place) {
+  const card = cards().find((c) => cardKey(c) === place.key);
+  if (!card) return scrollTo({ top: place.scrollY, behavior: 'instant' });
+  scrollBy({ top: card.getBoundingClientRect()[place.edge] - place.y, behavior: 'instant' });
+  // One that folded since can now end above the screen.
+  if (place.edge === 'top' && place.wasInSight && !isInSight(card)) card.scrollIntoView({ behavior: 'instant' });
+}
+
+/** Keeps the card in the middle of the screen in place while `change` folds cards, which the browser does not do by itself. */
+export function holdCard(change) {
+  const place = placeNow();
+  change();
+  if (place.key) goToPlace(place);
+}
+
+const SCROLL_REST_MS = 150;
+
+/**
+ * Notes in each entry of the history where the user is, so that Back and a reload return him there. A link makes a new
+ * entry, which has no place. Returns a function that a page calls once what the address names is drawn, and that tells
+ * whether it went to a place.
+ */
+export function rememberPlace() {
+  history.scrollRestoration = 'manual';
+  let place = history.state?.place;
+  let isDrawn = false;
+  let timer;
+  function note() {
+    clearTimeout(timer);
+    if (!isDrawn) return;
+    try {
+      history.replaceState({ ...history.state, place: placeNow() }, '');
+    } catch {
+      // Safari refuses too many of these in a short time.
+    }
+  }
+  addEventListener('scroll', () => {
+    const { hash } = location;
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (location.hash === hash) note(); }, SCROLL_REST_MS);
+  }, { passive: true });
+  addEventListener('click', note, { capture: true });
+  // On `pagehide` it is too late: Chrome drops what a page writes there while it reloads.
+  addEventListener('beforeunload', note);
+  addEventListener('hashchange', () => {
+    clearTimeout(timer);
+    place = history.state?.place;
+    isDrawn = false;
+  });
+  return () => {
+    isDrawn = true;
+    // What the address named can be gone since, and then the page shows something else.
+    if (place?.hash !== location.hash) return false;
+    if (place.key && !cards().some((card) => cardKey(card) === place.key)) return false;
+    goToPlace(place);
+    return true;
+  };
 }
 
 const isTyping = () => document.activeElement?.matches('textarea:not(:read-only), input[type=text]:not(:read-only)') ?? false;
@@ -652,7 +723,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     // Once the page offers the update, the reload is the user's: it would come while he reads, or while the server is away.
     if (assets === initialAssets || updateShown) return;
     if (!isDirty?.() && !isTyping() && !isPicking) {
-      reloadInPlace();
+      location.reload();
     } else {
       updateShown = true;
       onUpdate?.(true);

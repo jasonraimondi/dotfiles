@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
@@ -61,7 +62,7 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     assert.deepEqual(await texts(mine, '.message .formatted'), ['One mine']);
     await mine.locator('#send .primary').tap();
     await behind.end();
-    await until(async () => (await texts(mine, '#send .count'))[0].startsWith('Not submitted: '), true);
+    await until(async () => (await texts(mine, '#send .count'))[0]?.startsWith('Not submitted: '), true);
     await until(() => texts(mine, '.message .formatted'), ['One mine and theirs']);
   });
 
@@ -165,5 +166,30 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await page.tap('.tickets > summary');
     await until(() => texts(page, '.tickets'), []);
     await page.waitForFunction(() => document.activeElement?.id === 'open-tickets');
+  });
+
+  test('Submit, Back and a reload keep the item of a brief where it is', async (t) => {
+    const pages = await startPages(t);
+    const many = questions(...'abcdefgh');
+    const url = await pages.brief('place', workstream('a', many), workstream('b', many));
+    const page = await openPage(t, browser, `${url}#a`, 'phone');
+    const top = () => page.evaluate(() => Math.round(document.getElementById('a/d/summary')?.getBoundingClientRect().top ?? -1));
+    await page.tap('[id="a/c/Yes"]');
+    await page.evaluate(() => scrollBy({ top: document.getElementById('a/d/summary')!.getBoundingClientRect().top - innerHeight / 2 + 60, behavior: 'instant' }));
+    const place = await top();
+    // The page scrolls by whole pixels, and the item can stand between two.
+    const isInPlace = async () => Math.abs(await top() - place) <= 1;
+    // Playwright scrolls to a sticky button before it taps it.
+    await page.evaluate(() => document.querySelector<HTMLElement>('#send .primary')!.click());
+    await until(() => texts(page, '.item[data-state=sent] .state'), ['✓ Sent: Yes']);
+    await until(isInPlace, true);
+    await sleep(400);
+    await page.evaluate(() => { location.hash = 'b'; });
+    await until(() => texts(page, '.workstream h2'), ['b']);
+    await page.evaluate(() => history.back());
+    await until(isInPlace, true);
+    await sleep(400);
+    await page.reload();
+    await until(isInPlace, true);
   });
 });

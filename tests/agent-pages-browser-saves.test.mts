@@ -7,6 +7,7 @@ import { claimRound } from '../agent-pages/grill/server.mts';
 import {
   action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
   startBrowser, startPages, until, vetoBox, vetoes, workstream,
+  confirmEnd,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
 
@@ -1865,8 +1866,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     for (const outcome of ['lost-request', 'lost-reply'] as const) {
       const hung = page.fault('api/session?', 'hold', Infinity);
       page.fault('api/abort', outcome);
-      await page.click('.actions .danger');
-      await page.click('.actions .danger', 'Click again to abort the grill');
+      await page.click('.ending .danger');
+      await confirmEnd(page);
       await until(() => refusal(page), ['No reply from the server. The grill may already be aborted. This page checks again by itself.']);
       hung.end();
       if (outcome === 'lost-request') await until(() => refusal(page), ['Not aborted: the server did not get it. Abort again.']);
@@ -1879,8 +1880,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const page = await browser.page(t, await PAGES.grill.open(pages), { width: 390, before: limitByHand });
     const hung = page.fault('api/session?', 'hold', Infinity);
     page.fault('api/abort', 502);
-    await page.click('.actions .danger');
-    await page.click('.actions .danger', 'Click again to abort the grill');
+    await page.click('.ending .danger');
+    await confirmEnd(page);
     await until(() => refusal(page), ['The server had a problem. The grill may already be aborted. This page checks again by itself.']);
     hung.end();
     await until(() => refusal(page), ['Not aborted: refused']);
@@ -1890,8 +1891,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     const pages = await startPages(t);
     const page = await browser.page(t, await PAGES.grill.open(pages), { width: 390 });
     page.fault('api/abort', 502);
-    await page.click('.actions .danger');
-    await page.click('.actions .danger', 'Click again to abort the grill');
+    await page.click('.ending .danger');
+    await confirmEnd(page);
     await until(() => refusal(page), ['Not aborted: refused']);
   });
 
