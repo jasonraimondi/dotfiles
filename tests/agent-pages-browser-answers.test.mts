@@ -498,9 +498,12 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
 
   test('no pick on a brief and no first letter of a note moves anything on the screen of a phone, wherever it is scrolled', async (t) => {
     const pages = await startPages(t);
+    // The text about the EA comes with a reply of its own, and is a little higher than the empty line before it.
+    const hasEaText = (page: Page) => until(() => page.eval(() => document.querySelector('.ea-state .status')!.textContent !== ''), true);
     for (const width of [320, 390]) {
       for (const place of ['top', 'middle']) {
         const page = await browser.page(t, await pages.brief(`screen-${width}-${place}`, workstream('w', threeKinds)), { width, touch: true });
+        await hasEaText(page);
         if (place === 'middle') await page.eval(() => document.getElementById('w/b/summary')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
         const before = await page.eval(spots);
         for (const [i, choice] of picksOfAll.entries()) {
@@ -511,6 +514,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
         assert.deepEqual(await page.texts('.tally .nothing'), ['Nothing waits on you']);
       }
       const page = await browser.page(t, await pages.brief(`letter-${width}`, workstream('w', threeKinds)), { width, touch: true });
+      await hasEaText(page);
       await page.eval(() => document.getElementById('w/b/notes')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
       await page.click('[id="w/b/notes"]');
       const before = await page.eval(spots);
