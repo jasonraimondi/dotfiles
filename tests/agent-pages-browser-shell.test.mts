@@ -814,6 +814,35 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await chosen(), ['', true, '']);
   });
 
+  test('the switch that closes old EA sessions is off at first, counts on every device, and stays as it was when a save fails', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('close-old', workstream('a', decision));
+    const state = (page: Page) => page.eval(() => {
+      const input = document.querySelector<HTMLInputElement>('#close-old');
+      return [input?.checked, input?.getAttribute('aria-disabled')];
+    });
+    const open = async () => {
+      const page = await browser.page(t, url, { width: 390 });
+      await page.click('#header-icons a[aria-label=Settings]');
+      await until(() => state(page), [false, 'false']);
+      return page;
+    };
+    const [page, other] = [await open(), await open()];
+    const refused = page.fault('api/close-old', 500);
+    await page.click('#close-old');
+    await refused.hit();
+    await until(() => page.texts('#close-old-problem'), ['Not saved: refused.']);
+    await until(() => state(page), [false, 'false']);
+    await page.click('#close-old');
+    await until(() => state(page), [true, 'false']);
+    assert.equal((await page.texts('#close-old-problem')).join(''), '');
+    await until(async () => {
+      await other.eval(() => { dispatchEvent(new Event('focus')); });
+      return state(other);
+    }, [true, 'false']);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+  });
+
   test('the Linear section that comes late moves no other setting', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('late-settings', workstream('a', decision)));
