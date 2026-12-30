@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
-import { guardScratch } from './page-harness.mts';
+import { guardScratch, questions as roundOf, startPages, terminal } from './page-harness.mts';
 
 const BROWSER = { accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
 
@@ -246,6 +246,22 @@ test('the start page says when nothing is open', async (t) => {
   const html = await startPage(root, cookie);
   assert.match(html, /Nothing is open/);
   assert.deepEqual(listed(html), []);
+});
+
+test('the start page counts a blocked agent while no other page is open, without what it asks for', async (t) => {
+  const pages = await startPages(t);
+  pages.herdr.snapshot(terminal('t1', '/projects/shop', { app: 'agy', state: 'blocked', kind: 'permission', msg: 'deploy --key hunter2' }));
+  const url = await pages.round('checkout', roundOf('a'));
+  const root = new URL('/', url).href;
+  const cookie = await cookieFrom(url);
+  assert.equal((await fetch(root)).status, 404);
+  assert.deepEqual(pages.herdr.starts(), [], 'a request without the cookie does not start hc');
+  for (let visit = 0; visit < 2; visit += 1) {
+    const html = await startPage(root, cookie);
+    assert.deepEqual(html.match(/\d+ blocked/g), ['1 blocked', '1 blocked']);
+    assert.doesNotMatch(html, /hunter2/);
+  }
+  assert.equal(pages.herdr.starts().length, 1);
 });
 
 /** What the server sends for a request target that `fetch` would refuse or rewrite, less the date. */

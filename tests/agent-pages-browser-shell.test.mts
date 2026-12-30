@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import {
-  action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, questions, settled, startBrowser,
+  action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
@@ -795,6 +795,15 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       stop: () => server.stop(),
       start: () => { server = start(); },
       changeAssets: () => appendFileSync(join(copy, 'base.css'), '\n/* changed */\n'),
+      changeCode: () => appendFileSync(join(copy, 'serve.mts'), '\n// changed\n'),
+      /** Opens an event stream, for which the server looks at the page files as it does every 25 seconds. */
+      look: async () => {
+        const stop = new AbortController();
+        const reader = (await fetch(`${root}stream`, { signal: stop.signal })).body!.getReader();
+        const hello = new TextDecoder().decode((await reader.read()).value);
+        stop.abort();
+        return hello.match(/"assets":"(\w+)"/)![1];
+      },
       round: async (round: object) => `${root}${tenantPath(tenant)}#${await post('api/push', 'grill', { topic: 'grill', round: { title: 'grill', ...round } })}`,
       brief: async (extra: object) =>
         `${root}${tenantPath(tenant)}ea/${await post('ea/api/push', 'desk', {
@@ -855,6 +864,103 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual([await dirty.eval(() => (window as any).__old), await dirty.value(NOTES)], [true, 'kept']);
     offline.end();
     await until(() => clean.value(NOTES), 'kept');
+  });
+
+  test('a change to page files alone reloads an idle tab, and leaves one with a caret, unsaved text or an upload until he asks', async (t) => {
+    const server = await restartable(t);
+    const url = await server.round(questions('a', 'b', 'c'));
+    const [idle, caretIn, unsaved, uploading] = await Promise.all([1, 2, 3, 4].map(() => browser.page(t, url)));
+    const busy = [caretIn, unsaved, uploading];
+    for (const page of [idle, ...busy]) await page.eval(() => { (window as any).__old = true; });
+    await caretIn.click(NOTES);
+    await caretIn.type('saved');
+    await until(() => caretIn.texts('#q-1-a .saved'), ['Saved']);
+    const failing = unsaved.fault('api/draft', 'lost-request', Infinity);
+    await unsaved.click('#q-1-b-notes');
+    await unsaved.type('kept');
+    await failing.hit();
+    await unsaved.eval(() => (document.activeElement as HTMLElement).blur());
+    const upload = uploading.fault('api/attach', 'hold');
+    await pasteFile(uploading, '#q-1-c-notes');
+    await upload.hit();
+
+    server.changeAssets();
+    await server.look();
+    await idle.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
+    for (const page of busy) {
+      await until(() => page.texts('.update-banner span'), ['Update available']);
+      assert.equal(await page.eval(() => (window as any).__old), true);
+    }
+    await caretIn.type(' and more');
+    assert.equal(await caretIn.value(NOTES), 'saved and more');
+    assert.equal(await unsaved.value('#q-1-b-notes'), 'kept');
+    upload.end();
+    await until(() => uploading.texts('#q-1-c .saved'), ['Saved']);
+    assert.equal(await uploading.value('#q-1-c-notes'), '[Image #1] ');
+    await until(() => caretIn.texts('#q-1-a .saved'), ['Saved']);
+    await caretIn.click('.update-banner button', 'Reload');
+    await caretIn.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
+    failing.end();
+  });
+
+  test('a change that needs a new server too reaches no tab before that server runs', async (t) => {
+    const server = await restartable(t);
+    const page = await browser.page(t, await server.round(questions('a')));
+    await page.eval(() => { (window as any).__old = true; });
+    const before = await server.look();
+    server.changeCode();
+    server.changeAssets();
+    assert.equal(await server.look(), before);
+    assert.equal(await page.eval(() => (window as any).__old), true);
+    await server.stop();
+    server.start();
+    await page.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
+  });
+
+  /** Keeps the time of each event stream that the page opens. Runs in the page. */
+  const countStreams = () => {
+    (window as any).__streams = [];
+    window.EventSource = class extends EventSource {
+      constructor(url: string | URL) {
+        super(url);
+        (window as any).__streams.push(Date.now());
+      }
+    };
+  };
+  const gaps = (page: Page) => page.eval(() =>
+    (window as any).__streams.slice(1).map((at: number, i: number) => at - (window as any).__streams[i]));
+
+  test('tabs behind a proxy that answers for a server that is away connect again without a reload', async (t) => {
+    const server = await restartable(t);
+    const brief = await browser.page(t, await server.brief({}), { before: countStreams });
+    const grill = await browser.page(t, await server.round(questions('a')), { context: brief, waitForEventSource: false });
+    // A browser asks again by itself after a lost connection, and never after an answer such as this one.
+    const proxy = brief.fault('stream', 502, 2);
+    await server.stop();
+    await proxy.hit();
+    for (const page of [brief, grill]) await until(() => page.texts('.conn-banner'), ['Reconnecting to server…']);
+    server.start();
+    for (const page of [brief, grill]) await until(() => page.texts('.conn-banner'), []);
+    await server.brief({ headline: 'After the outage.' });
+    await server.round(questions('b'));
+    await until(() => brief.texts('.headline'), ['After the outage.']);
+    await grill.until(() => document.querySelector('#q-1-b') !== null, true);
+    assert.equal((await gaps(brief)).length, 2);
+  });
+
+  test('a tab asks a server that stays away less and less often, and at once when the user comes back', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('away', workstream('a', decision)), { before: countStreams });
+    const proxy = page.fault('stream', 502, Infinity);
+    await page.eval(() => { (window as any).__old = true; location.reload(); });
+    await page.until(() => !('__old' in window) && (window as any).__streams?.length === 3, true);
+    const [first, second] = await gaps(page);
+    assert.ok(first >= 900 && second >= 1_900, `${first} ms, then ${second} ms`);
+    proxy.end();
+    await page.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await until(() => page.texts('.conn-banner'), []);
+    const third = (await gaps(page))[2];
+    assert.ok(third < 3_000, `${third} ms, where the next try was due after 4 seconds`);
   });
 
   test('"Go to session" on a grill focuses the agent pane, and says when the pane is gone', async (t) => {

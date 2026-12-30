@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -520,6 +520,47 @@ test('Tabs isolates broken SSE responses without aborting broadcasts to healthy 
   healthy.res.emit('close');
   tabs.send('ch', { kind: 'after-close' });
   assert.equal(healthy.res.writes.length, 4);
+});
+
+test('open tabs hear once of page files that changed, with the next sign of life or the next tab', () => {
+  let assets = 'one';
+  const tabs = new Tabs(0, () => assets);
+  const open = () => {
+    const writes: string[] = [];
+    const res = Object.assign(new EventEmitter(), { writeHead() {}, write: (chunk: string) => writes.push(chunk) });
+    tabs.open(new EventEmitter() as IncomingMessage, res as unknown as ServerResponse, '*');
+    return () => writes.splice(0).join('').match(/(?<="assets":")\w+/g) ?? [];
+  };
+  const first = open();
+  assert.deepEqual(first(), ['one']);
+  tabs.keepAlive();
+  assert.deepEqual(first(), []);
+  assets = 'two';
+  tabs.keepAlive();
+  tabs.keepAlive();
+  assert.deepEqual(first(), ['two']);
+  assets = 'three';
+  const second = open();
+  assert.deepEqual([first(), second()], [['three'], ['three']]);
+});
+
+test('a server whose folder is gone goes on, and tells no tab of new page files', async (t) => {
+  const { scratch, pushRound } = scratchAgents(t);
+  const copy = join(scratch, 'removed');
+  cpSync(currentPages, copy, { recursive: true });
+  const root = new URL('../..', pageOf(await pushRound('first', { pages: copy }))).href;
+  const hello = async () => {
+    const stop = new AbortController();
+    const reader = (await fetch(`${root}stream`, { signal: stop.signal })).body!.getReader();
+    const text = new TextDecoder().decode((await reader.read()).value);
+    stop.abort();
+    return text;
+  };
+  const before = await hello();
+  assert.match(before, /"assets":"\w+"/);
+  rmSync(copy, { recursive: true });
+  assert.equal(await hello(), before);
+  assert.equal((await fetch(`${root}api/ping`)).status, 200);
 });
 
 test('version() detects edits to server-imported .mjs files and replaces the running server', async (t) => {

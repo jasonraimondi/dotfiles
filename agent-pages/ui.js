@@ -507,10 +507,16 @@ export function ConnectionBanner({ status, updateAvailable }) {
   `;
 }
 
+const FIRST_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 30_000;
+
+const isTyping = () => document.activeElement?.matches('textarea:not(:read-only), input[type=text]:not(:read-only)') ?? false;
+
 /**
  * Shares one SSE connection per browser origin/token via BroadcastChannel + Web Locks (with a heartbeat fallback
- * over plain HTTP), tracks asset version for clean auto-reload vs sticky update banner, exposes live/reconnecting/offline
- * status, and triggers wake refreshes on visibilitychange, pageshow (bfcache), and online.
+ * over plain HTTP), opens a new one when the browser gave it up, tracks asset version for clean auto-reload vs sticky
+ * update banner, exposes live/reconnecting/offline status, and triggers wake refreshes on visibilitychange, pageshow
+ * (bfcache), and online.
  */
 export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
   const root = new URL('stream', import.meta.url);
@@ -528,6 +534,8 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   let isLeader = false;
   let unloading = false;
   let es = null;
+  let retry = null;
+  let retryMs = FIRST_RETRY_MS;
   let releaseLock = null;
   let lockRequested = false;
   let heartbeat = null;
@@ -558,7 +566,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       return;
     }
     if (assets !== initialAssets) {
-      if (!isDirty?.()) {
+      if (!isDirty?.() && !isTyping()) {
         location.reload();
       } else if (!updateShown) {
         updateShown = true;
@@ -573,6 +581,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     es = source;
     source.addEventListener('open', () => {
       if (es !== source || unloading) return;
+      retryMs = FIRST_RETRY_MS;
       setStatus('live');
       bc?.postMessage({ type: 'open', from: tabId, assets: latestAssets });
       emitOpen();
@@ -603,10 +612,23 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       const next = navigator.onLine ? 'reconnecting' : 'offline';
       setStatus(next);
       bc?.postMessage({ type: 'status', from: tabId, status: next });
+      // A browser asks again after a lost connection, but not after an answer that is no stream, as a proxy gives.
+      if (source.readyState !== EventSource.CLOSED) return;
+      clearTimeout(retry);
+      retry = setTimeout(reopenSource, retryMs);
+      retryMs = Math.min(2 * retryMs, MAX_RETRY_MS);
     });
   }
 
+  function reopenSource() {
+    if (!isLeader || es?.readyState !== EventSource.CLOSED) return;
+    clearTimeout(retry);
+    es = null;
+    openSource();
+  }
+
   function stepDown() {
+    clearTimeout(retry);
     if (es) {
       es.close();
       es = null;
@@ -740,7 +762,9 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   startStaleCheck();
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !unloading) onWake?.({ online: false });
+    if (document.hidden || unloading) return;
+    reopenSource();
+    onWake?.({ online: false });
   });
   addEventListener('pageshow', (e) => {
     if (e.persisted) {
@@ -753,10 +777,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   addEventListener('online', () => {
     if (unloading) return;
     if (status === 'offline') setStatus('reconnecting');
-    if (isLeader && es?.readyState === EventSource.CLOSED) {
-      es = null;
-      openSource();
-    }
+    reopenSource();
     onWake?.({ online: true });
   });
   addEventListener('offline', () => {

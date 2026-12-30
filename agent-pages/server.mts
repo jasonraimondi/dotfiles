@@ -26,13 +26,15 @@ const KEEP_ALIVE_MS = 150_000;
 export class Tabs {
   #channels = new Map<ServerResponse, string>();
   #reconnectBy: number;
-  #assets: string;
+  #assets: () => string;
+  #toldAssets: string;
   #onCount: (open: number) => void;
 
-  /** `onCount` gets the number of open tabs each time that one opens or closes. */
-  constructor(reconnectBy: number, assets = '', onCount: (open: number) => void = () => {}) {
+  /** `assets` gives the version of the page files now, and `onCount` gets the number of open tabs each time that one opens or closes. */
+  constructor(reconnectBy: number, assets = () => '', onCount: (open: number) => void = () => {}) {
     this.#reconnectBy = reconnectBy;
     this.#assets = assets;
+    this.#toldAssets = assets();
     this.#onCount = onCount;
   }
 
@@ -40,7 +42,18 @@ export class Tabs {
     if (this.#channels.delete(res)) this.#onCount(this.#channels.size);
   }
 
+  #hello = () => `event: hello\ndata: ${JSON.stringify({ assets: this.#toldAssets })}\n\n`;
+
+  /** Tells every tab when the page files changed, so that it loads them or offers to. */
+  #tellAssets(): void {
+    const assets = this.#assets();
+    if (assets === this.#toldAssets) return;
+    this.#toldAssets = assets;
+    for (const res of [...this.#channels.keys()]) this.#write(res, this.#hello());
+  }
+
   open(req: IncomingMessage, res: ServerResponse, channel: string): void {
+    this.#tellAssets();
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-store',
@@ -55,8 +68,7 @@ export class Tabs {
       drop();
       res.destroy();
     });
-    const hello = `event: hello\ndata: ${JSON.stringify({ assets: this.#assets })}\n\n`;
-    this.#write(res, `: connected\n\n${hello}`);
+    this.#write(res, `: connected\n\n${this.#hello()}`);
   }
 
   #write(res: ServerResponse, chunk: string): void {
@@ -98,6 +110,7 @@ export class Tabs {
   }
 
   keepAlive(): void {
+    this.#tellAssets();
     for (const res of [...this.#channels.keys()]) this.#write(res, ': keepalive\n\n');
   }
 
@@ -211,9 +224,16 @@ export async function serve(pages: Page[]): Promise<void> {
   const saved = readServerInfo();
   const token = saved?.token ?? randomBytes(16).toString('hex');
   const ownVersion = version();
-  const ownAssets = assetVersion();
+  let assets = assetVersion();
+  /** Keeps the old version while the code of this server is old or gone: new page files can need the server that replaces it. */
+  const currentAssets = () => {
+    try {
+      if (version() === ownVersion) assets = assetVersion();
+    } catch {}
+    return assets;
+  };
   const attention = new Attention({ onChange: () => tabs.linksChanged(), lists: (tenant) => allTenants().includes(tenant) });
-  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, ownAssets, (open) => attention.tabsOpen(open));
+  const tabs = new Tabs(saved ? Date.now() + RECONNECT_MS : 0, currentAssets, (open) => attention.tabsOpen(open));
   const prefix = `/${token}/`;
 
   const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
@@ -241,6 +261,7 @@ export async function serve(pages: Page[]): Promise<void> {
     if (!url?.pathname.startsWith(prefix)) {
       // The one path that the cookie opens. Every other path needs the token.
       if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
+        await attention.look();
         const blockedIn = readBlocked();
         return sendStartPage(res, pages, prefix, (key) => blockedIn(key).length);
       }
