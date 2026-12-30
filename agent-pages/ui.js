@@ -346,13 +346,15 @@ function Diff({ rows }) {
   })}</pre>`;
 }
 
+const isTall = ({ picture }) => Boolean(picture) && picture.height > picture.width;
+
 function Figure({ context }) {
   const { caption, picture } = context;
   if (picture) {
     // An image that gets a new address keeps the proportions of the old picture until the new one loads, so the key
     // gives it a new element.
     return html`
-      <figure class="picture">
+      <figure class=${isTall(context) ? 'picture tall' : 'picture'}>
         <figcaption>${caption}</figcaption>
         <a href=${picture.href} target="_blank" rel="noreferrer">
           <img key=${picture.href} src=${picture.href} alt=${caption} width=${picture.width} height=${picture.height} />
@@ -382,8 +384,12 @@ function Figure({ context }) {
 }
 
 /** The code and pictures that go with a text. A server from before pictures sends none for most texts. */
-export const Figures = ({ contexts }) =>
-  contexts?.length ? html`<div class="figures">${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>` : null;
+export function Figures({ contexts }) {
+  if (!contexts?.length) return null;
+  const tall = contexts.filter(isTall);
+  const isPair = tall.length === 2 && contexts.indexOf(tall[1]) === contexts.indexOf(tall[0]) + 1;
+  return html`<div class=${isPair ? 'figures pair' : 'figures'}>${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>`;
+}
 
 /** The answers of other agents to a question. */
 export function PanelAnswers({ panel }) {

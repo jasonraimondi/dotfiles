@@ -1551,6 +1551,45 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     proxy.end();
   });
 
+  test('a round that repeats the title of its grill shows only what is new, also when it is over', async (t) => {
+    const pages = await startPages(t);
+    const topic = 'Points: how customers earn them';
+    for (const [i, [title, shown]] of [
+      [topic, 'Round 1'],
+      [`${topic} — [SHOP-131](https://tickets.example/SHOP-131)`, 'SHOP-131'],
+      [`points:  how customers earn them: gift cards`, 'gift cards'],
+      [`Second look — ${topic}`, 'Second look'],
+      [`${topic} again`, `${topic} again`],
+      ['Gift cards', 'Gift cards'],
+    ].entries()) {
+      const name = `repeat-${i}`;
+      const page = await browser.page(t, await pages.round(name, { ...questions('a'), title }, undefined, { topic }), { width: 390 });
+      assert.deepEqual(await page.texts('.session-title'), [topic]);
+      assert.deepEqual(await page.texts('.round h2'), [shown]);
+      if (i > 1) continue;
+      if (i === 1) assert.equal(await page.eval(() => document.querySelector('.round h2 a')!.getAttribute('href')), 'https://tickets.example/SHOP-131');
+      await pages.close(name);
+      await until(() => page.texts('.round .fold'), [shown]);
+    }
+  });
+
+  test('the ways from a grill to its brief and its session share one row on a phone', async (t) => {
+    const pages = await startPages(t);
+    const bin = join(pages.userHome, 'herdr-app');
+    writeFileSync(bin, '#!/bin/sh\n', { mode: 0o755 });
+    const agentPane = { host: 'herdr', id: 't42', label: 'Herdr t42', bin, raise: ['-b', 'dev.herdr.app'] };
+    await pages.brief('desk', workstream('checkout', {
+      ...decision, name: 'The checkout for guests and all that comes after it', sessions: [{ terminal: 't42', name: 'Build', agent: 'claude' }],
+    }));
+    const page = await browser.page(t, await pages.round('ways', questions('a'), undefined, { agentPane }), { width: 390, touch: true });
+    const seen = () => page.eval(() => {
+      const [bar, link, go] = ['.session-bar', '.session-bar a', '.session-bar .go'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+      return { isOneRow: link.top < go.bottom && go.top < link.bottom && bar.height < 60, isInBar: go.right <= 390, isFree: link.left < go.left };
+    });
+    await until(seen, { isOneRow: true, isInBar: true, isFree: true });
+    assert.deepEqual(await page.texts('.session-bar .go'), ['Go to session']);
+  });
+
   test('"Go to session" on a grill focuses the agent pane, and says when the pane is gone', async (t) => {
     const pages = await startPages(t);
     const calls = join(pages.userHome, 'calls.log');

@@ -107,7 +107,7 @@
   .why { color: var(--muted); }
   .escalated { display: inline-block; font-size: var(--fs-pill); line-height: 1.4; padding: 0 0.35rem; border: 1px solid currentColor; margin-inline-start: 0.5rem; font-weight: 600; border-radius: 999px; }
   .question-tools { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: 0.25rem 0.75rem; }
-  .question-tools .notes { flex: 1 1 100%; }
+  .question-tools .notes { margin-inline-end: auto; }
   .question-tools .wide { display: none; }
   .round-note { margin-block: 0 1rem; }
   #drawer .entry { flex: 1; min-width: 0; }
@@ -119,6 +119,7 @@
   .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); color: var(--muted); font-size: var(--small); background: var(--chrome); border-block-end: 1px solid var(--line); }
   .session-bar:empty { display: none; }
   .session-bar a { color: inherit; }
+  .session-bar .related { display: flex; flex-wrap: wrap; gap: 0 0.75rem; min-width: 0; }
   .session-bar .pane { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; margin-inline-start: auto; }
   .done-banner { max-width: 58rem; margin: 1rem var(--gutter); padding: 0.75rem 1rem; border: 1px solid var(--ok); border-radius: 6px; background: color-mix(in srgb, var(--ok) 10%, var(--editor)); }
   .done-banner + .round > header { border-block-start: 1px solid var(--line); }
@@ -148,11 +149,18 @@
     .ln { padding-inline: 0.75rem; }
     .ln[data-n]::before { margin-inline-end: 2ch; }
     .question-tools { flex-wrap: nowrap; justify-content: space-between; gap: 0.75rem; }
-    .question-tools .notes { flex: 0 1 auto; margin-inline-end: auto; }
     .question-tools .wide { display: inline; }
   }
 
   @container content (width < 36rem) {
+    .session-bar:has(.related + .pane .go) {
+      flex-wrap: nowrap;
+      .related { flex: 1; }
+      .related span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .related a:focus-visible { outline-offset: -2px; }
+      .pane { flex: none; }
+      .where { display: none; }
+    }
     .actions .primary { flex: none; max-width: 8em; line-height: 1.25; text-wrap: balance; }
     .actions:has([role="status"]:not(:empty)) { justify-content: end; }
     .actions:has([role="status"]:not(:empty)) .count { flex-basis: 100%; }
@@ -189,8 +197,8 @@
   @media (pointer: coarse) {
     #drawer a { padding-block: 0.7rem; }
     .question > summary { padding-block: 0.65rem; }
-    .question-tools { gap: 0.25rem 0.35rem; }
-    .question-tools button { padding-inline: 0.65rem; }
+    .question-tools { gap: 0.25rem; }
+    .question-tools button { padding-inline: 0.4rem; }
     .veto-reason { min-height: var(--tap); }
     .session-bar a { display: inline-block; padding-block: 0.75rem; }
     .stays { display: revert; }
@@ -729,12 +737,12 @@ function Question({ round, q, number }) {
         <label class="notes" for=${`${id}-notes`}>
           Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
-        <button type="button" class=${selected.length ? null : 'reserved'} hidden=${!open} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
-        <button type="button" class="explain" aria-pressed=${String(unclear)} disabled=${!open}
+        <button type="button" class=${selected.length ? 'quiet' : 'quiet reserved'} hidden=${!open} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+        <button type="button" class="quiet explain" aria-pressed=${String(unclear)} disabled=${!open}
           title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
           onClick=${() => changed(card, { unclear: !unclear }, 0)}>Explain this</button>
         ${canAttach ? html`
-          <button type="button" class="attach" onClick=${() => picker.current.click()}>Attach</button>
+          <button type="button" class="quiet attach" onClick=${() => picker.current.click()}>Attach</button>
           <input type="file" multiple hidden ref=${picker} onChange=${choose} />
         ` : null}
       </div>
@@ -950,6 +958,16 @@ function Actions({ round, answered, blankHint, hint }) {
   `;
 }
 
+/** The title of a round without that of the grill, which stands above it. */
+function newInTitle({ n, title }) {
+  const [topic, own] = [shown.topic, title].map((text) => text.trim().replace(/\s+/g, ' '));
+  const [whole, part] = [topic, own].map((text) => text.toLowerCase());
+  if (part === whole) return `Round ${n}`;
+  if (part.startsWith(whole)) return /^(?::| [-–—|·]) (.+)/.exec(own.slice(topic.length))?.[1] ?? title;
+  if (part.endsWith(whole)) return /(.+?)(?::| [-–—|·]) $/.exec(own.slice(0, -topic.length))?.[1] ?? title;
+  return title;
+}
+
 function Round({ round, before }) {
   const open = isOpen(round);
   const unanswered = open ? unansweredIn(round) : [];
@@ -963,6 +981,7 @@ function Round({ round, before }) {
   // Input that never reached the server stays in view, because this page is the only place that has it.
   const hidden = (...keys) => folded && !keys.some((key) => cards.get(key)?.draft.unsaved()) ? FOLDED : null;
   const past = open ? '' : pastTally(round);
+  const title = newInTitle(round);
   function toggle(e) {
     const button = e.currentTarget;
     if (folded) unfolded.add(round.n);
@@ -973,8 +992,8 @@ function Round({ round, before }) {
   return html`
     <section class=${['round', open ? '' : 'closed', folded ? 'folded' : ''].filter(Boolean).join(' ')} data-round=${round.n}>
       <header>
-        <h2>${open ? rich(round.title) : html`
-          <button class="fold" type="button" aria-expanded=${String(!folded)} aria-describedby=${`round-${round.n}-status`} onClick=${toggle}>${rich(round.title)}</button>
+        <h2>${open ? rich(title) : html`
+          <button class="fold" type="button" aria-expanded=${String(!folded)} aria-describedby=${`round-${round.n}-status`} onClick=${toggle}>${rich(title)}</button>
         `}</h2>
         <span class="status" id=${`round-${round.n}-status`}>
           ${STATUS[round.status]}${round.closeNote ? html`<span class="close-note">${`: ${round.closeNote}`}</span>` : null}${past ? ` · ${past}` : ''}
@@ -1026,8 +1045,8 @@ function Session() {
   return html`
     <${ConnectionBanner} status=${connectionStatus} hasContent=${shown !== null} isUnsaved=${anyUnsaved()} updateAvailable=${updateAvailable} />
     <div class="session-bar">
-      ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
-      ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
+      ${related.length ? html`<div class="related">${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}</div>` : null}
+      ${agentPane ? html`<span class="pane"><span class="where">${`Agent pane: ${agentPane.label}`}</span><${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
     </div>
     <h1 class="session-title">${rich(topic)}</h1>
     ${done ? html`<${DoneBanner} />` : null}

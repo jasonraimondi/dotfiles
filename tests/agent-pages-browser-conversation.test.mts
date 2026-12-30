@@ -465,7 +465,7 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     const url = await pages.briefIn(pages.repository('shop'), 'start', workstream('api'));
     const page = await browser.page(t, url, { width: 390 });
     const state = () => page.texts('.ea-state');
-    await until(state, ['No EA is open. A message or your answers start one. Start your EA']);
+    await until(state, ['No EA is open. A message or your answers start one.']);
     await page.click('.steer button', 'Message');
     await page.type('go on');
     await page.click('.composer button', 'Send');
@@ -547,8 +547,13 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     pages.herdr.refuseRuns('no room');
     const page = await browser.page(t, await pages.briefIn(pages.repository('shop'), 'fail', workstream('api')));
     const state = () => page.texts('.ea-state');
-    await page.click('.ea-state button', 'Start your EA');
+    assert.equal(await page.eval(() => {
+      const [request, start] = ['.new-request', '.start-ea'].map((s) => document.querySelector(s)!.getBoundingClientRect());
+      return request.top === start.top && request.right < start.left;
+    }), true, 'the two stand side by side');
+    await page.click('.ways button', 'Start your EA');
     await until(state, ['Your EA could not start: Herdr refused: no room. Try again']);
+    assert.equal(await page.eval(() => document.activeElement!.closest('.ea-state') !== null && document.activeElement!.className), 'start-ea');
     pages.herdr.refuseRuns(null);
     const lost = page.fault('api/start', 'lost-request');
     await page.click('.ea-state button', 'Try again');
@@ -765,6 +770,8 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     await refused.hit();
     await until(() => page.texts('.requests .pending .delivery'), ['Not sent: refused']);
     await page.click('.tickets > summary');
+    // The focus goes to the button of the list a moment later, and scrolls the page to it.
+    await page.until(focused, 'open-tickets');
     await page.click('.pending button', 'Edit');
     await holds(page, 'Only the balance', 16);
     assert.equal(count(), 0);

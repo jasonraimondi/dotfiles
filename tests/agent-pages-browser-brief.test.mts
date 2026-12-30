@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import {
-  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, question, questions, reply, settled,
+  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, picksOfAll, question, questions, reply, settled,
   startBrowser, startPages, threeKinds, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -517,8 +517,8 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       [...document.querySelectorAll<HTMLImageElement>('.picture img')].map((img) => [img.alt, img.clientWidth, img.clientHeight]));
     const loaded = (page: Page) => page.until(() =>
       [...document.querySelectorAll<HTMLImageElement>('.picture img')].every((img) => img.complete), true);
-    // 591 is 70% of the 844 pixels that the window is high.
-    const [tallBox, smallBox, lyingBox] = [['tall', 300, 591], ['small', 40, 30], ['lying', 1, 591]];
+    // 422 is half of the 844 pixels that the window is high.
+    const [tallBox, smallBox, lyingBox] = [['tall', 300, 422], ['small', 40, 30], ['lying', 1, 422]];
 
     const grill = await browser.page(t, await pages.round('sizes', questions('a')));
     const held = grill.fault('api/picture', 'hold', Infinity);
@@ -534,9 +534,81 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.', images: [small] }],
     })));
     await loaded(brief);
-    assert.deepEqual(await boxes(brief), [tallBox, smallBox, smallBox]);
+    assert.deepEqual(await boxes(brief), [smallBox, smallBox, tallBox]);
     assert.deepEqual(await brief.texts('.workstream > .figures figcaption'), ['tall']);
     assert.deepEqual(await brief.texts('.item figcaption'), ['small', 'small']);
+  });
+
+  test('what waits comes before what explains, and no answer moves the picture of a workstream', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const image = join(folder, 'page.png');
+    writeFileSync(image, png(390, 700, 1));
+    const images = [{ image, label: 'The page' }];
+    const items = { ...threeKinds, settled, images };
+    const url = await pages.brief('order', workstream('a', items), workstream('b', { images, settled }));
+    const order = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll('.top h1, .tally, .summary, .requests, .headline, .workstream > .figures, .item, .settled')]
+        .map((e) => ({ name: e.classList[0] ?? e.tagName, top: e.getBoundingClientRect().top }))
+        .sort((x, y) => x.top - y.top).map(({ name }) => name).join(' '));
+    const waits = 'H1 tally summary requests headline item item item item item figures settled';
+    for (const options of [{ width: 390, touch: true }, { width: 1280 }]) {
+      const page = await browser.page(t, `${url}#a`, options);
+      assert.equal(await order(page), waits);
+      await page.click('#drawer-toggle, [id="b/tab"]');
+      if (options.touch) await page.click('[id="b/tab"]');
+      await page.until(() => document.getElementById('b/heading') !== null, true);
+      assert.equal(await order(page), 'H1 tally summary requests headline figures settled', 'nothing waits there');
+    }
+    const page = await browser.page(t, `${url}#a`, { width: 390, touch: true });
+    await page.eval(() => document.querySelector('.workstream > .figures')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    const place = () => page.eval(() => Math.round(document.querySelector('.workstream > .figures')!.getBoundingClientRect().top));
+    const before = await place();
+    for (const choice of picksOfAll) await page.eval((id) => document.getElementById(id)!.click(), `a/${choice}`);
+    await until(() => page.texts('.tally .nothing'), ['Nothing waits on you']);
+    await until(async () => (await page.texts('.item > .saved')).filter((text) => text === 'Saved').length, 5);
+    assert.equal(await place(), before, 'the last item is answered');
+    await page.click('.primary');
+    await until(() => page.eval(() => document.querySelectorAll('.item[data-state=sent]').length), 5);
+    assert.equal(await order(page), waits, 'every answer is sent');
+    await page.reload();
+    assert.equal(await order(page), waits, 'after a reload');
+  });
+
+  test('two tall pictures share a row, and any other takes at most half the height of the screen', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const picture = (label: string, width: number, height: number) => {
+      const image = join(folder, `${label}.png`);
+      writeFileSync(image, png(width, height, 1));
+      return { image, label };
+    };
+    const [tall, wide] = [[390, 844], [1280, 800]].map(([w, h]) => ['one', 'two', 'three'].map((name) => picture(`${name} ${w}`, w, h)));
+    const asked = { questions: [
+      { ...question('pair'), context: [tall[0], { ...tall[1], label: 'A name that takes more than one line' }] }, { ...question('wide'), context: wide.slice(0, 2) },
+      { ...question('mixed'), context: [tall[0], wide[0]] }, { ...question('three'), context: tall }, { ...question('alone'), context: [tall[0]] },
+    ] };
+    const urls = [await pages.round('pairs', asked), await pages.brief('pairs-desk', workstream('a', asked))];
+    // For each question its rows, with how many pictures share each, and the height of the highest picture.
+    const seen = (page: Page) => page.eval(() => [...document.querySelectorAll('.figures')].map((list) => {
+      const boxes = [...list.querySelectorAll('img')].map((img) => img.getBoundingClientRect());
+      const rows = Map.groupBy([...list.children], (e) => Math.round(e.getBoundingClientRect().top));
+      return { rows: [...rows.values()].map((row) => row.length), tops: new Set(boxes.map((box) => Math.round(box.top))).size, height: Math.round(Math.max(...boxes.map((box) => box.height))) };
+    }));
+    for (const url of urls) {
+      const phone = await browser.page(t, url, { width: 390, touch: true });
+      const onPhone = await seen(phone);
+      assert.deepEqual(onPhone.map(({ rows }) => rows), [[2], [1, 1], [1, 1], [2, 1], [1]]);
+      assert.equal(onPhone[0].tops, 1, 'also when one name wraps');
+      assert.ok(onPhone[0].height > 300 && onPhone[0].height < 422, `both of a pair show in full: ${onPhone[0].height}`);
+      assert.ok(onPhone.slice(1).every(({ height }) => height <= 422), `half of the 844 pixels: ${JSON.stringify(onPhone)}`);
+      assert.equal(await phone.eval(() => document.documentElement.scrollWidth), 390);
+      const desktop = await seen(await browser.page(t, url, { width: 1280 }));
+      assert.deepEqual(desktop[0], { rows: [2], tops: 1, height: 591 });
+      assert.ok(desktop.slice(1).every(({ height }) => height <= 422), `half of the 844 pixels: ${JSON.stringify(desktop)}`);
+    }
   });
 
   test('a brief draws from a server that is older than pictures', async (t) => {
