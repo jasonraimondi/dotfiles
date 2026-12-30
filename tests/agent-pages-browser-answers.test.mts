@@ -57,9 +57,10 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     // Unfolded again, the past round keeps the page long enough to scroll.
     await page.click('.fold');
     await pages.round('slow', questions('g'));
+    // Before the typing, because the text also saves itself.
+    const slow = page.fault('api/draft', 'hold');
     await page.click('#q-2-g-notes');
     await page.type('last');
-    const slow = page.fault('api/draft', 'hold');
     await page.click('.actions .primary');
     await slow.hit();
     await page.eval(() => scrollTo({ top: 200, behavior: 'instant' }));
