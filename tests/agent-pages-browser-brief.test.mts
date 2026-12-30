@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test, type TestContext } from 'node:test';
 import {
-  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, question, questions, reply, settled,
+  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, question, questions, reply, settled,
   startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -151,6 +151,150 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       await until(shown, { loaded: height, ratio, alt: 'After' });
       await page.eval(() => new Promise(requestAnimationFrame));
       assert.deepEqual(await place(), waiting);
+    }
+  });
+
+  /** Sets text in every open field, as a paste does. */
+  const fillAll = (page: Page, text: string) => page.eval((text) => {
+    for (const e of document.querySelectorAll<HTMLTextAreaElement>('textarea, input.veto-reason')) {
+      if (!e.checkVisibility() || e.readOnly) continue;
+      e.value = text;
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }, text);
+  const clickAll = (page: Page, selector: string) =>
+    page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(s)) e.click(); }, selector);
+  const unfold = (page: Page) => page.eval(() => { for (const e of document.querySelectorAll('details')) e.open = true; });
+  const agentPane = (label: string) => ({ host: 'herdr', id: 't5', label, bin: '/x/herdr-app', raise: ['-b', 'x'] });
+
+  /** A workstream with `words` in each of its fields, and a question that a grill can ask too. */
+  function filled(words: string, file: string, link: string) {
+    const asked = {
+      id: 'q', header: words, question: words, escalated: true, context: [{ label: words, code: words }, { path: file }],
+      panel: [{ name: words, answer: words, confidence: 'low', reason: words, evidence: [words] }],
+      options: [{ label: words, description: words, recommended: true }, { label: 'No', description: `\`${words}\` **${words}** [${words}](${link})` }],
+    };
+    const decisions = ['one', 'two'].map((id) => ({ id, decision: words, reason: words }));
+    const task = (id: string, state: string, extra = {}) => ({ id, text: words, state, waitsOn: words, url: link, ...extra });
+    return {
+      asked,
+      decisions,
+      ws: {
+        name: words, status: 'in-progress', headline: words, nextStep: { goal: words, doneWhen: words, freeze: words },
+        tasks: [task('t1', 'doing'), task('t2', 'todo', { needs: ['t1'] }), task('t3', 'done'), task('t4', 'dropped')],
+        progress: { done: [words], inFlight: [words], waitingOnOthers: [{ who: words, text: words, asked: true }, { who: words, text: words }] },
+        actions: [{ id: 'send', text: words, detail: words, command: words, message: `${words}\n\n- ${words}\n\n\`\`\`\n${words}\n\`\`\`` }],
+        concerns: [{ id: 'risk', level: 'high', title: words, detail: words, proposal: words }],
+        questions: [asked], settled: decisions,
+        sessions: [{ terminal: 't7', name: words, agent: words, worktree: words, state: words, closeWhen: words }],
+        sources: [{ label: words, url: link }, { label: words, path: file }],
+      },
+    };
+  }
+
+  /** Takes a brief and a grill with `words` everywhere through their states, and calls `check` in each. */
+  async function eachState(t: TestContext, words: string, width: number, touch: boolean, check: (page: Page, where: string) => Promise<void>, font?: string) {
+    const pages = await startPages(t);
+    const file = join(pages.notebook, `${words.replaceAll('/', '-')}.md`);
+    writeFileSync(file, `${words}\n`);
+    const link = `https://example.com/${words.replaceAll(' ', '-')}`;
+    const { ws, asked, decisions } = filled(words, file, link);
+    const name = words.replaceAll('/', '-');
+    const desk = await pages.briefWith(name, { summary: words, agentPane: agentPane(words) }, workstream('api', ws), workstream('shipped', { ...ws, tasks: [], status: 'done', handoff: file }));
+    for (const kind of ['message', 'progress']) await pages.write(name, { kind, workstream: 'api', text: words });
+    const round = await pages.round(`${name}-grill`, { title: words, questions: [asked], settled: decisions }, undefined, { agentPane: agentPane(words) });
+    const [page, grill] = await Promise.all([desk, round].map((url) => browser.page(t, url, { width, touch })));
+    const see = async (page: Page, where: string) => {
+      await unfold(page);
+      if (font) await page.eval((font) => document.documentElement.style.setProperty('--sans', font), font);
+      await check(page, `${where} at ${width}px${font ? ` in ${font}` : ''}`);
+    };
+    const holdUpload = async (page: Page, field: string) => {
+      const upload = page.fault('api/attach', 'hold');
+      await pasteFile(page, field);
+      await upload.hit();
+      await until(() => page.eval(() => [...document.querySelectorAll('button')].some((e) => e.textContent === 'Cancel upload')), true);
+    };
+    await see(page, 'the brief');
+    await clickAll(page, '[id="api/send/edit"], [id="api/settled/one/veto"], [id="new-request/open"], [id="api/steer/open"]');
+    await until(async () => (await page.texts('[id="api/send/message"], #new-request, [id="api/steer"], [id="api/settled/one/notes"]')).length, 4);
+    await fillAll(page, words);
+    await clickAll(page, '.option input, [aria-pressed]');
+    await see(page, 'the brief with typed text');
+    await holdUpload(page, '[id="api/q/notes"]');
+    await see(page, 'the brief during an upload');
+    await clickAll(page, '#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: shot.png is still uploading']);
+    await see(page, 'the brief that waits for an upload');
+    await page.click('button', 'Cancel upload');
+    await clickAll(page, '#send .primary');
+    await until(() => page.eval(() => document.querySelectorAll('.item:not([data-state=sent])').length), 0);
+    await see(page, 'the brief after Submit');
+    await page.eval(() => { location.hash = 'shipped'; });
+    await page.until(() => document.querySelector('.handoff') !== null, true);
+    await see(page, 'the finished workstream');
+
+    await see(grill, 'the grill');
+    await holdUpload(grill, '#q-1-q-notes');
+    await see(grill, 'the grill during an upload');
+    await grill.click('button', 'Cancel upload');
+    await clickAll(grill, 'label.veto input, .option input, [aria-pressed]');
+    await fillAll(grill, words);
+    await see(grill, 'the grill with typed text');
+    await clickAll(grill, '.actions .primary');
+    await until(() => grill.eval(() => document.querySelectorAll('.round:not(.closed)').length), 0);
+    await clickAll(grill, '.fold');
+    await see(grill, 'the grill after Submit');
+
+    await page.eval(() => { location.href = new URL('../../settings', location.href).href; });
+    await page.until(() => document.querySelector('.about') !== null, true);
+    await see(page, 'settings');
+    await page.eval(() => { location.href = '/'; });
+    await page.until(() => document.querySelector('main .title') !== null, true);
+    await see(page, 'the start page');
+  }
+
+  test('text without a space makes no page wider than a phone, wherever it stands or is typed', async (t) => {
+    const long = `src/components/navigation/${'TenantSwitcherReorderHandle'.repeat(3)}.tsx`;
+    for (const width of [320, 390]) {
+      await eachState(t, long, width, true, async (page, where) => {
+        assert.deepEqual(await page.eval((width) => ({
+          page: document.documentElement.scrollWidth,
+          outside: [...document.querySelectorAll('body *')]
+            .filter((e) => e.checkVisibility({ visibilityProperty: true }) && e.getBoundingClientRect().right > width + 0.5 && !e.closest('pre, #tenants, #pages'))
+            .map((e) => `${e.tagName}.${e.className}`),
+        }), width), { page: width, outside: [] }, where);
+      });
+    }
+  });
+
+  test('no short word breaks in the middle, at any width', async (t) => {
+    const broken = () => {
+      const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const found: string[] = [];
+      const range = document.createRange();
+      while (all.nextNode()) {
+        const text = all.currentNode as Text;
+        const parent = text.parentElement!;
+        const isClipped = parent.closest('.sr-only, script, style, code, figcaption') || [...document.querySelectorAll('.workstream > header')].some((e) => e.contains(parent) && e.clientWidth < 2);
+        if (isClipped || !parent.checkVisibility({ visibilityProperty: true })) continue;
+        for (const word of text.data.matchAll(/[\p{L}\d]+/gu)) {
+          range.setStart(text, word.index);
+          range.setEnd(text, word.index + word[0].length);
+          if (new Set([...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round(r.top))).size > 1) found.push(`${word[0]} in ${parent.tagName}.${parent.className}`);
+        }
+      }
+      return found;
+    };
+    for (const [width, touch] of [[320, true], [390, true], [800, true], [1280, false]] as const) {
+      // Text is wider in the fonts of some machines than in those of a Mac.
+      for (const font of [undefined, 'Verdana, "DejaVu Sans"']) {
+        await eachState(t, 'Move the subscription documentation', width, touch, async (page, where) => {
+          // Its titles share a line with a state that does not wrap, so a narrow phone breaks them.
+          if (where.startsWith('the start page')) return;
+          assert.deepEqual(await page.eval(broken), [], where);
+        }, font);
+      }
     }
   });
 

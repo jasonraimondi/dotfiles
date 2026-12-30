@@ -107,19 +107,20 @@ const STYLE = `
     font: var(--fs)/1.5 var(--sans);
     color: var(--text);
     background: var(--editor);
+    overflow-wrap: anywhere;
   }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   h1, h2, p, ul { margin: 0; }
   main { max-width: 42rem; margin-inline: auto; padding: 1.25rem var(--gutter) calc(2rem + env(safe-area-inset-bottom)); }
   h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
-  h2 { font-size: var(--fs); font-weight: 600; overflow-wrap: anywhere; }
+  h2 { font-size: var(--fs); font-weight: 600; }
   section { margin-block-start: 1.25rem; }
   ul { margin-block-start: 0.35rem; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   li + li { border-block-start: 1px solid var(--line-soft); }
   a { display: flex; align-items: center; gap: 0.75rem; min-height: var(--row); padding: 0.4rem 0.75rem; color: inherit; text-decoration: none; }
   li:first-child a { border-radius: 5px 5px 0 0; }
   li:last-child a { border-end-start-radius: 5px; border-end-end-radius: 5px; }
-  .title { flex: 1; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
+  .title { flex: 1; min-width: 0; font-weight: 500; }
   .kind { flex: none; font-size: var(--small); color: var(--muted); }
   .waiting { flex: none; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
   .heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
@@ -131,7 +132,8 @@ const STYLE = `
     a.blocked:hover { text-decoration: underline; }
   }
   @media (pointer: coarse) {
-    :root { --row: 2.75rem; }
+    * { touch-action: manipulation; }
+    :root { --fs: 16px; --small: 14px; --fs-pill: 13px; --fs-title: 23px; --row: 2.75rem; }
     a.blocked { min-height: 2.75rem; padding-inline: 0.9rem; }
   }
   @media (forced-colors: active) {

@@ -412,7 +412,7 @@ export function CancelUploads({ uploads }) {
     (submit ?? bar).focus();
     for (const upload of uploads) upload.cancel();
   }
-  return html`<button type="button" onClick=${cancel}>Cancel upload</button>`;
+  return html`<button type="button" class="cancel-upload" onClick=${cancel}>Cancel upload</button>`;
 }
 
 export const OUTDATED = 'an answer changed on another page. Check it, then submit again.';

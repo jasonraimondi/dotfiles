@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { Browser } from 'playwright';
-import { action, caret, decision, focused, NOTES, questions, startPages, until, workstream } from './page-harness.mts';
+import {
+  action, caret, decision, focused, NOTES, picksOfAll, questions, spots, startPages, threeKinds, until, workstream,
+} from './page-harness.mts';
 import { button, fault, openPage, skip, startWebKit, texts } from './webkit-harness.mts';
 
 let browser: Browser;
@@ -98,5 +100,26 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     assert.equal(await mine.inputValue(note), `[${typed}]`);
     assert.deepEqual([await mine.evaluate(focused), await mine.evaluate(caret)], ['api/gate/notes', typed.length + 1]);
     await until(async () => (await draft(url, 'api/gate'))?.notes, `[${typed}]`);
+  });
+
+  test('no pick on a brief and no first letter of a note moves anything on the screen of a phone, wherever it is scrolled', async (t) => {
+    const pages = await startPages(t);
+    for (const place of ['top', 'middle']) {
+      const page = await openPage(t, browser, await pages.brief(place, workstream('w', threeKinds)), 'phone');
+      if (place === 'middle') await page.evaluate(() => document.getElementById('w/b/summary')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      const before = await page.evaluate(spots);
+      for (const [i, choice] of picksOfAll.entries()) {
+        await page.evaluate((id) => document.getElementById(id)!.click(), `w/${choice}`);
+        await until(async () => (await texts(page, '.item > .saved')).filter((text) => text === 'Saved').length, i + 1);
+        assert.deepEqual(await page.evaluate(spots), before, `${choice}, ${place}`);
+      }
+    }
+    const page = await openPage(t, browser, await pages.brief('letter', workstream('w', threeKinds)), 'phone');
+    await page.evaluate(() => document.getElementById('w/b/notes')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await page.tap('[id="w/b/notes"]');
+    const before = await page.evaluate(spots);
+    await page.keyboard.type('x');
+    await until(() => texts(page, '[data-state=ready] > .saved'), ['Saved']);
+    assert.deepEqual(await page.evaluate(spots), before);
   });
 });

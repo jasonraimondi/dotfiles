@@ -339,7 +339,7 @@ export type Pages = {
   done(name: string): Promise<void>;
   /** Pushes a brief to the desk `name` and returns the address of the desk. */
   brief(name: string, ...workstreams: object[]): Promise<string>;
-  /** Pushes a brief to the desk `name` with extra push fields (such as `agentPane`) and returns its address. */
+  /** Pushes a brief to the desk `name` with extra push fields (such as `agentPane`) or a `summary` and returns its address. */
   briefWith(name: string, extra: Record<string, unknown>, ...workstreams: object[]): Promise<string>;
   /** Pushes a brief for a specific tenant and returns the address of the desk. */
   briefIn(tenant: string, name: string, ...workstreams: object[]): Promise<string>;
@@ -392,8 +392,8 @@ export async function startPages(t: TestContext): Promise<Pages> {
   }
   const dir = (name: string) => join(scratch, name);
   const defaultTenant = '/projects/shop';
-  const pushBrief = async (tenant: string, name: string, workstreams: object[], extra: Record<string, unknown> = {}) => {
-    const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams };
+  const pushBrief = async (tenant: string, name: string, workstreams: object[], { summary = 'All is well.', ...extra }: Record<string, unknown> = {}) => {
+    const brief = { title: name, asOf: '2026-01-02T03:04:05Z', summary, workstreams };
     await post('ea/api/push', { dir: dir(name), tenant, ...extra, brief });
     return `${root}${tenantPath(tenant)}ea/${dirId(dir(name))}/`;
   };
@@ -459,6 +459,10 @@ export type Page = {
   value(selector: string): Promise<string>;
   /** Clicks with the mouse on the first visible match, or on the one with exactly this text. */
   click(selector: string, text?: string): Promise<void>;
+  /** Taps with a finger like `click`, or `offset` pixels away from the centre. */
+  tap(selector: string, text?: string, offset?: { x?: number; y?: number }): Promise<void>;
+  /** Moves two fingers apart over the first visible match. */
+  pinch(selector: string): Promise<void>;
   /** Drags from one visible element to another with real mouse or touch input. */
   drag(fromSelector: string, toSelector: string, options?: { touch?: boolean; steps?: number; hold?: boolean; longPressMs?: number }): Promise<{ release(): Promise<void> }>;
   /** Presses a keyboard key with optional modifiers. */
@@ -665,6 +669,14 @@ async function openPage(
     return isOnTop(now) && now.x === before.x && now.y === before.y ? now : null;
   }
 
+  async function locate(selector: string, ...text: [string?]) {
+    let at: Awaited<ReturnType<typeof target>> = null;
+    const deadline = Date.now() + TIMEOUT_MS;
+    while (!(at = await page.eval(target, selector, ...text)) && Date.now() < deadline) await sleep(POLL_MS);
+    assert.ok(at, `nothing to point at: ${selector} ${text}`);
+    return at;
+  }
+
   const page: Page = {
     async eval(fn, ...args) {
       const { result, exceptionDetails } = await send('Runtime.evaluate', {
@@ -678,22 +690,24 @@ async function openPage(
       [...document.querySelectorAll(s)].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
     value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
     async click(selector, ...text) {
-      let at: Awaited<ReturnType<typeof target>> = null;
-      const deadline = Date.now() + TIMEOUT_MS;
-      while (!(at = await page.eval(target, selector, ...text)) && Date.now() < deadline) await sleep(POLL_MS);
-      assert.ok(at, `nothing to click: ${selector} ${text}`);
+      const at = await locate(selector, ...text);
       for (const type of ['mousePressed', 'mouseReleased']) {
         await send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
       }
     },
+    async tap(selector, text, { x = 0, y = 0 } = {}) {
+      const at = await locate(selector, ...(text === undefined ? [] : [text]) as [string?]);
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x + x, y: at.y + y, id: 1 }] });
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    },
+    async pinch(selector) {
+      const { x, y } = await locate(selector);
+      const fingers = (gap: number) => [{ x: x - gap, y, id: 1 }, { x: x + gap, y, id: 2 }];
+      await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: fingers(20) });
+      for (const gap of [40, 60, 80, 100]) await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: fingers(gap) });
+      await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    },
     async drag(fromSelector, toSelector, { touch = false, steps = 8, hold = false, longPressMs = 0 } = {}) {
-      const locate = async (selector: string) => {
-        let at: Awaited<ReturnType<typeof target>> = null;
-        const deadline = Date.now() + TIMEOUT_MS;
-        while (!(at = await page.eval(target, selector)) && Date.now() < deadline) await sleep(POLL_MS);
-        assert.ok(at, `nothing to drag: ${selector}`);
-        return at;
-      };
       const from = await locate(fromSelector);
       const to = await locate(toSelector);
       if (touch) {
@@ -796,10 +810,22 @@ export const decision = { questions: [{ id: 'gate', question: 'Gate?', options: 
 export const focused = () => document.activeElement?.id || document.activeElement?.className;
 export const caret = () => (document.activeElement as HTMLTextAreaElement).selectionStart;
 
+/** The place on the screen of all that a pick must not move: the parts of each item of a brief, and what stands around them. */
+export const spots = () => [...document.querySelectorAll('.top h1, .requests, .item > summary, .option, .item .tools, .item textarea, #overall')]
+  .map((e) => `${e.id || e.className || e.tagName} ${Math.round(e.getBoundingClientRect().top)}`);
+export const threeKinds = { ...questions('a', 'b', 'c'), ...action('Hi'), concerns: [{ id: 'risk', level: 'medium', title: 'Risk', proposal: 'Rename it.' }] };
+/** One answer for each item of `threeKinds`, the one in the middle of the page first. */
+export const picksOfAll = ['b/Yes', 'a/Yes', 'c/No', 'send/Done', 'risk/Agree'];
+
 export const settled = [{ id: 'gate', decision: 'Drop the retry', reason: 'It never fires.' }, { id: 'name', decision: 'Call it shop' }];
 export const vetoBox = '[id="a/settled/gate/veto"]';
 export const label = (page: Page) => page.texts('#send .primary');
 export const vetoes = (page: Page) => page.texts('.settled li');
+export const pasteFile = (page: Page, field: string) => page.eval((selector) => {
+  const files = new DataTransfer();
+  files.items.add(new File(['bytes'], 'shot.png', { type: 'image/png' }));
+  document.querySelector(selector)!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+}, field);
 
 export async function threeTenantBriefs(pages: Awaited<ReturnType<typeof startPages>>) {
   const atlas = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('routing', decision));
