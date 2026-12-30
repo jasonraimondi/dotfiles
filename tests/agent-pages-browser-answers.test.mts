@@ -1008,13 +1008,37 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.deepEqual(await page.texts('.unsent'), []);
   });
 
+  test('Submit on a grill says "all blank" only while no question has an answer and the round has no note', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('blank', questions('a', 'b')), { width: 320, touch: true });
+    const submit = () => page.texts('.actions .primary');
+    assert.deepEqual(await submit(), ['Submit all blank']);
+    await page.click('.round-note textarea');
+    await page.type('x');
+    await until(submit, ['Submit 0 of 2 answers']);
+    await page.press('Backspace');
+    await until(submit, ['Submit all blank']);
+    await page.click('#q-1-a input');
+    await until(submit, ['Submit 1 of 2 answers']);
+    await page.click('#q-1-a button[aria-label="Clear selection"]');
+    await until(submit, ['Submit all blank']);
+    await page.click('.actions .primary');
+    await until(() => page.texts('.round.closed .status').then((all) => all.length), 1);
+
+    const settled = [{ id: 'S1', decision: 'Here.', reason: 'It is near.' }];
+    const vetoed = await browser.page(t, await pages.round('vetoed', { ...questions('a'), settled }), { width: 320, touch: true });
+    assert.deepEqual(await vetoed.texts('.actions .primary'), ['Submit all blank']);
+    await vetoed.click('.settled .veto input');
+    await until(() => vetoed.texts('.actions .primary'), ['Submit 0 of 1 answers']);
+  });
+
   test('"End grill" asks first, counts no double tap, and forgets the question when the focus leaves', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.round('ending', questions('a', 'b')), { width: 320, touch: true });
     const asks = () => page.texts('.ending [role=status]');
     const ASKED = ['Press again to end. Nothing is sent.'];
     const ended = page.fault('api/abort', 503);
-    assert.deepEqual(await page.texts('.actions button'), ['Submit 0 of 2 answers']);
+    assert.deepEqual(await page.texts('.actions button'), ['Submit all blank']);
     // As a held Enter key does, for longer than one double tap.
     await page.eval(async () => {
       for (let i = 0; i < 9; i += 1) {
@@ -1028,7 +1052,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('.ending button');
     await until(asks, ASKED);
     assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
-    assert.deepEqual(await page.texts('.round:not(.closed) .actions button'), ['Submit 0 of 2 answers']);
+    assert.deepEqual(await page.texts('.round:not(.closed) .actions button'), ['Submit all blank']);
     // Longer than a double tap, and than the four seconds that the question used to stay.
     await sleep(4_500);
     assert.deepEqual(await asks(), ASKED);

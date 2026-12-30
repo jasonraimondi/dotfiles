@@ -1,4 +1,4 @@
-@layer tokens, base, shell, components, page;
+@layer tokens, base, shell, components, page, press;
 
 @layer tokens {
   :root {
@@ -10,6 +10,9 @@
     --chrome: light-dark(#dcdcdd, #3b414d);
     --line: light-dark(#c9c9ca, #464b57);
     --line-soft: light-dark(#dfdfe0, #363c46);
+    /* For fields and buttons: at least 3:1 on each background, also on a selected row. The lines above are for boxes. */
+    --edge: light-dark(#6e6e70, #9aa1b0);
+    --press: light-dark(#0003, #0006);
     --hover: light-dark(#dfdfe0, #363c46);
     --selected: light-dark(#cacaca, #454a56);
     --accent: light-dark(#3c57c6, #74ade8);
@@ -616,12 +619,12 @@
     padding: 0.15rem 0.6rem;
     color: inherit;
     background: color-mix(in srgb, var(--tint) 16%, var(--editor));
-    border: 1px solid var(--line);
+    border: 1px solid var(--edge);
     border-radius: var(--radius);
     cursor: pointer;
   }
   button:is(:disabled, [aria-disabled="true"]) { opacity: 0.5; cursor: default; }
-  button.primary { color: var(--editor); background: var(--text); border-color: var(--text); }
+  button.primary:not(.hollow) { color: var(--editor); background: var(--text); border-color: var(--text); }
   button.danger { color: var(--error); }
   button.quiet { background: none; border-color: transparent; }
   button[aria-pressed="true"] { font-weight: 600; background: var(--panel); border-color: var(--muted); }
@@ -696,13 +699,14 @@
     border-radius: var(--radius);
     cursor: pointer;
   }
-  .option:has(input:checked) { border-color: var(--muted); background: var(--panel); }
+  .option:has(input:checked) { border-color: var(--text); box-shadow: inset 0 0 0 1px var(--text); background: var(--panel); }
   .option:has(input:disabled) { cursor: default; }
   .option input { margin-block-start: 0.25rem; }
+  .option > span:not(.desc) { font-weight: 500; }
   .option .desc { grid-column: 2; color: var(--muted); font-size: var(--fs-note); }
   .veto { min-height: 1.5rem; }
   /* As a box of its own it goes to the next line whole, though no space stands before it. */
-  .recommended { display: inline-block; margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 600; }
+  .recommended { display: inline-block; margin-inline-start: 0.4rem; font-size: var(--small); font-weight: 500; color: var(--muted); }
 
   textarea {
     display: block;
@@ -716,7 +720,7 @@
     font: inherit;
     color: inherit;
     background: var(--editor);
-    border: 1px solid var(--line);
+    border: 1px solid var(--edge);
     border-radius: var(--radius);
     resize: vertical;
   }
@@ -780,7 +784,7 @@
     .option:has(input:checked:enabled):hover { background: var(--panel); }
     button:enabled:hover { background: color-mix(in srgb, var(--tint) 28%, var(--hover)); }
     #drawer-toggle:hover { background: var(--hover); }
-    button.primary:enabled:hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
+    button.primary:enabled:not(.hollow):hover { background: color-mix(in srgb, var(--text) 85%, var(--editor)); }
     button.danger:enabled:hover { color: var(--editor); background: var(--error); }
     .chip-remove:hover { color: var(--text); background: var(--hover); }
   }
@@ -800,5 +804,19 @@
   @supports not (field-sizing: content) {
     textarea { min-height: 4.5rem; }
     textarea[rows="1"] { min-height: var(--tap, 2.5rem); }
+  }
+}
+
+/* The last layer, so that no fill of a page wins. The shade lies over the fill that a control has, which moves nothing. */
+@layer press {
+  :is(button:enabled:not([aria-disabled="true"]), #pages a, #tenants a, #header-icons a):active { background-image: linear-gradient(var(--press), var(--press)); }
+  /* Black is the only thing darker than this fill in the light theme. */
+  button.primary:not(.hollow) { --press: light-dark(#000, #0003); }
+  .waiting, #new-below { --press: #0003; }
+
+  /* On a phone these rows are where a finger lands to scroll, so they must not flash. */
+  @media (hover: hover) and (pointer: fine) {
+    button.danger { --press: #0003; }
+    :is(summary, #drawer a, .option:has(input:enabled:not([aria-disabled="true"]))):active { background-image: linear-gradient(var(--press), var(--press)); }
   }
 }

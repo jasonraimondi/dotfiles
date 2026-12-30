@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import {
-  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, picksOfAll, question, questions, reply, settled,
+  action, type Browser, caret, chrome, claude, decision, focused, label, measureColors, type Page, pasteFile, picksOfAll, question, questions, reply, settled,
   startBrowser, startPages, threeKinds, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -85,6 +85,79 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       await until(() => page.texts('#send .count'), ['Not submitted: refused']);
       const failed = await bar();
       assert.deepEqual([failed.isOneRow, failed.isAbove, failed.width], [true, true, width]);
+    }
+  });
+
+  test('a press on an empty Submit hides neither what was sent, nor a file on its way, nor what became of a cleared answer', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('told', workstream('a', questions('a', 'b')));
+    const words = (page: Page) => page.eval(() => document.querySelector<HTMLElement>('#send .count')!.innerText.replace(/\s+/g, ' ').trim());
+    const page = await browser.page(t, url, { width: 1280 });
+    await page.click('[id="a/a/Yes"]');
+    await until(() => label(page), ['Submit 1 answer']);
+    await page.click('#send .primary');
+    await until(async () => (await words(page)).startsWith('Sent 1 answer at '), true);
+    await page.click('#send .primary');
+    await until(async () => /^Sent 1 answer at .* Nothing to submit yet\. Pick an option or write a note\.$/.test(await words(page)), true);
+
+    await page.until(() => document.querySelector<HTMLDetailsElement>('.item[data-answer="a/a"]')!.open, false);
+    await page.click('.item[data-answer="a/a"] > summary');
+    await page.click('.item[data-answer="a/a"] button', 'Change');
+    await page.click('.item[data-answer="a/a"] button[aria-label="Clear selection"]');
+    await until(async () => (await words(page)).includes('1 cleared answer stays as sent.'), true);
+    await page.click('#send .primary');
+    await until(async () => (await words(page)).includes('Nothing to submit yet.'), true);
+    assert.match(await words(page), /1 cleared answer stays as sent\.$/);
+
+    const other = await browser.page(t, url, { width: 390, touch: true });
+    const upload = other.fault('api/attach', 'hold');
+    await pasteFile(other, '#overall-notes');
+    await upload.hit();
+    await other.click('#send .primary');
+    await until(() => words(other), 'Not submitted: shot.png is still uploading');
+  });
+
+  test('an empty Submit on a brief sends nothing and says why, until there is something to submit', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('empty', workstream('a', questions(...'abcdefghijklmnopqrstuvwx')));
+    const NOTHING = 'Nothing to submit yet. Pick an option or write a note.';
+    for (const [width, font] of [[320, ''], [320, 'Verdana, "DejaVu Sans"'], [390, 'Verdana, "DejaVu Sans"'], [1280, '']] as const) {
+      const page = await browser.page(t, url, { width, touch: width < 600 });
+      await page.eval((sans) => { if (sans) document.documentElement.style.setProperty('--sans', sans); }, font);
+      const words = () => page.texts('#send .count');
+      const bar = () => page.eval(() => {
+        const [next, submit, count] = ['.next-open', '.primary', '.count'].map((s) => document.querySelector(`#send ${s}`)!.getBoundingClientRect());
+        return { isOneRow: next.top === submit.top && next.right < submit.left, isAbove: count.height > 0 && count.bottom <= next.top, isWide: document.documentElement.scrollWidth > innerWidth };
+      });
+      const isNarrow = width < 600;
+      assert.deepEqual(await bar(), { isOneRow: true, isAbove: false, isWide: false });
+      const looks = () => page.eval(() => {
+        const { backgroundColor, borderTopWidth } = getComputedStyle(document.querySelector('#send .primary')!);
+        return [backgroundColor === getComputedStyle(document.querySelector('#send .next-open')!).backgroundColor, borderTopWidth];
+      });
+      assert.deepEqual(await looks(), [true, '1px'], 'an outline');
+      assert.equal(await page.eval(() => document.querySelector('#send .count')!.getAttribute('aria-live')), 'polite');
+      await page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.focus());
+      assert.equal(await page.eval(focused), await page.eval(() => document.querySelector('#send .primary')!.className), 'the keyboard reaches it');
+      await page.click('#send .primary');
+      await until(words, [NOTHING]);
+      assert.deepEqual(await bar(), { isOneRow: true, isAbove: isNarrow, isWide: false });
+      await page.click('[id="a/a/Yes"]');
+      await until(() => label(page), ['Submit 1 answer']);
+      assert.equal((await words()).join().includes('Nothing'), false);
+      assert.deepEqual((await looks())[0], false);
+      await page.click('.item[data-answer="a/a"] .tools button');
+      await until(() => label(page), ['Submit']);
+      assert.equal((await words()).join().includes('Nothing'), false, 'it was an answer to a press that is long over');
+      await page.click('#send .primary');
+      await until(words, [NOTHING]);
+      await page.click('#overall-notes');
+      await page.type('x');
+      await until(() => label(page), ['Submit your note']);
+      assert.equal((await words()).join().includes('Nothing'), false);
+      await page.press('Backspace');
+      await until(() => page.texts('#overall .saved'), ['Saved']);
+      assert.equal(await page.eval(() => performance.getEntriesByType('resource').some(({ name }) => name.includes('api/submit'))), false);
     }
   });
 
@@ -477,6 +550,133 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     }
     const tints = await page.eval(() => [...document.querySelectorAll('figure .row')].map((e) => getComputedStyle(e).backgroundColor));
     assert.equal(new Set(tints).size, 3, 'a hunk line, a removed and an added line look different');
+  });
+
+  test('the edge of each field and button stands out in both themes on every background, and the frame of a box stays faint', async (t) => {
+    const pages = await startPages(t);
+    const brief = await browser.page(t, await pages.brief('edges', workstream('a', { ...questions('q'), ...action('Hello.'), settled })));
+    await brief.click('[id="a/q/Yes"]');
+    await brief.click(vetoBox);
+    await brief.click('button', 'New request');
+    await brief.click('.message button', 'Edit');
+    const grill = await browser.page(t, await pages.round('edges', { ...questions('a'), settled }));
+    await grill.click('.settled .veto input');
+    const seen = new Set<string>();
+    for (const page of [brief, grill]) {
+      await page.eval(measureColors);
+      await page.eval(() => {
+        const boxes = ['editor', 'panel', 'chrome', 'hover', 'selected'].map((name) => `<div style="background: var(--${name})">`);
+        document.body.insertAdjacentHTML('beforeend', [...boxes, '<div class="conn-banner">', '<div class="update-banner">', '<div id="attention">']
+          .map((box) => `${box}<button>On ${box.replace(/[<>"]/g, '')}</button><textarea></textarea></div>`).join(''));
+      });
+      for (const scheme of ['light', 'dark']) {
+        const edges = await page.eval((theme) => {
+          document.documentElement.style.colorScheme = theme;
+          return [...document.querySelectorAll<HTMLElement>('button, textarea, select, input[type=text]')].filter((e) => e.getClientRects().length > 0).flatMap((e) => {
+            const framed = e.matches('.message textarea') ? e.closest('.message')! : e;
+            const { borderTopColor: color, borderTopWidth: width } = getComputedStyle(framed);
+            const isFramed = width !== '0px' && color !== 'rgba(0, 0, 0, 0)';
+            const name = e.matches('.message textarea') ? 'message' : e.localName === 'select' ? 'select' : e.className || e.textContent || e.localName;
+            return isFramed ? [[name, contrast(color, framed.parentElement)] as const] : [];
+          });
+        }, scheme);
+        for (const [name, ratio] of edges) {
+          seen.add(name);
+          assert.ok(ratio >= 3, `${scheme}: the edge of "${name}" has ${ratio.toFixed(2)}`);
+        }
+        const frames = await page.eval(() => [...document.querySelectorAll('.item, .question, .option:not(:has(:checked))')].map((e) => contrast(getComputedStyle(e).borderTopColor, e.parentElement)));
+        assert.ok(frames.length > 1 && Math.max(...frames) < 2, `${scheme}: ${frames}`);
+      }
+    }
+    for (const name of ['message', 'select', 'veto-reason', 'textarea', 'next-open']) assert.ok(seen.has(name), `${name} is not among ${[...seen]}`);
+  });
+
+  test('a picked option has an edge of two pixels that stands out and moves nothing', async (t) => {
+    const pages = await startPages(t);
+    const [brief, grill] = [await pages.brief('picked', workstream('a', questions('q', 'r'))), await pages.round('picked', questions('a', 'b'))];
+    for (const url of [brief, grill]) {
+      const page = await browser.page(t, url);
+      await page.eval(measureColors);
+      const look = () => page.eval(() => {
+        const option = document.querySelector('.option')!;
+        const text = option.querySelector('span')!.getBoundingClientRect();
+        const { borderTopColor: color, borderTopWidth: width, boxShadow } = getComputedStyle(option);
+        const inner = boxShadow.startsWith(color) && boxShadow.includes('inset') ? parseFloat(boxShadow.split(' ').at(-2)!) : 0;
+        const { height } = option.getBoundingClientRect();
+        return { edge: parseFloat(width) + inner, place: [text.x, text.y + scrollY, height], ratios: [contrast(color, option.parentElement), contrast(color, option)] };
+      });
+      const open = await look();
+      await page.click('.option input');
+      for (const scheme of ['light', 'dark']) {
+        await page.eval((theme) => { document.documentElement.style.colorScheme = theme; }, scheme);
+        const picked = await look();
+        assert.equal(picked.edge, 2);
+        assert.deepEqual(picked.place, open.place);
+        assert.ok(Math.min(...picked.ratios) >= 7, `${scheme}: ${picked.ratios}`);
+      }
+    }
+  });
+
+  test('a pressed control gets a darker fill at once and moves nothing', async (t) => {
+    const pages = await startPages(t);
+    const brief = await browser.page(t, await pages.brief('press', workstream('a', questions('q'))));
+    const grill = await browser.page(t, await pages.round('press', questions('a')));
+    await grill.click('.option input');
+    for (const [page, controls] of [
+      [brief, ['.next-open', '#send .primary', '.explain', 'button.waiting', '#pages a', '#header-icons > *', '.option', '.item > summary', '#drawer a']],
+      [grill, ['.actions .primary', '.explain', '.ending .danger', '.option', '.question > summary', '#drawer a']],
+    ] as const) {
+      await page.eval(measureColors);
+      const look = (selector: string) => page.eval((s) => {
+        const { x, y, width, height } = document.querySelector(s)!.getBoundingClientRect();
+        return { fill: fillOf(s), place: [x, y, width, height] };
+      }, selector);
+      for (const scheme of ['light', 'dark']) {
+        await page.eval((theme) => { document.documentElement.style.colorScheme = theme; }, scheme);
+        for (const control of controls) {
+          await page.eval((s) => document.querySelector(s)!.scrollIntoView({ block: 'center', behavior: 'instant' }), control);
+          await page.eval(() => document.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); }, { capture: true, once: true }));
+          const { release } = await page.drag(control, control, { steps: 1, hold: true });
+          const pressed = await look(control);
+          await page.eval((s) => document.querySelector(s)!.classList.add('was-pressed'), control);
+          await release();
+          await page.eval(() => document.querySelector('.was-pressed')!.classList.remove('was-pressed'));
+          const hovered = await look(control);
+          assert.deepEqual(pressed.place, hovered.place, control);
+          assert.ok(pressed.fill < hovered.fill * 0.9, `${scheme}: ${control} goes from ${hovered.fill} to ${pressed.fill}`);
+        }
+      }
+    }
+  });
+
+  test('on a phone a press darkens the button, and no option or heading, where a finger lands to scroll', async (t) => {
+    const pages = await startPages(t);
+    for (const url of [await pages.brief('finger', workstream('a', questions('a', 'b'))), await pages.round('finger', questions('a', 'b'))]) {
+      const page = await browser.page(t, url, { width: 390, touch: true });
+      await page.eval(measureColors);
+      for (const [control, isDarker] of [['.explain', true], ['.option', false], [':is(.item, .question) > summary', false]] as const) {
+        const rest = await page.eval((s) => fillOf(s), control);
+        const { release } = await page.drag(control, control, { steps: 1, hold: true });
+        assert.equal(await page.eval((s) => document.querySelector(s)!.matches(':active'), control), true);
+        assert.equal(await page.eval((s) => fillOf(s), control) < rest * 0.9, isDarker, control);
+        await release();
+      }
+    }
+  });
+
+  test('the option weighs more than "Recommended"', async (t) => {
+    const pages = await startPages(t);
+    for (const url of [await pages.brief('weight', workstream('a', questions('q'))), await pages.round('weight', questions('a'))]) {
+      const page = await browser.page(t, url);
+      await page.eval(measureColors);
+      const [option, advice] = await page.eval(() => [document.querySelector('.recommended')!.parentElement!, document.querySelector('.recommended')!].map((e) => {
+        const { fontWeight, fontSize, color } = getComputedStyle(e);
+        return { weight: Number(fontWeight), size: parseFloat(fontSize), ratio: contrast(color, e) };
+      }));
+      assert.deepEqual([option.weight, advice.weight], [500, 500]);
+      assert.ok(option.size > advice.size && option.ratio > advice.ratio * 1.2, JSON.stringify([option, advice]));
+      assert.ok(advice.ratio >= 4.5);
+    }
   });
 
   test('a picture opens in full in a new tab, and one that does not load shows its label', async (t) => {
