@@ -8,6 +8,7 @@ import {
   startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
+import { fakeLinear, hang, issue, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -268,24 +269,26 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     }
   });
 
-  test('no short word breaks in the middle, at any width', async (t) => {
-    const broken = () => {
-      const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-      const found: string[] = [];
-      const range = document.createRange();
-      while (all.nextNode()) {
-        const text = all.currentNode as Text;
-        const parent = text.parentElement!;
-        const isClipped = parent.closest('.sr-only, script, style, code, figcaption') || [...document.querySelectorAll('.workstream > header')].some((e) => e.contains(parent) && e.clientWidth < 2);
-        if (isClipped || !parent.checkVisibility({ visibilityProperty: true })) continue;
-        for (const word of text.data.matchAll(/[\p{L}\d]+/gu)) {
-          range.setStart(text, word.index);
-          range.setEnd(text, word.index + word[0].length);
-          if (new Set([...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round(r.top))).size > 1) found.push(`${word[0]} in ${parent.tagName}.${parent.className}`);
-        }
+  /** The words that a line break cuts. It runs in the page. */
+  const broken = () => {
+    const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const found: string[] = [];
+    const range = document.createRange();
+    while (all.nextNode()) {
+      const text = all.currentNode as Text;
+      const parent = text.parentElement!;
+      const isClipped = parent.closest('.sr-only, script, style, code, figcaption') || [...document.querySelectorAll('.workstream > header')].some((e) => e.contains(parent) && e.clientWidth < 2);
+      if (isClipped || !parent.checkVisibility({ visibilityProperty: true })) continue;
+      for (const word of text.data.matchAll(/[\p{L}\d]+/gu)) {
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        if (new Set([...range.getClientRects()].filter((r) => r.width > 1).map((r) => Math.round(r.top))).size > 1) found.push(`${word[0]} in ${parent.tagName}.${parent.className}`);
       }
-      return found;
-    };
+    }
+    return found;
+  };
+
+  test('no short word breaks in the middle, at any width', async (t) => {
     for (const [width, touch] of [[320, true], [390, true], [800, true], [1280, false]] as const) {
       // Text is wider in the fonts of some machines than in those of a Mac.
       for (const font of [undefined, 'Verdana, "DejaVu Sans"']) {
@@ -948,5 +951,175 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => page.texts(`${TOGGLE} .current`), ['b']);
     assert.deepEqual(await drawer(), closed);
     await page.until(focused, 'b/heading');
+  });
+
+  async function withLinear(t: TestContext) {
+    const folder = mkdtempSync(join(tmpdir(), 'brief-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    const pages = await startPages(t, linear.env);
+    const url = await pages.brief('shop-desk', workstream('checkout', decision));
+    return { linear, pages, url, root: new URL('../..', url).href };
+  }
+  const summary = (page: Page) => page.texts('.tickets > summary');
+  const about = async (page: Page) => (await page.texts('.tickets .about p'))[0];
+  const rows = (page: Page) => page.texts('.tickets li');
+
+  test('the tickets are folded, open with their state, and come and go with the choice of another device', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    linear.issues.push(issue('SHOP-9', '<img src=x onerror="document.title=1"> **bold**', { updatedAt: '2025-01-01T00:00:00.000Z' }));
+    const page = await browser.page(t, url);
+    assert.deepEqual(await summary(page), [], 'nothing shows while it is off');
+    await turnOn(root);
+    await until(() => summary(page), ['Your tickets']);
+    await page.click('.tickets > summary');
+    await until(() => page.texts('.tickets .about'), ['No team is picked yet. Open Settings']);
+    await turnOn(root, SHOP, WAREHOUSE);
+    await until(() => summary(page), ['Your tickets (5)']);
+    assert.deepEqual(await rows(page), [
+      'SHOP-88 Let shoppers pay without an account In Progress High',
+      'SHOP-131 Loyalty points: show the balance in the checkout Todo High Due Jan 9, 2027',
+      'SHOP-140 Sold-out plants still show “Add to cart” Triage Urgent',
+      'WARE-17 Packing list prints the wrong pot size Backlog',
+      'SHOP-9 <img src=x onerror="document.title=1"> **bold** Todo',
+    ]);
+    assert.equal(await page.eval(() => document.querySelectorAll('.tickets img').length), 0);
+    assert.equal(await about(page), 'Assigned to you and not done, in Shop and Warehouse. Updated less than a minute ago.');
+    assert.deepEqual(await page.eval(() => {
+      const { href, target, rel } = document.querySelector<HTMLAnchorElement>('.tickets li a')!;
+      return [href, target, rel];
+    }), ['https://linear.app/plants/issue/SHOP-88', '_blank', 'noreferrer']);
+
+    linear.issues = [issue('SHOP-200', 'New pots')];
+    linear.ahead(10_000);
+    await page.click('.tickets button', 'Refresh');
+    await until(() => rows(page), ['SHOP-200 New pots Todo']);
+    assert.deepEqual(await page.texts('.tickets button'), ['Refresh']);
+
+    await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ on: false }) });
+    await until(() => summary(page), []);
+  });
+
+  test('the list says what is wrong with Linear, how old it is, and what the user can do', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    linear.fail(hang);
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => page.texts('.tickets .about'), ['Loading your tickets from Linear…']);
+    const open = async (minutes: number, next: Parameters<typeof linear.fail>[0]) => {
+      linear.fail(next);
+      linear.ahead(minutes * 60_000);
+      const page = await browser.page(t, url);
+      await page.click('.tickets > summary');
+      return page;
+    };
+    // The answer that hangs ends after 10 seconds, and the user need not wait for the next try.
+    await until(() => summary(page), ['Your tickets Not loaded']);
+    assert.equal(await about(page), 'Linear does not answer. The page tries again by itself.');
+    linear.fail(null);
+    linear.ahead(60_000);
+    await page.click('.tickets button', 'Try again');
+    await until(() => summary(page), ['Your tickets (3)']);
+
+    const stale = await open(39, status(502));
+    await until(() => summary(stale), ['Your tickets (3) Not up to date']);
+    assert.match(await about(stale), /^Linear does not answer\. This is from \d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
+    assert.equal((await rows(stale)).length, 3);
+    assert.deepEqual(await page.texts('.tickets button'), ['Try again'], 'the other page heard of it');
+
+    const paused = await open(60, status(429, '', { 'retry-after': '1200' }));
+    await until(async () => /^Linear asked for a pause until \d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
+    assert.deepEqual(await paused.texts('.tickets button'), []);
+
+    const refused = await open(90, status(401));
+    await until(async () => (await about(refused)).startsWith('Linear refuses the key. This is from '), true);
+    assert.deepEqual(await refused.texts('.tickets button, .tickets .about a'), ['Open Settings']);
+
+    linear.setKey(null);
+    await fetch(`${root}api/linear/check`, { method: 'POST' });
+    await until(async () => (await about(refused)).startsWith('The server cannot read the key. This is from '), true);
+    await refused.click('.tickets .about a');
+    await refused.until(() => document.querySelector('#linear-on') !== null, true);
+  });
+
+  test('a "Refresh" that does not reach the server says so and can be pressed again', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url);
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets (3)']);
+    const lost = page.fault('api/tickets/refresh', 500);
+    await page.click('.tickets button', 'Refresh');
+    await lost.hit();
+    await until(() => about(page), 'Not refreshed: refused.');
+    linear.ahead(10_000);
+    linear.issues = [];
+    await page.click('.tickets button', 'Refresh');
+    await until(() => summary(page), ['Your tickets (0)']);
+    assert.match(await about(page), /^Assigned to you/);
+  });
+
+  test('tickets that arrive late move neither the field that the user types in nor its caret', async (t) => {
+    const { linear, pages, url, root } = await withLinear(t);
+    await pages.brief('shop-desk', workstream('checkout', questions('a', 'b', 'c')));
+    await turnOn(root, SHOP);
+    for (const field of ['checkout/b/notes', 'new-request']) {
+      let answer = () => {};
+      linear.fail((res, asked) => { answer = () => { linear.fail(null); status(200, { data: { viewer: { assignedIssues: { nodes: linear.issues.slice(0, 3), pageInfo: { hasNextPage: false } } } } })(res, asked); }; });
+      const before = linear.askedFor('Tickets').length;
+      linear.ahead(before * 60_000);
+      if (before) linear.issues = linear.issues.slice(1);
+      // Like a browser that does not keep the place by itself.
+      const page = await browser.page(t, url, {
+        width: 390, touch: true,
+        before: () => {
+          const supports = CSS.supports.bind(CSS) as (...args: string[]) => boolean;
+          CSS.supports = (...args: string[]) => args[0] !== 'overflow-anchor' && supports(...args);
+        },
+      });
+      await page.eval(() => { document.documentElement.style.overflowAnchor = 'none'; });
+      await page.click('.tickets > summary');
+      await until(() => linear.askedFor('Tickets').length, before + 1);
+      if (field === 'new-request') await page.click('button', 'New request');
+      else await page.eval((id) => { const e = document.getElementById(id)!; e.scrollIntoView({ block: 'center', behavior: 'instant' }); e.focus({ preventScroll: true }); }, field);
+      await page.type('Half a sent');
+      await page.press('ArrowLeft');
+      const top = () => page.eval(() => document.activeElement!.getBoundingClientRect().top);
+      const [was, count] = [await top(), (await rows(page)).length];
+      assert.deepEqual([await page.eval(() => document.activeElement!.id), await page.eval(caret)], [field, 10]);
+      answer();
+      await until(async () => (await rows(page)).length !== count, true);
+      assert.deepEqual([await page.eval(() => document.activeElement!.id), await page.eval(caret)], [field, 10]);
+      // A scroll place is a whole number of pixels.
+      assert.ok(Math.abs(await top() - was) <= 1, `${field} moved from ${was} to ${await top()}`);
+    }
+  });
+
+  test('the tickets and their settings fit a narrow phone, also in a wide font', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    linear.issues.push(issue('WAREHOUSE-10131', 'Documentation of the subscriptions', { state: ['Ready for review', 'started'], priorityLabel: 'Medium', priority: 3, dueDate: '2027-11-29' }));
+    linear.teams.push({ id: 'long', name: 'Greenhouse and nursery operations' });
+    await turnOn(root, SHOP, WAREHOUSE, { id: 'long' });
+    const page = await browser.page(t, url, { width: 320, touch: true });
+    const look = async (where: string) => {
+      await page.eval(() => document.documentElement.style.setProperty('--sans', 'Verdana, "DejaVu Sans"'));
+      assert.deepEqual([await page.eval(() => document.documentElement.scrollWidth), await page.eval(broken)], [320, []], where);
+    };
+    await page.click('.tickets > summary');
+    await until(() => summary(page), ['Your tickets (5)']);
+    await look('the list');
+    linear.fail(status(500));
+    linear.ahead(600_000);
+    await page.click('.tickets button', 'Refresh');
+    await until(() => summary(page), ['Your tickets (5) Not up to date']);
+    await look('the old list');
+    await page.click('#header-icons a[aria-label=Settings]');
+    await page.until(() => document.querySelectorAll('#linear li').length, 4);
+    await look('the settings');
+    linear.setKey(null);
+    await page.click('#linear .problem button', 'Check again');
+    await until(async () => (await page.texts('#linear .problem p'))[0], 'The server cannot read a key for Linear. Store a read-only one in 1Password as LINEAR_READ_KEY.');
+    await look('the settings without a key');
   });
 });

@@ -1046,8 +1046,12 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
         n: 0, title: nameOfKey(key), summary: 'There is no brief for this repository yet. Your first message makes one.',
         workstreams: [], notes: '', drafts: {}, sent: {}, undone: {}, contexts: {}, offBrief: [], saved: [], folded: {},
         maxMessage: MAX_TEXT, now: Date.now(), unread: null, related: {},
-        links: { message: { href: `${at}api/message`, method: 'POST' } } satisfies Links,
+        links: { message: { href: `${at}api/message`, method: 'POST' }, ...ticketsLink(site, tenant, `${at}api/`) } satisfies Links,
       });
+    case 'GET api/tickets':
+      return sendTickets(res, site, tenant, id, `${at}api/`);
+    case 'POST api/tickets/refresh':
+      return sendTickets(res, site, tenant, id, `${at}api/`, true);
     case 'POST api/message': {
       const body = await readJsonBody(req);
       parseKey(body);
@@ -1068,6 +1072,24 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
     default:
       return sendText(res, 404, 'not found');
   }
+}
+
+/** The link to the tickets of a tenant, which only a tenant with Linear on has. `at` is where the API of its page is. */
+const ticketsLink = ({ linear }: Site, tenant: string | undefined, at: string): Links =>
+  tenant && linear.isOn(tenantKey(tenant)) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
+
+/** Sends what the server knows now of the tickets of a tenant. The page `id` hears when there is more. */
+function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string | undefined, id: string, at: string, refresh = false): void {
+  const key = tenant && tenantKey(tenant);
+  if (!key || !linear.isOn(key)) throw new HttpError(404, 'Linear is off here');
+  const { canRefresh, ...list } = linear.tickets(key, id, { refresh });
+  sendJson(res, {
+    ...list,
+    links: {
+      ...(canRefresh && { refresh: { href: `${at}tickets/refresh`, method: 'POST' } }),
+      settings: { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' },
+    } satisfies Links,
+  });
 }
 
 /** Stores what the EA writes in a conversation. */
@@ -1277,7 +1299,8 @@ const answerView = <T extends Answer>(
     : normalized;
 };
 
-const view = (id: string, dir: string, { base, related }: Site, all: string | null) => {
+const view = (id: string, dir: string, site: Site, all: string | null) => {
+  const { base, related } = site;
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
@@ -1307,6 +1330,7 @@ const view = (id: string, dir: string, { base, related }: Site, all: string | nu
     dismiss: post('dismiss'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
+    ...ticketsLink(site, desks()[id]?.tenant, at),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
@@ -1417,6 +1441,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return tabs.open(req, res, id);
     case 'GET api/view':
       return sendJson(res, view(id, dir, site, query.get('all')));
+    case 'GET api/tickets':
+      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`);
+    case 'POST api/tickets/refresh':
+      return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, true);
     case 'GET api/unread':
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':

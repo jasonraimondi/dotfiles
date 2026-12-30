@@ -7,6 +7,7 @@ import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
+import { fakeLinear } from './fake-linear.mts';
 import {
   action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
@@ -733,6 +734,82 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(chosen, ['', true, '']);
     await reload();
     assert.deepEqual(await chosen(), ['', true, '']);
+  });
+
+  test('the Linear section that comes late moves no other setting', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('late-settings', workstream('a', decision)));
+    const late = page.fault('api/linear', 'hold');
+    await page.click('#header-icons a[aria-label=Settings]');
+    await late.hit();
+    const places = () => page.eval(() => [...document.querySelectorAll('input[name=scheme], #notifications')].map((e) => e.getBoundingClientRect().top));
+    const before = await places();
+    late.end();
+    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    assert.deepEqual(await places(), before);
+  });
+
+  test('Linear turns on only with a key, and each team is a choice of its own that every device sees', async (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'shell-linear-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const linear = await fakeLinear(t, folder);
+    linear.setKey(null);
+    const pages = await startPages(t, linear.env);
+    const url = await pages.brief('linear-desk', workstream('a', decision));
+    const page = await browser.page(t, url, { width: 390, touch: true });
+    const toSettings = async (page: Page) => {
+      await page.click('#header-icons a[aria-label=Settings]');
+      await page.until(() => document.querySelector('#linear-on, #linear .about') !== null, true);
+    };
+    const state = (page: Page) => page.eval(() => {
+      const input = document.querySelector<HTMLInputElement>('#linear-on');
+      return [input?.checked, input?.getAttribute('aria-disabled')];
+    });
+    const teams = (page: Page) => page.eval(() =>
+      [...document.querySelectorAll('#linear li')].map((li) => `${li.textContent} ${li.querySelector('input')!.checked}`));
+    await toSettings(page);
+    await until(() => page.texts('#linear h2'), ['Linear for shop']);
+    assert.deepEqual([await state(page), linear.keyCalls()], [[false, 'false'], []], 'a look at the settings reads no key');
+
+    await page.click('#linear-on');
+    await until(() => state(page), [false, 'true']);
+    assert.match((await page.texts('#linear .problem p'))[0], /cannot read a key.*LINEAR_READ_KEY/);
+    const calls = linear.keyCalls().length;
+    await page.click('#linear-on');
+    assert.deepEqual([await state(page), linear.keyCalls().length], [[false, 'true'], calls]);
+    linear.setKey('lin_api_FAKE');
+    await page.click('#linear button', 'Check again');
+    await until(() => state(page), [false, 'false']);
+    assert.equal(linear.asked.length, 0, 'nothing is asked while it is off');
+
+    await page.click('#linear-on');
+    await until(() => teams(page), ['Shop false', 'Warehouse false', 'Atlas false']);
+    assert.deepEqual(await state(page), [true, 'false']);
+    // Two quick picks, the first of which is slow.
+    const slow = page.fault('api/linear', 'hold');
+    await page.click('#linear li label', 'Shop');
+    await slow.hit();
+    await page.click('#linear li label', 'Warehouse');
+    assert.deepEqual(await teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+    slow.end();
+    const other = await browser.page(t, url);
+    await toSettings(other);
+    await until(async () => {
+      await other.eval(() => { dispatchEvent(new Event('focus')); });
+      return teams(other);
+    }, ['Shop true', 'Warehouse true', 'Atlas false']);
+    assert.deepEqual(await teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+
+    const refused = page.fault('api/linear', 500);
+    await page.click('#linear li label', 'Shop');
+    await refused.hit();
+    await until(() => teams(page), ['Shop true', 'Warehouse true', 'Atlas false']);
+    assert.deepEqual(await page.texts('#linear .problem p'), ['Not saved: refused.']);
+
+    await other.click('#linear-on');
+    await until(() => state(other), [false, 'false']);
+    await other.eval(() => { location.href = location.pathname.replace(/t\/[^/]+\//, ''); });
+    await until(() => other.texts('#linear .about'), ['Linear is set for each tenant. Open one, then its settings.']);
   });
 
   test('the start page opens again after a reload, and lists what is new with the focus kept when the user comes back', async (t) => {

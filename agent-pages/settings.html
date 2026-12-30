@@ -13,7 +13,8 @@
   header { height: var(--bar); padding-inline: calc(var(--gutter) - 0.5rem); background: var(--chrome); border-block-end: 1px solid var(--line); }
   #back { display: inline-flex; align-items: center; gap: 0.4rem; height: 100%; padding-inline: 0.5rem; font-weight: 500; color: var(--text); text-decoration: none; }
   #back:focus-visible { outline-offset: -2px; }
-  main { display: grid; gap: 1.75rem; max-width: calc(34rem + 2 * var(--gutter)); padding: 1.25rem var(--gutter) 2rem; }
+  /* Without `start` the rows share the height of the window, and the Linear section that comes later would move the others. */
+  main { display: grid; align-content: start; gap: 1.75rem; max-width: calc(34rem + 2 * var(--gutter)); padding: 1.25rem var(--gutter) 2rem; }
   h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
   .where, .about { color: var(--muted); font-size: var(--fs-note); }
   .where { margin-block-start: 0.25rem; }
@@ -22,14 +23,19 @@
   .choices { display: grid; gap: 0.25rem; }
   .option { display: flex; align-items: center; gap: 0.6rem; }
   .option:has([aria-disabled="true"]) { color: var(--muted); cursor: default; }
-  .option input { flex: none; margin: 0; }
-  #notifications { appearance: none; position: relative; width: 2.25rem; height: 1.25rem; margin-inline-start: auto; border: 1px solid var(--muted); border-radius: 999px; background: var(--editor); cursor: inherit; }
-  #notifications::before { content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: 0.2rem; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); translate: 0 -50%; }
-  #notifications:checked { border-color: var(--text); background: var(--text); }
-  #notifications:checked::before { inset-inline: auto 0.2rem; background: var(--editor); }
-  #notifications:focus-visible { outline-offset: 2px; }
-  #notifications[aria-disabled="true"] { opacity: 0.5; }
+  :where(.option) input { flex: none; margin: 0; }
+  [role="switch"] { appearance: none; position: relative; width: 2.25rem; height: 1.25rem; margin-inline-start: auto; border: 1px solid var(--muted); border-radius: 999px; background: var(--editor); cursor: inherit; }
+  [role="switch"]::before { content: ''; position: absolute; inset-block-start: 50%; inset-inline-start: 0.2rem; width: 0.8rem; height: 0.8rem; border-radius: 50%; background: var(--muted); translate: 0 -50%; }
+  [role="switch"]:checked { border-color: var(--text); background: var(--text); }
+  [role="switch"]:checked::before { inset-inline: auto 0.2rem; background: var(--editor); }
+  [role="switch"]:focus-visible { outline-offset: 2px; }
+  [role="switch"][aria-disabled="true"] { opacity: 0.5; }
   .about { margin-block-start: 0.4rem; }
+  #linear h3 { margin: 1rem 0 0.5rem; font-size: var(--fs); font-weight: 600; }
+  #linear ul { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
+  .problem { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .problem > :not(:empty) { margin-block-start: 0.75rem; }
+  .problem p { flex: 1 1 14rem; min-width: 0; font-size: var(--fs-note); font-weight: 600; color: var(--warn); }
 
   @media (width >= 36rem) {
     :root { --gutter: 1.5rem; }
@@ -41,14 +47,14 @@
   }
   @media (pointer: coarse) {
     .option { min-height: 2.75rem; }
-    .option input[type="radio"] { width: 1.25rem; height: 1.25rem; }
+    .option input:not([role="switch"]) { width: 1.25rem; height: 1.25rem; }
   }
   /* The browser replaces every background, so the switch sets its own to show its state. */
   @media (forced-colors: active) {
-    #notifications { forced-color-adjust: none; border-color: ButtonText; background: ButtonFace; }
-    #notifications::before { background: ButtonText; }
-    #notifications:checked { background: Highlight; }
-    #notifications:checked::before { background: HighlightText; }
+    [role="switch"] { forced-color-adjust: none; border-color: ButtonText; background: ButtonFace; }
+    [role="switch"]::before { background: ButtonText; }
+    [role="switch"]:checked { background: Highlight; }
+    [role="switch"]:checked::before { background: HighlightText; }
   }
 }
 </style>
@@ -58,7 +64,7 @@
 <main>
   <div>
     <h1>Settings</h1>
-    <p class="where">These are only for this browser at this address.</p>
+    <p class="where">Theme and notifications are only for this browser at this address.</p>
   </div>
   <fieldset id="theme">
     <legend>Theme</legend>
@@ -73,11 +79,17 @@
     <label class="option">Notifications from Grills and Briefs <input id="notifications" type="checkbox" role="switch" aria-describedby="notifications-about"></label>
     <p id="notifications-about" class="about" role="status"></p>
   </section>
+  <section id="linear" aria-labelledby="linear-heading"></section>
 </main>
+<script type="importmap">
+{ "imports": { "preact": "./vendor/preact.mjs", "preact/hooks": "./vendor/hooks.mjs", "htm": "./vendor/htm.mjs" } }
+</script>
 <script type="module">
+import { render } from 'preact';
 import {
   chooseScheme, followScheme, notificationState, storedScheme, turnNotificationsOff, turnNotificationsOn,
 } from './settings.mjs';
+import { follow, html, request } from './ui.js';
 
 const ABOUT = {
   insecure: 'Notifications need an https address or localhost, and this address is neither.',
@@ -112,6 +124,109 @@ notifications.addEventListener('change', async () => {
   draw();
 });
 
+// What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
+let linear = null;
+let linearError = '';
+let changes = Promise.resolve();
+let left = 0;
+
+const time = (at) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const PROBLEMS = {
+  silent: () => 'Linear does not answer.',
+  paused: ({ until }) => `Linear asked for a pause until ${time(until)}.`,
+  refused: () => 'Linear refuses the key. Put a new one in 1Password as LINEAR_READ_KEY.',
+  unreadable: () => 'The server cannot read a key for Linear. Store a read-only one in 1Password as LINEAR_READ_KEY.',
+};
+
+/** Sends the changes one after the other, and shows an answer only when no newer change waits. */
+function change(send) {
+  linearError = '';
+  left += 1;
+  drawLinear();
+  changes = changes.then(async () => {
+    let next = null;
+    let failure = '';
+    try {
+      next = await send();
+    } catch (err) {
+      failure = `Not saved: ${err.message}.`;
+    }
+    left -= 1;
+    if (left > 0) return;
+    if (next) linear = next;
+    drawLinear();
+    if (next) loadTeams();
+    else loadLinear(failure);
+  });
+}
+
+async function loadTeams() {
+  const asked = linear;
+  if (!asked?.links.teams) return;
+  const next = await request(asked.links.teams.href).catch(() => ({ ...asked, problem: { kind: 'silent' } }));
+  if (linear !== asked || left > 0) return;
+  linear = next;
+  drawLinear();
+}
+
+async function loadLinear(failure = '') {
+  if (left > 0) return;
+  const asked = linear;
+  try {
+    const next = await request('./api/linear');
+    if (linear !== asked || left > 0) return;
+    linear = next;
+    linearError = failure;
+  } catch (err) {
+    linearError = `Linear cannot be set now: ${err.message}.`;
+  }
+  drawLinear();
+  await loadTeams();
+}
+
+function choose(on) {
+  linear = { ...linear, on };
+  change(() => follow(linear.links.choose, { on }));
+}
+function pick(team, isPicked) {
+  linear = { ...linear, teams: linear.teams.map((t) => (t.id === team ? { ...t, isPicked } : t)) };
+  change(() => follow(linear.links.choose, { team, isPicked }));
+}
+
+function Linear() {
+  if (!linear) return html`<h2 id="linear-heading">Linear</h2><p class="about">${linearError || 'Loading…'}</p>`;
+  if (!linear.links.choose) {
+    return html`<h2 id="linear-heading">Linear</h2><p class="about">Linear is set for each tenant. Open one, then its settings.</p>`;
+  }
+  const { name, on, teams, hasTeams, problem } = linear;
+  const needsKey = problem?.kind === 'refused' || problem?.kind === 'unreadable';
+  const isStuck = needsKey && !on;
+  const wrong = linearError || (problem && (on || needsKey) ? PROBLEMS[problem.kind](problem) : '');
+  return html`
+    <h2 id="linear-heading">Linear for ${name}</h2>
+    <label class="option">Show my tickets here
+      <input id="linear-on" type="checkbox" role="switch" checked=${on} aria-disabled=${isStuck} aria-describedby="linear-about"
+        onClick=${(e) => { if (isStuck) e.preventDefault(); }} onChange=${(e) => choose(e.currentTarget.checked)} />
+    </label>
+    <p id="linear-about" class="about">For this repository, on every device. Briefs lists the tickets that are assigned to you and not done. The pages only read Linear.</p>
+    <div class="problem">
+      <p role="status">${wrong}</p>
+      ${wrong && linear.problem?.kind !== 'paused' ? html`
+        <button type="button" aria-disabled=${left > 0} onClick=${() => { if (left === 0) change(() => follow(linear.links.check, {})); }}>${left > 0 ? 'Checking…' : 'Check again'}</button>
+      ` : null}
+    </div>
+    ${on ? html`
+      <h3 id="linear-teams">Tickets from these teams</h3>
+      <ul aria-labelledby="linear-teams">${teams.map((team) => html`
+        <li key=${team.id}><label class="option"><input type="checkbox" checked=${team.isPicked} onChange=${(e) => pick(team.id, e.currentTarget.checked)} />${team.name}</label></li>
+      `)}</ul>
+      ${hasTeams || problem ? null : html`<p class="about">Loading your teams from Linear…</p>`}
+      ${hasTeams && teams.length === 0 ? html`<p class="about">This key sees no team.</p>` : null}
+    ` : null}
+  `;
+}
+const drawLinear = () => render(html`<${Linear} />`, document.querySelector('#linear'));
+
 // Going back in the history keeps the open session or workstream, which the address of the referrer lacks.
 const back = document.querySelector('#back');
 if (new URL(document.referrer || 'about:blank').origin === location.origin) {
@@ -126,8 +241,10 @@ if (new URL(document.referrer || 'about:blank').origin === location.origin) {
 followScheme();
 addEventListener('storage', draw);
 // The user can come back from the browser's settings, or from another tab.
-addEventListener('focus', draw);
+addEventListener('focus', () => { draw(); loadLinear(); });
 draw();
+drawLinear();
+loadLinear();
 </script>
 </body>
 </html>

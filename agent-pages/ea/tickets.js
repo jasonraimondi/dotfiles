@@ -1,0 +1,115 @@
+// The tickets of the user in Linear, which a brief lists while its tenant has Linear on.
+import { askLater, follow, html, request } from '../ui.js';
+import { clockTime, duration } from './conversation.js';
+
+const names = new Intl.ListFormat('en', { type: 'conjunction' });
+
+function dueDay(day) {
+  const date = new Date(`${day}T00:00`);
+  const isThisYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(isThisYear ? {} : { year: 'numeric' }) });
+}
+
+/** `getLink` gives the link to the tickets from the last view, or nothing while Linear is off, and `draw` draws the page. */
+export function tickets({ getLink, draw }) {
+  let list = null;
+  let gotAt = 0;
+  let isPressed = false;
+  let failed = '';
+  // An answer that comes after a newer one says nothing new.
+  let asked = 0;
+  let shown = 0;
+
+  async function take(ask) {
+    const number = ++asked;
+    const next = await ask;
+    if (number < shown || !getLink()) return;
+    shown = number;
+    list = next;
+    gotAt = performance.now();
+    if (!list.isReading) isPressed = false;
+    draw();
+    askTicketsLater(list.askAgainIn);
+  }
+  const askTicketsLater = askLater(async () => {
+    if (getLink()) await take(request(getLink().href));
+  });
+
+  async function refresh() {
+    if (isPressed) return;
+    isPressed = true;
+    failed = '';
+    draw();
+    try {
+      await take(follow(list.links.refresh, {}));
+    } catch (err) {
+      failed = `Not refreshed: ${err.message}.`;
+      isPressed = false;
+      draw();
+    }
+  }
+
+  /** What is wrong, in words. */
+  function trouble({ problem, readAt }, age) {
+    if (!problem) return failed;
+    const from = readAt === null ? '' : ` This is from ${clockTime(readAt)}, ${duration(age)} ago.`;
+    return {
+      silent: `Linear does not answer.${from} The page tries again by itself.`,
+      paused: `Linear asked for a pause until ${clockTime(problem.until)}.${from}`,
+      refused: `Linear refuses the key.${from}`,
+      unreadable: `The server cannot read the key.${from}`,
+    }[problem.kind];
+  }
+
+  const Ticket = ({ ticket: { number, title, url, state, isStarted, priority, due } }) => html`
+    <li>
+      <p>${url ? html`<a href=${url} target="_blank" rel="noreferrer">${number}</a>` : number} ${title}</p>
+      <p class="facts">
+        <span class="status" data-status=${isStarted ? 'in-progress' : undefined}>${state}</span>
+        ${priority ? html`<span>${priority}</span>` : null}
+        ${due ? html`<span>${`Due ${dueDay(due)}`}</span>` : null}
+      </p>
+    </li>
+  `;
+
+  function Tickets({ open, onToggle }) {
+    if (!getLink()) return null;
+    const { teams = [], tickets: all = null, links = {}, readAt = null, hasMore } = list ?? {};
+    const hasTeams = list === null || teams.length > 0;
+    const age = readAt === null ? 0 : list.now - readAt + performance.now() - gotAt;
+    const wrong = list && hasTeams ? trouble(list, age) : '';
+    const isStale = Boolean(hasTeams && list?.problem);
+    const line = !hasTeams ? 'No team is picked yet.'
+      : wrong ? ''
+      : all === null ? 'Loading your tickets from Linear…'
+      : `Assigned to you and not done, in ${names.format(teams)}. Updated ${duration(age)} ago.`;
+    const needsSettings = !hasTeams || ['refused', 'unreadable'].includes(list?.problem?.kind);
+    return html`
+      <details class="tickets" open=${open} onToggle=${onToggle}>
+        <summary>
+          <span>${hasTeams && all ? `Your tickets (${all.length}${hasMore ? '+' : ''})` : 'Your tickets'}</span>
+          ${isStale ? html`<span class="delivery late">${all ? 'Not up to date' : 'Not loaded'}</span>` : null}
+        </summary>
+        <div class="about">
+          <p class="notes">${line}<span class="delivery late" role="status">${wrong}</span></p>
+          ${needsSettings ? html`<a href=${links.settings.href}>Open Settings</a>` : null}
+          ${(links.refresh && (all || isStale)) || isPressed ? html`
+            <button type="button" aria-disabled=${isPressed} onClick=${refresh}>${isPressed ? 'Asking Linear…' : isStale ? 'Try again' : 'Refresh'}</button>
+          ` : null}
+        </div>
+        ${hasTeams && all?.length ? html`<ul>${all.map((ticket) => html`<${Ticket} key=${ticket.number} ticket=${ticket} />`)}</ul>` : null}
+        ${hasTeams && hasMore ? html`<p class="notes">There can be more: only the 100 that changed last are read.</p>` : null}
+      </details>
+    `;
+  }
+
+  return {
+    Tickets,
+    /** Follows a new view, which has the link only while Linear is on. */
+    follow() {
+      if (!getLink()) list = null;
+      else if (list === null) askTicketsLater(0);
+    },
+    ask: () => askTicketsLater(0),
+  };
+}

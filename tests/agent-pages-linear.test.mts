@@ -1,0 +1,453 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { Linear } from '../agent-pages/linear.mts';
+import { tenantKey, tenantPath } from '../agent-pages/tenant.mts';
+import { ATLAS, fakeLinear, hang, issue, KEY, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
+import { questions, startPages, until, workstream } from './page-harness.mts';
+
+const NOW = Date.parse('2026-05-04T12:00:00Z');
+const MINUTE = 60_000;
+
+/** The class itself with a home of its own, a clock that the test moves, and what it printed. */
+async function setUp(t: TestContext) {
+  const home = mkdtempSync(join(tmpdir(), 'linear-test-'));
+  const fake = await fakeLinear(t, join(home, 'linear'));
+  const before = { ...process.env };
+  const { NODE_OPTIONS: _, ...env } = fake.env;
+  Object.assign(process.env, env, { AGENT_PAGES_HOME: home });
+  t.mock.timers.enable({ apis: ['Date'], now: NOW });
+  const printed: string[] = [];
+  for (const name of ['log', 'error', 'warn'] as const) t.mock.method(console, name, (...args: unknown[]) => { printed.push(args.map(String).join(' ')); });
+  t.after(() => {
+    for (const name of ['AGENT_PAGES_HOME', 'AGENT_PAGES_LINEAR_URL', 'AGENT_PAGES_LINEAR_SECRET']) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+  const told: string[] = [];
+  const linear = new Linear((page) => { told.push(page); });
+  const tickets = (tenant = 'shop', options = {}) => linear.tickets(tenant, `${tenant}-page`, options);
+  return {
+    fake, home, printed, told, linear, tickets,
+    later: (ms: number) => t.mock.timers.setTime(Date.now() + ms),
+    /** Turns Linear on for a tenant with these teams. */
+    async turnOn(tenant: string, ...teams: { id: string }[]) {
+      await linear.choose(tenant, { on: true });
+      await linear.loadTeams(tenant);
+      for (const { id } of teams) await linear.choose(tenant, { team: id, isPicked: true });
+    },
+    /** Asks as a page does, waits until a read that this began is over, and gives what the page gets then. */
+    async read(tenant = 'shop', options = {}) {
+      tickets(tenant, options);
+      // A read that ended makes nothing due, so this second look begins none.
+      const settled = new Promise<void>((resolve, reject) => {
+        const poll = () => {
+          if (!linear.tickets(tenant, `${tenant}-page`).isReading) return resolve();
+          if (performance.now() > deadline) return reject(new Error('the read never ended'));
+          setTimeout(poll, 5);
+        };
+        const deadline = performance.now() + 14_000;
+        poll();
+      });
+      await settled;
+      return tickets(tenant);
+    },
+  };
+}
+
+const numbers = ({ tickets }: { tickets: { number: string }[] | null }) => tickets?.map(({ number }) => number);
+
+test('a tenant gets the open tickets of its teams, those in work first and then the last changed', async (t) => {
+  const { fake, turnOn, tickets, read, told } = await setUp(t);
+  fake.issues.push(issue('SHOP-7', 'Old news', { state: ['Done', 'completed'] }));
+  await turnOn('shop', SHOP, WAREHOUSE);
+  const first = tickets();
+  assert.deepEqual([first.tickets, first.isReading, first.readAt], [null, true, null], 'the page does not wait');
+  const list = await read();
+  assert.deepEqual(numbers(list), ['SHOP-88', 'SHOP-131', 'SHOP-140', 'WARE-17']);
+  assert.deepEqual(list.tickets![1], {
+    number: 'SHOP-131', title: 'Loyalty points: show the balance in the checkout', url: 'https://linear.app/plants/issue/SHOP-131',
+    state: 'Todo', isStarted: false, priority: 'High', due: '2027-01-09',
+  });
+  assert.deepEqual([list.tickets![3].priority, list.tickets![3].due], [null, null]);
+  assert.deepEqual([list.teams, list.readAt, list.problem, list.hasMore], [['Shop', 'Warehouse'], NOW, null, false]);
+  assert.ok(told.includes('shop-page'), 'the page that asked hears of the answer');
+  assert.deepEqual(fake.asked.map(({ key }) => key), [KEY, KEY]);
+});
+
+test('one request is for all tenants, and no tenant sees the tickets of the teams of another', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await turnOn('atlas', ATLAS);
+  assert.deepEqual(numbers(await read('shop')), ['SHOP-88', 'SHOP-131', 'SHOP-140']);
+  assert.deepEqual(numbers(await read('atlas')), ['ATL-5']);
+  assert.deepEqual(fake.askedFor('Tickets').map(({ teams }) => teams), [[SHOP.id, ATLAS.id]]);
+});
+
+test('no team picked asks for no ticket, and another team is asked for at once', async (t) => {
+  const { fake, turnOn, tickets, read, linear } = await setUp(t);
+  await turnOn('shop');
+  assert.deepEqual([tickets().teams, tickets().isReading, tickets().askAgainIn], [[], false, undefined]);
+  assert.equal(fake.askedFor('Tickets').length, 0);
+  await linear.choose('shop', { team: SHOP.id, isPicked: true });
+  await read();
+  await linear.choose('shop', { team: WAREHOUSE.id, isPicked: true });
+  assert.equal(tickets().tickets, null, 'the old answer lacks the new team');
+  assert.ok(numbers(await read())!.includes('WARE-17'));
+  await linear.choose('shop', { team: SHOP.id, isPicked: false });
+  assert.deepEqual(numbers(tickets()), ['WARE-17']);
+  assert.equal(fake.askedFor('Tickets').length, 2, 'fewer teams need no new answer');
+});
+
+test('an open page asks every 2 minutes, one that opens gets an answer no older than 1, and "Refresh" works every 10 seconds', async (t) => {
+  const { fake, turnOn, tickets, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  const reads = () => fake.askedFor('Tickets').length;
+  assert.equal((await read()).askAgainIn, 2 * MINUTE);
+  later(MINUTE - 1);
+  tickets();
+  assert.equal(reads(), 1);
+  assert.equal(tickets().askAgainIn, MINUTE + 1);
+  await read('shop', { refresh: true });
+  assert.equal(reads(), 2);
+  later(9_999);
+  await read('shop', { refresh: true });
+  assert.equal(reads(), 2);
+  later(1);
+  await read('shop', { refresh: true });
+  assert.equal(reads(), 3);
+  later(MINUTE);
+  await read();
+  assert.equal(reads(), 4);
+});
+
+test('a Linear that fails keeps the last list and is asked again after 2, 4, 8 and then every 15 minutes', async (t) => {
+  const { fake, turnOn, tickets, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await read();
+  later(MINUTE);
+  fake.fail(status(503));
+  let reads = 1;
+  for (const minutes of [2, 4, 8, 15, 15]) {
+    const list = await read();
+    assert.equal(fake.askedFor('Tickets').length, ++reads);
+    assert.deepEqual([list.problem?.kind, list.askAgainIn, list.readAt, list.tickets?.length], ['silent', minutes * MINUTE, NOW, 3]);
+    later(minutes * MINUTE - 1);
+    assert.equal(tickets().isReading, false, `it waits the ${minutes} minutes`);
+    later(1);
+  }
+  fake.fail(null);
+  assert.equal((await read()).problem, null);
+  later(MINUTE);
+  fake.fail(status(503));
+  assert.equal((await read()).askAgainIn, 2 * MINUTE, 'an answer begins the count again');
+  later(10_000);
+  fake.fail(null);
+  assert.equal((await read('shop', { refresh: true })).problem, null, '"Try again" does not wait');
+});
+
+test('an answer that is no list of tickets is a failure and keeps the last list', async (t) => {
+  const { fake, turnOn, read, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await read();
+  const { state, ...lacksState } = issue('SHOP-1', 'x');
+  const listOf = (nodes: unknown) => ({ data: { viewer: { assignedIssues: { nodes, pageInfo: { hasNextPage: false } } } } });
+  for (const answer of [
+    { data: { viewer: { assignedIssues: { nodes: [] } } }, errors: [{ message: 'Something broke' }] },
+    '<html>', {}, { data: null }, { data: { viewer: null } }, listOf([null]), listOf([lacksState]),
+  ]) {
+    later(15 * MINUTE);
+    fake.fail(status(200, answer));
+    const list = await read();
+    assert.deepEqual([list.problem?.kind, list.tickets?.length], ['silent', 3], JSON.stringify(answer));
+  }
+});
+
+test('Linear that never answers counts as a failure after 10 seconds', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.fail(hang);
+  const start = performance.now();
+  assert.equal((await read()).problem?.kind, 'silent');
+  assert.ok(performance.now() - start > 9_000);
+});
+
+test('a pause that Linear asks for holds for every request, also those of the user', async (t) => {
+  for (const [fault, wait] of [
+    [status(429, '', { 'retry-after': '1080' }), 18 * MINUTE],
+    [status(400, { errors: [{ extensions: { code: 'RATELIMITED' } }] }, { 'retry-after': '1080' }), 18 * MINUTE],
+    [status(429), 15 * MINUTE],
+    [status(429, '', { 'retry-after': '0' }), MINUTE],
+  ] as const) {
+    await t.test(`of ${wait / MINUTE} minutes`, async (t) => {
+      const { fake, turnOn, tickets, read, later, linear } = await setUp(t);
+      await turnOn('shop', SHOP);
+      fake.fail(fault);
+      const list = await read();
+      assert.deepEqual([list.problem, list.askAgainIn, list.canRefresh], [{ kind: 'paused', until: NOW + wait }, wait, false]);
+      later(wait - 1);
+      const asked = fake.asked.length;
+      tickets('shop', { refresh: true });
+      await linear.check();
+      await linear.loadTeams('shop');
+      assert.equal(fake.asked.length, asked);
+      later(1);
+      fake.fail(null);
+      assert.equal((await read()).problem, null);
+    });
+  }
+});
+
+test('a refused key is read once more, and then nothing is asked until the user checks it', async (t) => {
+  for (const fault of [status(401), status(400, { errors: [{ extensions: { code: 'AUTHENTICATION_ERROR' } }] })]) {
+    await t.test(async (t) => {
+      const { fake, turnOn, tickets, read, later, linear } = await setUp(t);
+      await turnOn('shop', SHOP);
+      const refuseOld = (res: any, asked: any) => (asked.key === KEY ? fault(res, asked) : fake.fail(null));
+      fake.fail(refuseOld);
+      const list = await read();
+      assert.deepEqual([list.problem, list.askAgainIn, list.canRefresh], [{ kind: 'refused' }, undefined, false]);
+      assert.equal(fake.keyCalls().length, 2);
+      assert.equal(fake.askedFor('Tickets').length, 2);
+      later(60 * MINUTE);
+      tickets('shop', { refresh: true });
+      assert.equal(fake.asked.length, 3, 'it stopped');
+      await linear.choose('atlas', { on: true });
+      assert.equal(linear.isOn('atlas'), false, 'nothing turns on with a refused key');
+      fake.fail(null);
+      await linear.check();
+      assert.deepEqual([(await read()).problem, numbers(tickets())?.length], [null, 3]);
+    });
+  }
+});
+
+test('a new key in the place of a refused one works without a word', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.setKey('lin_api_NEW');
+  fake.fail((res, asked) => {
+    fake.fail(null);
+    status(401)(res, asked);
+  });
+  assert.equal((await read()).problem, null);
+  assert.deepEqual(fake.askedFor('Tickets').map(({ key }) => key), [KEY, 'lin_api_NEW']);
+});
+
+test('without a key Linear stays off, until the user has it checked again', async (t) => {
+  const { fake, linear, home } = await setUp(t);
+  for (const key of [null, '', 'two\nlines']) {
+    fake.setKey(KEY);
+    fake.setKey(key);
+    await linear.choose('shop', { on: true });
+    assert.deepEqual([linear.isOn('shop'), linear.settings('shop').problem], [false, { kind: 'unreadable' }], String(key));
+  }
+  assert.equal(existsSync(join(home, 'linear.json')), false);
+  await linear.check();
+  assert.deepEqual(linear.settings('shop').problem, { kind: 'unreadable' });
+  fake.setKey(KEY);
+  await linear.check();
+  assert.equal(linear.settings('shop').problem, null);
+  await linear.choose('shop', { on: true });
+  assert.equal(linear.isOn('shop'), true);
+});
+
+test('a server that starts with Linear on and cannot read the key says so and stops', async (t) => {
+  const { fake, turnOn, home, later } = await setUp(t);
+  await turnOn('shop', SHOP);
+  assert.equal(statSync(join(home, 'linear.json')).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'linear.json'), 'utf8')), { shop: { on: true, teams: [SHOP] } });
+  fake.setKey(null);
+  const [asked, calls] = [fake.asked.length, fake.keyCalls().length];
+  const fresh = new Linear(() => {});
+  assert.equal(fresh.tickets('shop', 'page').isReading, true);
+  await until(() => fresh.tickets('shop', 'page').problem, { kind: 'unreadable' });
+  later(60 * MINUTE);
+  assert.equal(fresh.tickets('shop', 'page', { refresh: true }).isReading, false);
+  assert.deepEqual([fake.asked.length, fake.keyCalls().length], [asked, calls + 1]);
+});
+
+test('a choice names only a team that Linear named, and a broken file is no choice', async (t) => {
+  const { linear, turnOn, home } = await setUp(t);
+  await turnOn('shop', SHOP);
+  await assert.rejects(linear.choose('shop', { team: 'team-other', isPicked: true }), /no such team/);
+  await assert.rejects(linear.choose('shop', { on: 'yes' }), /must be set/);
+  assert.deepEqual(linear.settings('shop').teams.map(({ name, isPicked }) => [name, isPicked]), [['Shop', true], ['Warehouse', false], ['Atlas', false]]);
+  assert.ok(linear.settings('atlas').teams.every(({ isPicked }) => !isPicked));
+  for (const text of ['{', '[]', '{"shop":{"on":"true","teams":[{"id":1}]}}', '{"shop":null}']) {
+    writeFileSync(join(home, 'linear.json'), text);
+    assert.deepEqual([linear.isOn('shop'), linear.tickets('shop', 'page').teams], [false, []], text);
+  }
+});
+
+test('long text of others is cut, and only an address of Linear is a link', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  await turnOn('shop', SHOP);
+  fake.issues = [
+    issue('SHOP-3', 'a'.repeat(5_000), { updatedAt: '3' }),
+    ...['javascript:alert(1)', 'https://linear.app.example.com/x', 'http://linear.app/x'].map((url, i) => issue(`SHOP-${i}`, 'x', { url, updatedAt: '1' })),
+  ];
+  fake.hasMore = true;
+  const list = await read();
+  assert.equal(list.tickets![0].title.length, 201);
+  assert.deepEqual(list.tickets!.map(({ url }) => url), ['https://linear.app/plants/issue/SHOP-3', null, null, null]);
+  assert.equal(list.hasMore, true);
+});
+
+test('a redirect is an error, so the key goes nowhere else', async (t) => {
+  const { fake, turnOn, read } = await setUp(t);
+  const reached: unknown[] = [];
+  const other = createServer((req, res) => { reached.push(req.headers); res.end('{}'); });
+  await new Promise<void>((resolve) => other.listen(0, '127.0.0.1', resolve));
+  t.after(() => other.close());
+  await turnOn('shop', SHOP);
+  for (const code of [302, 307, 308]) {
+    fake.fail(status(code, '', { location: `http://127.0.0.1:${(other.address() as { port: number }).port}/` }));
+    assert.equal((await read('shop', { refresh: true })).problem?.kind, 'silent');
+  }
+  assert.deepEqual(reached, []);
+});
+
+test('the key is in no text that the server prints, gives a page, or passes to a program', async (t) => {
+  const { fake, turnOn, read, linear, printed, later, home } = await setUp(t);
+  const secret = 'lin_api_SECRET';
+  const seen: unknown[] = [];
+  const look = async () => {
+    seen.push(await read('shop', { refresh: true }), linear.settings('shop'));
+    later(15 * MINUTE);
+  };
+  fake.setKey(secret);
+  await turnOn('shop', SHOP);
+  await look();
+  const echo = (code: number, codes?: string) => (res: any, asked: any) =>
+    status(code, { errors: [{ message: asked.key, extensions: { code: codes } }] })(res, asked);
+  for (const fault of [(res: any) => res.destroy(), echo(500), echo(200), echo(429), echo(400, 'RATELIMITED'), echo(401)]) {
+    fake.fail(fault);
+    await look();
+  }
+  // A program that prints the key and then fails, and a key that no header can hold.
+  writeFileSync(fake.env.AGENT_PAGES_LINEAR_SECRET, `#!/bin/sh\necho '${secret}'\necho '${secret}' >&2\nexit 1\n`);
+  await linear.check();
+  await look();
+  writeFileSync(fake.env.AGENT_PAGES_LINEAR_SECRET, `#!/bin/sh\necho '${secret}'\necho 'ü'\n`);
+  await linear.check();
+  await look();
+  assert.ok(printed.length >= 6, 'the log tells of each fault');
+  const files = readdirSync(home).filter((name) => name !== 'linear').map((name) => readFileSync(join(home, name), 'utf8'));
+  for (const text of [JSON.stringify(seen), printed.join('\n'), execFileSync('/usr/bin/env', { encoding: 'utf8' }), fake.keyCalls().join(''), ...files]) {
+    assert.ok(!text.includes(secret), text.slice(0, 500));
+  }
+});
+
+test('a changed address never gets the real key, and the real program gets only the name of the secret', async (t) => {
+  const { fake, home } = await setUp(t);
+  const copy = join(home, 'checkout');
+  const calls = join(home, 'real-calls');
+  mkdirSync(join(copy, 'bin'), { recursive: true });
+  cpSync(join(import.meta.dirname, '..', 'agent-pages'), join(copy, 'agent-pages'), { recursive: true });
+  // It fails, so that nothing goes to the real Linear.
+  writeFileSync(join(copy, 'bin', 'secret'), `#!/bin/sh\nprintf '%s\\n' "$*" "$PATH" >> '${calls}'\nexit 1\n`, { mode: 0o755 });
+  const { Linear: Copied } = await import(pathToFileURL(join(copy, 'agent-pages', 'linear.mts')).href) as { Linear: typeof Linear };
+  delete process.env.AGENT_PAGES_LINEAR_SECRET;
+  const changed = new Copied(() => {});
+  await changed.choose('shop', { on: true });
+  await changed.check();
+  assert.deepEqual([changed.settings('shop').problem, existsSync(calls), fake.asked.length], [{ kind: 'unreadable' }, false, 0]);
+  delete process.env.AGENT_PAGES_LINEAR_URL;
+  const { PATH } = process.env;
+  t.after(() => { process.env.PATH = PATH; });
+  process.env.PATH = '/usr/bin:/bin';
+  await new Copied(() => {}).choose('shop', { on: true });
+  const [name, path] = readFileSync(calls, 'utf8').trim().split('\n');
+  assert.equal(name, 'LINEAR_READ_KEY');
+  assert.ok(path.split(':').includes('/opt/homebrew/bin'));
+});
+
+describe('Linear on the server', { concurrency: 4 }, () => {
+  const tenant = '/projects/shop';
+  async function serve(t: TestContext) {
+    const folder = mkdtempSync(join(tmpdir(), 'linear-serve-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const fake = await fakeLinear(t, folder);
+    const pages = await startPages(t, fake.env);
+    const desk = await pages.brief('shop-desk', workstream('checkout'));
+    const root = new URL('../..', desk).href;
+    const get = async (url: string) => {
+      const res = await fetch(url);
+      return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
+    };
+    const post = async (url: string, body: object = {}, headers = {}) => {
+      const res = await fetch(url, { method: 'POST', body: JSON.stringify(body), headers });
+      return { status: res.status, body: res.ok ? await res.json() : await res.text() };
+    };
+    return { fake, pages, desk, root, get, post };
+  }
+
+  test('while every tenant has it off, no page reads a key or asks Linear, and a brief says nothing of it', async (t) => {
+    const { fake, desk, root, get, post } = await serve(t);
+    const { body } = await get(`${root}api/linear`);
+    assert.deepEqual([body.name, body.on, body.teams, body.problem, Object.keys(body.links)], ['shop', false, [], null, ['choose', 'check']]);
+    assert.equal((await get(`${desk}api/view`)).body.links.tickets, undefined);
+    assert.equal((await get(`${desk}api/tickets`)).status, 404);
+    assert.equal((await post(`${desk}api/tickets/refresh`)).status, 404);
+    await get(`${root}api/linear/teams`);
+    assert.deepEqual([fake.keyCalls(), fake.asked], [[], []]);
+  });
+
+  test('a view, a push and the tickets answer at once while Linear hangs', async (t) => {
+    const { fake, pages, desk, root, get, post } = await serve(t);
+    await turnOn(root, SHOP);
+    fake.fail(hang);
+    const start = performance.now();
+    const { body } = await get(`${desk}api/tickets`);
+    assert.deepEqual([body.tickets, body.isReading], [null, true]);
+    await until(() => fake.askedFor('Tickets').length, 1);
+    await pages.brief('shop-desk', workstream('checkout'));
+    const view = await get(`${desk}api/view`);
+    assert.equal(view.body.n, 2);
+    assert.equal(view.body.links.tickets.href, `${new URL(desk).pathname}api/tickets`);
+    assert.ok(performance.now() - start < 5_000);
+  });
+
+  test('a change needs a page of this server, the choice of a tenant is its own, and all tenants together have none', async (t) => {
+    const { pages, root, get, post } = await serve(t);
+    const atlas = new URL('../..', await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('map'))).href;
+    const evil = await post(`${root}api/linear`, { on: true }, { origin: 'http://evil.example' });
+    assert.equal(evil.status, 403);
+    assert.equal((await get(`${root}api/linear`)).body.on, false);
+    assert.equal((await post(`${root}api/linear`, { on: true }, { origin: new URL(root).origin })).body.on, true);
+    assert.equal((await get(`${atlas}api/linear`)).body.on, false);
+    const all = root.replace(tenantPath(tenant), '');
+    assert.deepEqual((await get(`${all}api/linear`)).body, { links: {} });
+    assert.equal((await post(`${all}api/linear`, { on: true })).status, 404);
+    assert.equal((await post(`${all}t/gone-123456/api/linear`, { on: true })).status, 404);
+  });
+
+  test('a tenant without a brief has the tickets too, and no list of tenants or start page tells of them', async (t) => {
+    const { pages, get, post } = await serve(t);
+    const repository = pages.repository('plants');
+    const grill = (await pages.round('plants-grill', questions('a'), repository)).split('#')[0];
+    await turnOn(grill, SHOP);
+    const page = `${grill}ea/new-${tenantKey(repository)}/`;
+    const { href } = (await get(`${page}api/view`)).body.links.tickets;
+    const at = new URL(href, page).href;
+    await get(at);
+    await until(async () => (await get(at)).body.tickets?.length, 3);
+    const { links } = (await get(at)).body;
+    assert.deepEqual([links.settings.href, links.refresh.method], [`${new URL(grill).pathname}settings`, 'POST']);
+    assert.equal((await post(new URL(links.refresh.href, page).href)).status, 200);
+
+    const cookie = (await fetch(grill, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0];
+    const start = await fetch(new URL('/', grill), { headers: { accept: 'text/html', cookie } });
+    assert.equal(start.status, 200);
+    const texts = [await start.text(), ...await Promise.all(['api/tenants', 'api/pages', 'api/attention', 'api/view'].map(async (path) => JSON.stringify((await get(grill + path)).body)))];
+    for (const text of texts) assert.doesNotMatch(text, /SHOP-|Loyalty|Warehouse/);
+    assert.match(texts[0], /plants-grill/);
+  });
+});

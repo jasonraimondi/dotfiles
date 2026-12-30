@@ -356,8 +356,9 @@ export type Pages = {
 /**
  * Starts a server for one test, on a free port, with a home and an `open` that touch nothing of the user.
  * Tests that run at once must not share one: each would move the lists and get the news of the others.
+ * Without the `env` of a fake Linear, a server has nowhere to ask and no key.
  */
-export async function startPages(t: TestContext): Promise<Pages> {
+export async function startPages(t: TestContext, env: Record<string, string> = {}): Promise<Pages> {
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-harness-')));
   const home = join(scratch, 'home');
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
@@ -373,7 +374,10 @@ export async function startPages(t: TestContext): Promise<Pages> {
     AGENT_PAGES_HOST: '127.0.0.1',
     AGENT_PAGES_URL: '',
     AGENT_PAGES_PORT: '0',
+    AGENT_PAGES_LINEAR_URL: 'http://127.0.0.1:9/',
+    AGENT_PAGES_LINEAR_SECRET: '',
     PATH: `${scratch}:${process.env.PATH}`,
+    ...env,
   });
   cleanUp(t, server.stop);
   let death: Error | undefined;
