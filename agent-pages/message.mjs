@@ -24,7 +24,7 @@ export function inline(text, urls = false) {
   });
 }
 
-const FENCE = /^\s*```\s*[^\s`]*\s*$/;
+const FENCE = /^\s*```\s*([^\s`]*)\s*$/;
 const FENCE_END = /^\s*```\s*$/;
 const ITEM = /^(\s*)(?:[-*+•]|(0|[1-9]\d{0,8})[.)])\s+(.*)$/;
 const TAB = 4;
@@ -37,7 +37,29 @@ function dedent(line, width) {
   return line.slice(i);
 }
 
-/** Reads a whole message: paragraphs, nested lists and code blocks. */
+const KINDS = { '+': 'added', '-': 'removed' };
+
+/**
+ * Reads the lines of a diff. Gives nothing when no line is added or removed.
+ * @param {string[]} lines
+ */
+export function diffRows(lines) {
+  let isHead = false;
+  const rows = lines.map((line, i) => {
+    // A removed SQL comment also starts with `--- `, so only the place of the two lines tells that they name files.
+    const isNames = /^--- /.test(line) && /^\+\+\+ /.test(lines[i + 1]) && (i === 0 || /^@@/.test(lines[i + 2]));
+    if (isNames || /^diff --git /.test(line)) isHead = true;
+    const kind = isHead || /^(?:@@|\\ )/.test(line) ? 'head' : KINDS[line[0]] ?? '';
+    if (/^\+\+\+ /.test(line)) isHead = false;
+    return { kind, text: kind && kind !== 'head' ? line.slice(1) : line };
+  });
+  if (!rows.some(({ kind }) => kind && kind !== 'head')) return;
+  // Agents also write diffs without the space that starts an unchanged line.
+  if (!rows.every(({ kind, text }) => kind || !text || text.startsWith(' '))) return rows;
+  return rows.map((row) => (row.kind ? row : { ...row, text: row.text.slice(1) }));
+}
+
+/** Reads a whole message: paragraphs, nested lists and code blocks. A block that is a diff has its rows in `diff`. */
 export const blocks = (text) => blocksOf(text.split(/\r\n?|\n/));
 
 function blocksOf(lines) {
@@ -58,8 +80,9 @@ function blocksOf(lines) {
       i++;
     } else if (end !== -1) {
       const code = lines.slice(i + 1, end).map((l) => dedent(l, indentOf(lines[i])));
+      const diff = FENCE.exec(lines[i])[1] === 'diff' && diffRows(code);
       i = end + 1;
-      found.push({ tag: 'pre', children: [{ tag: 'code', children: [code.join('\n')] }] });
+      found.push({ tag: 'pre', ...(diff && { diff }), children: [{ tag: 'code', children: [code.join('\n')] }] });
     } else if (item) {
       const [, indent, typed, first] = item;
       i++;
@@ -91,7 +114,7 @@ const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ESCAPES[c]);
 function toHtml(nodes, breaks = true) {
   return nodes.map((node) => {
     if (typeof node === 'string') return breaks ? escape(node).replaceAll('\n', '<br>') : escape(node);
-    const { tag, children, ...attributes } = node;
+    const { tag, children, diff, ...attributes } = node;
     const written = Object.entries(attributes).map(([name, value]) => ` ${name}="${escape(value)}"`).join('');
     return `<${tag}${written}>${toHtml(children, breaks && tag !== 'pre')}</${tag}>`;
   }).join('');

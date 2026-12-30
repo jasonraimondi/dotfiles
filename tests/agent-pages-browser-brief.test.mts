@@ -331,6 +331,72 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.deepEqual(await brief.eval(boxes, '.message pre'), [false], 'a code block of a message fits');
   });
 
+  test('a diff is drawn with marks and words on both pages and in a message, and no width or font lets it leave the screen', async (t) => {
+    const pages = await startPages(t);
+    const hostile = '<img src=x onerror="document.title=1">';
+    const long = `${' '.repeat(12)}const ${'subscription'.repeat(9)} = ${'await request(link, note); '.repeat(4)}`;
+    const diff = ['@@ -1,3 +1,3 @@', ' keep();', '-old();', `+${hostile}`, `+${long}`].join('\n');
+    const context = [{ label: 'save()', diff }, { label: 'Not one', diff: `keep(); ${hostile}\n${long}` }];
+    const asked = { questions: [{ ...decision.questions[0], context }] };
+    const urls = [
+      await pages.round('diff', asked),
+      await pages.brief('diff-desk', workstream('a', { ...asked, ...action(`Hi\n\n\`\`\`diff\n${diff}\n\`\`\``) })),
+    ];
+    await pages.write('diff-desk', { kind: 'message', workstream: 'a', text: `\`\`\`diff\n${diff}\n\`\`\`` });
+    const drawn = () => [...document.querySelectorAll('.diff')].map((e) => [...e.querySelectorAll('.row')].map((row) => {
+      const heard = row.cloneNode(true) as HTMLElement;
+      heard.querySelectorAll('[aria-hidden]').forEach((hidden) => hidden.remove());
+      return [row.querySelector('[aria-hidden]')?.textContent ?? '', heard.textContent];
+    }));
+    const rows = [['', '@@ -1,3 +1,3 @@'], [' ', 'keep();'], ['-', 'removed old();'], ['+', `added ${hostile}`], ['+', `added ${long}`]];
+    for (const width of [320, 390]) {
+      for (const font of [undefined, 'Verdana, "DejaVu Sans"']) {
+        for (const [url, count] of [[urls[0], 1], [urls[1], 3]] as const) {
+          const where = `${url} at ${width}px in ${font}`;
+          const page = await browser.page(t, url, { width, touch: true });
+          if (font) await page.eval((font) => document.documentElement.style.setProperty('--mono', font), font);
+          assert.deepEqual(await page.eval(drawn), Array(count).fill(rows), where);
+          assert.deepEqual(await page.texts('figcaption .sum'), ['2 added, 1 removed'], where);
+          assert.deepEqual(await page.texts('.ln'), [`keep(); ${hostile}`, long.trim()], where);
+          assert.deepEqual(await page.eval((width) => ({
+            images: document.querySelectorAll('main img').length,
+            page: document.documentElement.scrollWidth,
+            wide: [...document.querySelectorAll('.diff, .diff *')].filter((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).overflowX === 'auto' || e.getBoundingClientRect().right > width).length,
+          }), width), { images: 0, page: width, wide: 0 }, where);
+        }
+      }
+    }
+  });
+
+  test('the marks and words of a diff stand out from their rows in both themes', async (t) => {
+    const pages = await startPages(t);
+    const diff = '@@ -1 +1 @@\n-old();\n+new();';
+    const asked = { questions: [{ ...decision.questions[0], context: [{ label: 'save()', diff }] }] };
+    const url = await pages.brief('contrast', workstream('a', { ...asked, ...action(`\`\`\`diff\n${diff}\n\`\`\``) }));
+    const page = await browser.page(t, url);
+    const contrasts = (scheme: string) => {
+      document.documentElement.style.colorScheme = scheme;
+      const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!;
+      const light = (...colors: string[]) => {
+        for (const color of colors) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); }
+        const [r, g, b] = [...canvas.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const backgrounds = (e: Element | null): string[] => (e ? [...backgrounds(e.parentElement), getComputedStyle(e).backgroundColor] : []);
+      return [...document.querySelectorAll('.diff .row, .diff .row [aria-hidden]')].map((e) => {
+        const [dark, bright] = [light(...backgrounds(e)), light(getComputedStyle(e).color)].sort((a, b) => a - b);
+        return (bright + 0.05) / (dark + 0.05);
+      });
+    };
+    for (const scheme of ['light', 'dark']) {
+      const found = await page.eval(contrasts, scheme);
+      assert.equal(found.length, 10);
+      assert.ok(Math.min(...found) >= 4.5, `${scheme}: ${found.map((c) => c.toFixed(1))}`);
+    }
+    const tints = await page.eval(() => [...document.querySelectorAll('figure .row')].map((e) => getComputedStyle(e).backgroundColor));
+    assert.equal(new Set(tints).size, 3, 'a hunk line, a removed and an added line look different');
+  });
+
   test('a picture opens in full in a new tab, and one that does not load shows its label', async (t) => {
     const pages = await startPages(t);
     const folder = mkdtempSync(join(tmpdir(), 'browser-pictures-'));

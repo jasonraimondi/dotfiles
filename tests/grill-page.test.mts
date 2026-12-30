@@ -1435,6 +1435,15 @@ test('a bad picture is refused with its question and field, and starts no round'
   assert.equal(existsSync(dir), false);
 });
 
+test('a diff that is too long is refused with its question and field, and starts no round', async () => {
+  const dir = join(scratch, 'long-diff');
+  const context = [{ label: 'x', diff: '+a\n'.repeat(401) }];
+  const { code, stderr } = await run('round', dir, roundFile('long-diff.json', [question('a', { context })]));
+  assert.equal(code, 1);
+  assert.match(stderr, /questions\[0\] \("a"\)\.context\[0\]\.diff has 401 lines, over the limit of 400/);
+  assert.equal(existsSync(dir), false);
+});
+
 test('a corrupt round JSON in one session does not break listing or viewing healthy sessions', async (t) => {
   const goodDir = join(scratch, 'corrupt-grill-good');
   const badDir = join(scratch, 'corrupt-grill-bad');

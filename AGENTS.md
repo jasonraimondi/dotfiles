@@ -39,6 +39,7 @@ npm ci && npx playwright install webkit  # Install the WebKit that the next comm
 node --test tests/agent-pages-webkit.test.mts  # Lost and held requests and typing during a push, in the engine of Safari on a phone size; skipped where there is no WebKit
 node --test tests/agent-pages-start.test.mts  # The start page at / and the cookie that opens it
 node --test tests/agent-pages-pictures.test.mts  # Which pictures a push takes, and how it copies them
+node --test tests/agent-pages-diff.test.mts  # How a diff beside a question or in a message is read, and its limit
 node --test tests/ea-answer.test.mts  # How drafts, sent answers and pushes merge (agent-pages/answer.mjs)
 node --test tests/grill-blank.test.mts  # What counts as answered in a grill round (agent-pages/blank.mjs)
 node --test tests/agent-pages-settings.test.mts  # The theme and notification settings of a browser (agent-pages/settings.mjs)

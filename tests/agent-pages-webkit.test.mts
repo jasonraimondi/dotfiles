@@ -122,4 +122,20 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await until(() => texts(page, '[data-state=ready] > .saved'), ['Saved']);
     assert.deepEqual(await page.evaluate(spots), before);
   });
+
+  test('a diff on a phone says what was added and removed, fits, and is copied by hand as it was sent', async (t) => {
+    const pages = await startPages(t);
+    const long = `new(${'subscription'.repeat(9)});`;
+    const context = [{ label: 'save()', diff: ` keep();\n-  old();\n+  ${long}` }];
+    const asked = { questions: [{ ...decision.questions[0], context }] };
+    const page = await openPage(t, browser, await pages.round('diff', asked), 'phone');
+    const diff = page.locator('.diff');
+    assert.match((await diff.ariaSnapshot()).replace(/\s+/g, ' '), /keep\(\);.*removed old\(\);.*added new\(/);
+    const [selected, isWide] = await diff.evaluate((e) => {
+      getSelection()!.selectAllChildren(e);
+      return [String(getSelection()), e.scrollWidth > e.clientWidth || document.documentElement.scrollWidth > innerWidth];
+    });
+    assert.equal(selected.trimEnd(), ` keep();\n-  old();\n+  ${long}`);
+    assert.equal(isWide, false);
+  });
 });
