@@ -245,6 +245,7 @@
   .unread { flex: 1 1 100%; }
   .count { flex: 1; min-width: 0; font-size: var(--small); }
   .count:has(+ .cancel-upload) { min-width: 9rem; }
+  .submit-hint { min-height: 3em; margin: 0.5rem 0 0; font-size: var(--small); }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
   .settled { margin-block: 0.6rem; border: 1px solid var(--line); border-radius: 6px; }
@@ -269,11 +270,15 @@
     .overall .tools { flex-wrap: nowrap; gap: 0.75rem; }
     .overall .tools .notes { flex: 0 1 auto; }
     .count .where { max-width: 20rem; }
+    .submit-hint { display: none; }
   }
-  /* A narrow bar has no room for this much text beside the button. */
+  /* A narrow bar has room beside the buttons for no text, so the usual words stand below the note and news gets a row above. */
   @container content (width < 36rem) {
-    .count:has(.retrying) { flex-basis: 100%; }
-    .count:has(.retrying) ~ .primary { margin-inline-start: auto; }
+    .count .routine { display: none; }
+    .count:has(+ .cancel-upload) { min-width: 0; }
+    .send .unread, .count:has(.news) { order: -1; }
+    .count:has(.news) { flex-basis: 100%; }
+    .send .primary { margin-inline-start: auto; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
@@ -367,8 +372,8 @@ import { clockTime, conversations, duration, NEW } from '../../ea/conversation.j
 import { tickets } from '../../ea/tickets.js';
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
-  failedLine, Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
-  PanelAnswers, peerTags, removeMarker, request, requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS,
+  failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
+  PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS,
   SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
@@ -1376,16 +1381,20 @@ function Brief() {
     overall.input.notes.trim() !== '' || overall.attachments.length > 0 || overall.uploadError !== '' ||
     document.activeElement?.id === 'overall-notes');
   const isTold = sending || (lastSent !== null && sentOn === view?.n);
+  const isReady = done > 0 || noted;
   const where = from.length === 1 ? html`<span class="where">${from[0].name}</span>` : `${from.length} workstreams`;
-  const tally = done || noted
+  const tally = isReady
     ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
-    : lastSent ?? (toAnswer ? 'Answer what you can and submit.' : '');
+    : toAnswer && !lastSent ? 'Answer what you can and submit.' : '';
   const cleared = all.filter(keepsSent).length;
   const hasBlank = all.some((answer) => answer.kind !== 'decision' && !locked(answer) && !answered(answer) && !keepsSent(answer));
   const blanks = [
     hasBlank ? 'Blank items stay open.' : '',
     cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '',
   ];
+  const isWaiting = sending && isSlow;
+  const told = isWaiting ? waitsFor : refused ? refusal() : isReady ? null : lastSent;
+  const routine = isWaiting || refused ? null : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)];
   const left = talk.typed().filter((id) => typedAtSubmit.some((typed) => (view.folded?.[typed] ?? typed) === id));
   const isStarting = ea?.state === 'starting';
   const isUnread = view?.unread?.late.length > 0;
@@ -1562,14 +1571,17 @@ function Brief() {
       <${AttachmentChips} attachments=${overall.attachments} notes=${overall.input.notes} onRemove=${removeOverallAttachment} />
       <div class=${savedClass(overallDraft)} aria-live="polite">${savedLine(overall, 'notes')}</div>
       <${OverallConflict} />
+      <p class="submit-hint">${routine}</p>
     </section>
     <div id="send" class="send" hidden=${!toAnswer && !hasNews}>
       <${UnreadLine} message=${isUnread && !isStarting ? view.unread.message : null}>
         ${(isUnread && !isStarting) || startedAt === 'bar' ? startButton('bar') : null}
       <//>
+      <button class="next-open" type="button" title="Go to the next open item" hidden=${open.length === 0} onClick=${goToNext}>Next <span aria-hidden="true">↓</span>${` ${open.length} open`}</button>
       <span class="count" aria-live="polite">
-        ${sending && isSlow ? waitsFor : refused ? refusal() : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
-        ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
+        ${told ? html`<span class="news">${told}</span>` : null}
+        ${routine ? html` <span class=${toAnswer ? 'routine' : 'news'}>${routine}</span>` : null}
+        ${left.length ? html` <span class="left news">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
       <button class="primary" type="button" hidden=${!toAnswer && !isTold} disabled=${!sending && done === 0 && !noted && !hasConflict} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
@@ -1665,12 +1677,41 @@ function select() {
 // Set while the address changes to a workstream because the user asked for its first open item.
 let goingToItem = false;
 
+const currentIndex = () => view.workstreams.findIndex((ws) => ws.id === current);
+
 function goToWaiting() {
-  const { key } = nextWaiting(view.workstreams.map(answersOf), view.workstreams.findIndex((ws) => ws.id === current));
+  goToItem(nextWaiting(view.workstreams.map(answersOf), currentIndex()));
+}
+
+// The item that the page last went to, and where that left the page. The end of the page can keep an item from the top.
+let lastShown = null;
+
+/** Goes down the page from where the user is, then on to the next workstreams, then round from the top. */
+function goToNext() {
+  const all = view.workstreams.map(answersOf);
+  const at = currentIndex();
+  const own = all[at];
+  const edge = topEdge($('.workstream')) + ITEM_GAP_PX + 1;
+  const passed = own.findLastIndex(({ key }) => document.getElementById(`${key}/summary`)?.getBoundingClientRect().top <= edge);
+  const shown = lastShown && scrollY >= lastShown.scrollY - 1 ? own.findIndex(({ key }) => key === lastShown.key) : -1;
+  goToItem(nextWaiting([own.slice(Math.max(passed, shown) + 1), ...all.slice(at + 1), ...all.slice(0, at), own], 0));
+}
+
+function goToItem({ key }) {
   const [id] = key.split('/');
   if (id === current) return showItem(key);
   goingToItem = true;
   location.hash = encodeURIComponent(id);
+}
+
+const ITEM_GAP_PX = 16;
+
+/** Where the bars at the top end. */
+function topEdge(workstream) {
+  // A long name makes the sticky header higher than any margin in the styles; on mobile the header is sr-only so measure #drawer-toggle.
+  const header = $('header', workstream).getBoundingClientRect();
+  return header.height > 2 ? header.bottom
+    : Math.max(...['#drawer-toggle', '#attention'].map((bar) => $(bar).getBoundingClientRect().bottom));
 }
 
 function showItem(key) {
@@ -1678,11 +1719,8 @@ function showItem(key) {
   const item = summary.parentElement;
   item.open = true;
   item.scrollIntoView({ behavior: 'instant' });
-  // A long name makes the sticky header higher than any margin in the styles; on mobile the header is sr-only so measure #drawer-toggle.
-  const header = $('header', item.closest('.workstream')).getBoundingClientRect();
-  const topEdge = header.height > 2 ? header.bottom
-    : Math.max(...['#drawer-toggle', '#attention'].map((bar) => $(bar).getBoundingClientRect().bottom));
-  scrollBy(0, Math.min(0, item.getBoundingClientRect().top - topEdge - 16));
+  scrollBy(0, Math.min(0, item.getBoundingClientRect().top - topEdge(item.closest('.workstream')) - ITEM_GAP_PX));
+  lastShown = { key, scrollY };
   summary.focus({ preventScroll: true, focusVisible: true });
 }
 
@@ -1759,6 +1797,7 @@ function show(next, asked) {
   }
   const fresh = [];
   let freshCount = 0;
+  let isFolding = false;
   for (const ws of view.workstreams) {
     let wsFresh = 0;
     for (const { key, kind, item } of entriesOf(ws)) {
@@ -1770,7 +1809,9 @@ function show(next, asked) {
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
       const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
+      const wasOpened = answers.get(key)?.opened;
       if (updateAnswer(key, kind, item, asked, newBrief, busy, key === inKey)) wsFresh += 1;
+      if (wasOpened && !answers.get(key).opened) isFolding = true;
     }
     if (wsFresh > 0) {
       fresh.push(ws);
@@ -1798,7 +1839,7 @@ function show(next, asked) {
   else if (refused && refused.failedAt < asked && isSettled()) refused = null;
   loaded = true;
   select();
-  holdStill(draw);
+  (isFolding ? holdCard : holdStill)(draw);
   refreshPast();
   if (
     [...answers.values()].some((a) => a.unsure && !a.draft.unsaved()) ||
@@ -2114,6 +2155,7 @@ document.addEventListener('input', revealSend);
 visualViewport.addEventListener('resize', revealSend);
 
 drawHeader();
+const returnToPlace = rememberPlace();
 const menu = drawer($('#drawer-toggle'), $('#drawer'));
 draw();
 
@@ -2125,9 +2167,10 @@ addEventListener('hashchange', () => {
   draw();
   const waits = goingToItem && nextWaiting([answersOf(view.workstreams.find((ws) => ws.id === current))], 0);
   goingToItem = false;
+  const isBack = returnToPlace();
   if (waits) return showItem(waits.key);
   const heading = document.getElementById(`${current}/heading`);
-  heading?.closest('.workstream')?.scrollIntoView({ behavior: scrollBehavior() });
+  if (!isBack) heading?.closest('.workstream')?.scrollIntoView({ behavior: scrollBehavior() });
   heading?.focus({ preventScroll: true });
 });
 addEventListener('beforeunload', (e) => {

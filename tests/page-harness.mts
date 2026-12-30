@@ -827,6 +827,13 @@ export const decision = { questions: [{ id: 'gate', question: 'Gate?', options: 
 export const focused = () => document.activeElement?.id || document.activeElement?.className;
 export const caret = () => (document.activeElement as HTMLTextAreaElement).selectionStart;
 
+/** Presses "End grill" the second time, once the page takes it for more than a double tap. */
+export async function confirmEnd(page: Page) {
+  await until(() => page.texts('.ending [role=status]'), ['Press again to end. Nothing is sent.']);
+  await sleep(550);
+  await page.click('.ending .danger');
+}
+
 /** The place on the screen of all that a pick must not move: the parts of each item of a brief, and what stands around them. */
 export const spots = () => [...document.querySelectorAll('.top h1, .requests, .item > summary, .option, .item .tools, .item textarea, #overall')]
   .map((e) => `${e.id || e.className || e.tagName} ${Math.round(e.getBoundingClientRect().top)}`);

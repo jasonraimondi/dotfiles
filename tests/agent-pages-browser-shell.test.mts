@@ -1345,7 +1345,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(() => open.texts('.update-banner span'), ['Update available']);
   });
 
-  test('a tab that reloads by itself returns the reader to his place, and a later reload of his own does not', async (t) => {
+  test('a tab that reloads by itself, and one that the reader reloads, return him to his place', async (t) => {
     const server = await restartable(t);
     const many = questions(...'abcdefghijkl');
     const grill = await browser.page(t, await server.round(many));
@@ -1358,11 +1358,68 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await server.look();
     for (const page of [grill, brief]) {
       await page.until(() => ['__old' in window, scrollY], [false, 1500]);
-      await page.eval(() => scrollTo(0, 300));
+      await page.eval(() => scrollTo(0, 900));
       await page.reload();
-      await page.until(() => document.querySelector('#q-1-l, .item') !== null, true);
-      assert.notEqual(await page.eval(() => scrollY), 1500);
+      await page.until(() => scrollY, 900);
     }
+  });
+
+  test('Back returns to the item where the user was, also when the page above it has changed, and a link does not', async (t) => {
+    const pages = await startPages(t);
+    const many = questions(...'abcdefghijkl');
+    const push = (headline: string) => pages.brief('return', workstream('a', { ...many, headline }), workstream('b', many));
+    const brief = await browser.page(t, `${await push('Short.')}#a`, { width: 390 });
+    const one = new URL(await pages.round('one', many)).hash;
+    const grill = await browser.page(t, await pages.round('one-more', many), { width: 390 });
+    const first = await grill.eval(() => location.hash);
+    const names: Record<string, string> = { '#a': 'a', '#b': 'b', [one]: 'one', [first]: 'one-more' };
+    const topOf = (id: string) => Math.round(document.getElementById(id)!.getBoundingClientRect().top);
+    for (const [page, card, from, to, other] of [
+      [brief, 'a/h/summary', '#a', '#b', 'b/h/summary'], [grill, 'q-1-h', first, one, 'q-1-h'],
+    ] as const) {
+      const isShown = (hash: string) => page.until((h, name) => location.hash === h &&
+        document.querySelector('.workstream h2, .session-title')?.textContent === name && document.querySelector('.item, .question') !== null, true, hash, names[hash]);
+      await isShown(from);
+      await page.eval((id) => { document.getElementById(id)!.scrollIntoView({ block: 'center', behavior: 'instant' }); }, card);
+      const place = await page.eval(topOf, card);
+      await page.eval((hash) => { const a = document.createElement('a'); a.href = hash; document.body.append(a); a.click(); a.remove(); }, to);
+      await isShown(to);
+      assert.notEqual(await page.eval(topOf, other), place);
+      if (page === brief) {
+        await push('Long. '.repeat(100));
+        await sleep(300);
+      }
+      await page.eval(() => history.back());
+      await isShown(from);
+      await page.until(topOf, place, card);
+      await sleep(300);
+      assert.equal(await page.eval(topOf, card), place);
+    }
+  });
+
+  test('Back opens a workstream at its start when the item where the user was is gone', async (t) => {
+    const pages = await startPages(t);
+    const b = workstream('b', questions(...'abcdefghijkl'));
+    const push = (ids: string) => pages.brief('gone', workstream('a', questions(...ids)), b);
+    const page = await browser.page(t, `${await push('abcdefghijkl')}#a`, { width: 390 });
+    const follow = async (hash: string) => {
+      await page.eval((to) => { const a = document.createElement('a'); a.href = to; document.body.append(a); a.click(); a.remove(); }, hash);
+      await page.until((id) => document.getElementById(`${id}/a/summary`) !== null, true, hash.slice(1));
+      await sleep(600);
+    };
+    await follow('#b');
+    await follow('#a');
+    const start = await page.eval(() => scrollY);
+    await page.eval(() => document.getElementById('a/h/summary')!.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    assert.ok(await page.eval(() => scrollY) > start + 1000);
+    await follow('#b');
+    await push('abcdefgijkl');
+    await sleep(300);
+    await page.eval(() => history.back());
+    await page.until(() => document.getElementById('a/a/summary') !== null, true);
+    await sleep(600);
+    assert.equal(await page.eval(() => document.getElementById('a/h/summary')), null);
+    assert.equal(await page.eval(() => scrollY), start);
   });
 
   test('a tab that reloads by itself opens at the top when its workstream is gone', async (t) => {
