@@ -55,6 +55,19 @@ test('changes after a header without the names of the files are still added and 
   );
 });
 
+test('changed lines that look like the names of files stay changes inside a hunk', () => {
+  assert.deepEqual(read('--- a/q.sql', '+++ b/q.sql', '@@ -1,3 +1,3 @@', ' select 1;', '--- a/path', '+++ b/path', ' select 3;'), [
+    'head|--- a/q.sql', 'head|+++ b/q.sql', 'head|@@ -1,3 +1,3 @@', '|select 1;', 'removed|-- a/path', 'added|++ b/path', '|select 3;',
+  ]);
+});
+
+test('a changed comment after a header without the names of the files is a change', () => {
+  assert.deepEqual(read('diff --git a/x b/x', '+-- new comment', '+select 1;'), ['head|diff --git a/x b/x', 'added|-- new comment', 'added|select 1;']);
+  assert.deepEqual(read('diff --git a/x b/x', '@@ -1 +0,0 @@', '--- old comment'), [
+    'head|diff --git a/x b/x', 'head|@@ -1 +0,0 @@', 'removed|-- old comment',
+  ]);
+});
+
 test('the diff of a merge, with a mark for each parent, is not read as a diff', () => {
   const merged = ['  a', ' +from main', '+ from branch', '++resolved'];
   assert.equal(read('@@@ -1,3 -1,3 +1,4 @@@', ...merged), undefined);

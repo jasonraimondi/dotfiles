@@ -38,7 +38,7 @@ function dedent(line, width) {
 }
 
 const MERGE_DIFF = /^(?:@@@|diff --(?:cc|combined) )/;
-const HUNK_LINE = /^(?:@@| |[-+](?!-- |\+\+ ))/;
+const HUNK_LINE = /^(?:@@| |-(?!-- )|\+(?!\+\+ ))/;
 const KINDS = { '+': 'added', '-': 'removed' };
 
 /**
@@ -48,11 +48,12 @@ const KINDS = { '+': 'added', '-': 'removed' };
  */
 export function diffRows(lines) {
   if (lines.some((line) => MERGE_DIFF.test(line))) return;
+  const hasHunks = lines.some((line) => /^@@/.test(line));
   let isHead = false;
   const rows = lines.map((line, i) => {
-    // A removed SQL comment also starts with `--- `, so only the place of the two lines, or the names that
-    // git writes, tell that they name files.
-    const isGitNames = /^--- (?:a\/|\/dev\/null)/.test(line) && /^\+\+\+ (?:b\/|\/dev\/null)/.test(lines[i + 1]);
+    // A removed SQL comment also starts with `--- `, so only the place of the two lines tells that they name
+    // files. Without hunks to give the place, the names that git writes tell it.
+    const isGitNames = !hasHunks && /^--- (?:a\/|\/dev\/null)/.test(line) && /^\+\+\+ (?:b\/|\/dev\/null)/.test(lines[i + 1]);
     const isNames = isGitNames || (/^--- /.test(line) && /^\+\+\+ /.test(lines[i + 1]) && (i === 0 || /^@@/.test(lines[i + 2])));
     if (HUNK_LINE.test(line)) isHead = false;
     if (isNames || /^diff --git /.test(line)) isHead = true;
