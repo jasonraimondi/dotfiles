@@ -518,6 +518,8 @@ export async function startBrowser(): Promise<Browser> {
   const { input, output, ended, stop } = guard(profile, [
     chrome, '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', '--disable-extensions', '--disable-background-networking',
+    // A server without a mouse would get the styles of a device without one. These numbers say hover and a fine pointer.
+    '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
     // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
     '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
     '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
