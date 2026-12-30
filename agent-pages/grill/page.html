@@ -239,7 +239,7 @@ import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
   GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
-  requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
+  requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
   WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from './ui.js';
 
@@ -1113,7 +1113,9 @@ async function loadSession() {
   if (id !== current || load < newestShown) return;
   newestShown = load;
   askSessionLater();
-  show(data, shown === null, asked);
+  const isFirst = shown === null;
+  show(data, isFirst, asked);
+  if (isFirst) returnToPlace();
 }
 
 let lists = 0;
@@ -1198,7 +1200,7 @@ const tenantKey = location.pathname.match(/\/t\/([^/]+)\//)?.[1];
 const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
 connectEvents({
   channel: grillChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || allCards().some((c) => c.uploads.size > 0),
+  isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || refused !== null || allCards().some((c) => c.uploads.size > 0 || c.failed.length > 0),
   onOpen: () => { refresh(); refreshPages(); refreshAttention(); },
   onLinks: () => { refresh(); refreshPages(); refreshAttention(); },
   onMessage: async (message) => {

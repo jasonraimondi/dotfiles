@@ -346,7 +346,7 @@ import { clockTime, conversations, duration, NEW } from '../../ea/conversation.j
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
-  requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
+  requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
   WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
@@ -1760,6 +1760,7 @@ function show(next, asked) {
     focused.setSelectionRange(...caret);
   }
   release();
+  if (before === null) returnToPlace();
   if (before !== null && next.n > before.n) notify(fresh, freshCount);
   tellReplies(before !== null);
 }
@@ -2016,7 +2017,7 @@ addEventListener('pagehide', () => {
 
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || allUploads().length > 0 || talk.busy(),
+  isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || refused !== null || uploadTargets().some((a) => a.uploads.size > 0 || a.failed.length > 0) || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },

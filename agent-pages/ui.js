@@ -533,10 +533,35 @@ export function ConnectionBanner({ status, updateAvailable }) {
   `;
 }
 
+const FIRST_RETRY_MS = 1_000;
+const MAX_RETRY_MS = 30_000;
+
+const PLACE_KEY = 'agent-pages-place';
+
+function reloadInPlace() {
+  try {
+    sessionStorage.setItem(PLACE_KEY, JSON.stringify([location.href, scrollY]));
+  } catch {}
+  location.reload();
+}
+
+/** Goes back to where the page was scrolled when it reloaded by itself. A page calls it once its content is drawn. */
+export function returnToPlace() {
+  try {
+    const [href, top] = JSON.parse(sessionStorage.getItem(PLACE_KEY)) ?? [];
+    sessionStorage.removeItem(PLACE_KEY);
+    // The address names what the page shows, which can be gone since.
+    if (href === location.href) scrollTo({ top, behavior: 'instant' });
+  } catch {}
+}
+
+const isTyping = () => document.activeElement?.matches('textarea:not(:read-only), input[type=text]:not(:read-only)') ?? false;
+
 /**
  * Shares one SSE connection per browser origin/token via BroadcastChannel + Web Locks (with a heartbeat fallback
- * over plain HTTP), tracks asset version for clean auto-reload vs sticky update banner, exposes live/reconnecting/offline
- * status, and triggers wake refreshes on visibilitychange, pageshow (bfcache), and online.
+ * over plain HTTP), opens a new one when the browser gave it up, tracks asset version for clean auto-reload vs sticky
+ * update banner, exposes live/reconnecting/offline status, and triggers wake refreshes on visibilitychange, pageshow
+ * (bfcache), and online.
  */
 export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
   const root = new URL('stream', import.meta.url);
@@ -554,6 +579,8 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   let isLeader = false;
   let unloading = false;
   let es = null;
+  let retry = null;
+  let retryMs = FIRST_RETRY_MS;
   let releaseLock = null;
   let lockRequested = false;
   let heartbeat = null;
@@ -561,6 +588,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   let electionTimer = null;
   let syncFallback = null;
   let staleCheck = null;
+  let isPicking = false;
 
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(bcName) : null;
 
@@ -583,13 +611,13 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       initialAssets = assets;
       return;
     }
-    if (assets !== initialAssets) {
-      if (!isDirty?.()) {
-        location.reload();
-      } else if (!updateShown) {
-        updateShown = true;
-        onUpdate?.(true);
-      }
+    // Once the page offers the update, the reload is the user's: it would come while he reads, or while the server is away.
+    if (assets === initialAssets || updateShown) return;
+    if (!isDirty?.() && !isTyping() && !isPicking) {
+      reloadInPlace();
+    } else {
+      updateShown = true;
+      onUpdate?.(true);
     }
   }
 
@@ -599,6 +627,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     es = source;
     source.addEventListener('open', () => {
       if (es !== source || unloading) return;
+      retryMs = FIRST_RETRY_MS;
       setStatus('live');
       bc?.postMessage({ type: 'open', from: tabId, assets: latestAssets });
       emitOpen();
@@ -629,10 +658,23 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       const next = navigator.onLine ? 'reconnecting' : 'offline';
       setStatus(next);
       bc?.postMessage({ type: 'status', from: tabId, status: next });
+      // A browser asks again after a lost connection, but not after an answer that is no stream, as a proxy gives.
+      if (source.readyState !== EventSource.CLOSED) return;
+      clearTimeout(retry);
+      retry = setTimeout(reopenSource, retryMs);
+      retryMs = Math.min(2 * retryMs, MAX_RETRY_MS);
     });
   }
 
+  function reopenSource() {
+    if (!isLeader || es?.readyState !== EventSource.CLOSED) return;
+    clearTimeout(retry);
+    es = null;
+    openSource();
+  }
+
   function stepDown() {
+    clearTimeout(retry);
     if (es) {
       es.close();
       es = null;
@@ -708,6 +750,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   if (bc) {
     bc.addEventListener('message', ({ data }) => {
       if (!data || data.from === tabId || unloading) return;
+      if (data.type === 'wake') return reopenSource();
       if (data.type === 'sync') {
         if (isLeader) bc.postMessage({ type: 'sync-reply', from: tabId, status, assets: latestAssets });
         return;
@@ -765,8 +808,15 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   // Fallback takeover if a plain-HTTP leader crashes without firing pagehide.
   startStaleCheck();
 
+  for (const [type, isOpen] of [['click', true], ['change', false], ['cancel', false]]) {
+    document.addEventListener(type, (e) => { if (e.target.matches?.('input[type=file]')) isPicking = isOpen; }, true);
+  }
+
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && !unloading) onWake?.({ online: false });
+    if (document.hidden || unloading) return;
+    reopenSource();
+    bc?.postMessage({ type: 'wake', from: tabId });
+    onWake?.({ online: false });
   });
   addEventListener('pageshow', (e) => {
     if (e.persisted) {
@@ -779,10 +829,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
   addEventListener('online', () => {
     if (unloading) return;
     if (status === 'offline') setStatus('reconnecting');
-    if (isLeader && es?.readyState === EventSource.CLOSED) {
-      es = null;
-      openSource();
-    }
+    reopenSource();
     onWake?.({ online: true });
   });
   addEventListener('offline', () => {

@@ -1,6 +1,7 @@
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { type AgentPane, detectPane, which } from './hosts.mts';
 import { InputError, isRecord } from './http.mts';
 import { tenantOf } from './tenant.mts';
@@ -33,6 +34,8 @@ export const MAX_SUMMARY = 200;
 /** How far apart the hook and Herdr can tell of the same request. */
 const SETTLE_MS = 2_000;
 const MAX_RETRY_MS = 60_000;
+/** How long the start page may wait for the first list of Herdr, which takes about 10 ms. */
+const MAX_LOOK_MS = 1_000;
 const TERMINAL = /^\w[\w./-]*$/;
 
 /** One line of plain text. The characters it drops could make a command look like another one. */
@@ -101,6 +104,8 @@ export class Attention {
 
   #following = false;
   #child: ChildProcess | undefined;
+  /** Settles when the running `hc` gives its first list, or ends without one. */
+  #listed = Promise.withResolvers<void>();
   #beats = false;
   #seq = 0;
   #delay: number;
@@ -151,7 +156,7 @@ export class Attention {
     return [...blocks, ...alone].sort((a, b) => a.since - b.since);
   }
 
-  /** Follows Herdr only while a page is open, and for a moment after, so that a reload does not start it again. */
+  /** Follows Herdr while a page is open, and for a moment after, so that a reload does not start it again. */
   tabsOpen(count: number): void {
     if (count > 0) {
       clearTimeout(this.#grace);
@@ -165,6 +170,15 @@ export class Attention {
     }
   }
 
+  /** Follows Herdr for a moment, as after the last tab, and waits for its first list. For a page that keeps no stream open. */
+  async look(limitMs = MAX_LOOK_MS): Promise<void> {
+    if (!this.#following || this.#grace) {
+      this.tabsOpen(1);
+      this.tabsOpen(0);
+    }
+    if (this.#child) await Promise.race([this.#listed.promise, sleep(limitMs, undefined, { ref: false })]);
+  }
+
   stop(): void {
     this.#following = false;
     clearTimeout(this.#grace);
@@ -173,6 +187,7 @@ export class Attention {
     const child = this.#child;
     this.#child = undefined;
     child?.kill();
+    this.#listed.resolve();
     this.#forget();
   }
 
@@ -261,6 +276,7 @@ export class Attention {
     const started = Date.now();
     const child = spawn(bin, ['events', '--json'], { stdio: ['ignore', 'pipe', 'ignore'] });
     this.#child = child;
+    this.#listed = Promise.withResolvers();
     this.#seq = 0;
     this.#beats = false;
     let silence: NodeJS.Timeout | undefined;
@@ -278,6 +294,7 @@ export class Attention {
       clearTimeout(silence);
       if (this.#child !== child) return;
       this.#child = undefined;
+      this.#listed.resolve();
       this.#forget();
       if (Date.now() - started > MAX_RETRY_MS) this.#delay = this.#retryMs;
       this.#retry = setTimeout(() => this.#follow(), this.#delay).unref();
@@ -311,6 +328,7 @@ export class Attention {
       }
       for (const terminal of this.#seen.keys()) if (!this.#blocks.has(terminal)) this.#seen.delete(terminal);
       for (const terminal of this.#workers.keys()) if (!this.#folders.has(terminal)) this.#workers.delete(terminal);
+      this.#listed.resolve();
       return this.#changed();
     }
     if (message.method !== 'event' || typeof params.terminal !== 'string' || seq <= this.#seq) return;

@@ -21,7 +21,8 @@ function follow(t: TestContext, options: Partial<ConstructorParameters<typeof At
   });
   t.after(() => {
     attention.stop();
-    rmSync(folder, { recursive: true, force: true });
+    // A fake hc that was just asked can still write there.
+    rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   const shown = () => attention.alerts().map((a) => [a.terminal, a.kind, a.summary]);
   return { folder, herdr, attention, shown, changes: () => changes };
@@ -56,6 +57,34 @@ test('one hc runs while tabs are open, survives a reload, and ends after the las
   assert.equal(herdr.starts().length, 1, 'an hc that was stopped does not start again');
   attention.tabsOpen(1);
   await until(() => herdr.starts().length, 2);
+});
+
+test('a look without a tab gets the first list, keeps one hc for a moment, and never ends that of a tab', async (t) => {
+  const { herdr, attention, shown } = follow(t, { graceMs: 200 });
+  herdr.snapshot(terminal('t1', tmpdir(), blocked('rm build')));
+  await attention.look();
+  assert.deepEqual(shown(), [['t1', 'permission', 'rm build']]);
+  await attention.look();
+  assert.equal(herdr.starts().length, 1);
+  await until(() => alive(herdr.starts()[0].pid), false);
+  assert.deepEqual(shown(), []);
+
+  attention.tabsOpen(1);
+  await attention.look();
+  await sleep(400);
+  assert.deepEqual(shown(), [['t1', 'permission', 'rm build']]);
+  assert.equal(herdr.starts().length, 2);
+});
+
+test('a look waits for a silent hc only as long as it may, and not at all for one that is absent or ends', { timeout: 10_000 }, async (t) => {
+  const { attention } = follow(t, { graceMs: 5_000 });
+  const started = Date.now();
+  await attention.look(200);
+  const took = Date.now() - started;
+  assert.ok(took >= 190 && took < 2_000, `${took} ms`);
+  for (const hc of [() => undefined, () => '/nowhere/hc', () => '/usr/bin/false']) {
+    await follow(t, { hc }).attention.look(60_000);
+  }
 });
 
 test('an hc that is absent or cannot run leaves the hooks working', async (t) => {
