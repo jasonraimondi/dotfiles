@@ -805,9 +805,9 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
         return hello.match(/"assets":"(\w+)"/)![1];
       },
       round: async (round: object) => `${root}${tenantPath(tenant)}#${await post('api/push', 'grill', { topic: 'grill', round: { title: 'grill', ...round } })}`,
-      brief: async (extra: object) =>
+      brief: async (extra: object, ...others: object[]) =>
         `${root}${tenantPath(tenant)}ea/${await post('ea/api/push', 'desk', {
-          brief: { title: 'desk', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream('a', { ...decision, ...extra })] },
+          brief: { title: 'desk', asOf: '2026-01-02T03:04:05Z', summary: 'All is well.', workstreams: [workstream('a', { ...decision, ...extra }), ...others] },
         })}/`,
       note: () => JSON.parse(readFileSync(join(scratch, 'grill', 'rounds', '1.json'), 'utf8')).questions[0].draft.notes,
     };
@@ -917,6 +917,172 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await page.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
   });
 
+  test('a change to page files does not reload a Brief with unsaved text or a Grill whose Submit is on its way', async (t) => {
+    const server = await restartable(t);
+    const brief = await browser.page(t, await server.brief({}));
+    const grill = await browser.page(t, await server.round(questions('a')));
+    const save = brief.fault('api/draft', 'hold');
+    await brief.click('[id="a/gate/notes"]');
+    await brief.type('kept');
+    await save.hit();
+    await brief.eval(() => (document.activeElement as HTMLElement).blur());
+    await grill.click('#q-1-a input');
+    await until(() => grill.texts('#q-1-a .saved'), ['Saved']);
+    const submit = grill.fault('api/submit', 'hold');
+    await grill.click('.actions .primary');
+    await submit.hit();
+
+    server.changeAssets();
+    await server.look();
+    for (const page of [brief, grill]) await until(() => page.texts('.update-banner span'), ['Update available']);
+    assert.equal(await brief.value('[id="a/gate/notes"]'), 'kept');
+    submit.end();
+    await grill.until(() => document.querySelector('.actions .primary') === null, true);
+    assert.deepEqual(await grill.texts('.update-banner span'), ['Update available']);
+    save.end();
+    await until(() => brief.texts('.item .saved'), ['Saved']);
+  });
+
+  test('a tab in which a file did not upload does not reload by itself, and its Submit still tells of the file', async (t) => {
+    const server = await restartable(t);
+    const url = await server.brief({});
+    const [brief, message, blank] = await Promise.all([1, 2, 3].map(() => browser.page(t, url)));
+    const grill = await browser.page(t, await server.round(questions('a')));
+    const FAILED = ['Upload failed (shot.png): refused'];
+    for (const [page, pick, field, line] of [
+      [grill, '#q-1-a input', NOTES, '#q-1-a .saved'],
+      [brief, '[id="a/gate/Yes"]', '[id="a/gate/notes"]', '.item .saved'],
+      [message, '[id="a/steer/open"]', '[id="a/steer"]', '.composer .problem'],
+    ] as const) {
+      await page.click(pick);
+      page.fault('api/attach', 502);
+      await pasteFile(page, field);
+      await until(() => page.texts(line), FAILED);
+      await page.eval(() => (document.activeElement as HTMLElement).blur());
+    }
+    await blank.eval(() => { (window as any).__old = true; });
+    await blank.click('[id="a/steer/open"]');
+    await blank.click('.composer button', 'Send');
+    await until(() => blank.texts('.composer .problem'), ['Write a message first.']);
+
+    server.changeAssets();
+    await server.look();
+    await blank.until(() => !('__old' in window) && document.querySelector('.item') !== null, true);
+    for (const page of [grill, brief, message]) await until(() => page.texts('.update-banner span'), ['Update available']);
+    assert.deepEqual(await message.texts('.composer .problem'), FAILED);
+    for (const [page, submit, bar] of [[grill, '.actions .primary', '.actions [role=status]'], [brief, '#send .primary', '#send .count']] as const) {
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+    }
+  });
+
+  test('a file that did not upload to a message holds no tab once its workstream is gone', async (t) => {
+    const server = await restartable(t);
+    const page = await browser.page(t, `${await server.brief({}, workstream('b', decision))}#b`);
+    await page.eval(() => { (window as any).__old = true; });
+    await page.click('[id="b/steer/open"]');
+    page.fault('api/attach', 502);
+    await pasteFile(page, '[id="b/steer"]');
+    await until(() => page.texts('.composer .problem'), ['Upload failed (shot.png): refused']);
+    await server.brief({});
+    await page.until(() => document.querySelector('[id="b/steer"]') === null, true);
+    server.changeAssets();
+    await server.look();
+    await page.until(() => !('__old' in window) && document.querySelector('.item') !== null, true);
+  });
+
+  test('a tab whose file picker is open does not reload by itself, and one whose picker was closed does', async (t) => {
+    const server = await restartable(t);
+    const url = await server.round(questions('a'));
+    const [open, closed] = await Promise.all([1, 2].map(() => browser.page(t, url, {
+      // The click on the file input arrives, and no picker of the system opens.
+      before: () => addEventListener('click', (e) => { if ((e.target as Element).matches('input[type=file]')) e.preventDefault(); }),
+    })));
+    for (const page of [open, closed]) {
+      await page.eval(() => { (window as any).__old = true; });
+      await page.click('#q-1-a button', 'Attach');
+    }
+    await closed.eval(() => { document.querySelector('#q-1-a input[type=file]')!.dispatchEvent(new Event('cancel', { bubbles: true })); });
+    server.changeAssets();
+    await server.look();
+    await closed.until(() => !('__old' in window) && document.querySelector('#q-1-a') !== null, true);
+    await until(() => open.texts('.update-banner span'), ['Update available']);
+  });
+
+  test('a tab that reloads by itself returns the reader to his place, and a later reload of his own does not', async (t) => {
+    const server = await restartable(t);
+    const many = questions(...'abcdefghijkl');
+    const grill = await browser.page(t, await server.round(many));
+    const brief = await browser.page(t, await server.brief(many));
+    for (const page of [grill, brief]) {
+      await page.eval(() => { (window as any).__old = true; scrollTo(0, 1500); });
+      await page.until(() => scrollY, 1500);
+    }
+    server.changeAssets();
+    await server.look();
+    for (const page of [grill, brief]) {
+      await page.until(() => ['__old' in window, scrollY], [false, 1500]);
+      await page.eval(() => scrollTo(0, 300));
+      await page.reload();
+      await page.until(() => document.querySelector('#q-1-l, .item') !== null, true);
+      assert.notEqual(await page.eval(() => scrollY), 1500);
+    }
+  });
+
+  test('a tab that reloads by itself opens at the top when its workstream is gone', async (t) => {
+    const server = await restartable(t);
+    const many = questions(...'abcdefghijkl');
+    const page = await browser.page(t, `${await server.brief(many, workstream('b', many))}#b`);
+    await page.until(() => document.querySelector('.workstream:not([hidden]) [id="b/heading"]') !== null, true);
+    await page.eval(() => { (window as any).__old = true; scrollTo(0, 1500); });
+    await page.until(() => scrollY, 1500);
+    const view = page.fault('api/view', 'hold');
+    server.changeAssets();
+    await server.look();
+    await view.hit();
+    await server.brief(many);
+    view.end();
+    await page.until(() => !('__old' in window) && document.querySelector('.workstream:not([hidden]) [id="a/heading"]') !== null, true);
+    assert.deepEqual(await page.eval(() => [location.hash, scrollY]), ['#a', 0]);
+  });
+
+  test('tabs that offer an update leave the reload to the user, also after he left the field', async (t) => {
+    const server = await restartable(t);
+    const url = await server.round(questions('a'));
+    // Without Web Locks the leading tab tells the version of its page files again every 2 seconds.
+    const before = () => {
+      Object.defineProperty(navigator, 'locks', { value: undefined });
+      const heard: { type: string; from: string }[] = (window as any).__heard = [];
+      const path = location.pathname.split('/').slice(0, 2).join('/');
+      (window as any).__channel = new BroadcastChannel(`agent-pages-sse:${path}/stream`);
+      (window as any).__channel.addEventListener('message', ({ data }: MessageEvent) => heard.push(data));
+    };
+    const first = await browser.page(t, url, { before });
+    const second = await browser.page(t, url, { before, context: first, waitForEventSource: false });
+    for (const page of [first, second]) await page.click(NOTES);
+    server.changeAssets();
+    await server.look();
+    for (const page of [first, second]) {
+      await until(() => page.texts('.update-banner span'), ['Update available']);
+      await page.eval(() => {
+        (window as any).__old = true;
+        (window as any).__heard.length = 0;
+        (document.activeElement as HTMLElement).blur();
+      });
+    }
+    server.changeAssets();
+    await server.look();
+    for (const page of [first, second]) {
+      await page.until(() => {
+        const heard: { type: string }[] = (window as any).__heard;
+        const told = heard.findIndex(({ type }) => type === 'hello');
+        return told >= 0 && heard.slice(told).filter(({ type }) => type === 'ping').length >= 2;
+      }, true);
+      assert.equal(await page.eval(() => (window as any).__old), true);
+      assert.equal(await page.eval(() => new Set((window as any).__heard.map(({ from }: { from: string }) => from)).size), 1);
+    }
+  });
+
   /** Keeps the time of each event stream that the page opens. Runs in the page. */
   const countStreams = () => {
     (window as any).__streams = [];
@@ -961,6 +1127,34 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(() => page.texts('.conn-banner'), []);
     const third = (await gaps(page))[2];
     assert.ok(third < 3_000, `${third} ms, where the next try was due after 4 seconds`);
+  });
+
+  test('a tab that follows another one gets the connection back at once when the user comes to it, and the next outage starts with a short wait', async (t) => {
+    const server = await restartable(t);
+    const leader = await browser.page(t, await server.brief({}), { before: countStreams });
+    const follower = await browser.page(t, await server.round(questions('a')), { context: leader, waitForEventSource: false });
+    const streams = () => leader.eval(() => (window as any).__streams.length);
+    async function outage() {
+      const proxy = leader.fault('stream', 502, Infinity);
+      await server.stop();
+      await proxy.hit();
+      const refusedAt = Date.now();
+      server.start();
+      return { proxy, refusedAt };
+    }
+    const first = await outage();
+    await until(streams, 3);
+    first.proxy.end();
+    await follower.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    for (const page of [leader, follower]) await until(() => page.texts('.conn-banner'), []);
+    const third = (await gaps(leader))[2];
+    assert.ok(third < 3_000, `${third} ms, where the next try was due after 4 seconds`);
+
+    const { proxy, refusedAt } = await outage();
+    await until(streams, 5);
+    const wait = await leader.eval(() => (window as any).__streams[4]) - refusedAt;
+    assert.ok(wait < 3_000, `${wait} ms, where the first wait is 1 second`);
+    proxy.end();
   });
 
   test('"Go to session" on a grill focuses the agent pane, and says when the pane is gone', async (t) => {

@@ -79,7 +79,8 @@ test('a look waits for a silent hc only as long as it may, and not at all for on
   const { attention } = follow(t, { graceMs: 5_000 });
   const started = Date.now();
   await attention.look(200);
-  assert.ok(Date.now() - started >= 190);
+  const took = Date.now() - started;
+  assert.ok(took >= 190 && took < 2_000, `${took} ms`);
   for (const hc of [() => undefined, () => '/nowhere/hc', () => '/usr/bin/false']) {
     await follow(t, { hc }).attention.look(60_000);
   }

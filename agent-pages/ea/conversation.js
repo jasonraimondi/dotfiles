@@ -67,7 +67,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
       return [];
     }
   }
-  const blank = () => ({ text: '', mode: 'auto', attachments: [], open: false, error: '', uploading: 0, name: '' });
+  const blank = () => ({ text: '', mode: 'auto', attachments: [], open: false, error: '', lacksFile: false, uploading: 0, name: '' });
   for (const [id, typed] of saved('typed')) composers.set(id, { ...blank(), ...typed, open: true });
   outbox = saved('outbox').map(([, message]) => ({ ...message, failed: undefined, old: true })).sort((a, b) => a.at - b.at);
 
@@ -82,7 +82,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
     save(store('typed', id), text.trim() ? { text, mode, attachments, name } : null);
   }
   function change(id, values) {
-    Object.assign(composer(id), { error: '' }, values);
+    Object.assign(composer(id), { error: '', lacksFile: false }, values);
     keep(id);
     draw();
   }
@@ -160,7 +160,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
     const own = composer(id);
     own.uploading += 1;
     uploads += 1;
-    own.error = '';
+    Object.assign(own, { error: '', lacksFile: false });
     draw();
     try {
       const query = new URLSearchParams({ message: '1', name: file.name || 'pasted' });
@@ -171,7 +171,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
       change(id, { text, attachments: [...own.attachments, attachment] });
     } catch (err) {
       own.uploading -= 1;
-      own.error = `Upload failed (${file.name || 'file'}): ${err.message}`;
+      Object.assign(own, { error: `Upload failed (${file.name || 'file'}): ${err.message}`, lacksFile: true });
       draw();
     } finally {
       uploads -= 1;
@@ -419,7 +419,10 @@ export function conversations({ desk, getView, draw, load, sent }) {
     flush,
     /** Whether a reload would lose something, or take the caret out of a message. */
     busy: () => outbox.length > 0 || uploads > 0 ||
-      [...composers].some(([id, own]) => own.text.trim() && document.activeElement?.id === fieldId(id)),
+      [...composers].some(([id, own]) => {
+        const field = document.getElementById(fieldId(id));
+        return field && (own.lacksFile || (own.text.trim() && document.activeElement === field));
+      }),
     unsent: () => outbox.length > 0,
   };
 }
