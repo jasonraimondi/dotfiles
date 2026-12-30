@@ -76,7 +76,7 @@ fi
 # Nix comes before Homebrew so a tool in nix/packages.nix wins over a formula
 # that is still installed.
 # mise shims rather than `mise activate`: its per-prompt PATH rebuild fights
-# direnv, which hands ~/Code/intelligems/intelligems over to proto.
+# direnv, which hands the work repository over to proto.
 # proto and the keg-only mysql@8.0 come last, for shells that never run the
 # direnv hook (agent and scripted shells): they fill in tools such as moon and
 # mysql without shadowing the node or pnpm that mise and Nix provide.
