@@ -976,6 +976,68 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     }
   });
 
+  test('a Brief whose file is still uploading, or did not upload to the overall note, does not reload by itself', async (t) => {
+    const server = await restartable(t);
+    const url = await server.brief({});
+    const [uploading, overall] = await Promise.all([1, 2].map(() => browser.page(t, url)));
+    for (const page of [uploading, overall]) {
+      await page.click('[id="a/gate/Yes"]');
+      await until(() => page.texts('.item .saved'), ['Saved']);
+    }
+    const upload = uploading.fault('api/attach', 'hold');
+    await pasteFile(uploading, '[id="a/gate/notes"]');
+    await upload.hit();
+    overall.fault('api/attach', 502);
+    await pasteFile(overall, '#overall-notes');
+    await overall.until(() => document.querySelector('#overall')!.textContent!.includes('Upload failed (shot.png): refused'), true);
+    for (const page of [uploading, overall]) await page.eval(() => (document.activeElement as HTMLElement).blur());
+
+    server.changeAssets();
+    await server.look();
+    for (const page of [uploading, overall]) await until(() => page.texts('.update-banner span'), ['Update available']);
+    upload.end();
+    await uploading.until(() => (document.getElementById('a/gate/notes') as HTMLTextAreaElement).value.includes('#1'), true);
+  });
+
+  test('a tab that says why it did not submit does not reload by itself', async (t) => {
+    const server = await restartable(t);
+    const brief = await browser.page(t, await server.brief({}));
+    const grill = await browser.page(t, await server.round(questions('a')));
+    for (const [page, pick, field, line, submit, bar] of [
+      [grill, '#q-1-a input', NOTES, '#q-1-a .saved', '.actions .primary', '.actions [role=status]'],
+      [brief, '[id="a/gate/Yes"]', '[id="a/gate/notes"]', '.item .saved', '#send .primary', '#send .count'],
+    ] as const) {
+      await page.click(pick);
+      page.fault('api/attach', 502);
+      await pasteFile(page, field);
+      await until(() => page.texts(line), ['Upload failed (shot.png): refused']);
+      await page.click(submit);
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      await page.eval(() => (document.activeElement as HTMLElement).blur());
+    }
+    server.changeAssets();
+    await server.look();
+    for (const [page, bar] of [[grill, '.actions [role=status]'], [brief, '#send .count']] as const) {
+      await until(() => page.texts('.update-banner span'), ['Update available']);
+      assert.deepEqual(await page.texts(bar), ['Not submitted: shot.png did not upload']);
+    }
+  });
+
+  test('a message still tells of a file that did not upload when another one did', async (t) => {
+    const server = await restartable(t);
+    const page = await browser.page(t, await server.brief({}));
+    await page.click('[id="a/steer/open"]');
+    const second = page.fault('api/attach', 'hold');
+    await pasteFile(page, '[id="a/steer"]');
+    await second.hit();
+    page.fault('api/attach', 502);
+    await pasteFile(page, '[id="a/steer"]');
+    await until(() => page.texts('.composer .problem'), ['Upload failed (shot.png): refused']);
+    second.end();
+    await page.until(() => (document.getElementById('a/steer') as HTMLTextAreaElement).value.includes('#1'), true);
+    assert.deepEqual(await page.texts('.composer .problem'), ['Upload failed (shot.png): refused']);
+  });
+
   test('a file that did not upload to a message holds no tab once its workstream is gone', async (t) => {
     const server = await restartable(t);
     const page = await browser.page(t, `${await server.brief({}, workstream('b', decision))}#b`);
@@ -1079,7 +1141,8 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
         return told >= 0 && heard.slice(told).filter(({ type }) => type === 'ping').length >= 2;
       }, true);
       assert.equal(await page.eval(() => (window as any).__old), true);
-      assert.equal(await page.eval(() => new Set((window as any).__heard.map(({ from }: { from: string }) => from)).size), 1);
+      // Without Web Locks both tabs can lead for a moment, until a ping settles it.
+      assert.equal(await page.eval(() => new Set((window as any).__heard.slice(-2).map(({ from }: { from: string }) => from)).size), 1);
     }
   });
 

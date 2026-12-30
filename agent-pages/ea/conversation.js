@@ -168,7 +168,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
       const field = document.getElementById(fieldId(id));
       const text = field ? insertMarker(field, attachment.marker) : `${own.text} ${attachment.marker} `.trimStart();
       own.uploading -= 1;
-      change(id, { text, attachments: [...own.attachments, attachment] });
+      change(id, { text, attachments: [...own.attachments, attachment], error: own.error, lacksFile: own.lacksFile });
     } catch (err) {
       own.uploading -= 1;
       Object.assign(own, { error: `Upload failed (${file.name || 'file'}): ${err.message}`, lacksFile: true });

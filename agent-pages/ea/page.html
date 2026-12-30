@@ -2016,7 +2016,7 @@ addEventListener('pagehide', () => {
 
 connectEvents({
   channel: deskChannel,
-  isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || uploadTargets().some((a) => a.uploads.size > 0 || a.failed.length > 0) || talk.busy(),
+  isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || refused !== null || uploadTargets().some((a) => a.uploads.size > 0 || a.failed.length > 0) || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
