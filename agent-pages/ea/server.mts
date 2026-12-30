@@ -59,6 +59,7 @@ import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import { ticketsOf } from './ticket-state.mjs';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
+import { parallelOf, setParallel } from './parallel.mts';
 
 /** The user's text for the message of an action or the comment of a draft. `newer` says that the agent changed its own after the edit. */
 type Edit = { text: string; newer: boolean };
@@ -443,6 +444,7 @@ export function deskFacts(dir: string): DeskFacts {
     drafts: draftsIn(brief, desk),
     requests: offBrief.filter(({ id }) => !names.has(id)).map(({ id }) => id),
     saved: saved.length,
+    parallel: parallelOf(dir),
     latestBrief: join(dir, 'briefs', `${n}.json`),
     tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
   };
@@ -1439,7 +1441,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
-    dismiss: post('dismiss'),
+    dismiss: post('dismiss'), parallel: post('parallel'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
     ...ticketsLink(site, desks()[id]?.tenant, at),
@@ -1460,6 +1462,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     undone: desk.undone,
     ...(desk.kept?.length && { kept: desk.kept.map(shownLine) }),
     submitKeys: submitKeys(dir),
+    parallel: parallelOf(dir),
     ...(agentPane && { agentPane }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
@@ -1594,6 +1597,14 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       dismiss(dir, await readJsonBody(req));
       announceDraft(tabs, id, {});
       return sendJson(res, { ok: true });
+    case 'POST api/parallel': {
+      if (!fromPage(req)) throw new HttpError(403, 'only the page may set this');
+      const { on } = await readJsonBody(req);
+      if (typeof on !== 'boolean') throw new InputError('on is not true or false');
+      setParallel(dir, on);
+      announceDraft(tabs, id, {});
+      return sendJson(res, { ok: true });
+    }
     case 'POST api/note': {
       const body = await readJsonBody(req);
       const reply = saveNote(dir, body, `${base}${MOUNT}${id}/api/`);

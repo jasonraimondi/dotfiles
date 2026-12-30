@@ -199,6 +199,9 @@
   .ways { display: flex; flex-wrap: wrap; gap: 0.5rem; }
   .ways:empty { display: none; }
   .ways button { max-width: 100%; }
+  .parallel { display: flex; align-items: center; gap: 0.75rem; }
+  .parallel label { flex: none; display: flex; align-items: center; gap: 0.6rem; min-height: var(--tap, 1.75rem); cursor: pointer; }
+  .parallel [role="status"] { font-size: var(--small); line-height: 1.3; }
   .total { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted); }
   .ea-state { min-height: var(--tap, 1.75rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
   :is(.ea-state, .handover) .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); }
@@ -405,7 +408,7 @@ import { clockTime, conversations, duration, NEW } from '../../ea/conversation.j
 import { tickets } from '../../ea/tickets.js';
 import { ticketsOf } from '../../ea/ticket-state.mjs';
 import {
-  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
+  ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
   PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS,
   SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
@@ -465,6 +468,9 @@ let ea = null;
 let startError = '';
 let closeError = '';
 let isClosing = false;
+// The last press of "Work in parallel", until a view shows what it asked for or the user had time to read that it failed.
+let parallel = null;
+const READ_MS = 5_000;
 let askedEa = false;
 // The place of the start button that the user pressed, which stays there with the focus while the EA starts.
 let startedAt = null;
@@ -1634,6 +1640,7 @@ function Brief() {
             <${linear.TicketsButton} id="open-tickets" onClick=${goToTickets} />
             ${isRetry ? null : startButton('top')}
           <//>
+          ${view.links.parallel ? html`<${Parallel} />` : null}
           ${view.links.ea ? html`
             <div class="ea-state">
               <span class="status" role="status" data-status=${startError ? 'blocked' : ea?.state === 'none' && isUnread ? 'unread' : EA_MARKS[ea?.state]}>${startError || ea?.text}</span>
@@ -1693,6 +1700,41 @@ function Brief() {
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
       <button class=${isEmpty ? 'primary hollow' : 'primary'} type="button" hidden=${!toAnswer && !isTold} aria-disabled=${sending} onPointerDown=${pressSubmit} onClick=${isEmpty ? () => setToldEmpty(!refused) : submit}>${done ? submitLabel(done, done) : noted ? 'Submit your note' : 'Submit'}</button>
+    </div>
+  `;
+}
+
+async function setParallel(on) {
+  parallel = { on, isSaving: true, hasFailed: false, failedAt: 0 };
+  draw();
+  try {
+    await follow(view.links.parallel, { on }, AbortSignal.timeout(ANSWER_MS));
+    view.parallel = on;
+  } catch (err) {
+    parallel.hasFailed = true;
+    if (lostConnection(err)) parallel.failedAt = ++clock;
+  }
+  await load({ resend: false });
+  parallel.isSaving = false;
+  settleParallel();
+  draw();
+}
+
+function settleParallel() {
+  if (!parallel || parallel.isSaving) return;
+  if (parallel.on === view.parallel || viewAt - parallel.toldAt > READ_MS) parallel = null;
+  else if (viewAsked > parallel.failedAt) parallel.toldAt ??= viewAt;
+}
+
+function Parallel() {
+  const isSaving = parallel?.isSaving ?? false;
+  // Short enough for two lines beside the switch on a small phone, so that a failure moves nothing.
+  const problem = isSaving || !parallel?.hasFailed ? '' : viewAsked < parallel.failedAt ? 'Perhaps not saved.' : 'Not saved. Try again.';
+  return html`
+    <div class="parallel">
+      <label><input type="checkbox" role="switch" checked=${isSaving ? parallel.on : view.parallel} aria-disabled=${isSaving}
+        onClick=${(e) => { if (isSaving) e.preventDefault(); }} onChange=${(e) => setParallel(e.currentTarget.checked)} />Work in parallel</label>
+      <span role="status">${problem ? failedLine(problem) : null}</span>
     </div>
   `;
 }
@@ -1894,6 +1936,7 @@ function show(next, asked) {
   viewAsked = asked;
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view = { ...next, workstreams: [...cards.filter((ws) => !isDone(ws)), ...cards.filter(isDone)] };
+  settleParallel();
   for (const [name, { dropped: { keptAt } }] of dropped) if (keptAt < asked) dropped.delete(name);
   const keys = new Set();
   const gone = new Set();

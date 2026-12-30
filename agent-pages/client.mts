@@ -1,9 +1,11 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
+import { type ChildProcess, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { closeSync, fchmodSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { HttpError } from './http.mts';
+import { requireInstalled } from './installed.mts';
 import { ensureHomeDir, home, pageUrl, pageUrls, readServerInfo, type ServerInfo, version } from './store.mts';
 
+const SERVER = join(import.meta.dirname, 'serve.mts');
 const START_TIMEOUT_MS = 30_000;
 const STOP_TIMEOUT_MS = 5_000;
 const POLL_MS = 250;
@@ -209,6 +211,14 @@ async function stopServer(info: ServerInfo): Promise<void> {
   }
 }
 
+/** A server whose code does not load would leave the user with none, once the old one has stopped. */
+function requireLoadable(): void {
+  const { status, stderr } = spawnSync(process.execPath, [SERVER, '--check'], { encoding: 'utf8', timeout: START_TIMEOUT_MS });
+  if (status === 0) return;
+  const reason = stderr.split('\n    at ')[0].trim() || 'it did not end in time';
+  throw new Error(`the new code of the server does not load. Nothing was sent, and the running server goes on.\n${reason}`);
+}
+
 /** Returns the running server, replacing one that runs older code. */
 export async function ensureServer(): Promise<ServerInfo> {
   const current = version();
@@ -218,13 +228,17 @@ export async function ensureServer(): Promise<ServerInfo> {
   return await withStartLock(async () => {
     const again = await running();
     if (again?.version === current) return again;
-    if (again) await stopServer(again);
+    requireInstalled();
+    if (again) {
+      requireLoadable();
+      await stopServer(again);
+    }
 
     const log = openSync(join(ensureHomeDir(), 'serve.log'), 'a', 0o600);
     let child: ChildProcess;
     try {
       try { fchmodSync(log, 0o600); } catch {}
-      child = spawn(process.execPath, [join(import.meta.dirname, 'serve.mts')], {
+      child = spawn(process.execPath, [SERVER], {
         detached: true,
         stdio: ['ignore', log, log],
       });

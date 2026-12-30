@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { runtimePackages } from './installed.mts';
 
 export type ServerInfo = { port: number; token: string; pid: number; version: string };
 
@@ -21,9 +22,9 @@ export function home(): string {
     join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'grill-page');
 }
 
-/** Changes whenever the code of any page does, so a stale server gets replaced. */
+/** Changes whenever the code of any page or a package it runs with does, so a stale server gets replaced. */
 export function version(): string {
-  const hash = createHash('sha256');
+  const hash = createHash('sha256').update(JSON.stringify(runtimePackages()));
   const files = readdirSync(import.meta.dirname, { recursive: true, encoding: 'utf8' });
   const isSource = (f: string) =>
     (f.endsWith('.mts') || f.endsWith('.mjs')) &&

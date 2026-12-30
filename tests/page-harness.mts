@@ -506,7 +506,7 @@ export type Browser = {
    * `before` runs in the page ahead of its scripts. Pages move nothing unless `motion` is set. With `touch` the
    * page takes the sizes that it has for a finger; the clicks stay those of a mouse.
    */
-  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; motion?: boolean; touch?: boolean; before?: () => void }): Promise<Page>;
+  page(t: TestContext, url: string, options?: { width?: number; height?: number; context?: Page; waitForEventSource?: boolean; motion?: boolean; touch?: boolean; forcedColors?: boolean; before?: () => void }): Promise<Page>;
   stop(): Promise<void>;
 };
 
@@ -553,7 +553,7 @@ export async function startBrowser(): Promise<Browser> {
   }
 
   return {
-    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, touch = false, before } = {}) {
+    async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, touch = false, forcedColors = false, before } = {}) {
       const ownsContext = !context;
       const browserContextId = context
         ? context.contextId
@@ -587,7 +587,7 @@ export async function startBrowser(): Promise<Browser> {
       return openPage(
         (method, params) => send(method, params, sessionId),
         (listener) => listeners.set(sessionId, listener),
-        errors, () => closing, url, { width, height, motion, touch }, browserContextId, closeTarget, waitForEventSource,
+        errors, () => closing, url, { width, height, motion, touch, forcedColors }, browserContextId, closeTarget, waitForEventSource,
       );
     },
     stop,
@@ -600,7 +600,7 @@ async function openPage(
   errors: string[],
   isClosing: () => boolean,
   url: string,
-  { width, height, motion, touch }: { width: number; height: number; motion: boolean; touch: boolean },
+  { width, height, motion, touch, forcedColors }: { width: number; height: number; motion: boolean; touch: boolean; forcedColors: boolean },
   contextId: string,
   close: () => Promise<void>,
   waitForEventSource: boolean,
@@ -665,7 +665,10 @@ async function openPage(
     send('Emulation.setTouchEmulationEnabled', { enabled: touch }),
     // Every page acts as the one in front, so two of them can each have a focused field.
     send('Emulation.setFocusEmulationEnabled', { enabled: true }),
-    send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' }] }),
+    send('Emulation.setEmulatedMedia', { features: [
+      { name: 'prefers-reduced-motion', value: motion ? 'no-preference' : 'reduce' },
+      { name: 'forced-colors', value: forcedColors ? 'active' : 'none' },
+    ] }),
   ]);
   await send('Page.navigate', { url });
 

@@ -11,6 +11,7 @@ bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browse
 node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
 npm ci && npx playwright install webkit  # Install the WebKit that the next command drives; repeat after a Playwright update
 node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
+bash agent-pages/install.sh       # Install what the commands of this checkout need to run; it removes development packages when it installs
 bash tests/agent-pages-attention-hook.test.sh  # Feed the Claude Code hook fake requests, with a stub for curl
 npm ci && npm run typecheck      # Type check the pages and their tests
 npm run vendor                   # Copy the installed Preact and htm into agent-pages/vendor/
@@ -25,6 +26,15 @@ Each suite is named for what it covers, so run the one for your area alone while
 To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
+
+### Packages
+
+A push from newer code stops the running server before it starts its own, so a package that is missing at that moment would leave the user without a server. `installed.mts` compares the `dependencies` of the lockfile with `node_modules`. `run-cli.sh` loads it through `guard.mts` before each command, and `ensureServer` asks again just before it stops a server. Then it also runs `serve.mts --check`, which loads the code of the new server and exits, and a failure leaves the old server running.
+
+- `installed.mts` and `guard.mts` import only Node built-ins and each other, because they run while packages can be missing.
+- `serve.mts --check` ends before the first statement that acts, so a module of the server does nothing outside its own process while it is imported.
+- `version()` hashes the locked runtime packages, so a push after an update of one replaces the server. A copy of `agent-pages/` in a test needs `package-lock.json` beside it.
+- On a checkout whose server or commands are in use, install with `agent-pages/install.sh`: `npm ci` by hand empties `node_modules` before it asks the registry. The script runs it in `node_modules.new/` and swaps the folders when it is complete, so the development packages of that checkout are gone until the next `npm ci`. A second install waits for the first.
 
 ### Scripts
 
@@ -94,6 +104,12 @@ Only the deadline gives the desk back while Herdr is silent. That is safe becaus
 
 The label `ea.handover` of a terminal tells the EA after handover `h` from the one before it.
 
+## Work in parallel (`ea/parallel.mts`)
+
+The switch at the top of a brief is `parallel.json` in the desk, which only a page sets. `parallel.told.json` holds what a `wait` told the EA of the desk, so `ea-page wait` prints only a change that lasts, and an EA that starts later learns the choice from `ea-page next`. When `next` says that it is on, it leaves `parallel.said.json`, so that the EA also hears when it goes off. An EA that is asked to hand over hears nothing of it, because it may start nothing more, and the fresh one does.
+
+Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
+
 ## Linear tickets (`linear.mts`)
 
 `linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads. The same read brings the state of the tickets that the briefs name (`tickets` of a workstream), whoever they belong to. `ea/ticket-state.mjs` says when work and ticket disagree, and the page asks it, so a new brief needs no new read. When Linear refuses the query with the named tickets, the server asks once more without them, so that the list goes on.
@@ -112,7 +128,7 @@ A question of a brief can carry a `draft`: a comment for a ticket and its new st
 - `optionsFor` in `ea/brief.mts` words the options and `approvalOf` reads the picks. A brief that sends its own options is refused.
 - Submit sends in `approves` each comment as the page shows it, and the server refuses it when its own text differs by one character. So neither a second device nor an old page approves unseen text.
 - All of the stored text is in sight. The page shows a comment as it is written (`asWritten` in `ea/page.html`), before and after he approves it, and never draws it as Markdown. `hasHidden` finds the characters that do not show: a brief with one is refused, and so is Submit, where the page offers to remove them from his edit. Only the end of the text is cut, as `linear` does too.
-- `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the file of an earlier run before it checks anything.
+- `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the file of an earlier run before its own checks. A missing package stops the command before that and leaves the file, so the EA posts only in one command with `ea-page approved … &&`.
 - An edit alone is no answer to a draft, unlike to `action.message`, and another ticket makes it another item (`isSameItem`).
 
 In a test, `AGENT_PAGES_LINEAR_URL` names a fake Linear and `AGENT_PAGES_LINEAR_SECRET` the program that prints its key (`tests/fake-linear.mts`): with that address set, `bin/secret` never runs.
