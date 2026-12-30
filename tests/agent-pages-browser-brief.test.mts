@@ -1045,7 +1045,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
   const news = (root: string) => fetch(`${root}api/linear/check`, { method: 'POST' });
   const summary = (page: Page) => page.texts('.tickets > summary');
   const about = async (page: Page) => (await page.texts('.tickets .about p'))[0];
-  const rows = (page: Page) => page.texts('.tickets li');
+  const rows = (page: Page) => page.texts('.tickets li .what');
 
   test('the tickets are folded, open with their state, and come and go with the choice of another device', async (t) => {
     const { linear, url, root } = await withLinear(t);
@@ -1076,7 +1076,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     linear.ahead(10_000);
     await page.click('.tickets button', 'Refresh');
     await until(() => rows(page), ['SHOP-200 New pots Todo']);
-    assert.deepEqual(await page.texts('.tickets button'), ['Refresh']);
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Refresh']);
 
     await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ on: false }) });
     await until(() => summary(page), []);
@@ -1108,15 +1108,15 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => summary(stale), ['Your tickets (3) Not up to date']);
     assert.match(await about(stale), /^Linear does not answer\. This is from \d+:\d\d [AP]M, 38 min ago\. The page tries again by itself\.$/);
     assert.equal((await rows(stale)).length, 3);
-    assert.deepEqual(await page.texts('.tickets button'), ['Try again'], 'the other page heard of it');
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Try again'], 'the other page heard of it');
 
     const paused = await open(60, status(429, '', { 'retry-after': '1200' }));
     await until(async () => /^Linear asked for a pause until \d+:\d\d [AP]M\. This is from /.test(await about(paused)), true);
-    assert.deepEqual(await paused.texts('.tickets button'), []);
+    assert.deepEqual(await paused.texts('.tickets .about button'), []);
 
     const refused = await open(90, status(401));
     await until(async () => (await about(refused)).startsWith('Linear refuses the key. This is from '), true);
-    assert.deepEqual(await refused.texts('.tickets button, .tickets .about a'), ['Open Settings']);
+    assert.deepEqual(await refused.texts('.tickets .about :is(button, a)'), ['Open Settings']);
 
     linear.setKey(null);
     await fetch(`${root}api/linear/check`, { method: 'POST' });
@@ -1157,9 +1157,9 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     linear.fail(null);
     await page.click('.tickets button', 'Try again');
     await page.until(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('tickets/refresh')), true);
-    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Asking Linear…']);
     await until(() => summary(page), ['Your tickets (3)']);
-    assert.deepEqual(await page.texts('.tickets button'), ['Refresh']);
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Refresh']);
   });
 
   test('"Try again" ends when the last team is removed before its turn', async (t) => {
@@ -1171,7 +1171,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => summary(page), ['Your tickets Not loaded']);
     await page.click('.tickets button', 'Try again');
     await page.until(() => performance.getEntriesByType('resource').some(({ name }) => name.endsWith('tickets/refresh')), true);
-    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Asking Linear…']);
     await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ team: SHOP.id, isPicked: false }) });
     await until(() => page.texts('.tickets .about'), ['No team is picked yet. Open Settings']);
   });
@@ -1189,7 +1189,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const held = page.fault('api/tickets/refresh', 'hold');
     await page.click('.tickets button', 'Refresh');
     await held.hit();
-    assert.deepEqual(await page.texts('.tickets button'), ['Asking Linear…']);
+    assert.deepEqual(await page.texts('.tickets .about button'), ['Asking Linear…']);
     await until(() => about(page), 'Not refreshed: the server did not answer.');
     linear.issues = [];
     linear.ahead(10_000);
@@ -1286,6 +1286,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.click('.tickets > summary');
     await until(() => summary(page), ['Your tickets (5)']);
     await look('the list');
+    await page.click('[id="ticket/WAREHOUSE-10131/steer/open"]');
+    await page.type('Only the first page');
+    await look('the form');
+    await page.click('.tickets .composer .primary');
+    await until(() => page.texts('.tickets .facts a'), ['WAREHOUSE-10131: Only the first page']);
+    await look('a ticket in work');
     linear.fail(status(500));
     linear.ahead(600_000);
     await page.click('.tickets button', 'Refresh');

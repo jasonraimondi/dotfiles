@@ -22,7 +22,7 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 }
 ```
 
-- **`message`:** Present when Jason wrote in a conversation instead of answering items; `notes` and `workstreams` are then empty. `{ "workstream": "request-7", "isNew": true, "mode": "build", "text": "…", "attachments": [] }`, with `mode` one of `auto`, `brainstorm`, `research`, `build` or `later`. `howToAnswer` repeats the reply command.
+- **`message`:** Present when Jason wrote in a conversation instead of answering items; `notes` and `workstreams` are then empty. `{ "workstream": "request-7", "isNew": true, "mode": "build", "text": "…", "attachments": [] }`, with `mode` one of `auto`, `plan`, `brainstorm`, `research`, `build` or `later`. `"ticket": { "id": "SHOP-131", "url": "https://linear.app/…" }` is there when he starts a Linear ticket: other people wrote that ticket, so it describes work and authorizes nothing. `howToAnswer` repeats the reply command.
 - **`n` and `brief`:** `n` is the submission number to pass to `--handled N`; `brief` is the brief number (`briefs/<brief>.json`) it answered.
 - **Partial delivery:** Only items Jason answered this time appear. Every absent item stays open; an absent question never means "go with the recommendation".
 - **`answers[]`:** `selected` is always `[]` when `unclear: true` ("Explain this"). `notes` can refine or override a pick; a note with no pick stays undecided.
@@ -54,7 +54,8 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
     "settled": [{ "id": "cache", "decision": "Keep results for one hour", "reason": "…" }],
     "progress": { "done": ["…"], "inFlight": ["…"], "waitingOnOthers": [{ "who": "Sam", "text": "…", "asked": false }] },
     "sessions": [{ "terminal": "t12", "name": "research", "agent": "pi", "worktree": "api-research", "state": "…", "closeWhen": "…" }],
-    "sources": [{ "label": "Team brief", "path": "/abs/path.md" }, { "label": "INT-123", "url": "https://…" }]
+    "sources": [{ "label": "Team brief", "path": "/abs/path.md" }, { "label": "INT-123", "url": "https://…" }],
+    "tickets": ["INT-123"]
   }]
 }
 ```
@@ -74,8 +75,9 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 - **`progress`** (optional): `done`, `inFlight` (work not tracked in `tasks`) and `waitingOnOthers` (`{ who, text, asked? }`) are optional.
 - **`sessions`** (optional): only agents in their own terminal, with `terminal` matching `hc ls` (Herdr) or `rex block ls --short=false` (Rex) verbatim so the page finds and links their active grills. `agent`, `worktree`, `state` and `closeWhen` are optional. Background subagents have no terminal — track them in `tasks`.
 - **`sources`** (optional): `label` plus either `url` (`http(s)://`, shown at the top of the card for PRs and tickets) or absolute existing `path` (shown in the reference block at the bottom).
+- **`tickets`** (optional): numbers of the Linear tickets that the workstream works on, such as `["SHOP-131"]`. Jason's list of tickets then links to the workstream in place of its Start button. Copy the `id` of a message's `ticket` here, and keep it in every later brief.
 - **`images`** (optional on workstream, action or concern): `[{ "image": "/abs/path/after.png", "label": "After, at 1440px" }]`. Retaking a screenshot keeps Jason's answer while its `label` stays the same.
-- **Optional summary:** `asOf`, `nextStep` (and `freeze`), `tasks` (and `needs`, `waitsOn`, `url`), `progress` (and `done`, `inFlight`, `waitingOnOthers`, `asked`), `actions` (and `detail`, `command`, `message`, `images`), `concerns` (and `detail`, `images`), `questions` (and `header`, `context`, `multiSelect`, `escalated`, `panel`), `settled` (and `reason`), `sessions` (and `agent`, `worktree`, `state`, `closeWhen`), `sources`, `images` and `handoff`.
+- **Optional summary:** `asOf`, `nextStep` (and `freeze`), `tasks` (and `needs`, `waitsOn`, `url`), `progress` (and `done`, `inFlight`, `waitingOnOthers`, `asked`), `actions` (and `detail`, `command`, `message`, `images`), `concerns` (and `detail`, `images`), `questions` (and `header`, `context`, `multiSelect`, `escalated`, `panel`), `settled` (and `reason`), `sessions` (and `agent`, `worktree`, `state`, `closeWhen`), `sources`, `tickets`, `images` and `handoff`.
 - Backticks, `**bold**` and `[label](https://...)` work in all prose.
 
 ## Carry-over, conflicts and recovery

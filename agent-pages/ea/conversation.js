@@ -10,11 +10,19 @@ const MODES = {
   research: { label: 'Research', hint: 'Look into it and report. Nothing gets built.' },
   build: { label: 'Build', hint: 'Starts the work, up to a draft PR. It asks before a merge.' },
   later: { label: 'Save for later', hint: 'Your EA puts it in the backlog. Start it when you want.' },
+  plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.' },
 };
+const TICKET_MODES = ['plan', 'build', 'brainstorm'];
+const WORK_MODES = ['auto', 'brainstorm', 'research', 'build'];
 const LONG_MS = 3 * 60_000;
 const RETRY_MS = [1_000, 2_000, 4_000, 5_000];
 /** The key of the composer for a new request, which has no workstream yet. */
 export const NEW = '';
+
+// The composer that starts a ticket. No id of a workstream holds a "/".
+const TICKET = 'ticket/';
+const ticketIn = (id) => (id.startsWith(TICKET) ? id.slice(TICKET.length) : undefined);
+const modesFor = (id) => (ticketIn(id) ? TICKET_MODES : id === NEW ? [...WORK_MODES, 'later'] : WORK_MODES);
 
 const fieldId = (id) => (id === NEW ? 'new-request' : `${id}/steer`);
 
@@ -35,9 +43,10 @@ export function clockTime(at) {
 /**
  * `desk` names the desk in the storage of the browser. `getView` gives the last view, `draw` draws the page, `load` asks
  * for a new view, and `sent` runs with the workstream of a new request that the server took, and whether it took it at
- * the first try. It returns whether the user is on his way to it.
+ * the first try. It returns whether the user is on his way to it. `showTickets` opens the list of the tickets, and
+ * `goTo` leads to the message field of a workstream.
  */
-export function conversations({ desk, getView, draw, load, sent }) {
+export function conversations({ desk, getView, draw, load, sent, showTickets, goTo }) {
   const composers = new Map();
   let outbox = [];
   // Requests that arrived while the user was somewhere else on the page.
@@ -67,12 +76,12 @@ export function conversations({ desk, getView, draw, load, sent }) {
       return [];
     }
   }
-  const blank = () => ({ text: '', mode: 'auto', attachments: [], open: false, error: '', lacksFile: false, uploading: 0, name: '' });
-  for (const [id, typed] of saved('typed')) composers.set(id, { ...blank(), ...typed, open: true });
+  const blank = (id) => ({ text: '', mode: modesFor(id)[0], attachments: [], open: false, error: '', lacksFile: false, uploading: 0, name: '' });
+  for (const [id, typed] of saved('typed')) composers.set(id, { ...blank(id), ...typed, open: true });
   outbox = saved('outbox').map(([, message]) => ({ ...message, failed: undefined, old: true })).sort((a, b) => a.at - b.at);
 
   function composer(id) {
-    if (!composers.has(id)) composers.set(id, blank());
+    if (!composers.has(id)) composers.set(id, blank(id));
     return composers.get(id);
   }
   function keep(id) {
@@ -98,10 +107,10 @@ export function conversations({ desk, getView, draw, load, sent }) {
       for (;;) {
         const message = outbox.find((m) => !m.refused && !m.taken);
         if (!message || !linkOf()) return;
-        const { key, workstream, mode, text, attachments } = message;
+        const { key, workstream, mode, text, attachments, ticket } = message;
         let reply;
         try {
-          reply = await follow(linkOf(), { key, workstream, mode, text, attachments });
+          reply = await follow(linkOf(), { key, workstream, mode, text, attachments, ticket });
         } catch (err) {
           if (err.status >= 400 && err.status < 500) {
             message.refused = err.message;
@@ -120,7 +129,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
         message.taken = true;
         save(store('outbox', key), null);
         await load();
-        if ((workstream === null || key.startsWith('start-')) && !sent(reply.workstream, first && workstream === null)) {
+        if ((workstream === null || key.startsWith('start-')) && !sent(reply.workstream, first && workstream === null && !ticket)) {
           landed = [...new Set([...landed, reply.workstream])];
           draw();
           if (document.activeElement === document.body) document.querySelector('.landed a')?.focus({ preventScroll: true });
@@ -134,10 +143,10 @@ export function conversations({ desk, getView, draw, load, sent }) {
     outbox = outbox.filter((m) => m.key !== key);
     save(store('outbox', key), null);
   }
-  function post({ workstream, mode, text, attachments, key = newKey() }) {
+  function post({ workstream, mode, text, attachments, ticket, key = newKey() }) {
     outbox = outbox.filter((m) => m.key !== key || !m.refused);
     if (outbox.some((m) => m.key === key)) return;
-    const message = { key, workstream, mode, text, attachments, at: Date.now() };
+    const message = { key, workstream, mode, text, attachments, ticket, at: Date.now() };
     outbox.push(message);
     save(store('outbox', key), message);
     draw();
@@ -145,15 +154,18 @@ export function conversations({ desk, getView, draw, load, sent }) {
   }
 
   function send(id) {
-    const { text, mode, attachments, uploading } = composer(id);
+    const { text: typed, mode, attachments, uploading } = composer(id);
+    const ticket = ticketIn(id);
+    const text = ticket && !typed.trim() ? `Work on ${ticket}` : typed;
     const max = getView().maxMessage;
     if (uploading) return change(id, { error: 'A file is still uploading.' });
     if (!text.trim()) return change(id, { error: 'Write a message first.' });
     if (text.length > max) return change(id, { error: `This is ${(text.length - max).toLocaleString()} characters too long.` });
     // A mode counts for one message, so that no later one starts a build by accident.
-    change(id, { text: '', mode: 'auto', attachments: [], open: id !== NEW });
-    if (id === NEW) close(id);
-    post({ workstream: id === NEW ? null : id, mode, text, attachments: attachments.filter((a) => text.includes(a.marker)) });
+    const isNew = id === NEW || Boolean(ticket);
+    change(id, { text: '', mode: blank(id).mode, attachments: [], open: !isNew });
+    if (isNew) close(id);
+    post({ workstream: isNew ? null : id, ticket, mode, text, attachments: attachments.filter((a) => text.includes(a.marker)) });
   }
 
   async function upload(id, file) {
@@ -184,12 +196,23 @@ export function conversations({ desk, getView, draw, load, sent }) {
     document.getElementById(`${fieldId(id)}/open`)?.focus({ preventScroll: true });
   }
 
-  function Composer({ id, label, closable = false }) {
+  /** Takes what was typed for a ticket along to the workstream that it is in already. */
+  function goOn(id, ws) {
+    const { text } = composer(id);
+    const { text: there } = composer(ws.id);
+    change(id, blank(id));
+    change(ws.id, { text: [there, text].filter((t) => t.trim()).join('\n\n'), open: true });
+    goTo(ws.id);
+  }
+
+  /** `ws` is the workstream that the ticket of this composer is in already, and `cannot` says why it cannot start. */
+  function Composer({ id, label, closable = false, ws, cannot = '' }) {
     const own = composer(id);
     const field = fieldId(id);
     const picker = useRef(null);
     const [dropping, setDropping] = useState(false);
-    const canAttach = Boolean(getView().links.attach);
+    const ticket = ticketIn(id);
+    const canAttach = !ticket && Boolean(getView().links.attach);
     const take = (files) => [...(files ?? [])].forEach((file) => upload(id, file));
     function takeFrom(e, files) {
       if (!canAttach || !files?.length) return;
@@ -197,7 +220,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
       take(files);
     }
     return html`
-      <form class="composer" onSubmit=${(e) => { e.preventDefault(); send(id); }}>
+      <form class="composer" onSubmit=${(e) => { e.preventDefault(); if (ws) goOn(id, ws); else if (!cannot) send(id); }}>
         <label class="notes" for=${field}>${label}</label>
         <textarea id=${field} rows="2" class=${dropping ? 'dropping' : undefined} value=${own.text} aria-describedby=${`${field}/error`}
           onInput=${(e) => change(id, { text: e.currentTarget.value })}
@@ -208,21 +231,22 @@ export function conversations({ desk, getView, draw, load, sent }) {
         <${AttachmentChips} attachments=${own.attachments} notes=${own.text}
           onRemove=${(a) => { change(id, { text: removeMarker(own.text, a.marker) }); document.getElementById(field)?.focus(); }} />
         <div class="composer-tools">
-          <label class="mode"><span class="sr-only">Mode</span>
-            <select aria-describedby=${`${field}/hint`} value=${own.mode} onChange=${(e) => change(id, { mode: e.currentTarget.value })}>
-              ${Object.entries(MODES).filter(([mode]) => id === NEW || mode !== 'later').map(([mode, { label: name }]) =>
-                html`<option value=${mode} selected=${mode === own.mode}>${name}</option>`)}
-            </select>
-          </label>
+          ${ws ? null : html`
+            <label class="mode"><span class="sr-only">Mode</span>
+              <select aria-describedby=${`${field}/hint`} value=${own.mode} onChange=${(e) => change(id, { mode: e.currentTarget.value })}>
+                ${modesFor(id).map((mode) => html`<option value=${mode} selected=${mode === own.mode}>${MODES[mode].label}</option>`)}
+              </select>
+            </label>
+          `}
           ${canAttach ? html`
             <button type="button" onClick=${() => picker.current.click()}>Attach</button>
             <input type="file" multiple hidden ref=${picker} onChange=${() => { take(picker.current.files); picker.current.value = ''; }} />
           ` : null}
           ${closable && !own.text ? html`<button type="button" onClick=${() => close(id)}>Close</button>` : null}
-          <button type="submit" class="primary">Send</button>
+          <button type="submit" class="primary" aria-disabled=${cannot && !ws ? 'true' : undefined}>${ws ? 'Go on there' : ticket ? `Start ${ticket}` : 'Send'}</button>
         </div>
-        <p id=${`${field}/hint`} class="notes">${MODES[own.mode].hint}</p>
-        <p id=${`${field}/error`} class="problem" role="status">${own.error || (own.uploading ? 'Uploading…' : '')}</p>
+        <p id=${`${field}/hint`} class="notes">${ws ? null : MODES[own.mode].hint}</p>
+        <p id=${`${field}/error`} class="problem" role="status">${own.error || (own.uploading ? 'Uploading…' : cannot)}</p>
       </form>
     `;
   }
@@ -244,6 +268,8 @@ export function conversations({ desk, getView, draw, load, sent }) {
       <li class=${line.from === 'user' ? 'mine' : 'theirs'}>
         <div class="by">
           <strong>${line.from === 'user' ? 'You' : 'Your EA'}</strong>
+          ${line.ticket ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : null}
+          ${line.isPlan ? html`<span class="tag">${MODES.plan.label}</span>` : null}
           ${line.mode && line.mode !== 'auto' ? html`<span class="tag">${MODES[line.mode].label}</span>` : null}
           ${time}
         </div>
@@ -255,9 +281,10 @@ export function conversations({ desk, getView, draw, load, sent }) {
   }
 
   function Pending({ message }) {
-    const { key, text, mode, attachments, refused, failed, workstream } = message;
+    const { key, text, mode, attachments, refused, failed, workstream, ticket } = message;
     function edit() {
-      const id = workstream ?? NEW;
+      const id = ticket ? TICKET + ticket : workstream ?? NEW;
+      if (ticket) showTickets();
       const own = composer(id);
       drop(key);
       change(id, { text: own.text.trim() ? `${text}\n\n${own.text}` : text, mode, attachments: [...attachments, ...own.attachments], open: true });
@@ -270,7 +297,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
     }
     return html`
       <li class="mine pending">
-        <div class="by"><strong>You</strong>${mode !== 'auto' ? html`<span class="tag">${MODES[mode].label}</span>` : null}</div>
+        <div class="by"><strong>You</strong>${ticket ? html`<span class="tag">${ticket}</span>` : null}${mode !== 'auto' ? html`<span class="tag">${MODES[mode].label}</span>` : null}</div>
         <${Text} text=${text} />
         <div class=${refused || failed ? 'delivery late' : 'delivery'} role="status">
           ${refused ? `Not sent: ${refused}` : failed ? `Not sent yet: ${failed}. Trying again.` : 'Sending…'}
@@ -337,6 +364,23 @@ export function conversations({ desk, getView, draw, load, sent }) {
     `;
   }
 
+  /** The way to start a ticket, or on to `ws` with what he typed for one that is in work already. */
+  function TicketStart({ number, canStart, ws }) {
+    if (!linkOf()) return null;
+    const id = TICKET + number;
+    if (composer(id).open) {
+      const cannot = ws ? `${number} is already in work. You can go on with your text there, and pick the mode again.`
+        : canStart ? '' : `${number} is not in your list now, so it cannot start.`;
+      return html`<${Composer} id=${id} label="Anything to add for your EA? You can leave this empty." closable ws=${ws} cannot=${cannot} />`;
+    }
+    if (ws || !canStart) return null;
+    const isStarting = outbox.some((m) => m.ticket === number && !m.refused);
+    return html`
+      <button type="button" id=${`${fieldId(id)}/open`} aria-label=${isStarting ? undefined : `Start ${number}`} aria-disabled=${isStarting}
+        onClick=${() => { if (!isStarting) open(id); }}>${isStarting ? 'Starting…' : 'Start'}</button>
+    `;
+  }
+
   /** The ideas that he saved, from the stored messages, so they show without an EA. */
   function Saved({ open: isOpen, onToggle }) {
     const ideas = getView()?.saved ?? [];
@@ -368,7 +412,9 @@ export function conversations({ desk, getView, draw, load, sent }) {
   }
 
   return {
-    Conversation, Steer, NewRequest, Saved, fieldId,
+    Conversation, Steer, NewRequest, Saved, TicketStart, fieldId,
+    /** The numbers of the tickets whose form is open. */
+    openTickets: () => [...composers].flatMap(([id, own]) => (own.open && ticketIn(id)) || []),
     /** What the page asks the server for: the whole of the conversation that the user opened, and the end of the others. */
     query: () => (expanded ? `?${new URLSearchParams({ all: expanded })}` : ''),
     /** Follows a new view. What the user typed moves with a conversation that goes on in another workstream. */
@@ -396,7 +442,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
     /** Workstreams that are gone from the view while a message to them is typed or on its way. */
     orphans(ids) {
       const wanted = new Map([
-        ...[...composers].filter(([id, own]) => id !== NEW && own.text.trim()).map(([id, own]) => [id, own.name]),
+        ...[...composers].filter(([id, own]) => id !== NEW && !ticketIn(id) && own.text.trim()).map(([id, own]) => [id, own.name]),
         ...outbox.filter((m) => m.workstream !== null && !m.key.startsWith('start-')).map((m) => [m.workstream, composers.get(m.workstream)?.name]),
       ]);
       return [...wanted].filter(([id]) => !ids.has(id)).map(([id, name]) => ({ id, name: name || id }));
@@ -412,7 +458,7 @@ export function conversations({ desk, getView, draw, load, sent }) {
       outbox = [];
     },
     /** The composers that hold a text which was not sent, by the id of their workstream. */
-    typed: () => [...composers].filter(([, own]) => own.text.trim()).map(([id]) => id),
+    typed: () => [...composers].filter(([id, own]) => !ticketIn(id) && own.text.trim()).map(([id]) => id),
     goTo: open,
     late: (ws) => ws.conversation?.lines.find(isLate),
     stateText,
