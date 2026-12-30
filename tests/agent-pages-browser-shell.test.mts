@@ -1513,9 +1513,15 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       constructor(url: string | URL) {
         super(url);
         (window as any).__streams.push(Date.now());
+        (window as any).__lastStream = this;
       }
     };
   };
+  /** Waits until stream `n` is the last one and the proxy has refused it. Before that, the end of the proxy would let it through. */
+  const refused = (page: Page, n: number) => page.until((count) => {
+    const { __streams, __lastStream } = window as any;
+    return __streams?.length === count && __lastStream.readyState === EventSource.CLOSED;
+  }, true, n);
   const gaps = (page: Page) => page.eval(() =>
     (window as any).__streams.slice(1).map((at: number, i: number) => at - (window as any).__streams[i]));
 
@@ -1542,7 +1548,8 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const page = await browser.page(t, await pages.brief('away', workstream('a', decision)), { before: countStreams });
     const proxy = page.fault('stream', 502, Infinity);
     await page.eval(() => { (window as any).__old = true; location.reload(); });
-    await page.until(() => !('__old' in window) && (window as any).__streams?.length === 3, true);
+    await page.until(() => '__old' in window, false);
+    await refused(page, 3);
     const [first, second] = await gaps(page);
     assert.ok(first >= 900 && second >= 1_900, `${first} ms, then ${second} ms`);
     proxy.end();
@@ -1566,7 +1573,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       return { proxy, refusedAt };
     }
     const first = await outage();
-    await until(streams, 3);
+    await refused(leader, 3);
     first.proxy.end();
     await follower.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
     for (const page of [leader, follower]) await until(() => page.texts('.conn-banner'), []);
