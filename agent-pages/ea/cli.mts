@@ -26,6 +26,7 @@ import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
+import { claimParallel, noteSaid } from './parallel.mts';
 import {
   allSubmissions,
   claimSubmission,
@@ -75,7 +76,8 @@ const USAGE = `usage:
       in a conversation. Exit 2 if the timeout passes first. Refuses to
       start if another wait already runs on <dir>, unless --replace is given.
       It can also print a "close" request, only in a session that the page
-      started, after a day without work. And it can print a "handover" request to
+      started, after a day without work. It prints "parallel" when the user turned
+      "Work in parallel" on or off. And it can print a "handover" request to
       an EA whose memory is full, or the outcome of its handover. For the fresh
       EA of a handover, the first wait takes the desk.
   ea-page handover <dir> <note>
@@ -133,7 +135,13 @@ const caller = () => new Caller(claudePid(), process.env.EA_HANDOVER);
 function next(args: string[]): number {
   if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
   const dir = args.length === 1 ? deskDir(args[0]) : currentTenantDesk();
-  console.log(nextLines(deskFacts(dir), liveWaiters(dir), nextOfHandover(dir, caller())).join('\n'));
+  const me = caller();
+  const facts = deskFacts(dir);
+  const handover = nextOfHandover(dir, me);
+  // The request to hand over forbids new helpers, so only the next EA hears of the switch.
+  if (placeOf(dir, me) === 'asked') facts.parallel = false;
+  if (facts.parallel && !handover.alone) noteSaid(dir);
+  console.log(nextLines(facts, liveWaiters(dir), handover).join('\n'));
   return 0;
 }
 
@@ -236,7 +244,7 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimClose(dir));
+      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {

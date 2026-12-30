@@ -170,11 +170,13 @@ test('a page loads the shared scripts and the library below every tenant, and no
 });
 
 const currentPages = join(import.meta.dirname, '..', 'agent-pages');
+const lockfile = join(import.meta.dirname, '..', 'package-lock.json');
 
 /** Agents that push to a server of their own, and the URLs that they opened in a browser. */
 function scratchAgents(t: TestContext, port = 0) {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-test-'));
   const guarded = guardScratch(scratch);
+  cpSync(lockfile, join(scratch, 'package-lock.json'));
   const opened = join(scratch, 'opened');
   writeFileSync(join(scratch, 'open'), `#!/bin/sh\necho "$1" >> '${opened}'\n`, { mode: 0o755 });
   symlinkSync('/usr/bin/false', join(scratch, 'hc'));
@@ -668,6 +670,7 @@ test('a slow server gets time to start, a crash fails at once, and only a server
   writeFileSync(join(scratch, 'rounds', '1.json'), '{}');
   const impatient = join(scratch, 'impatient');
   cpSync(currentPages, impatient, { recursive: true });
+  cpSync(lockfile, join(scratch, 'package-lock.json'));
   const client = readFileSync(join(impatient, 'client.mts'), 'utf8');
   const shorter = client.replace(/START_TIMEOUT_MS = \d+_000;/, 'START_TIMEOUT_MS = 3_000;');
   assert.notEqual(shorter, client);

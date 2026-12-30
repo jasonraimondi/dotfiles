@@ -15,7 +15,7 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 4. **Wait** with `ea-page wait <desk> [--replace] [--timeout <sec>]`. Keep a wait running also when nothing is open, because he can send a message at any time:
    - **Claude Code / Antigravity (`agy`)** (reactive wakeup): start `ea-page wait <desk>` in the background, then start authorized tasks (step 6).
    - **Pi** (foreground wait): start authorized tasks (step 6) *first*, send `N waiting on you: <url>` as a progress message, then run `ea-page wait <desk>` in the foreground without a timeout.
-   - One live waiter per desk (`wait` refuses duplicates without `--replace`, which cleanly stops the old waiter). It can also print a `close` or a `handover` ([Closing](#closing), [Handing over](#handing-over)). Exit 2 means timeout — wait again. If interrupted, run `ea-page next <desk>`, finish any `do read`/`do act`, and resume `wait` before ending the turn.
+   - One live waiter per desk (`wait` refuses duplicates without `--replace`, which cleanly stops the old waiter). It can also print a `parallel`, a `close` or a `handover` ([Working in parallel](#working-in-parallel), [Closing](#closing), [Handing over](#handing-over)). Exit 2 means timeout — wait again. If interrupted, run `ea-page next <desk>`, finish any `do read`/`do act`, and resume `wait` before ending the turn.
 5. **Act on the submission.** `ea-page wait` returns `{ n, brief, submittedAt, notes, workstreams, ... }`. Read every `attachments[].path` before acting. A submission with a `message` is not an answer: follow [Messages](#messages). For the others, push the updated brief with `--handled <n>` (or `--handled 3,4`) and `--base <current>`, then resume `wait`. Done when every submitted item is acted on, asked again or recorded in the brief, and every message is marked handled.
 6. **Start authorized tasks.** Run `ea-page next <desk>` after pushing, because answers change ready tasks. Start a `do start task` line only when Jason authorized that work (in a submission or in chat); otherwise add `waitsOn` and ask him. Push the task as `doing` before starting it.
 
@@ -38,6 +38,15 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 - **A brief** carries state and everything that waits on him. A decision only he can make is always a question on the brief. When your reply mentions it, push the brief first, so that he finds it.
 - **Take up each other request** in your next brief as a workstream with exactly its id, which keeps his card and its conversation. If it belongs to a workstream you have, run `ea-page fold <desk> <request> <workstream>` instead.
 - Pass `--handled N` on the write that deals with message `N`: your answer, also when a question on the brief follows from it. For a build, push the brief with the task as `doing`, then pass it on the progress line that names what you build.
+
+## Working in parallel
+
+Each brief has a switch "Work in parallel", off at first. When Jason turns it on or off, `ea-page wait` returns `{ parallel, howToAnswer }`: follow `howToAnswer`. While it is off, you choose how many tasks run side by side. While `ea-page next` says that it is on:
+
+- **Start every authorized task that waits for nothing**, side by side, with at most three helpers at work at once, whatever they work on. Run `ea-page next <desk>` after each push and each time a helper ends, and start what it names.
+- **One writer per checkout.** While it is on, the switch approves a worktree of its own for each task on this brief that Jason already authorized. Remove each one after its merge if it is clean. Once it is off, make no new worktree on that approval.
+- **`needs` means that a task builds on the result of another.** Go through `needs` once when you learn that the switch is on. Say in the `text` of a task what it uses, such as "Release the page, with the new index". Two tasks without that link run side by side, also when you would rather have one first.
+- **The switch authorizes nothing else.** Each task, merge, install and message still needs what the [guardrails](#authorization-guardrails) ask for.
 
 ## Closing
 

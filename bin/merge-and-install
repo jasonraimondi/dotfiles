@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 #
-# Merges a pull request of this repository when every check on it passed, runs
-# setup-home.sh in the main checkout, and reports the workflow runs that the
-# merge starts on main. It cannot tell whether anyone approved the merge.
-# Running it again for a merged pull request finishes the install and report.
+# Merges a pull request of this repository when every check on it passed,
+# installs the packages of the agent pages and runs setup-home.sh in the main
+# checkout, and reports the workflow runs that the merge starts on main. It
+# cannot tell whether anyone approved the merge. Running it again for a merged
+# pull request finishes the install and report.
 #
 # Usage: merge-and-install PR_NUMBER
 
@@ -158,6 +159,8 @@ git fetch --quiet origin main
 # git-ignored file without a word.
 git merge --quiet --ff-only --no-autostash --no-overwrite-ignore origin/main || die "main in $main could not be fast-forwarded"
 git merge-base --is-ancestor "$merged" HEAD || die "origin/main does not have ${merged:0:7} yet"
+bash "$main/agent-pages/install.sh" ||
+  die "#$number is merged and $main is updated, but the packages of the agent pages are not installed and setup-home.sh did not run"
 echo "Updated $main; running its setup-home.sh"
 bash "$main/setup-home.sh"
 done_steps="#$number is merged and installed"

@@ -104,9 +104,10 @@ new_case() {
   git init --quiet "$MAIN"
   cd "$MAIN"
   git remote add origin "$tmp/origin.git"
-  mkdir bin
+  mkdir bin agent-pages
   cp "$script" bin/
   printf '#!/usr/bin/env bash\n[ ! -e "$GH/setup-fails" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/touched")" >> "$GH/setups"\n' > setup-home.sh
+  printf '#!/usr/bin/env bash\n[ ! -e "$GH/packages-fail" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/../touched") before $(wc -l < "$GH/setups" | tr -d " ") setups" >> "$GH/packages"\n' > agent-pages/install.sh
   echo old > touched
   echo old > other
   echo ignored > .gitignore
@@ -124,7 +125,7 @@ new_case() {
   { check pass lint; check pass Scanner ""; } | jq -s . > "$GH/checks"
   run lint completed success | jq -s . > "$GH/runs"
   jq -n '"2026-01-01T01:00:00Z" | fromdate' > "$GH/clock"
-  touch "$GH/calls" "$GH/setups" "$GH/sleeps"
+  touch "$GH/calls" "$GH/setups" "$GH/packages" "$GH/sleeps"
   cd "$tmp"
 }
 
@@ -140,12 +141,14 @@ expect_refusal() {
   [ "$status" -ne 0 ] || fail "$1: it exited 0"
   ! grep -Eq '^pr (ready|merge)' "$GH/calls" || fail "$1: it changed the pull request"
   [ ! -s "$GH/setups" ] || fail "$1: it ran setup-home.sh"
+  [ ! -s "$GH/packages" ] || fail "$1: it installed packages"
   [ "$(git -C "$MAIN" rev-parse main)" = "$before" ] || fail "$1: it moved main"
   says "$2" "$1"
   echo "PASS: refuses $1"
 }
 
 expect_installed() {
+  [ "$(cat "$GH/packages")" = "$MAIN/agent-pages/install.sh new before 0 setups" ] || fail "$1: the packages were not installed once, from the updated main checkout and before setup-home.sh"
   [ "$(cat "$GH/setups")" = "$MAIN/setup-home.sh new" ] || fail "$1: setup-home.sh of the updated main checkout did not run once"
   [ "$(git -C "$MAIN" rev-parse HEAD)" = "$(jq -r .mergeCommit.oid "$GH/pr")" ] || fail "$1: main is not at the merge"
 }
@@ -295,6 +298,18 @@ new_case; touch "$GH/setup-fails"; merge_and_install 7
 [ "$status" -ne 0 ] || fail "a failed setup-home.sh exited 0"
 says "Left: the install and the report" "a failed setup-home.sh"
 echo "PASS: a failed setup-home.sh says what is left"
+
+new_case; touch "$GH/packages-fail"; merge_and_install 7
+[ "$status" -ne 0 ] || fail "a failed install of the packages exited 0"
+[ ! -s "$GH/setups" ] || fail "it ran setup-home.sh after a failed install of the packages"
+says "#7 is merged and $MAIN is updated, but the packages of the agent pages are not installed and setup-home.sh did not run" "a failed install of the packages"
+says "To finish, run: merge-and-install 7" "a failed install of the packages"
+rm "$GH/packages-fail"
+merge_and_install 7
+[ "$status" -eq 0 ] || fail "the run after a failed install of the packages exited $status"
+[ "$(merges)" = 1 ] || fail "the run after a failed install of the packages merged again"
+expect_installed "the run after a failed install of the packages"
+echo "PASS: a failed install of the packages says what is merged and what is not installed, and a second run finishes"
 
 for conclusion in failure cancelled timed_out; do
   new_case

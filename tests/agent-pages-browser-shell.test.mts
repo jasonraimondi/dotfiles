@@ -205,6 +205,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const home = join(scratch, 'home');
     const copy = join(scratch, 'agent-pages');
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
 
@@ -860,6 +861,23 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
   });
 
+  test('with forced colors a switch that is off has the colors of a button of the system', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('forced', workstream('a', decision)), { forcedColors: true });
+    await page.click('#header-icons a[aria-label=Settings]');
+    await page.until(() => document.querySelector('#close-old')?.getAttribute('aria-disabled'), 'false');
+    const [shown, system] = await page.eval(() => {
+      const button = document.createElement('i');
+      button.style.cssText = 'forced-color-adjust: none; border: 1px solid ButtonText; background: ButtonFace';
+      document.body.append(button);
+      return [document.querySelector('#close-old')!, button].map((e) => {
+        const { backgroundColor, borderTopColor } = getComputedStyle(e);
+        return { backgroundColor, borderTopColor };
+      });
+    });
+    assert.deepEqual(shown, system);
+  });
+
   test('the Linear section that comes late moves no other setting', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('late-settings', workstream('a', decision)));
@@ -1032,6 +1050,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-restart-')));
     const [home, copy] = ['home', 'agent-pages'].map((name) => join(scratch, name));
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
+    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
     const holder = createServer();

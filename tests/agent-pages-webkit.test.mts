@@ -199,6 +199,21 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     assert.deepEqual(await box(), before);
   });
 
+  test('a tap on "Work in parallel" on a phone turns it on, and off again after a reload', async (t) => {
+    const pages = await startPages(t);
+    const page = await openPage(t, browser, await pages.brief('switch', workstream('a', decision)), 'phone');
+    const isOn = () => page.locator('.parallel [role=switch][aria-disabled=false]').isChecked();
+    assert.equal(await isOn(), false);
+    await page.tap('.parallel label');
+    await until(isOn, true);
+    await page.reload();
+    await until(isOn, true);
+    await page.tap('.parallel label');
+    await until(isOn, false);
+    await page.reload();
+    assert.equal(await isOn(), false);
+  });
+
   test('Submit, Back and a reload keep the item of a brief where it is', async (t) => {
     const pages = await startPages(t);
     const many = questions(...'abcdefgh');
