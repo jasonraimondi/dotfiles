@@ -7,17 +7,21 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import { Caller, claimHandover, claimInPlace, type Handover, isMarked, placeOf, readHandover, settle, updateHandover, writeHandover } from '../agent-pages/ea/handover.mts';
 import { type Launcher, recordFirstWrite, recordPane } from '../agent-pages/ea/launch.mts';
 import { eaOf, recordEa } from '../agent-pages/ea/memory.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { liveWaiters } from '../agent-pages/waiter.mts';
 import { setUp } from './ea-harness.mts';
-import { claude, reply, startPages, until, workstream } from './page-harness.mts';
+import { claude, fakeHerdr, reply, startPages, until, workstream } from './page-harness.mts';
 
 const CLI = join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts');
 const HANDOVER = join(import.meta.dirname, '..', 'agent-pages', 'ea', 'handover.mts');
+
+const herdrBin = mkdtempSync(join(tmpdir(), 'ea-handover-bin-'));
+after(() => rmSync(herdrBin, { recursive: true, force: true }));
+fakeHerdr(herdrBin);
 
 test('taking the desk and calling the handover off at the same moment have one outcome, which both sides read', async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ea-handover-')));
@@ -94,7 +98,7 @@ const envOf = ({ pid, terminal, start = '' }: Agent) => ({
 
 /** Runs `ea-page` as an agent does. */
 function eaPage(t: TestContext, agent: Agent, args: string[], env: NodeJS.ProcessEnv = {}) {
-  const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, ...env, ...envOf(agent) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [CLI, ...args], { env: { ...process.env, PATH: `${herdrBin}:${process.env.PATH}`, ...env, ...envOf(agent) }, stdio: ['ignore', 'pipe', 'pipe'] });
   t.after(() => child.kill('SIGKILL'));
   let out = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => { out += data; });

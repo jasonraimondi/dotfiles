@@ -45,6 +45,9 @@ jobs:
           npm ci
           npm run typecheck
 
+      - name: Install tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+
       - name: Page tests
         run: |
           # The tests of what only this machine may do need a second loopback address, or they skip.
