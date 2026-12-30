@@ -821,6 +821,11 @@ export const settled = [{ id: 'gate', decision: 'Drop the retry', reason: 'It ne
 export const vetoBox = '[id="a/settled/gate/veto"]';
 export const label = (page: Page) => page.texts('#send .primary');
 export const vetoes = (page: Page) => page.texts('.settled li');
+export const pasteFile = (page: Page, field: string) => page.eval((selector) => {
+  const files = new DataTransfer();
+  files.items.add(new File(['bytes'], 'shot.png', { type: 'image/png' }));
+  document.querySelector(selector)!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
+}, field);
 
 export async function threeTenantBriefs(pages: Awaited<ReturnType<typeof startPages>>) {
   const atlas = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('routing', decision));

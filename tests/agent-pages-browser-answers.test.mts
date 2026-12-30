@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages, picksOfAll,
+  action, type Browser, caret, chrome, conflict, decision, focused, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
   questions, settled, spots, startBrowser, startPages, threeKinds, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
@@ -981,12 +981,6 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       assert.equal(await page.eval(() => document.querySelector<HTMLInputElement>('#q-1-b input[value=Yes]')!.checked), true, `at ${width}px`);
     }
   });
-
-  const pasteFile = (page: Page, field: string) => page.eval((selector) => {
-    const files = new DataTransfer();
-    files.items.add(new File(['bytes'], 'shot.png', { type: 'image/png' }));
-    document.querySelector(selector)!.dispatchEvent(new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true }));
-  }, field);
 
   /** The same open question on each page, with what the tests of Submit read there. */
   const PAGES = {

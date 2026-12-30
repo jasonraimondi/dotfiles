@@ -60,6 +60,7 @@
   .workstream > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; min-height: var(--bar); padding: 0.25rem var(--gutter); background: var(--panel); border-block: 1px solid var(--line); }
   .workstream > header h2:focus { outline: 0; }
   .workstream > header .waiting { margin-inline-start: auto; }
+  .workstream > header .status { overflow-wrap: normal; }
   .workstream > :not(header) { max-width: 58rem; margin: 1rem var(--gutter) 0; }
   .headline { font-size: var(--fs-lead); }
   .workstream > .links { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-block-start: 0.5rem; }
@@ -226,6 +227,7 @@
   .landed { font-size: var(--fs-note); }
   .unread { flex: 1 1 100%; }
   .count { flex: 1; min-width: 0; font-size: var(--small); }
+  .count:has(+ .cancel-upload) { min-width: 9rem; }
   .count .where { display: inline-block; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 
   .settled { margin-block: 0.6rem; border: 1px solid var(--line); border-radius: 6px; }

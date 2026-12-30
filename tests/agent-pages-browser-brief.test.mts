@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import {
-  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, question, questions, reply, settled,
+  action, type Browser, caret, chrome, claude, decision, focused, label, type Page, pasteFile, question, questions, reply, settled,
   startBrowser, startPages, threeTenantBriefs, until, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -209,12 +209,24 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       if (font) await page.eval((font) => document.documentElement.style.setProperty('--sans', font), font);
       await check(page, `${where} at ${width}px${font ? ` in ${font}` : ''}`);
     };
+    const holdUpload = async (page: Page, field: string) => {
+      const upload = page.fault('api/attach', 'hold');
+      await pasteFile(page, field);
+      await upload.hit();
+      await until(() => page.eval(() => [...document.querySelectorAll('button')].some((e) => e.textContent === 'Cancel upload')), true);
+    };
     await see(page, 'the brief');
     await clickAll(page, '[id="api/send/edit"], [id="api/settled/one/veto"], [id="new-request/open"], [id="api/steer/open"]');
     await until(async () => (await page.texts('[id="api/send/message"], #new-request, [id="api/steer"], [id="api/settled/one/notes"]')).length, 4);
     await fillAll(page, words);
     await clickAll(page, '.option input, [aria-pressed]');
     await see(page, 'the brief with typed text');
+    await holdUpload(page, '[id="api/q/notes"]');
+    await see(page, 'the brief during an upload');
+    await clickAll(page, '#send .primary');
+    await until(() => page.texts('#send .count'), ['Not submitted: shot.png is still uploading']);
+    await see(page, 'the brief that waits for an upload');
+    await page.click('button', 'Cancel upload');
     await clickAll(page, '#send .primary');
     await until(() => page.eval(() => document.querySelectorAll('.item:not([data-state=sent])').length), 0);
     await see(page, 'the brief after Submit');
@@ -223,6 +235,9 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await see(page, 'the finished workstream');
 
     await see(grill, 'the grill');
+    await holdUpload(grill, '#q-1-q-notes');
+    await see(grill, 'the grill during an upload');
+    await grill.click('button', 'Cancel upload');
     await clickAll(grill, 'label.veto input, .option input, [aria-pressed]');
     await fillAll(grill, words);
     await see(grill, 'the grill with typed text');

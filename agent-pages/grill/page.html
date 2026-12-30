@@ -49,7 +49,8 @@
   .folded .fold { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .folded .status { white-space: nowrap; }
   .folded .close-note { display: none; }
-  .status { color: var(--muted); font-size: var(--small); }
+  .status { color: var(--muted); font-size: var(--small); overflow-wrap: normal; }
+  .close-note { overflow-wrap: anywhere; }
   .round:not(.closed) > header { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); border-block-end-color: var(--accent); }
   .round:not(.closed) .status { color: var(--text); font-weight: 600; }
   .closed .unread { z-index: 1; }
@@ -86,6 +87,7 @@
   .actions { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block-start: auto; padding: 0.35rem var(--gutter) max(0.35rem, env(safe-area-inset-bottom)); background: var(--chrome); border-block-start: 1px solid var(--line); }
   .actions:empty { display: none; }
   .count { font-size: var(--small); flex: 1; }
+  .count:has(+ .cancel-upload) { min-width: 9rem; }
   .count .full { display: none; }
   button.dismiss { color: inherit; background: none; border-color: transparent; align-self: center; margin-inline-end: 0.4rem; padding: 0 0.4rem; font-size: var(--fs); }
   button.dismiss[data-confirm] { color: var(--error); border-color: var(--error); font-size: var(--small); padding: 0.1rem 0.45rem; background: var(--editor); }
