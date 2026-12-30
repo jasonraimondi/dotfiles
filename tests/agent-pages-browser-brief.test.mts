@@ -61,9 +61,13 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
 
   test('the bar of a phone is one row, with the usual words below the note and news in a row above', async (t) => {
     const pages = await startPages(t);
-    const url = await pages.brief('one-row', workstream('a', questions(...'abcdefghijkl')));
-    for (const width of [320, 390]) {
+    const url = await pages.brief('one-row', workstream('a', questions(...'abcdefghijklmnopqrstuvwx')));
+    const first = await browser.page(t, url);
+    await first.eval(() => { for (const id of 'abcdefghijkl') document.getElementById(`a/${id}/Yes`)!.click(); });
+    await until(() => first.eval(() => [...document.querySelectorAll('.item .saved')].filter((el) => el.textContent === 'Saved').length), 12);
+    for (const [width, font] of [[320, ''], [320, 'Verdana, "DejaVu Sans"'], [390, '']] as const) {
       const page = await browser.page(t, url, { width, touch: true });
+      await page.eval((sans) => { if (sans) document.documentElement.style.setProperty('--sans', sans); }, font);
       const bar = () => page.eval(() => {
         const box = (s: string) => document.querySelector(`#send ${s}`)!.getBoundingClientRect();
         const [next, submit, words] = [box('.next-open'), box('.primary'), box('.count')];
@@ -73,17 +77,14 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
           width: document.documentElement.scrollWidth,
         };
       });
-      await page.click('[id="a/a/Yes"]');
-      await until(() => page.texts('#send .primary'), ['Submit 1 answer']);
+      await until(() => page.texts('#send .primary'), ['Submit 12 answers']);
       assert.deepEqual(await bar(), { height: 56, isOneRow: true, isAbove: false, width });
-      assert.deepEqual(await page.texts('.submit-hint'), ['1 answer in a ready to submit. Blank items stay open.']);
+      assert.deepEqual(await page.texts('.submit-hint'), ['12 answers in a ready to submit. Blank items stay open.']);
       page.fault('api/submit', 503);
       await page.click('#send .primary');
       await until(() => page.texts('#send .count'), ['Not submitted: refused']);
       const failed = await bar();
       assert.deepEqual([failed.isOneRow, failed.isAbove, failed.width], [true, true, width]);
-      await page.click('.item[data-answer="a/a"] .tools button');
-      await until(() => page.texts('#send .primary'), ['Submit']);
     }
   });
 

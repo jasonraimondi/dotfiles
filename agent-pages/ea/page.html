@@ -280,6 +280,10 @@
     .count:has(.news) { flex-basis: 100%; }
     .send .primary { margin-inline-start: auto; }
   }
+  /* The smallest phones have no room for two numbers with all their words. */
+  @container content (width < 22rem) {
+    .next-open .unit { display: none; }
+  }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
     .item h4 { flex: 0 1 auto; }
@@ -1577,7 +1581,7 @@ function Brief() {
       <${UnreadLine} message=${isUnread && !isStarting ? view.unread.message : null}>
         ${(isUnread && !isStarting) || startedAt === 'bar' ? startButton('bar') : null}
       <//>
-      <button class="next-open" type="button" title="Go to the next open item" hidden=${open.length === 0} onClick=${goToNext}>Next <span aria-hidden="true">↓</span>${` ${open.length} open`}</button>
+      <button class="next-open" type="button" title="Go to the next open item" hidden=${open.length === 0} onClick=${goToNext}>Next <span aria-hidden="true">↓</span>${` ${open.length}`}<span class="unit"> open</span></button>
       <span class="count" aria-live="polite">
         ${told ? html`<span class="news">${told}</span>` : null}
         ${routine ? html` <span class=${toAnswer ? 'routine' : 'news'}>${routine}</span>` : null}
