@@ -309,8 +309,8 @@ export class Launcher {
     }
   }
 
-  /** The live terminal that the page started for a desk after handover `h`, null when there is none, or undefined when Herdr does not say. */
-  async #labelled(id: string, h: number): Promise<Terminal | null | undefined> {
+  /** The live terminal that the page started for a desk after handover `h`, or after any, null when there is none, or undefined when Herdr does not say. */
+  async #labelled(id: string, h: number | 'any'): Promise<Terminal | null | undefined> {
     const { code, stdout } = await this.#hc('ls', '--label', `ea.desk=${id}`, '--json');
     try {
       const listed: unknown = code === 0 && JSON.parse(stdout);
@@ -318,7 +318,7 @@ export class Launcher {
       const found = await Promise.all(listed.terminals.map((t) =>
         isRecord(t) && typeof t.address === 'string' ? this.#terminal(t.address) : undefined));
       if (found.includes(undefined)) return undefined;
-      return found.find((t) => t && Number(t.labels['ea.handover'] ?? 0) === h) ?? null;
+      return found.find((t) => t && (h === 'any' || startedAfter(t) === h)) ?? null;
     } catch {
       return undefined;
     }
@@ -360,7 +360,8 @@ export class Launcher {
     adoptFresh(dir);
     const panes = seenPanes(desk);
     const waiters = liveWaiters(dir);
-    const own = await this.#labelled(id, holderOf(dir));
+    // The user can have moved the files of a handover away, and then each EA that is still open can act on the desk.
+    const own = await this.#labelled(id, now || outcomesOf(dir).length ? holderOf(dir) : 'any');
     let launch = readLaunch(dir);
     if (own && launch && launch.terminal !== own.address) {
       // A start that Herdr finished after this server gave up on it, or stopped.
@@ -652,7 +653,7 @@ export class Launcher {
     const terminal = await this.#terminal(from.terminal);
     // Another process can have taken the desk while its memory was read.
     if (!terminal || !isSameAgent(eaOf(dir), from)) return;
-    const h = Math.max(0, readHandover(dir)?.h ?? 0, ...ends.map((end) => end.h)) + 1;
+    const h = Math.max(startedAfter(terminal), readHandover(dir)?.h ?? 0, ...ends.map((end) => end.h)) + 1;
     writeHandover(dir, { h, from, own: isOwn(terminal, id), tokens, askedAt: new Date().toISOString() });
     this.#changed(id);
   }
@@ -769,10 +770,13 @@ export class Launcher {
   }
 }
 
-/** Whether an EA other than the one that took the desk has waited there since a handover ended. */
-function hasOtherSince(dir: string, { at, to }: Outcome): boolean {
+/**
+ * Whether an EA other than the two of a handover has waited on the desk since it ended. When the clock was set back, the
+ * last wait of the old one can have a later time than the end.
+ */
+function hasOtherSince(dir: string, { at, from, to }: Outcome): boolean {
   const ea = eaOf(dir);
-  return ea !== null && ea.at > at && !(to && isSameAgent(ea, to));
+  return ea !== null && ea.at > at && !isSameAgent(ea, from) && !(to && isSameAgent(ea, to));
 }
 
 /** Remembers that the EA that has a desk since a handover wrote on it: the one that took it, or one that has also waited there. */
@@ -788,6 +792,9 @@ const refuse = (why: string) => new HttpError(409, why);
 
 /** The number of the handover that gave the desk to its EA, or 0 when none did. */
 const holderOf = (dir: string) => takenOf(dir).at(-1)?.h ?? 0;
+
+/** The number of the handover for which the page started a terminal, or 0 when it was for none. */
+const startedAfter = ({ labels }: Terminal) => Number(labels['ea.handover'] ?? 0);
 
 /** Makes the EA that took a desk the one that the page started there. The wait that takes it tells the server nothing. */
 function adoptFresh(dir: string): void {

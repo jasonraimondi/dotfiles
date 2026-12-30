@@ -1398,6 +1398,83 @@ test('the repair of a damaged file that the page names leaves one EA on the desk
   }
 });
 
+test('an EA whose record names another terminal of its own process is not shut out as another session', async (t) => {
+  const { dir, old, tend, page, wait, outcome } = fullEa(t);
+  await tend();
+  await wait(old).ended;
+  for (const terminal of ['t8', '']) {
+    recordEa(dir, envOf({ ...old, terminal }));
+    assert.match((await page(old, 'next', dir).ended).out, /^do hand this desk over/, terminal);
+  }
+  assert.equal((await wait(old, '--timeout', '0').ended).code, 2);
+  await tend();
+  assert.equal(outcome(), undefined, 'the request goes on');
+});
+
+test('a fresh EA that dies unrecorded gets its replacement also when the clock was set back after the old one waited', async (t) => {
+  const { dir, id, old, launched, hand, tend, herdr, terminals } = fullEa(t);
+  const { watch, fresh } = await launched();
+  watch.child.kill();
+  await watch.ended;
+  settle(dir, hand()!, { outcome: 'taken', to: { pid: fresh.pid, at: ago(0), terminal: fresh.terminal } });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  // The record of the old EA then has a time after the outcome.
+  recordEa(dir, envOf(old));
+  await fresh.end();
+  terminals.delete(fresh.terminal);
+  await tend();
+  assert.deepEqual(herdr.runs().map((args) => args[5]), [`ea-${id}-1`, `ea-${id}-1`]);
+});
+
+test('after the page has looked, an EA that read the request only in ea-page next hears once who has the desk', async (t) => {
+  const { dir, old, tend, wait, page, outcome, note } = fullEa(t);
+  await tend();
+  assert.match((await page(old, 'next', dir).ended).out, /^do hand this desk over/);
+  const third = agentIn(t, 't7');
+  assert.equal((await wait(third, '--timeout', '0').ended).code, 2);
+  await tend();
+  assert.equal(outcome().why, 'another session took the desk');
+  writeFileSync(note, 'All that the next EA needs.');
+  const refused = await page(old, 'handover', dir, note).ended;
+  assert.equal(refused.code, 1);
+  assert.match(refused.out, /another session \(t7\) has this desk now, so do nothing/);
+  const { howToAnswer } = JSON.parse((await wait(old, '--timeout', '0').ended).out);
+  assert.match(howToAnswer, /Another session \(t7\) has this desk now\. Do nothing more/);
+  assert.equal(eaOf(dir)?.pid, third.pid);
+});
+
+test('a forgotten tab of a fresh EA counts as the EA of the desk once the files of the handover are moved away', async (t) => {
+  const { dir, id, root, old, session, terminals, herdr, launcher, launched, tend, send, wait, hand, note } = fullEa(t);
+  const { watch, fresh } = await launched();
+  writeFileSync(join(dir, 'handover.1.outcome'), '');
+  watch.child.kill();
+  await watch.ended;
+  await old.end();
+  terminals.delete('t1');
+  for (const f of readdirSync(dir)) if (f.startsWith('handover.')) renameSync(join(dir, f), join(root, f));
+  send(1);
+  herdr.instead = ([command]) => (command === 'ls' ? silent : undefined);
+  assert.equal((await launcher.start(id)).state, 'unknown');
+  herdr.instead = () => undefined;
+  const state = await launcher.start(id);
+  assert.deepEqual([state.terminal, state.canStart, herdr.runs().length], [fresh.terminal, false, 1]);
+  assert.equal(JSON.parse((await wait(fresh).ended).out).notes, 'Note 1');
+
+  // Its own start names handover 1, so the next one must not.
+  session.is('fresh', fresh.pid);
+  session.log('fresh', reply(250_000));
+  await tend();
+  assert.match(JSON.stringify(JSON.parse((await wait(fresh).ended).out).handover), /"tokens":250000/);
+  writeFileSync(note, 'All that the next EA needs.');
+  Object.assign(terminals.get(fresh.terminal)!, { status: { state: 'idle' } });
+  await launcher.offer(id, { pid: fresh.pid, terminal: fresh.terminal, note });
+  wait(fresh);
+  await until(() => liveWaiters(dir).length, 1);
+  await tend();
+  assert.deepEqual(herdr.runs().slice(1).map((args) => args[5]), [`ea-${id}-2`]);
+  assert.equal(hand()!.to, 't101');
+});
+
 test('the first reply of the fresh EA counts also before its wait has recorded it', async (t) => {
   for (const i of [0, 1]) {
     const { pages, dir, old, hand, writes } = await served(t, { offeredAt: ago(1), launchedAt: ago(1), to: 't9' });

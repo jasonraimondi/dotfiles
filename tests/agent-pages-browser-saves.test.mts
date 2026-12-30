@@ -657,12 +657,21 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
   for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent }] of Object.entries(PAGES)) {
     test(`Submit on a ${name} says that it waits for a save without an answer, and then goes`, async (t) => {
       const pages = await startPages(t);
-      const page = await browser.page(t, await open(pages), { before: hurry });
+      const page = await browser.page(t, await open(pages), { before: () => {
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        AbortSignal.timeout = (ms) => {
+          if (ms !== 15_000) return timeout(ms);
+          const limit = new AbortController();
+          addEventListener('test:limit', () => limit.abort(new DOMException('The limit is reached.', 'TimeoutError')));
+          return limit.signal;
+        };
+      } });
       const hung = page.fault('api/draft', 'hold');
       await page.click(pick);
       await hung.hit();
       await page.click(submit);
       await until(() => page.texts(bar), ['Waiting for your answers to save…']);
+      await page.eval(() => { dispatchEvent(new Event('test:limit')); });
       await until(() => isSent(pages), true);
     });
 

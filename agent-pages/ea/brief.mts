@@ -215,7 +215,7 @@ function parseTask(value: unknown, at: string): Task {
     state: oneOf(t, 'state', TASK_STATES, where),
     needs: list(t, 'needs', where, line),
     waitsOn: optionalText(t, 'waitsOn', where),
-    url: t.url === undefined ? '' : webUrl(t, where),
+    url: optionalText(t, 'url', where) && webUrl(t, where),
   };
 }
 
@@ -280,7 +280,7 @@ function parseWorkstream(value: unknown, position: string): Workstream {
   const w = record(value, position);
   const id = parseId(w, `${position}.`);
   const at = `workstream "${id}": `;
-  const next = w.nextStep === undefined ? null : record(w.nextStep, `${at}nextStep`);
+  const next = w.nextStep == null ? null : record(w.nextStep, `${at}nextStep`);
   const settled = list(w, 'settled', at, parseSettled);
   const progress = w.progress === undefined ? {} : record(w.progress, `${at}progress`);
   const ws: Workstream = {
