@@ -30,7 +30,7 @@ in
         "${home}/.local/bin/herdr-core"
         "serve"
       ];
-      EnvironmentVariables.PATH = "${home}/.local/share/mise/shims:${home}/.local/bin:${home}/Library/pnpm/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+      EnvironmentVariables.PATH = "${home}/.local/share/mise/shims:${home}/.local/bin:${home}/.nix-profile/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:${home}/Library/pnpm/bin";
       LimitLoadToSessionType = "Aqua";
       RunAtLoad = true;
       KeepAlive = false;

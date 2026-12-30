@@ -2,7 +2,7 @@
 
 ## 2026-12-29: Herdr core gets a PATH with `node` and `pi`
 
-The `herdr-core-serve` launchd agent now sets a PATH, so `hc run pi` works without a shell around it. A core that is already running keeps its old PATH, also after a plain `hc server restart`.
+The `herdr-core-serve` launchd agent now sets a PATH, so `hc run pi` works without a shell around it and finds the tools from Nix and Homebrew, like `gh` and `rg`. A core that is already running keeps its old PATH, also after a plain `hc server restart`.
 
 From the checkout, run `bash setup-home.sh`. The next login starts the core with the new PATH. To change a running core before that, run `hc server restart --fresh` in a terminal outside Herdr, which gives the core that terminal's environment.
 
