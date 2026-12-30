@@ -634,7 +634,13 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       window.fetch = (...args) => (String(args[0]).includes('api/view') && !(window as any).__online ? Promise.reject(new TypeError('Failed to fetch')) : real(...args));
       addEventListener('DOMContentLoaded', () => setTimeout(() => {
         dispatchEvent(new Event('offline'));
-        setTimeout(() => { (window as any).__seen = document.querySelector<HTMLElement>('.conn-banner')?.innerText; (window as any).__online = true; }, 300);
+        const look = setInterval(() => {
+          const seen = document.querySelector<HTMLElement>('.conn-banner')?.innerText;
+          if (!seen?.startsWith('Offline')) return;
+          clearInterval(look);
+          (window as any).__seen = seen;
+          (window as any).__online = true;
+        }, 20);
       }, 300));
     } });
     await page.until(() => (window as any).__seen, 'Offline.');
