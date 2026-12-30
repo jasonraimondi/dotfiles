@@ -173,6 +173,8 @@ export function toSave(answer) {
       if (!changed.includes(field) && !same(value, fallback[field])) {
         changed.push(field);
         base[field] = [fallback[field], value];
+        // This save replaces what another page left there, so leaving the field must not show that instead.
+        if (answer.held) delete answer.held[field];
       }
     }
   }

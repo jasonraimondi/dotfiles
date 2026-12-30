@@ -1139,13 +1139,16 @@ test('an answer that another device clears stays whole while the user is in one 
   const item = action('One');
   const sent = { picked: ['Yes'], notes: 'old', edit: edit('Sent'), at: '10:00' };
   const texts = { notes: { notes: 'mine yet' }, edit: { edit: edit('Mine yet') } };
+  const shot = { marker: '[Image #1]', kind: 'image', name: 'a.png', path: '/tmp/a.png', href: '/api/file?n=1' };
   for (const [busy, typed] of Object.entries(texts)) {
     const answer = Object.assign(shown({ item, sent }), { kind: 'action' });
     enter(answer, { picked: [], notes: 'mine', edit: edit('Mine'), unclear: true });
     save(answer, 2);
+    answer.attachments = [shot];
     for (const asked of [3, 4]) {
       Object.assign(answer, merge(answer, { item, sent }, asked, [busy], true));
       assert.deepEqual([answer.picked, answer.notes, answer.edit?.text, answer.unclear], [[], 'mine', 'Mine', true], busy);
+      assert.deepEqual(answer.attachments, [shot], busy);
     }
     assert.equal(ready(answer), false);
 

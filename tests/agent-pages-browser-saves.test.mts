@@ -1244,6 +1244,36 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     ['a tap that leaves the focus in the note', (page) => page.eval(() => document.querySelector<HTMLElement>('#send .primary')!.click())],
     ['a click', (page) => page.click('#send .primary')],
   ];
+
+  test('a pick made beside a note that another device emptied is sent with the note that the page shows', async (t) => {
+    const pages = await startPages(t);
+    const mine = await clearedElsewhere(t, pages, await PAGES.brief.open(pages), { sent: 'old', note: 'wait' });
+    await mine.eval(() => document.getElementById('a/gate/No')!.click());
+    await until(() => deskOf(pages, 'both').drafts['a/gate'], { picked: ['No'], notes: 'wait' });
+    await until(() => mine.texts('.item .saved').then((texts) => texts.includes(LEAVE_FIELD)), false);
+    await mine.click('.headline');
+    assert.equal(await mine.value('[id="a/gate/notes"]'), 'wait');
+    await SUBMITS[0][1](mine);
+    await until(() => mine.texts('.item .state'), ['Sent: No · wait']);
+  });
+
+  test('a press that ends outside Submit does not refuse the next Submit by keyboard', async (t) => {
+    const pages = await startPages(t);
+    const url = await PAGES.brief.open(pages);
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    await mine.click('[id="a/gate/notes"]');
+    await mine.type('mine');
+    await until(() => other.value('[id="a/gate/notes"]'), 'mine');
+    await replaceNote(other, 'X');
+    await until(() => mine.texts('.item .saved'), [LEAVE_FIELD]);
+    await mine.drag('#send .primary', '.headline');
+    await until(() => mine.value('[id="a/gate/notes"]'), 'X');
+    assert.equal(PAGES.brief.isSent(pages), false);
+    // A click from script has the `detail` 0 of a click by keyboard.
+    await SUBMITS[0][1](mine);
+    await until(() => mine.texts('.item .state'), ['Sent: X']);
+  });
+
   for (const [name, press] of SUBMITS) {
     for (const theirs of ['', 'X']) {
       test(`Submit with ${name} sends nothing while it shows a note that another device ${theirs ? 'changed' : 'emptied'}`, async (t) => {

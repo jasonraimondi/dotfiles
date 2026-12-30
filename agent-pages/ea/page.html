@@ -421,7 +421,6 @@ let waitsFor = '';
 let submitted = null;
 // Whether a view has changed what Submit sends since the user pressed it.
 let isOutdated = false;
-let isPressed = false;
 let connectionStatus = 'connecting';
 let updateAvailable = false;
 // What this browser holds for each item, keyed "workstream/item", and for each decision made without the user, keyed
@@ -1907,7 +1906,6 @@ function tellSent() {
 /** Runs before the field that he is in loses the focus. Losing it shows what another page saved there, too late for him to read. */
 function pressSubmit() {
   if (sending) return;
-  isPressed = true;
   isOutdated = [overall, ...answers.values()].some(isHolding);
 }
 
@@ -1920,8 +1918,8 @@ async function submit(e) {
   let mine = null;
   sending = true;
   refused = null;
-  if (!isPressed) isOutdated = false;
-  isPressed = false;
+  // A click by keyboard has no press before it, which would have set this.
+  if (e.detail === 0) isOutdated = false;
   isSlow = false;
   waitsFor = WAITS_FOR_SAVE;
   const slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
