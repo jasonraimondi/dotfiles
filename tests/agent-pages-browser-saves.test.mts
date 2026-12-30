@@ -273,6 +273,28 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await until(() => other.value('#overall-notes'), '');
   });
 
+  test('"Take theirs" on the submission note stands when the reply to the save before it is slow', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('note', workstream('a', decision));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+    const slow = mine.fault('api/note', 'hold-reply');
+    await mine.click('#overall-notes');
+    await mine.type('m');
+    await slow.hit();
+    await until(() => other.value('#overall-notes'), 'm');
+    await other.click('#overall-notes');
+    await other.type('!');
+    await until(() => conflict(mine), ['Newer: m!']);
+    await mine.click('#overall .conflict button', 'Take theirs');
+    await until(() => conflict(mine), []);
+    slow.end();
+    // Longer than the reply takes to arrive.
+    await sleep(1_000);
+    assert.equal(await mine.value('#overall-notes'), 'm!');
+    await mine.click('#send .primary');
+    await until(() => existsSync(join(pages.folder('note'), 'submissions', '1.json')), true);
+  });
+
   test('non-conflicting items on a brief keep saving normally without losing focus, caret, draft or attachments', async (t) => {
     const pages = await startPages(t);
     const shotBytes = [...png(20, 15, 99)];
@@ -611,6 +633,18 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     AbortSignal.timeout = (ms) => timeout(ms === 15_000 ? 1_000 : ms);
   };
 
+  /** Makes the limit of 15 seconds end when the test calls `reachLimit`. */
+  const limitByHand = () => {
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    AbortSignal.timeout = (ms) => {
+      if (ms !== 15_000) return timeout(ms);
+      const limit = new AbortController();
+      addEventListener('test:limit', () => limit.abort(new DOMException('The limit is reached.', 'TimeoutError')));
+      return limit.signal;
+    };
+  };
+  const reachLimit = (page: Page) => page.eval(() => { dispatchEvent(new Event('test:limit')); });
+
   /** Keeps each request that changes something, so that a test can deliver one that was cut off. */
   const keepRequests = () => {
     const real = window.fetch;
@@ -657,28 +691,20 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
   for (const [name, { open, two, field, pick, no, second, submit, bar, saved, load, notes, picked, isSent }] of Object.entries(PAGES)) {
     test(`Submit on a ${name} says that it waits for a save without an answer, and then goes`, async (t) => {
       const pages = await startPages(t);
-      const page = await browser.page(t, await open(pages), { before: () => {
-        const timeout = AbortSignal.timeout.bind(AbortSignal);
-        AbortSignal.timeout = (ms) => {
-          if (ms !== 15_000) return timeout(ms);
-          const limit = new AbortController();
-          addEventListener('test:limit', () => limit.abort(new DOMException('The limit is reached.', 'TimeoutError')));
-          return limit.signal;
-        };
-      } });
+      const page = await browser.page(t, await open(pages), { before: limitByHand });
       const hung = page.fault('api/draft', 'hold');
       await page.click(pick);
       await hung.hit();
       await page.click(submit);
       await until(() => page.texts(bar), ['Waiting for your answers to save…']);
-      await page.eval(() => { dispatchEvent(new Event('test:limit')); });
+      await reachLimit(page);
       await until(() => isSent(pages), true);
     });
 
     test(`a save on a ${name} that is tried again after no answer does not replace a newer one of another device`, async (t) => {
       const pages = await startPages(t);
       const url = await open(pages);
-      const [mine, other] = await Promise.all([browser.page(t, url, { before: hurry }), browser.page(t, url)]);
+      const [mine, other] = await Promise.all([browser.page(t, url, { before: limitByHand }), browser.page(t, url)]);
       const hung = mine.fault('api/draft', 'hold');
       await mine.click(field);
       await mine.type('old');
@@ -688,6 +714,13 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       await until(() => notes(pages), 'new');
       await until(() => conflict(mine), ['Newer: new']);
       await until(() => mine.texts(saved), ['Not saved: another page has a newer answer.']);
+      // A view that shows the conflict again would call off the retry.
+      const views = mine.fault(load, 'hold', Infinity);
+      const retry = mine.fault('api/draft', 'hold-reply');
+      await reachLimit(mine);
+      await retry.hit();
+      views.end();
+      retry.end();
       await mine.eval(() => new Promise((done) => setTimeout(done, 2_500)));
       assert.equal(notes(pages), 'new');
     });
@@ -706,11 +739,12 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
 
     test(`a save on a ${name} that was cut off and arrives late does not bring back a pick`, async (t) => {
       const pages = await startPages(t);
-      const page = await browser.page(t, await open(pages), { before: hurry });
+      const page = await browser.page(t, await open(pages), { before: limitByHand });
       await page.eval(keepRequests);
       const hung = page.fault('api/draft', 'hold');
       await page.click(pick);
       await hung.hit();
+      await reachLimit(page);
       await until(() => page.texts(saved), ['Saved']);
       await page.click(pick);
       await until(() => picked(pages), []);
@@ -761,6 +795,55 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
       assert.deepEqual(await conflict(mine), ['Newer: No']);
       assert.equal(isSent(pages), false);
       await mine.click('.conflict button', 'Keep mine');
+      await until(() => picked(pages), ['Yes']);
+      await mine.click(submit);
+      await until(() => isSent(pages), true);
+    });
+
+    for (const [reply, isRetry] of [['the reply to the save before it is slow', false], ['a retry of the save before it is on its way', true]] as const) {
+      for (const [choice, answer] of [['Keep mine', 'Yes'], ['Take theirs', 'No']] as const) {
+        test(`"${choice}" on a ${name} stands when ${reply}`, async (t) => {
+          const pages = await startPages(t);
+          const url = await open(pages);
+          const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+          const lost = isRetry ? mine.fault('api/draft', 'lost-reply') : null;
+          const slow = mine.fault('api/draft', 'hold-reply');
+          await mine.click(pick);
+          await lost?.hit();
+          await slow.hit();
+          await until(() => isChecked(other, pick), true);
+          await other.click(no);
+          await until(() => conflict(mine), ['Newer: No']);
+          await mine.click('.conflict button', choice);
+          await until(() => conflict(mine), []);
+          slow.end();
+          await until(() => picked(pages), [answer]);
+          // Longer than the view that a late reply asks for.
+          await sleep(1_000);
+          assert.deepEqual(await conflict(mine), []);
+          assert.equal(await isChecked(mine, answer === 'Yes' ? pick : no), true);
+          await mine.click(submit);
+          await until(() => isSent(pages), true);
+        });
+      }
+    }
+
+    test(`a second choice on a ${name} stands when the reply to the save before the first one is slow`, async (t) => {
+      const pages = await startPages(t);
+      const url = await open(pages);
+      const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url)]);
+      const slow = mine.fault('api/draft', 'hold-reply');
+      await mine.click(pick);
+      await slow.hit();
+      await until(() => isChecked(other, pick), true);
+      await other.click(no);
+      await until(() => conflict(mine), ['Newer: No']);
+      await mine.click('.conflict button', 'Take theirs');
+      await mine.click(pick);
+      await other.click(no);
+      await until(() => conflict(mine), ['Newer: no pick']);
+      await mine.click('.conflict button', 'Keep mine');
+      slow.end();
       await until(() => picked(pages), ['Yes']);
       await mine.click(submit);
       await until(() => isSent(pages), true);
