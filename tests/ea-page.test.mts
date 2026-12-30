@@ -1126,6 +1126,13 @@ test('a message with Windows line ends copies like any other', () => {
   });
 });
 
+test('a diff in a message copies as the text it was sent as', () => {
+  assert.deepEqual(copies('Look:\n```diff\n keep\n-a < b\n+a > b\n```'), {
+    html: '<p>Look:</p><pre><code> keep\n-a &lt; b\n+a &gt; b</code></pre>',
+    plain: 'Look:\n\n keep\n-a < b\n+a > b',
+  });
+});
+
 test('a copy loses nothing but the marks that format', () => {
   const asTyped = [
     'compare src/**/a.ts and src/**/b.ts',

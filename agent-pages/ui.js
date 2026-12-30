@@ -3,7 +3,7 @@ import { h } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import htm from 'htm';
 import { lostConnection } from './answer.mjs';
-import { inline } from './message.mjs';
+import { diffRows, inline } from './message.mjs';
 import { copyText } from './pages.js';
 import { notificationState } from './settings.mjs';
 
@@ -17,6 +17,7 @@ export const scrollBehavior = () =>
 export const elements = (nodes) =>
   nodes.map((node) => {
     if (typeof node === 'string') return node;
+    if (node.diff) return html`<${Diff} rows=${node.diff} />`;
     const { tag, children, ...attributes } = node;
     return h(tag, tag === 'a' ? { ...attributes, target: '_blank', rel: 'noreferrer' } : attributes, elements(children));
   });
@@ -307,6 +308,21 @@ export function holdStill(change) {
   if (seen?.isConnected && !CSS.supports('overflow-anchor', 'auto')) scrollBy(0, seen.getBoundingClientRect().top - top);
 }
 
+const SIGNS = { added: '+', removed: '-', '': ' ' };
+
+function Diff({ rows }) {
+  return html`<pre class="diff">${rows.map(({ kind, text }) => {
+    const sign = SIGNS[kind];
+    return html`
+      <span class=${`row ${kind}`} style=${{ '--indent': /^ */.exec(text)[0].length }}>
+        ${sign ? html`<span class="sign" aria-hidden="true">${sign}</span>` : null}
+        ${kind && sign ? html`<span class="sr-only">${`${kind} `}</span>` : null}
+        ${text}
+      </span>
+    `;
+  })}</pre>`;
+}
+
 function Figure({ context }) {
   const { caption, picture } = context;
   if (picture) {
@@ -318,6 +334,16 @@ function Figure({ context }) {
         <a href=${picture.href} target="_blank" rel="noreferrer">
           <img key=${picture.href} src=${picture.href} alt=${caption} width=${picture.width} height=${picture.height} />
         </a>
+      </figure>
+    `;
+  }
+  const diff = context.diff && diffRows(context.rows.map((row) => row.text));
+  if (diff) {
+    const count = (kind) => diff.filter((row) => row.kind === kind).length;
+    return html`
+      <figure>
+        <figcaption>${caption} <span class="sum">${`${count('added')} added, ${count('removed')} removed`}</span></figcaption>
+        <${Diff} rows=${diff} />
       </figure>
     `;
   }
