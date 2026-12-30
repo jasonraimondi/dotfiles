@@ -11,6 +11,7 @@ bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browse
 node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
 npm ci && npx playwright install webkit  # Install the WebKit that the next command drives; repeat after a Playwright update
 node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
+bash agent-pages/install.sh       # Install what the commands of this checkout need to run; it removes development packages when it installs
 bash tests/agent-pages-attention-hook.test.sh  # Feed the Claude Code hook fake requests, with a stub for curl
 npm ci && npm run typecheck      # Type check the pages and their tests
 npm run vendor                   # Copy the installed Preact and htm into agent-pages/vendor/
@@ -25,6 +26,15 @@ Each suite is named for what it covers, so run the one for your area alone while
 To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
+
+### Packages
+
+A push from newer code stops the running server before it starts its own, so a package that is missing at that moment would leave the user without a server. `installed.mts` compares the `dependencies` of the lockfile with `node_modules`. `run-cli.sh` loads it through `guard.mts` before each command, and `ensureServer` asks again just before it stops a server. Then it also runs `serve.mts --check`, which loads the code of the new server and exits, and a failure leaves the old server running.
+
+- `installed.mts` and `guard.mts` import only Node built-ins and each other, because they run while packages can be missing.
+- `serve.mts --check` ends before the first statement that acts, so a module of the server does nothing outside its own process while it is imported.
+- `version()` hashes the locked runtime packages, so a push after an update of one replaces the server. A copy of `agent-pages/` in a test needs `package-lock.json` beside it.
+- On a checkout whose server or commands are in use, install with `agent-pages/install.sh`: `npm ci` by hand empties `node_modules` before it asks the registry. The script runs it in `node_modules.new/` and swaps the folders when it is complete, so the development packages of that checkout are gone until the next `npm ci`. A second install waits for the first.
 
 ### Scripts
 
