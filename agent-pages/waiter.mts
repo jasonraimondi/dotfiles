@@ -207,6 +207,11 @@ async function terminateWaiters(folder: string, waiters: LiveWaiter[]): Promise<
   }
 }
 
+/** Stops the waits on a desk that run in a terminal. */
+export async function stopWaiters(dir: string, terminal: string): Promise<void> {
+  await terminateWaiters(waitersOf(dir), liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
+}
+
 /**
  * Registers this process as the waiter on `dir`, refusing when another wait is already running
  * unless `replace` is true (in which case the old waiter process(es) are terminated first).
@@ -241,7 +246,7 @@ function isAlive(pid: number): boolean {
 }
 
 /** When a process started, or null where `ps` cannot say, as in a sandbox. */
-function processStart(pid: number): number | null {
+export function processStart(pid: number): number | null {
   try {
     const started = Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf8',

@@ -43,10 +43,13 @@ const what = ({ n, message }: Submission) =>
 export function nextLines(
   { unread, unhandled, open, vetoable, drafts, requests, saved, latestBrief, tasks }: DeskFacts,
   waiters: LiveWaiter[],
+  handover: { alone: boolean; lines: string[] } = { alone: false, lines: [] },
 ): string[] {
+  if (handover.alone) return handover.lines;
   const todo = tasks.filter((t) => t.state === 'todo');
   const doing = tasks.filter((t) => t.state === 'doing');
   const lines = [
+    ...handover.lines,
     ...waiters.map((waiter) => `note a wait already runs on this desk: ${formatWaiter(waiter)}`),
     ...unread.map((s) =>
       `do read ${what(s)} which no wait has claimed (ea-page wait claims it): ${s.path}`

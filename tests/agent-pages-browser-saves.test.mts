@@ -1047,6 +1047,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     assert.equal(drafted(), undefined);
     await pages.brief('both', workstream('a', { actions: [{ id: 'gate', text: 'Send it.' }], headline: 'Pushed.' }));
     await until(() => page.texts('.headline'), ['Pushed.']);
+    // A view that the page asks for after the reply closes the answer again, and "Saved" goes with it.
+    page.fault('api/view', 'hold', Infinity);
     held.end();
     await until(() => page.texts('.item .saved'), ['Saved']);
     assert.deepEqual(await page.texts('.item[data-state=sent] .state'), ['Blank, so your sent answer stays: Done · old']);

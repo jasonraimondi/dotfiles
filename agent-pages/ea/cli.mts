@@ -16,13 +16,15 @@ import {
   UsageError,
 } from '../client.mts';
 import { detectPane } from '../hosts.mts';
+import { HttpError } from '../http.mts';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
+import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
-import { recordEa } from './memory.mts';
+import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
 import {
   allSubmissions,
@@ -35,7 +37,7 @@ import {
   requireSubmission,
 } from './server.mts';
 import { shellQuote } from '../unread.mts';
-import { acquireWaiter, liveWaiters } from '../waiter.mts';
+import { acquireWaiter, liveWaiters, stopWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
   ea-page next [<dir>]
@@ -73,7 +75,14 @@ const USAGE = `usage:
       in a conversation. Exit 2 if the timeout passes first. Refuses to
       start if another wait already runs on <dir>, unless --replace is given.
       It can also print a "close" request, only in a session that the page
-      started, after a day without work.
+      started, after a day without work. And it can print a "handover" request to
+      an EA whose memory is full, or the outcome of its handover. For the fresh
+      EA of a handover, the first wait takes the desk.
+  ea-page handover <dir> <note>
+      Offer the desk to a fresh EA, once a "handover" request came. It stops the
+      wait of this EA, and the server checks that nothing else runs. <note> is
+      the file that the fresh EA reads first. Then run ea-page wait again, which
+      prints the outcome. Exit 1 when the desk was not offered.
   ea-page close <dir>
       Agree to a "close" request: the server checks that nothing is left to do,
       then ends this terminal. Exit 1 when the session stays open.
@@ -117,10 +126,14 @@ function currentTenantDesk(): string {
   return dir;
 }
 
+/** What tells the server which agent this is. */
+const whoAmI = () => ({ pid: claudePid(), start: process.env.EA_HANDOVER });
+const caller = () => new Caller(claudePid(), process.env.EA_HANDOVER);
+
 function next(args: string[]): number {
   if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
   const dir = args.length === 1 ? deskDir(args[0]) : currentTenantDesk();
-  console.log(nextLines(deskFacts(dir), liveWaiters(dir)).join('\n'));
+  console.log(nextLines(deskFacts(dir), liveWaiters(dir), nextOfHandover(dir, caller())).join('\n'));
   return 0;
 }
 
@@ -144,6 +157,7 @@ async function brief(args: string[]): Promise<number> {
     dir,
     tenant,
     agentPane: detectPane(process.env),
+    ...whoAmI(),
     ...(base !== undefined && { base }),
     ...(handled.length && { handled }),
     brief: content,
@@ -160,7 +174,7 @@ async function brief(args: string[]): Promise<number> {
 
 /** Sends what the EA writes to the server, which stores it and tells the open pages. */
 async function write(dir: string, entry: Record<string, unknown>): Promise<number> {
-  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), agentPane: detectPane(process.env), ...entry });
+  await call(await ensureServer(), 'ea/api/entry', { dir: deskDir(dir), agentPane: detectPane(process.env), ...whoAmI(), ...entry });
   console.log('Saved, and open pages show it.');
   return 0;
 }
@@ -182,25 +196,79 @@ async function fold(args: string[]): Promise<number> {
   return write(dir, { kind: 'fold', workstream, into });
 }
 
+/** How long the EA that lost the desk gets to print that and leave, before its `wait` is stopped. */
+const LEAVE_MS = 5_000;
+
+/** Whether the `wait` of the EA that handed the desk over still runs, after it had the time to end. */
+async function isOldWaitLeft(dir: string): Promise<boolean> {
+  const taken = takenOf(dir).at(-1);
+  if (!taken) return false;
+  const isLeft = () => liveWaiters(dir).some(({ agentPane, startedAt }) => agentPane?.id === taken.from.terminal && startedAt <= taken.at);
+  const deadline = Date.now() + LEAVE_MS;
+  while (isLeft()) {
+    if (Date.now() >= deadline) return true;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
 async function wait(args: string[]): Promise<number> {
   const replace = hasFlag(args, '--replace');
   const timeout = parseTimeout(flag(args, '--timeout'));
   const [dirArg] = positional(args, 1);
   const dir = deskDir(dirArg);
-  await acquireWaiter(dir, { replace, target: 'desk' });
-  recordPane(dir, detectPane(process.env));
-  recordEa(dir);
+  const me = caller();
+  const print = (found: object) => {
+    console.log(JSON.stringify(found, null, 2));
+    return 0;
+  };
+  takeDesk(dir, me, terminalId());
+  const outcome = claimOutcome(dir, me);
+  if (outcome) return print(outcome);
+  const refusal = refusalFor(dir, me);
+  if (refusal && placeOf(dir, me) !== 'watching') throw new Error(refusal);
+  await acquireWaiter(dir, { replace: await isOldWaitLeft(dir) || replace, target: 'desk' });
+  /** To watch for the outcome of a handover is no act on the desk. */
+  const isActing = () => !refusalFor(dir, me);
+  if (isActing()) {
+    recordPane(dir, detectPane(process.env));
+    recordEa(dir);
+  }
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
-      const submission = claimSubmission(dir) ?? claimClose(dir);
-      if (!submission) return undefined;
-      console.log(JSON.stringify(submission, null, 2));
-      return 0;
+      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimClose(dir));
+      return found ? print(found) : undefined;
     });
   } finally {
     // It can have waited for days, and its agent goes on from here.
-    recordPane(dir, detectPane(process.env));
+    if (isActing()) recordPane(dir, detectPane(process.env));
   }
+}
+
+async function handover(args: string[]): Promise<number> {
+  const [dirArg, note] = positional(args, 2);
+  const dir = deskDir(dirArg);
+  const me = caller();
+  const place = placeOf(dir, me);
+  if (place === 'replaced') throw new Error(refusalFor(dir, me));
+  if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
+  const info = await ensureServer();
+  const { terminal } = readHandover(dir)!.from;
+  if (place === 'asked') await stopWaiters(dir, terminal);
+  const desk = shellQuote(dir);
+  try {
+    await call(info, 'ea/api/handover', { dir, note: resolve(note), pid: claudePid(), terminal });
+  } catch (err) {
+    const { message } = err as Error;
+    if (!(err instanceof HttpError && err.status === 409)) {
+      throw new Error(`it is not known whether the desk is offered: ${message}. Run ea-page next ${desk}, and do only what it says`);
+    }
+    const refusal = refusalFor(dir, me);
+    if (refusal) throw new Error(refusal);
+    throw new Error(`the desk is still yours: ${message}. Run ea-page wait ${desk} in the background again. Then run ea-page next ${desk}, because the wait that was stopped can have claimed a submission without printing it. Offer the desk once that is settled`);
+  }
+  console.log(`The desk is offered. Now run ea-page wait ${desk} in the background, which prints the outcome. The fresh EA starts only while that runs. Until then do nothing, on the desk or outside it.`);
+  return 0;
 }
 
 async function close(args: string[]): Promise<number> {
@@ -257,4 +325,4 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, close, log, list, open });
+await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, wait, handover, close, log, list, open });

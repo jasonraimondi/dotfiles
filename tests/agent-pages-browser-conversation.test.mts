@@ -446,6 +446,62 @@ describe('conversations in a browser', { concurrency: 4, skip: !chrome && !proce
     assert.equal(pages.herdr.runs().length, 1);
   });
 
+  test('a line follows the handover of a full EA, and answers sent during the offer are kept without a second EA', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.briefIn(pages.repository('shop'), 'handover', workstream('api', decision));
+    const dir = pages.folder('handover');
+    const page = await browser.page(t, url, { width: 390 });
+    const time = (at: string) => page.eval((ms) => new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }), Date.parse(at));
+    const now = new Date().toISOString();
+    // The server looks at the handover every 30 seconds, and has to find nothing to change.
+    for (const id of ['t5', 't9']) pages.herdr.place(id, dir);
+    mkdirSync(join(pages.folder('home'), 'eas'));
+    writeFileSync(join(pages.folder('home'), 'eas', `${dirId(dir)}.json`), JSON.stringify({ at: now, pid: process.pid, terminal: 't5' }));
+    const hand = { h: 1, from: { pid: process.pid, at: now, terminal: 't5' }, own: false, tokens: 251_700, askedAt: now };
+    const put = (more: object, end?: object) => {
+      writeFileSync(join(dir, 'handover.json'), JSON.stringify({ ...hand, ...more }));
+      if (end) writeFileSync(join(dir, 'handover.1.outcome'), JSON.stringify({ h: 1, from: hand.from, own: false, offered: true, at: now, ...end }));
+    };
+    const shows = async (expected: string[], selector = '.handover') => {
+      await until(async () => {
+        await page.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+        return page.texts(selector);
+      }, expected);
+    };
+    await shows([]);
+    put({});
+    await shows(['Your EA’s memory is nearly full (about 252,000 tokens). When its helpers are done, a fresh EA replaces it. You need to do nothing.']);
+    put({ askedAt: new Date(Date.now() - 61 * 60_000).toISOString() });
+    await shows(['Your EA’s memory is nearly full (about 252,000 tokens). When its helpers are done, a fresh EA replaces it. This has already taken more than an hour, because your EA is still busy. You need to do nothing.']);
+
+    put({ offeredAt: now });
+    await shows(['A fresh EA is taking over. What you send is kept for it.'], '.ea-state');
+    await shows([]);
+    await page.click('[id="api/gate/notes"]');
+    await page.type('go on');
+    await page.click('#send .primary');
+    await until(() => existsSync(join(dir, 'submissions', '1.json')), true);
+    await shows(['A fresh EA is taking over. What you send is kept for it.'], '.ea-state');
+    assert.deepEqual(pages.herdr.runs(), []);
+
+    const to = { pid: process.pid, at: now, terminal: 't9' };
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to });
+    await shows([`A fresh EA took over at ${await time(now)}.`]);
+    const earlier = new Date(Date.now() - 11 * 60_000).toISOString();
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to, at: earlier });
+    await shows([`A fresh EA took over at ${await time(earlier)}. It has written nothing here yet. Look at it in Herdr on your Mac (t9).`]);
+    writeFileSync(join(dir, 'handover.1.said'), '');
+    put({ offeredAt: now, launchedAt: now, to: 't9' }, { outcome: 'taken', to });
+    await shows([`A fresh EA took over at ${await time(now)}. The old one does nothing more. You can close its tab in Herdr on your Mac (t5).`]);
+    put({ offeredAt: now }, { outcome: 'called off', why: 'the fresh EA closed before it was ready' });
+    await shows([`The change to a fresh EA failed at ${await time(now)}: the fresh EA closed before it was ready. Your EA goes on as before, and this page does not try again with it. You need to do nothing.`]);
+    put({}, { outcome: 'called off', offered: false, why: 'the memory of the EA was cut to about 60,000 tokens first' });
+    await shows([]);
+    writeFileSync(join(dir, 'handover.1.outcome'), '');
+    await shows([`This page cannot tell which EA works here, because it cannot read the file ${join(dir, 'handover.1.outcome')}. What you send is kept, but no EA reads it until you repair this on your Mac. First close each tab in Herdr that has an EA of this desk. Only then move all files named handover.* out of that folder. Your next message then starts a new EA.`], '.ea-state .status');
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 390);
+  });
+
   test('a start that fails says why, and its button tries again', async (t) => {
     const pages = await startPages(t);
     pages.herdr.refuseRuns('no room');

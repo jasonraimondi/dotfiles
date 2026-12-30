@@ -16,6 +16,8 @@ When it reports back, relay the result to the user: lead with the outcome and an
 
 To merge and install a dotfiles PR the user approved, run `merge-and-install <pr>`.
 
+When the page asks you to hand the desk over, start no more subagents.
+
 When a task plainly recurs, offer the user a recurring job for it, harness-permitting.
 
 ### Procedures

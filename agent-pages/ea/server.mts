@@ -48,7 +48,8 @@ import {
   type SentMessage,
 } from './conversation.mts';
 import { historyOf } from './history.mts';
-import { type EaState, Launcher, recordPane, unfit } from './launch.mts';
+import { Caller, refusalFor } from './handover.mts';
+import { type EaState, Launcher, recordFirstWrite, recordPane, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
@@ -703,6 +704,15 @@ function openItems(root: string): OpenItem[] {
   });
 }
 
+const callerOf = ({ pid, start }: Record<string, unknown>) =>
+  new Caller(typeof pid === 'number' ? pid : undefined, typeof start === 'string' ? start : undefined);
+
+/** Refuses what an agent writes on a desk that is not its own now, because of a handover. */
+function requirePlace(dir: string, body: Record<string, unknown>): void {
+  const refusal = refusalFor(dir, callerOf(body));
+  if (refusal) throw new HttpError(409, `${refusal}. Nothing was stored`);
+}
+
 function parseHandled(dir: string, value: unknown): number[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every((n) => Number.isInteger(n) && existsSync(join(dir, 'submissions', `${n}.json`)))) {
@@ -735,6 +745,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   }
   const brief = parseBrief(body.brief);
   const agentPane = parseAgentPane(body.agentPane);
+  if (existingPath) requirePlace(existingPath, body);
   const handled = existingPath ? parseHandled(existingPath, body.handled) : [];
   mkdirSync(body.dir, { recursive: true });
   const dir = realpathSync(body.dir);
@@ -752,6 +763,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     [id]: { dir, ...(tenant && { tenant }), ...(agentPane && { agentPane }) },
   });
   recordPane(dir, agentPane);
+  recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
@@ -955,6 +967,7 @@ const sendMessage = (dir: string, body: Record<string, unknown>) => {
 let openTabs: Tabs | undefined;
 
 const quietSeconds = Number(process.env.EA_QUIET_SECONDS);
+const fullTokens = Number(process.env.EA_HANDOVER_TOKENS);
 const launcher = new Launcher({
   desk: (id) => desks()[id],
   ids: () => shownDesks(null).map(({ id }) => id),
@@ -965,7 +978,13 @@ const launcher = new Launcher({
   hasUnread: (dir) => deskFacts(dir).unread.some(needsReading),
   onChange: (id) => openTabs?.send(id, { kind: 'ea' }),
   ...(quietSeconds > 0 && { quietMs: quietSeconds * 1000 }),
+  ...(fullTokens > 0 && { fullTokens }),
 });
+const TEND_MS = 30_000;
+async function tend(): Promise<void> {
+  await launcher.tendHandovers().catch((err) => console.error(`ea: ${(err as Error).message}`));
+  setTimeout(tend, TEND_MS).unref();
+}
 const QUIET_CHECK_MS = 5 * 60_000;
 
 /** Only a page that this server served may start a program, so unlike for other writes a missing origin is refused too. The server has checked that it matches. */
@@ -979,9 +998,11 @@ function startFor(id: string, req: Request['req'], { mode }: Record<string, unkn
 /** The states in which an EA is open, or can be. */
 const OPEN = new Set<EaState['state']>(['waiting', 'working', 'stuck', 'unknown']);
 
-/** The state of the EA of a desk with how full its memory is. The page asks for both at once, so a number that changes with each step causes no push. */
-const withMemory = async (dir: string, { terminal, ...state }: EaState) =>
-  ({ ...state, ...(OPEN.has(state.state) && { memory: await readMemory(dir, terminal) }) });
+/** The state of the EA of a desk with how full its memory is and how a handover goes. The page asks for all at once, so a number that changes with each step causes no push. */
+async function withMemory(id: string, dir: string, { terminal, ...state }: EaState) {
+  const memory = OPEN.has(state.state) ? await readMemory(dir, terminal) : undefined;
+  return { ...state, memory, handover: launcher.news(id, memory) };
+}
 
 /** The page of a tenant without a brief has this in place of the id of a desk. */
 const NEW_DESK = 'new-';
@@ -1059,14 +1080,16 @@ const writeEntry = async (tabs: Tabs, req: Request['req']) => {
   const dir = desks()[id]?.dir;
   const current = dir && currentBrief(dir);
   if (!dir || !current) throw new HttpError(404, 'no such desk: push a brief first');
-  const handled = parseHandled(dir, body.handled);
   const agentPane = parseAgentPane(body.agentPane);
+  requirePlace(dir, body);
+  const handled = parseHandled(dir, body.handled);
   const { ids } = conversationsIn(dir, current.brief);
   appendEntry(dir, parseEntry(body, {
     known: (ws) => ids.has(ws),
     onBrief: (ws) => current.brief.workstreams.some((w) => w.id === ws),
   }));
   recordPane(dir, agentPane);
+  recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'conversation' });
 };
@@ -1369,6 +1392,13 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     await launcher.close(known, terminal);
     return sendJson(res, { ok: true });
   }
+  if (req.method === 'POST' && path === 'api/handover') {
+    const { dir, ...offer } = await readJsonBody(req);
+    const known = typeof dir === 'string' && existsSync(dir) ? deskId(dir) : '';
+    if (!desks()[known]) throw new HttpError(404, 'no such desk');
+    await launcher.offer(known, offer);
+    return sendJson(res, { ok: true });
+  }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
     if (!newest && !tenant) return sendText(res, 404, 'no brief yet');
@@ -1427,10 +1457,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendJson(res, sent);
     }
     case 'GET api/ea':
-      return sendJson(res, await withMemory(dir, await launcher.look(id)));
+      return sendJson(res, await withMemory(id, dir, await launcher.look(id)));
     case 'POST api/start':
       if (!fromPage(req)) throw new HttpError(403, 'only the page may start an EA');
-      return sendJson(res, await withMemory(dir, await launcher.start(id)));
+      return sendJson(res, await withMemory(id, dir, await launcher.start(id)));
     case 'POST api/focus': {
       const pane = desks()[id]?.agentPane;
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');
@@ -1449,10 +1479,11 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const eaPage: Page = {
   name: 'Briefs',
   mount: MOUNT,
-  localOnly: ['api/push', 'api/entry', 'api/close'],
+  localOnly: ['api/push', 'api/entry', 'api/close', 'api/handover'],
   run(tabs) {
     openTabs = tabs;
     setInterval(() => void launcher.askQuietOnes(), quietSeconds > 0 ? Math.min(QUIET_CHECK_MS, quietSeconds * 250) : QUIET_CHECK_MS).unref();
+    void tend();
   },
   waiting,
   doing,

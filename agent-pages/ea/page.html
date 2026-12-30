@@ -185,9 +185,9 @@
   .requests:not(:has(*)) { display: none; }
   .requests .new-request { justify-self: start; }
   .ea-state { min-height: var(--tap, 1.75rem); display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; }
-  .ea-state .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); }
-  .ea-state .status::before { line-height: var(--lh); }
-  .ea-state .status:not([data-status]) { color: var(--muted); }
+  :is(.ea-state, .handover) .status { --lh: calc(var(--fs) * 1.4); flex: 0 1 auto; align-items: start; min-width: 0; line-height: var(--lh); }
+  :is(.ea-state, .handover) .status::before { line-height: var(--lh); }
+  :is(.ea-state, .handover) .status:not([data-status]) { color: var(--muted); }
   .meter { font-size: var(--fs-note); color: var(--muted); }
   .requests .composer { padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
   .saved-ideas { min-width: 0; font-size: var(--fs-note); }
@@ -394,7 +394,7 @@ const RESPONSES = [
 ];
 
 // The status whose mark a state of the EA borrows. A state that asks nothing of the user has none.
-const EA_MARKS = { starting: 'in-progress', stuck: 'unread', failed: 'blocked', refused: 'blocked', unknown: 'unread' };
+const EA_MARKS = { starting: 'in-progress', handover: 'in-progress', stuck: 'unread', failed: 'blocked', refused: 'blocked', unknown: 'unread' };
 
 let view = null;
 // Whether an EA is open for this desk, as the server last said.
@@ -1040,9 +1040,28 @@ function inWork({ since, changed }) {
   return changed > since ? `${start} The brief last changed it ${clockTime(changed)}.` : `${start} No update since.`;
 }
 
+const about = (n) => (Math.round(n / 1000) * 1000).toLocaleString();
+
+/** How the change from a full EA to a fresh one goes, and the status whose mark it borrows. */
+function handoverLine({ state, tokens, at, why, isLate, silent, close, lost }) {
+  const full = () => `Your EA’s memory is nearly full (about ${about(tokens)} tokens)`;
+  switch (state) {
+    case 'asked': return {
+      text: `${full()}. When its helpers are done, a fresh EA replaces it. ${isLate ? 'This has already taken more than an hour, because your EA is still busy. ' : ''}You need to do nothing.`,
+    };
+    case 'cannot': return { mark: 'unread', text: `${full()}, and this page cannot replace it: ${why}` };
+    case 'taken': return {
+      mark: silent ? 'unread' : 'done',
+      text: `A fresh EA took over at ${clockTime(at)}.${silent ? ` It has written nothing here yet. Look at it in Herdr on your Mac (${silent}).` : ''}${close ? ` The old one does nothing more. You can close its tab in Herdr on your Mac (${close}).` : ''}`,
+    };
+    case 'failed': return {
+      text: `The change to a fresh EA failed at ${clockTime(at)}: ${why}. ${lost ? 'This page starts another one.' : 'Your EA goes on as before, and this page does not try again with it.'} You need to do nothing.`,
+    };
+  }
+}
+
 /** How full the memory of the EA is. It names no share, because Claude Code records the size at which it cuts only once it has. */
 function memoryLine({ tokens, cuts, cutFrom }) {
-  const about = (n) => (Math.round(n / 1000) * 1000).toLocaleString();
   const times = cuts === 1 ? 'once' : `${cuts} times`;
   if (tokens === null) return `EA memory: cut down ${times}, new size not known yet.`;
   const last = cutFrom ? `, ${cuts === 1 ? 'at' : 'last at'} ${about(cutFrom)}` : '';
@@ -1401,6 +1420,7 @@ function Brief() {
 
   const activeWs = view?.workstreams.find((ws) => ws.id === current) ?? null;
   const kept = keptTexts();
+  const handover = ea?.handover && handoverLine(ea.handover);
 
   return html`
     <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
@@ -1435,6 +1455,7 @@ function Brief() {
               ${startButton('top')}
             </div>
             <p class="meter">${meter()}</p>
+            ${handover ? html`<p class="handover"><span class="status" data-status=${handover.mark}>${handover.text}</span></p>` : null}
           ` : null}
           <${talk.Saved} open=${openFolds.has('saved')} onToggle=${toggleFold('saved')} />
         </div>
