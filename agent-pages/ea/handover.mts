@@ -276,8 +276,14 @@ export function takeDesk(dir: string, caller: Caller, terminal: string | undefin
 /** The session that took a desk after the handover of `from` was called off, if it can still run. */
 function takerAfter(dir: string, from: Holder): string | undefined {
   const ea = eaOf(dir);
-  if (!ea || isSameAgent(ea, from) || (ea.pid && matchesWaiter(ea.pid, ea.at) === false)) return undefined;
+  if (!ea || ea.pid === from.pid || (ea.pid && matchesWaiter(ea.pid, ea.at) === false)) return undefined;
   return `another session${ea.terminal ? ` (${ea.terminal})` : ''} has this desk now`;
+}
+
+/** The same for the agent that was asked in that handover, and undefined for any other. */
+export function takerFrom(dir: string, caller: Caller): string | undefined {
+  const { hand, end } = handoverOf(dir) ?? {};
+  return hand && end?.outcome === 'called off' && caller.is(hand.from) ? takerAfter(dir, hand.from) : undefined;
 }
 
 /** What a `wait` prints in place of a submission, once a handover has ended for the agent that waits. */
@@ -301,8 +307,8 @@ export function claimOutcome(dir: string, caller: Caller): Record<string, unknow
   const { hand, end } = handoverOf(dir) ?? {};
   if (!hand || end?.outcome !== 'called off' || !caller.is(hand.from)) return null;
   const { h, offered, why } = end;
-  if (!(offered || isMarked(dir, h, 'told')) || !setMark(dir, h, 'heard')) return null;
   const taker = takerAfter(dir, hand.from);
+  if (!(taker || offered || isMarked(dir, h, 'told')) || !setMark(dir, h, 'heard')) return null;
   return {
     handover: { outcome: 'called off', why },
     howToAnswer: `The handover was called off: ${why}. ${taker

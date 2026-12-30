@@ -49,14 +49,14 @@ export const lenient: typeof strict = {
 function parsePeer(value: unknown, at: string, read: typeof strict): Peer {
   const p = record(value, at);
   const where = `${at}.`;
-  const { confidence } = p;
-  if (confidence !== undefined && !CONFIDENCE.includes(confidence as string)) {
+  const { confidence = '' } = p;
+  if (confidence !== '' && !CONFIDENCE.includes(confidence as string)) {
     throw new InputError(`${where}confidence must be high, medium or low`);
   }
   return {
     name: read.text(p, 'name', where),
     answer: read.text(p, 'answer', where),
-    confidence: (confidence as string | undefined) ?? '',
+    confidence: confidence as string,
     reason: read.optionalText(p, 'reason', where),
     evidence: list(p, 'evidence', where, read.evidence),
   };

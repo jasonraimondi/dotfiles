@@ -1552,6 +1552,23 @@ test('a question brings the answers of other agents to the page, and a wrong one
   await assert.rejects(push(dir, workstream({ questions: [question('a/b')] })), /id "a\/b" may hold only/);
 });
 
+test('a stored brief can be pushed again as it is, with the fields that were left out', async () => {
+  const dir = join(scratch, 'stored-again');
+  const stored = (n: number) => JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')).workstreams;
+  await push(dir, workstream({
+    tasks: [task('a')],
+    questions: [question('gate', { panel: [{ name: 'panel-sol', answer: 'Neither' }], context: [{ path: cli }] })],
+    progress: { waitingOnOthers: [{ who: 'Sam', text: 'The review' }] },
+    settled: [{ id: 'retry', decision: 'Drop it' }],
+    sessions: [{ terminal: 't1', name: 'Builder' }],
+    sources: [{ label: 'Code', path: cli }],
+  }));
+  const [first] = stored(1);
+  assert.deepEqual([first.nextStep, first.tasks[0].url, first.questions[0].panel[0].confidence], [null, '', '']);
+  await push(dir, first);
+  assert.deepEqual(stored(2), [first]);
+});
+
 test('an answer to a question without a panel stays, because the stored shape of the question has not grown', async () => {
   const dir = join(scratch, 'panel-old');
   const url = await push(dir, workstream({ questions: [question('gate')] }));

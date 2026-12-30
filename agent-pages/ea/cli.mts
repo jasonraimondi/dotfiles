@@ -21,7 +21,7 @@ import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
-import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf } from './handover.mts';
+import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
@@ -251,6 +251,8 @@ async function handover(args: string[]): Promise<number> {
   const me = caller();
   const place = placeOf(dir, me);
   if (place === 'replaced') throw new Error(refusalFor(dir, me));
+  const taker = place === 'free' && takerFrom(dir, me);
+  if (taker) throw new Error(`${taker}, so do nothing on it or for its work, and start no ea-page wait`);
   if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
   const info = await ensureServer();
   const { terminal } = readHandover(dir)!.from;

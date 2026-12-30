@@ -31,6 +31,16 @@ export async function until<T>(read: () => T | Promise<T>, expected: T): Promise
   assert.deepEqual(last, expected);
 }
 
+/** Reads a page again when it went to another document before it answered. For reads only, because `read` can run twice. */
+async function readAgain<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    if (!/Inspected target navigated or closed/.test(String(err))) throw err;
+    return read();
+  }
+}
+
 /** Fails with the name of what did not happen in time. */
 export async function within<T>(promise: Promise<T>, what: string): Promise<T> {
   let timer: NodeJS.Timeout;
@@ -685,9 +695,9 @@ async function openPage(
       if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
       return result.value;
     },
-    until: (fn, expected, ...args) => until(() => page.eval(fn, ...args), expected),
-    texts: (selector) => page.eval((s) =>
-      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector),
+    until: (fn, expected, ...args) => until(() => readAgain(() => page.eval(fn, ...args)), expected),
+    texts: (selector) => readAgain(() => page.eval((s) =>
+      [...document.querySelectorAll(s)].filter((e) => e.checkVisibility({ visibilityProperty: true })).map((e) => (e as HTMLElement).innerText.replace(/\s+/g, ' ').trim()), selector)),
     value: (selector) => page.eval((s) => (document.querySelector(s) as HTMLInputElement).value, selector),
     async click(selector, ...text) {
       const at = await locate(selector, ...text);
