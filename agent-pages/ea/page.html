@@ -1948,7 +1948,7 @@ function showEa(next) {
   ea = next;
   if (ea.state !== 'starting') startedAt = null;
   keepPlace(draw);
-  if (pressed && !pressed.isConnected) ($('.start-ea') ?? $('.new-request'))?.focus({ preventScroll: true });
+  if (pressed && !pressed.isConnected) ((pressed.matches('.start-ea') && $('.start-ea')) || $('.new-request'))?.focus({ preventScroll: true });
   askEaLater(ea.askAgainIn);
 }
 
