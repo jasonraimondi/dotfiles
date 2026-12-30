@@ -11,7 +11,7 @@
 @layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
-    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h));
+    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h) + var(--banners-h));
     scroll-padding-block-end: calc(var(--bar) + 3rem + env(safe-area-inset-bottom));
   }
   :root:has(.unread button) { scroll-padding-block-end: calc(2 * var(--bar) + 6rem + env(safe-area-inset-bottom)); }
@@ -88,7 +88,8 @@
   .item { --pad: 0.75rem; margin-block: 0.6rem; padding: 0 var(--pad) 0.75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 6px; scroll-margin-block-start: 1rem; container: card / inline-size; }
   .item[data-state="ready"] { border-inline-start-color: var(--ok); }
   .item[data-state="sent"] { border-inline-start-color: var(--line); }
-  .item[data-state="conflict"] { border-inline-start-color: var(--error); }
+  .item:is([data-state="conflict"], [data-state="refused"]) { border-inline-start-color: var(--error); }
+  .item[data-state="retrying"] { border-inline-start-color: var(--warn); }
   .item > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin: 0 calc(-1 * var(--pad)) 0.6rem; padding: 0.35rem var(--pad); background: var(--panel); border-block-end: 1px solid var(--line-soft); border-radius: 0 5px 0 0; cursor: pointer; }
   main summary::-webkit-details-marker { display: none; }
   main summary::before { content: '▸'; flex: none; width: 0.7em; color: var(--muted); }
@@ -99,8 +100,9 @@
   .item[data-state="sent"] h4 { font-weight: 500; color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; color: var(--accent); }
   [data-state="ready"] .state { color: var(--ok); }
-  [data-state="conflict"] .state { color: var(--error); }
-  [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; color: var(--ok); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :is([data-state="conflict"], [data-state="refused"]) .state { color: var(--error); }
+  [data-state="retrying"] .state { color: var(--warn); }
+  [data-state="sent"] .state { flex: 1 1 100%; margin-inline-start: 0; text-align: start; max-width: 100%; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .state .fresh { display: inline-block; padding-inline: 0.5em; border-radius: 3px; color: var(--editor); background: var(--accent); }
   .item p { margin-block-end: 0.5rem; white-space: pre-wrap; }
   .tag { --tag: var(--muted); flex: none; display: inline-block; padding: 0 0.35rem; font-size: var(--fs-pill); font-weight: 500; line-height: 1.4; border: 1px solid var(--tag); border-radius: 3px; background: color-mix(in srgb, var(--tag) 14%, var(--editor)); }
@@ -245,7 +247,7 @@
   .settled .vetoed .decision { text-decoration: line-through; }
   .settled :is(textarea, .saved) { grid-column: 2; }
   .settled .sent { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 0.75rem; font-size: var(--small); color: var(--muted); }
-  .settled .sent span { min-width: 0; white-space: pre-wrap; }
+  .settled .sent span { min-width: 0; color: var(--text); white-space: pre-wrap; }
   .veto { display: flex; align-items: center; align-self: start; gap: 0.3rem; min-width: 4em; font-size: var(--small); color: var(--muted); white-space: nowrap; }
   .vetoed span.veto { font-weight: 600; color: var(--text); }
 
@@ -260,6 +262,11 @@
     .overall .tools { flex-wrap: nowrap; gap: 0.75rem; }
     .overall .tools .notes { flex: 0 1 auto; }
     .count .where { max-width: 20rem; }
+  }
+  /* A narrow bar has no room for this much text beside the button. */
+  @container content (width < 36rem) {
+    .count:has(.retrying) { flex-basis: 100%; }
+    .count:has(.retrying) ~ .primary { margin-inline-start: auto; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
@@ -276,10 +283,10 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    :root { scroll-padding-block-start: var(--attention-h); }
+    :root { scroll-padding-block-start: calc(var(--attention-h) + var(--banners-h)); }
     #drawer, [data-open] > #drawer { flex: 1 0 auto; display: flex; flex-direction: column; position: static; max-height: none; overflow: visible; border: 0; box-shadow: none; }
     #done { margin-block-start: auto; }
-    .workstream > header { position: sticky; top: var(--attention-h); z-index: 1; }
+    .workstream > header { position: sticky; top: calc(var(--attention-h) + var(--banners-h)); z-index: 1; }
     .item { scroll-margin-block-start: calc(var(--bar) + 1rem); }
   }
   /* The button of the drawer names the workstream, so there its header is only for a screen reader and for focus. */
@@ -289,7 +296,7 @@
   }
 
   @media (height < 28rem) and (pointer: coarse) {
-    :root { scroll-padding-block-start: 0; }
+    :root { scroll-padding-block-start: var(--banners-h); }
   }
 
   @media (hover: hover) {
@@ -343,8 +350,8 @@ import { refreshAttention } from '../../attention.js';
 import { announce, drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes } from '../../message.mjs';
 import {
-  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, conflicts, edited, emptyAnswer, enter, enterInput,
-  followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
+  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, edited, emptyAnswer, enter,
+  enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
   nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, showsSent, statusBesideCount, takeNewer,
   takeTheirs, toSave, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
@@ -353,9 +360,9 @@ import { clockTime, conversations, duration, NEW } from '../../ea/conversation.j
 import { tickets } from '../../ea/tickets.js';
 import {
   askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
-  Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
-  requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
+  failedLine, Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
+  PanelAnswers, peerTags, removeMarker, request, requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS,
+  SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -414,6 +421,8 @@ let askedEa = false;
 let startedAt = null;
 // When the view came, on the clock of the page.
 let viewAt = 0;
+// When it was asked for, as `clock` counts.
+let viewAsked = 0;
 let current = null;
 let loaded = false;
 let offlineLoad = false;
@@ -422,7 +431,11 @@ let lastSent = null;
 let sentOn = 0;
 let typedAtSubmit = [];
 let problem = null;
+// Why the last Submit failed, until the user changes something. One that got no answer has the time `failedAt`, and may
+// have arrived until the page shows a view asked for later.
 let refused = null;
+// When the last Submit without an answer failed. Unlike `refused` it outlives what the user changes.
+let lostAt = 0;
 let sending = false;
 let isSlow = false;
 let waitsFor = '';
@@ -493,9 +506,9 @@ const savedLine = (target, field = 'notes') => {
   if (target.held && (field in target.held || Object.keys(target.held).length > 0 && field === 'any')) {
     return 'Changed on another page. Leave this field to see the change.';
   }
-  if (conflicts(target).length) return 'Not saved: another page has a newer answer.';
+  if (conflicts(target).length) return failedLine('Not saved: another page has a newer answer.');
   if (field === 'edit') return target.editSaved ?? '';
-  return target.uploadError || uploadingLine(target.uploads) || target.saved;
+  return target.uploadError ? failedLine(target.uploadError) : uploadingLine(target.uploads) || target.saved;
 };
 const leaveField = (target, draft = target.draft, release = releaseAnswer) => () => {
   if (conflicts(target).length === 0) draft.save();
@@ -860,10 +873,11 @@ function Item({ answer }) {
   const canAttach = Boolean(view.links.attach) && !isLocked;
   const kept = keepsSent(answer);
   const hasConflict = conflicts(answer).length > 0;
-  const state = hasConflict ? 'conflict' : isLocked || kept || showsSent(answer) ? 'sent' : answered(answer) ? 'ready' : 'open';
+  const failing = answer.draft.failing();
+  const state = hasConflict ? 'conflict' : failing ?? (isLocked || kept || showsSent(answer) ? 'sent' : answered(answer) ? 'ready' : 'open');
   const conflictName = kind === 'question' ? (item.header || item.question) : kind === 'concern' ? item.title : item.text;
   const { picked, notes, unclear } = kept ? answer.sent : answer;
-  const sent = (kept ? 'Blank, so your sent answer stays: ' : 'Sent: ') +
+  const sent = (kept ? 'Blank, so your sent answer stays: ' : '✓ Sent: ') +
     [...picked, edited(answer) ? 'Edited message' : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
   const notesId = `${key}/notes`;
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
@@ -952,7 +966,7 @@ function Item({ answer }) {
         ${parts.before}
         <h4>${parts.title}</h4>
         <span class="state" title=${state === 'sent' ? sent : ''}>
-          ${hasConflict ? 'Not saved' : state === 'sent' ? sent : answer.badge != null ? html`<span class="fresh">${answer.badge}</span>` : state !== 'ready' ? parts.todo : unclear ? 'To explain' : '✓ Ready'}
+          ${hasConflict ? 'Not saved' : state === 'sent' ? sent : answer.badge != null ? html`<span class="fresh">${answer.badge}</span>` : failing ? 'Not saved' : state !== 'ready' ? parts.todo : unclear ? 'To explain' : '✓ Ready'}
         </span>
       </summary>
       ${parts.body}
@@ -1335,7 +1349,7 @@ function Brief() {
   const hasConflict = conflicts(overall).length > 0 || all.some((a) => conflicts(a).length > 0);
   const uploads = allUploads();
   const from = view?.workstreams.filter((ws) => answersOf(ws).some(ready)) ?? [];
-  const noted = overall.input.notes.trim() !== '' && conflicts(overall).length === 0;
+  const noted = hasNoteToSubmit() && conflicts(overall).length === 0;
   // The note goes with a submission, so without anything to submit it would only wait. It stays while it holds something.
   const toAnswer = view !== null && (open.length > 0 || done > 0 || hasConflict || anyUnsaved() || uploads.length > 0 ||
     overall.input.notes.trim() !== '' || overall.attachments.length > 0 || overall.uploadError !== '' ||
@@ -1462,7 +1476,7 @@ function Brief() {
   const handover = ea?.handover && handoverLine(ea.handover);
 
   return html`
-    <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
+    <${ConnectionBanner} status=${connectionStatus} hasContent=${view !== null} isUnsaved=${anyUnsaved() || dropped.size > 0} updateAvailable=${updateAvailable} />
     <p id="empty" class="empty" hidden=${view !== null}>
       ${offlineLoad ? 'No connection. Trying again…' : problem ? 'This desk cannot be shown: ' + problem : 'Loading the brief…'}
     </p>
@@ -1531,7 +1545,7 @@ function Brief() {
         ${(isUnread && !isStarting) || startedAt === 'bar' ? startButton('bar') : null}
       <//>
       <span class="count" aria-live="polite">
-        ${sending && isSlow ? waitsFor : refused ? 'Not submitted: ' + refused.why : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
+        ${sending && isSlow ? waitsFor : refused ? refusal() : [tally, ...blanks.filter(Boolean).map((text) => ' ' + text)]}
         ${left.length ? html` <span class="left">${`${plural(left.length, 'message is', 'messages are')} typed but not sent: `}<a href=${`#${encodeURIComponent(left[0])}`} onClick=${goToTyped}>${left[0] === NEW ? 'open the new request' : `open ${view.workstreams.find((ws) => ws.id === left[0])?.name}`}</a>.</span>` : null}
       </span>
       ${uploads.length ? html`<${CancelUploads} uploads=${uploads} />` : null}
@@ -1595,7 +1609,7 @@ function revealSend() {
   const { offsetTop, height } = visualViewport;
   const bar = $('#send');
   const end = Math.min(offsetTop + height, getComputedStyle(bar).position === 'sticky' && !bar.hidden ? bar.getBoundingClientRect().top : Infinity);
-  const start = Math.max(offsetTop, ...['#drawer-toggle', '#attention'].map((id) => $(id).getBoundingClientRect().bottom));
+  const start = Math.max(offsetTop, ...['#drawer-toggle', '#attention', '.app-banners'].map((id) => $(id).getBoundingClientRect().bottom));
   if (bottom <= end || bottom - top >= end - start) return;
   scrollBy({ top: bottom - end + 8, behavior: 'instant' });
   // At the end of the page only the browser can move what the keyboard leaves visible.
@@ -1708,6 +1722,7 @@ function show(next, asked) {
   const cards = [...next.workstreams, ...(next.offBrief ?? []).map(offBriefCard)];
   cards.push(...talk.orphans(new Set(cards.map((ws) => ws.id))).map((ws) => offBriefCard({ ...ws, status: 'off' })));
   viewAt = performance.now();
+  viewAsked = asked;
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view = { ...next, workstreams: [...cards.filter((ws) => !isDone(ws)), ...cards.filter(isDone)] };
   for (const [name, { dropped: { keptAt } }] of dropped) if (keptAt < asked) dropped.delete(name);
@@ -1757,6 +1772,7 @@ function show(next, asked) {
     overall.attachments = [...overall.attachments, ...view.attachments.filter((a) => !known.has(a.marker))];
   }
   if (view.submitKeys?.includes(submitted?.key)) tellSent();
+  else if (refused && refused.failedAt < asked && isSettled()) refused = null;
   loaded = true;
   select();
   holdStill(draw);
@@ -1930,9 +1946,53 @@ function tellSent() {
   typedAtSubmit = talk.typed();
   lastSent = `Sent ${keys.length ? plural(keys.length, 'answer', 'answers') : 'your note'} at ${time}.`;
   submitted = null;
+  lostAt = 0;
   // A Submit that still waits for its saves goes on.
   if (waitsFor === WAITS_FOR_SUBMIT) sending = false;
   refused = null;
+}
+
+/** Whether the note is one that the server has not taken with a Submit. */
+const hasNoteToSubmit = () => overall.input.notes.trim() !== '' &&
+  (overall.known.notes !== '' || changedInput(overall).length > 0 || isHolding(overall));
+
+/** Notes that the server took a Submit, because the view that shows it can take long. What he changed since is not part of it. */
+function confirmTaken({ keys, notes }) {
+  const now = ++clock;
+  for (const key of keys) {
+    const answer = answers.get(key);
+    if (answer?.isSubmitted && !unsaved(answer)) confirmSubmitted(answer, now);
+  }
+  if (overall.input.notes === notes && changedInput(overall).length === 0 && !isHolding(overall)) {
+    overall.known.notes = '';
+    overall.confirmedAt.notes = now;
+  }
+}
+
+const sentWhat = () => (submitted.keys.length ? 'answers' : 'note');
+
+/** Whether something that the last Submit was to send is still here to submit. */
+function holdsSubmitted() {
+  const { keys, notes } = submitted;
+  return (notes.trim() !== '' && overall.input.notes.trim() !== '') ||
+    keys.map((key) => answers.get(key)).some((a) => a && (ready(a) || conflicts(a).length > 0));
+}
+
+/**
+ * Whether the line about the Submit that failed has nothing left to tell: another page has sent the answers, or a push
+ * has dropped them. When the server refused it, the line is the only one that says why dropped answers are gone.
+ */
+function isSettled() {
+  if (!refused.failedAt && !refused.isByServer) return false;
+  const isSent = (key) => answers.has(key) && locked(answers.get(key));
+  return !holdsSubmitted() && (refused.failedAt > 0 || submitted.keys.every(isSent));
+}
+
+/** What the bar says of the Submit that failed. */
+function refusal() {
+  if (lostAt < viewAsked) return 'Not submitted: ' + refused.why;
+  if (!refused.failedAt) return mayHaveArrived('Submit', 'submitted', refused.why);
+  return noReply(refused.status, `Your ${sentWhat()} may already be sent.`, SUBMIT_AGAIN);
 }
 
 /** Runs before the field that he is in loses the focus. Losing it shows what another page saved there, too late for him to read. */
@@ -1954,7 +2014,7 @@ async function submit(e) {
   if (e.detail === 0) isOutdated = false;
   isSlow = false;
   waitsFor = WAITS_FOR_SAVE;
-  const slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
+  let slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
   draw();
   const drafts = [
     ...(conflicts(overall).length ? [] : [overallDraft]),
@@ -1977,7 +2037,7 @@ async function submit(e) {
     if (releaseHeld(null) || isOutdated) throw new Error(OUTDATED);
     const keys = [...answers].filter(([, a]) => ready(a)).map(([key]) => key);
     // A view that came in the meantime has shown that the server took the Submit he repeats.
-    if (!submitted && keys.length === 0 && !overall.input.notes.trim()) {
+    if (!submitted && keys.length === 0 && !hasNoteToSubmit()) {
       sending = false;
       draw();
       return;
@@ -1989,19 +2049,33 @@ async function submit(e) {
     // The same answers without a save since are the same Submit, which the server must not take twice.
     const content = JSON.stringify([body, uploadTargets().map((a) => a.savedAt ?? a.confirmedAt)]);
     const key = submitted?.content === content ? submitted.key : newKey();
-    mine = submitted = { key, content, at: new Date(), keys };
+    mine = submitted = { key, content, at: new Date(), keys, notes: overall.input.notes };
     waitsFor = WAITS_FOR_SUBMIT;
     draw();
     await follow(view.links.submit, { ...body, key });
-    if (submitted === mine) tellSent();
+    if (submitted === mine) {
+      confirmTaken(mine);
+      tellSent();
+      // The view that shows the answers as sent mostly comes at once, and then the page changes only once.
+      clearTimeout(slow);
+      slow = setTimeout(holdStill, SLOW_MS, draw);
+    }
     await load({ resend: false });
   } catch (err) {
-    if (mine && !anyConflict()) await load({ resend: false });
+    const failedAt = mine && lostConnection(err) ? ++clock : 0;
+    if (mine && !failedAt && !anyConflict()) await load({ resend: false });
     // A view has shown in the meantime that the server took it.
     if (mine && mine !== submitted) return;
     sending = false;
-    refused = { why: err.message };
+    refused = {
+      why: failedAt && err.status === 0 ? `your ${sentWhat()} did not reach the server. Submit again.` : err.message,
+      status: err.status, failedAt, isByServer: mine !== null && !failedAt,
+    };
+    if (failedAt) lostAt = failedAt;
+    else if (isSettled()) refused = null;
     draw();
+    // This can take long, so the bar says before it what is known.
+    if (failedAt) await load({ resend: false });
     const { activeElement } = document;
     if (activeElement === button || activeElement === document.body) goToChoice(findConflict());
   } finally {

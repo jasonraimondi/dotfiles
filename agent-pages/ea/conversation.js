@@ -1,8 +1,7 @@
 // The conversations of a brief: what the user types, the messages on their way to the server, and how both show.
 import { useRef, useState } from 'preact/hooks';
-import { lostConnection } from '../answer.mjs';
 import { blocks } from '../message.mjs';
-import { AttachmentChips, elements, follow, html, insertMarker, newKey, removeMarker, rich, uploadAttachment } from '../ui.js';
+import { AttachmentChips, elements, failedLine, follow, html, insertMarker, newKey, removeMarker, rich, uploadAttachment } from '../ui.js';
 
 const MODES = {
   auto: { label: 'Auto', hint: 'Your EA does what your words ask, and no more.' },
@@ -118,7 +117,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
             draw();
             continue;
           }
-          message.failed = lostConnection(err) ? 'no connection' : err.message;
+          message.failed = err.message;
           retry = setTimeout(flush, RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]);
           draw();
           return;
@@ -299,8 +298,8 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       <li class="mine pending">
         <div class="by"><strong>You</strong>${ticket ? html`<span class="tag">${ticket}</span>` : null}${mode !== 'auto' ? html`<span class="tag">${MODES[mode].label}</span>` : null}</div>
         <${Text} text=${text} />
-        <div class=${refused || failed ? 'delivery late' : 'delivery'} role="status">
-          ${refused ? `Not sent: ${refused}` : failed ? `Not sent yet: ${failed}. Trying again.` : 'Sending…'}
+        <div class="delivery" role="status">
+          ${refused ? failedLine(`Not sent: ${refused}`) : failed ? failedLine(`Not sent yet: ${failed}. Trying again…`, true) : 'Sending…'}
         </div>
         ${refused ? html`
           <div class="composer-tools"><button type="button" onClick=${edit}>Edit</button><button type="button" onClick=${again}>Try again</button></div>
@@ -396,7 +395,8 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
               <${Text} text=${idea.text} />
               <${AttachmentChips} attachments=${idea.attachments} notes=${idea.text} />
               ${idea.answer ? html`<p class="notes">${rich(idea.answer)}</p>` : null}
-              ${own?.refused || own?.failed ? html`<p class="delivery late" role="status">${`Not started: ${own.refused ?? own.failed}`}</p>` : null}
+              ${own?.refused || own?.failed ? html`<p class="delivery" role="status">${
+                own.refused ? failedLine(`Not started: ${own.refused}`) : failedLine(`Not started yet: ${own.failed}. Trying again…`, true)}</p>` : null}
               <div class="composer-tools">
                 <span class=${idea.state !== 'sent' && isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${idea.state === 'sent' ? 'Saved' : stateText(idea)}`}</span>
                 <button type="button" aria-disabled=${Boolean(starting)} onClick=${() => post({

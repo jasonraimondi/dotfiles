@@ -11,7 +11,7 @@
 @layer page {
   :root {
     /* What scrolls into view stops below the drawer's button and above the Submit bar, not behind them. */
-    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h));
+    scroll-padding-block-start: calc(var(--bar) + 1px + var(--attention-h) + var(--banners-h));
     scroll-padding-block-end: calc(var(--bar) + 1.5rem + env(safe-area-inset-bottom));
   }
 
@@ -66,11 +66,14 @@
   .question .n { flex: none; font: var(--small) var(--mono); color: var(--muted); }
   .state { flex: none; margin-inline-start: auto; font-size: var(--small); font-weight: 600; text-align: end; }
   .question:is([data-state="new"], [data-state="unanswered"]) { border-inline-start: 3px solid var(--accent); }
-  .question[data-state="conflict"] { border-inline-start: 3px solid var(--error); }
+  .question:is([data-state="conflict"], [data-state="refused"]) { border-inline-start: 3px solid var(--error); }
+  .question[data-state="retrying"] { border-inline-start: 3px solid var(--warn); }
   .question[data-state="answered"] { border-inline-start: 3px solid var(--ok); }
   .state .fresh { display: inline-block; padding-inline: 0.5em; border-radius: 3px; color: var(--editor); background: var(--accent); }
   [data-state="unanswered"] .state { color: var(--accent); }
-  [data-state="conflict"] .state { color: var(--error); }
+  :is([data-state="conflict"], [data-state="refused"]) .state { color: var(--error); }
+  [data-state="retrying"] .state { color: var(--warn); }
+  [data-state="past"] .state { color: var(--muted); }
   [data-state="answered"] .state { color: var(--ok); }
   .closed .question:not([open]) { margin-block: 0.3rem; }
   .closed .question h3 { font-weight: 500; color: var(--muted); }
@@ -162,16 +165,16 @@
 
   /* The window decides only the shell: with the width for it, the list sits beside the content. */
   @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
-    :root { scroll-padding-block-start: var(--attention-h); }
+    :root { scroll-padding-block-start: calc(var(--attention-h) + var(--banners-h)); }
     #drawer, [data-open] > #drawer { display: contents; }
     #shelves ul { max-height: 30vh; }
-    .round > header { position: sticky; top: var(--attention-h); }
+    .round > header { position: sticky; top: calc(var(--attention-h) + var(--banners-h)); }
     .question { scroll-margin-block-start: calc(var(--bar) + 1rem); }
     #new-below { left: calc(50% + 10rem); }
   }
 
   @media (height < 28rem) and (pointer: coarse) {
-    :root { scroll-padding-block-start: 0; }
+    :root { scroll-padding-block-start: var(--banners-h); }
   }
 
   @media (hover: hover) {
@@ -237,10 +240,10 @@ import { acceptedBlank, isBlank, pastTally, submitLabel } from './blank.mjs';
 import { refreshAttention } from './attention.js';
 import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
-  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, Figures, follow,
-  GoButton, Handoff, holdStill, html, insertMarker, newKey, OUTDATED, PanelAnswers, peerTags, removeMarker, request,
-  requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, UnreadLine, uploadAttachment, uploadFailed, uploadingLine,
-  WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
+  askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, failedLine,
+  Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED, PanelAnswers,
+  peerTags, removeMarker, request, requireUploaded, returnToPlace, rich, scrollBehavior, sendNotification, SLOW_MS, SUBMIT_AGAIN,
+  UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from './ui.js';
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -347,8 +350,14 @@ const makeSettled = (session, round, s) =>
 const makeNote = (session, round) =>
   makeCard({ session, round, link: round.links.note, input: { notes: round.notes }, field: roundNoteId(round), busy: ['notes'] });
 
-/** The Submit or Abort that failed last, until the user changes something: the round it was for, `what` did not happen, and why. */
+/**
+ * The Submit or Abort that failed last, until the user changes something: the round it was for, `what` did not happen, and
+ * why. One that got no answer has the time `failedAt`, and may have arrived until the page shows a session asked for later.
+ */
 let refused = null;
+// The last Submit or Abort without an answer, until the page shows a session asked for later: its round, `what` did not
+// happen, and when it failed. Unlike `refused` it outlives what the user changes.
+let lost = null;
 // Whether a load has changed an answer since the user pressed Submit.
 let isOutdated = false;
 const submitKey = (round, session = current) => `${session}/${round.n}`;
@@ -397,8 +406,8 @@ function leave(card) {
 
 function savedLine(card) {
   if (Object.keys(card.held).length) return 'Changed on another page. Leave this field to see the change.';
-  if (conflicts(card).length) return 'Not saved: another page has a newer answer.';
-  return card.uploadError || uploadingLine(card.uploads) || card.saved;
+  if (conflicts(card).length) return failedLine('Not saved: another page has a newer answer.');
+  return card.uploadError ? failedLine(card.uploadError) : uploadingLine(card.uploads) || card.saved;
 }
 
 /** Lets the user choose between his unsaved input and the newer answer of another page. `name` says what it is for. */
@@ -590,13 +599,15 @@ nav.addEventListener('drop', (e) => {
 
 // ---- The session ----
 
+/** The state and the words of a question in a round that is over. The agent gets those of a round closed in the chat too, but none of an aborted one. */
 function finalAnswer(round, q) {
   const { selected, notes, unclear } = q.draft;
-  const parts = [...(unclear ? ['Asked to explain'] : selected), notes.trim()].filter(Boolean);
-  if (parts.length) return parts.join(' · ');
-  if (round.status === 'closed') return 'Answered in chat';
+  const answer = [...(unclear ? ['Asked to explain'] : selected), notes.trim()].filter(Boolean).join(' · ');
+  if (answer && round.status === 'submitted') return ['sent', `✓ Sent: ${answer}`];
+  if (answer) return ['past', `${round.status === 'closed' ? 'Not submitted' : 'Not sent'}: ${answer}`];
+  if (round.status === 'closed') return ['past', 'Answered in chat'];
   const accepted = acceptedBlank(round, q);
-  return accepted === null ? 'Not answered' : `Skipped, went with: ${accepted}`;
+  return ['past', accepted === null ? '– Not answered' : `Skipped, went with: ${accepted}`];
 }
 
 /** Folded with the browser's own search still able to find the text, where the browser can do that. */
@@ -609,8 +620,10 @@ function Question({ round, q, number }) {
   const showInput = showsInput(round, card);
   const { selected, notes, unclear } = showInput ? card.input : q.draft;
   const { attachments } = showInput ? card : q.draft;
-  const [state, label] = !open ? ['past', showInput ? 'Not saved' : finalAnswer(round, q)]
-    : conflicts(card).length ? ['conflict', 'Not saved']
+  const [state, label] = !open && !showInput ? finalAnswer(round, q)
+    : open && conflicts(card).length ? ['conflict', 'Not saved']
+    : card.draft.failing() ? [card.draft.failing(), 'Not saved']
+    : !open ? ['past', 'Not saved']
     : answers(card) ? ['answered', unclear ? 'To explain' : '✓ Ready']
     : card.isNew ? ['new', 'New'] : ['unanswered', 'To answer'];
   const [dropping, setDropping] = useState(false);
@@ -735,7 +748,7 @@ function Question({ round, q, number }) {
         onPaste=${paste} onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${attachments} notes=${notes} onRemove=${open ? removeAttachment : null} />
       ${unclear && open ? html`<div class="unsent">${willExplain(notes)}</div>` : null}
-      ${unclear && !open && selected.length ? html`<div class="unsent">Marked as unclear, so your pick was not sent.</div>` : null}
+      ${unclear && !open && round.status !== 'aborted' && selected.length ? html`<div class="unsent">Marked as unclear, so your pick was not sent.</div>` : null}
       <div class="saved" aria-live="polite">${showInput ? savedLine(card) : ''}</div>
       ${open ? html`<${Conflict} card=${card} name=${`Q${number}`} />` : null}
     </details>
@@ -761,7 +774,7 @@ function Settled({ round, s }) {
       <div>
         <span id=${wordsId}><span class="decision"><strong>${s.id}</strong>${' '}${rich(s.decision)}</span>${s.reason ? html`<span class="why">${' — '}${rich(s.reason)}</span>` : null}</span>
         ${!showInput && vetoed && reason ? html`<div>${`Your reason: ${reason}`}</div>` : null}
-        <span class="saved" aria-live="polite">${showInput ? ' ' + savedLine(card) : ''}</span>
+        <span class="saved" aria-live="polite">${' '}${showInput ? savedLine(card) : ''}</span>
       </div>
       <input type="text" class="veto-reason" id=${reasonId(round, s)} placeholder="Why veto it? (optional)"
         aria-label="Why veto it?" aria-describedby=${wordsId} ref=${field}
@@ -801,6 +814,22 @@ function goToChoice(choice) {
   choice.focus({ preventScroll: true, focusVisible: true });
 }
 
+const NOT_ARRIVED = {
+  submitted: 'your answers did not reach the server. Submit again.',
+  aborted: 'the server did not get it. Abort again.',
+};
+
+/** What the bar says of the Submit or Abort that failed. */
+function refusal() {
+  const { key, what, why, failedAt, status } = refused;
+  if (lost?.key !== key) return `Not ${what}: ${why}`;
+  if (!failedAt) return mayHaveArrived(lost.what === 'submitted' ? 'Submit' : 'Abort', what, why);
+  return what === 'submitted' ? noReply(status, 'Your answers may already be sent.', SUBMIT_AGAIN) : noReply(status, 'The grill may already be aborted.');
+}
+
+/** Whether the page shows that the round with this key is over. */
+const isOver = (key) => shown?.rounds.some((round) => !isOpen(round) && submitKey(round) === key) ?? false;
+
 function Actions({ round, answered, blankHint, hint }) {
   const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -814,14 +843,24 @@ function Actions({ round, answered, blankHint, hint }) {
     endedHere = submitKey(round);
     endedAt = clickedAt;
     submittingCount += 1;
+    refused = lost = null;
     try {
       await follow(link, { ...body, seen });
-    } catch (err) {
-      endedHere = null;
-      throw err;
     } finally {
       submittingCount -= 1;
     }
+  }
+  /** Notes why a Submit or Abort failed. */
+  async function fail(key, what, err) {
+    const failedAt = lostConnection(err) ? ++clock : 0;
+    if (err.status === 409) await loadSession();
+    if (isOver(key)) return;
+    if (failedAt) lost = { key, what, at: failedAt };
+    else if (lost === null) endedHere = null;
+    refused = { key, what, failedAt, status: err.status, why: err.status === 0 ? NOT_ARRIVED[what] : err.message };
+    draw();
+    // The session can show that one without an answer arrived. It can take long, so nothing waits for it.
+    if (failedAt) loadSession();
   }
   async function abort() {
     if (confirming) {
@@ -830,8 +869,7 @@ function Actions({ round, answered, blankHint, hint }) {
         await end(round.links.abort, scrollY);
       } catch (err) {
         setConfirming(false);
-        refused = { key, what: 'aborted', why: err.message };
-        draw();
+        await fail(key, 'aborted', err);
       }
       return;
     }
@@ -872,11 +910,8 @@ function Actions({ round, answered, blankHint, hint }) {
       const inputs = Object.fromEntries(own.filter((card) => card.id).map((card) => [card.id, card.input]));
       await end(round.links.submit, clickedAt, { notes, inputs });
     } catch (err) {
-      // It shows what the server has in place of what this page showed.
-      if (err.status === 409) await loadSession();
+      await fail(key, 'submitted', err);
       setSubmitting(false);
-      refused = { key, what: 'submitted', why: err.message };
-      draw();
       const { activeElement } = document;
       if (activeElement === button || activeElement === document.body) goToChoice(nextChoice(round));
     } finally {
@@ -885,7 +920,7 @@ function Actions({ round, answered, blankHint, hint }) {
       submittingCount -= 1;
     }
   }
-  const failed = refused?.key === submitKey(round) ? `Not ${refused.what}: ${refused.why}` : '';
+  const failed = refused?.key === submitKey(round) ? refusal() : '';
   return html`
     <span class="count">
       <span class="short">${blankHint}</span>
@@ -971,13 +1006,13 @@ function DoneBanner() {
 function Session() {
   if (!shown) {
     return html`
-      <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
+      <${ConnectionBanner} status=${connectionStatus} hasContent=${shown !== null} isUnsaved=${anyUnsaved()} updateAvailable=${updateAvailable} />
       ${empty ? html`<p class="empty">${empty}</p>` : null}
     `;
   }
   const { topic, rounds, related, agentPane, done } = shown;
   return html`
-    <${ConnectionBanner} status=${connectionStatus} updateAvailable=${updateAvailable} />
+    <${ConnectionBanner} status=${connectionStatus} hasContent=${shown !== null} isUnsaved=${anyUnsaved()} updateAvailable=${updateAvailable} />
     <div class="session-bar">
       ${related.map((r) => html`<span>${`${r.page}: `}<a href=${r.href}>${r.title}</a>${` · ${r.status}`}</span>`)}
       ${agentPane ? html`<span class="pane">${`Agent pane: ${agentPane.label}`}<${GoButton} link=${shown.links.focus} label=${agentPane.label} body=${{ session: shown.id }} /></span>` : null}
@@ -1034,6 +1069,9 @@ function show(data, initial, asked) {
   // A round that closes elsewhere while the user looks at it stays as it is, so the page does not move under him.
   if (closed && !ended) unfolded.add(closed.n);
   shown = data;
+  if (isOver(refused?.key)) refused = null;
+  // The Submit or Abort without an answer did not arrive.
+  if (lost?.at < asked) lost = endedHere = null;
   if (ended) foldEnded(closed);
   else holdStill(draw);
   if (data.done) {
@@ -1061,6 +1099,8 @@ function clear(line) {
 const RETRY_MS = 3_000;
 const NO_CONNECTION = 'No connection. Trying again…';
 const askSessionLater = askLater(loadSession);
+const allCards = () => [...cards.values(), ...[...left.values()].flat().map(([, card]) => card)];
+const anyUnsaved = () => allCards().some((c) => c.draft.unsaved());
 const unsavedCards = (entries) => [...entries].filter(([, card]) => card.draft.unsaved() || card.uploads.size > 0 || card.failed.length > 0);
 let loads = 0;
 let newestShown = 0;
@@ -1182,9 +1222,7 @@ addEventListener('beforematch', (e) => {
   unfolded.add(Number(e.target.closest('.round').dataset.round));
   draw();
 });
-const allCards = () => [...cards.values(), ...[...left.values()].flat().map(([, card]) => card)];
 const anyConflict = () => allCards().some((c) => conflicts(c).length > 0);
-const anyUnsaved = () => allCards().some((c) => c.draft.unsaved());
 const anyFailing = () => allCards().some((c) => c.draft.failing());
 addEventListener('beforeunload', (e) => {
   const disconnected = connectionStatus === 'offline' || connectionStatus === 'reconnecting';

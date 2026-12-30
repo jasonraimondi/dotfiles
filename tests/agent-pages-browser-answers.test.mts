@@ -173,7 +173,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await brief({ panel: [{ name: 'panel-opus', answer: 'Yes' }] });
     await until(() => page.texts('.panel li'), ['panel-opus Yes']);
     await page.type(' typed');
-    assert.deepEqual(await states(), ['sent', 'ready']);
+    assert.deepEqual(await states(), ['sent', 'retrying']);
     assert.equal(await page.value('[id="a/other/notes"]'), 'half typed');
     assert.equal(await page.eval(() => (document.getElementById('a/other/No') as HTMLInputElement).checked), true);
     assert.deepEqual(await page.texts('.state .fresh'), []);
@@ -250,7 +250,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.deepEqual(await mine.texts('.tally .waiting'), ['2 waiting on you']);
 
     await mine.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain · what gate?']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Asked to explain · what gate?']);
     await other.click('[id="a/gate/summary"]');
     await other.click('.item[data-state=sent] button', 'Change');
     assert.deepEqual(await pressed(other), ['true']);
@@ -341,7 +341,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     const sent = (text: string) => until(() => page.texts('.item[data-state=sent] .state'), [text]);
     await page.click('button', 'Explain this');
     await page.click('#send .primary');
-    await sent('Sent: Asked to explain');
+    await sent('✓ Sent: Asked to explain');
     await page.click('[id="a/gate/summary"]');
     await page.click('button', 'Change');
     await until(() => page.texts('.item .saved'), ['Saved']);
@@ -352,7 +352,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await until(() => page.texts('.item .saved'), ['Saved']);
     await page.click('[id="a/gate/Yes"]');
     await page.click('#send .primary');
-    await sent('Sent: Yes');
+    await sent('✓ Sent: Yes');
   });
 
   test('the reason of a veto that a push cleared shows on each device, and stays when he submits something else', async (t) => {
@@ -373,7 +373,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await mine.click('[id="a/gate/Yes"]');
     await mine.click('#send .primary');
     for (const page of [mine, other]) {
-      await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+      await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
       assert.match((await shown(page))[0], new RegExp(`${hint}$`));
       assert.deepEqual([await page.value(REASON), (await page.texts(REASON)).length], ['it fires', 1]);
     }
@@ -548,7 +548,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     }
     await grill.until(focused, 'fold');
     await grill.click('.fold');
-    await until(() => brief.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => brief.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     for (const page of [grill, brief]) assert.deepEqual((await page.eval(clear)).width, false, 'a sent answer');
   });
 
@@ -579,7 +579,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     const offline = page.fault('api/draft', 'lost-request', Infinity);
     await page.click(vetoBox);
     await offline.hit();
-    await until(() => page.texts('.settled .saved:not(:empty)'), ['Not saved: Failed to fetch']);
+    await until(() => page.texts('.settled .saved:not(:empty)'), ['Not saved yet: no connection. Trying again…']);
     await page.click('#send .primary');
     await until(() => page.texts('#send .count'), ['Not submitted: some answers did not save']);
     offline.end();
@@ -620,7 +620,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('button', 'Explain this');
     await page.click('[id="a/gate/No"]');
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Asked to explain']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Asked to explain']);
     assert.deepEqual(await hint(), []);
   });
 
@@ -661,7 +661,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await mine.click(notes);
       await mine.type('OLD');
       await lost.hit();
-      await until(saved, ['Not saved: Failed to fetch']);
+      await until(saved, ['Not saved yet: no connection. Trying again…']);
 
       await other.click(notes);
       await other.type('NEW');
@@ -790,8 +790,8 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await until(() => desktop.value('#overall-notes'), '[File #4: whole.txt] ');
     await desktop.click('#send .primary');
     await until(() => desktop.texts('.item[data-state=sent] .state'), [
-      'Sent: [Image #2]',
-      'Sent: [Image #1] ch!eck',
+      '✓ Sent: [Image #2]',
+      '✓ Sent: [Image #1] ch!eck',
     ]);
     await until(() => desktop.value('#overall-notes'), '');
 
@@ -934,9 +934,60 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click('.actions .primary');
     await page.until(focused, 'fold');
     await page.click('.fold');
-    await until(() => page.texts('.question > summary .state'), ['Asked to explain · what is a?', 'No']);
+    await until(() => page.texts('.question > summary .state'), ['✓ Sent: Asked to explain · what is a?', '✓ Sent: No']);
     await page.click('#q-1-a > summary');
     await until(() => page.texts('.unsent'), ['Marked as unclear, so your pick was not sent.']);
+  });
+
+  test('an aborted grill does not say that a pick was not sent because of "Explain this"', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('unexplained', questions('a')));
+    await page.click('#q-1-a input[value=No]');
+    await page.click('#q-1-a .explain');
+    // Abort does not wait for a save.
+    await until(() => page.texts('#q-1-a .saved'), ['Saved']);
+    await page.click('.actions .danger');
+    await page.click('.actions .danger', 'Click again to abort the grill');
+    await page.until(focused, 'fold');
+    await page.click('.fold');
+    await page.click('#q-1-a > summary');
+    await until(() => page.texts('.question > summary .state'), ['Not sent: Asked to explain']);
+    await until(() => page.texts('#q-1-a .explain'), ['Explain this']);
+    assert.deepEqual(await page.texts('.unsent'), []);
+  });
+
+  test('a sent answer, a missing one and one that never went look different once a round is over', async (t) => {
+    const pages = await startPages(t);
+    const looks = (page: Page) => page.eval(() => {
+      const probe = document.body.appendChild(document.createElement('i'));
+      const colorOf = (name: string) => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+      const names = Object.fromEntries(['--text', '--muted', '--ok'].map((name) => [colorOf(name), name]));
+      probe.remove();
+      return [...document.querySelectorAll<HTMLElement>(':is(.question, .item) > summary .state')].map((e) => [e.innerText, names[getComputedStyle(e).color]]);
+    });
+    const [sent, aborted, closed] = await Promise.all(['sent', 'aborted', 'closed'].map(async (name) => browser.page(t, await pages.round(name, questions('a', 'b')))));
+    for (const page of [sent, aborted, closed]) {
+      await page.click('#q-1-a input[value=No]');
+      await until(() => page.texts('#q-1-a .saved'), ['Saved']);
+    }
+    await sent.click('.actions .primary');
+    await aborted.click('.actions .danger');
+    await aborted.click('.actions .danger', 'Click again to abort the grill');
+    for (const page of [sent, aborted]) {
+      await page.until(focused, 'fold');
+      await page.click('.fold');
+    }
+    assert.deepEqual(await looks(sent), [['✓ Sent: No', '--text'], ['– Not answered', '--muted']]);
+    assert.deepEqual(await looks(aborted), [['Not sent: No', '--muted'], ['– Not answered', '--muted']]);
+    await pages.close('closed');
+    await until(() => looks(closed), [['Not submitted: No', '--muted'], ['Answered in chat', '--muted']]);
+
+    const brief = await browser.page(t, await pages.brief('rule', workstream('a', questions('x', 'y'))));
+    await brief.click('[id="a/x/No"]');
+    await brief.click('#send .primary');
+    await until(() => brief.texts('.item[data-state=sent] .state'), ['✓ Sent: No']);
+    await brief.click('[id="a/y/Yes"]');
+    assert.deepEqual(await looks(brief), [['✓ Sent: No', '--text'], ['✓ Ready', '--ok']]);
   });
 
   test('a veto on a grill that did not save stays on the page, and Submit does not send without it', async (t) => {
@@ -945,7 +996,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     const offline = page.fault('api/veto', 'lost-request', Infinity);
     await page.click('.veto input');
     await offline.hit();
-    await until(() => page.texts('.settled li:first-child .saved'), ['Not saved: Failed to fetch']);
+    await until(() => page.texts('.settled li:first-child .saved'), ['Not saved yet: no connection. Trying again…']);
     await page.click('.actions .primary');
     await until(() => page.texts('.actions [role=status]'), ['Not submitted: some answers did not save']);
     offline.end();
@@ -1112,6 +1163,26 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await until(() => sent(pages), '[Image #1] ');
     });
 
+    test(`a file that fails on a ${name} while nobody knows whether Submit arrived is told by the next Submit`, async (t) => {
+      const pages = await startPages(t);
+      const page = await browser.page(t, await open(pages), { width: 390 });
+      await page.click(other);
+      const offline = ['api/view', 'api/session?'].map((path) => page.fault(path, 'lost-request', Infinity));
+      page.fault('api/submit', 'lost-request');
+      await page.click(submit);
+      await until(async () => /^No reply from the server/.test((await page.texts(bar)).join()), true);
+      page.fault('api/attach', 502);
+      await pasteFile(page, field);
+      await until(() => page.texts(saved), ['Upload failed (shot.png): refused']);
+      assert.match((await page.texts(bar)).join(), /^No reply from the server/);
+      await page.click(submit);
+      await until(() => page.texts(bar), ['An earlier Submit may have arrived. Not submitted this time: shot.png did not upload']);
+      for (const fault of offline) fault.end();
+      await until(() => page.texts(bar), ['Not submitted: shot.png did not upload']);
+      await page.click(submit);
+      await until(() => sent(pages), '');
+    });
+
     test(`Submit on a ${name} tells once of a file that did not upload, also after more typing, and then goes without it`, async (t) => {
       const pages = await startPages(t);
       const page = await browser.page(t, await open(pages), { width: 390 });
@@ -1199,7 +1270,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await pass(1);
     await until(held, 3);
     await pass(2);
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes', 'Sent: No']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes', '✓ Sent: No']);
   });
 
   test('Submit on a brief names a file that did not upload in another workstream, and then goes without it', async (t) => {
@@ -1215,6 +1286,6 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await until(() => page.texts('#send .count'), ['Not submitted: shot.png did not upload']);
     assert.equal(PAGES.brief.sent(pages), null);
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
   });
 });

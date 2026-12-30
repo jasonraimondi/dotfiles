@@ -542,7 +542,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await mine.click(vetoBox);
     await mine.type('it fires');
     await mine.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: No']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: No']);
     assert.deepEqual(await other.texts('.past'), [], 'the brief itself shows what was sent');
 
     await brief({ ...gate('Second?'), settled: [settled[1]] });
@@ -553,7 +553,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     }
     await mine.click('[id="a/gate/Yes"]');
     await mine.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     await mine.click('#overall-notes');
     await mine.type('half');
     await mine.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
@@ -575,11 +575,11 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const page = await browser.page(t, await brief(decision));
     await page.click('[id="a/gate/Yes"]');
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     await brief({});
     const lost = page.fault('api/past', 'lost-request', Infinity);
     await page.click('.past > summary');
-    await until(() => page.texts('.past > p'), ['Not loaded: Failed to fetch']);
+    await until(() => page.texts('.past > p'), ['Not loaded: no connection']);
     lost.end();
     await brief({ headline: 'Moved on.' });
     await until(() => pastEntries(page), ['Gate? Your answer Yes']);
@@ -615,7 +615,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const before = await top();
     await other.click('[id="a/gate/Yes"]');
     await other.click('#send .primary');
-    await until(() => other.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     await brief([]);
     await until(async () => (await pastEntries(mine)).length, 31);
     await until(async () => Math.abs(await top() - before) <= 1, true);
@@ -639,7 +639,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     });
     await page.click('[id="now/gate/Yes"]');
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     await brief({});
     await until(() => page.texts('.past'), ['Past answers 1']);
     await page.click('.past > summary');
@@ -755,7 +755,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.click('[id="a/gate/Yes"]');
     await until(() => page.texts('.item .saved'), ['Saved']);
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['Sent: Yes']);
+    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
     assert.deepEqual(await notifs(), []);
 
     // Routine push (headline + settled + panel, no new/updated waiting items) never notifies even when hidden.

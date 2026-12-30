@@ -555,6 +555,84 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     }
   });
 
+  test('the line about the connection stays in view, covers no heading and says what is true', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot(terminal('t1', '/projects/shop', blocked('one')));
+    const ids = Array.from({ length: 12 }, (_, i) => `q${i}`);
+    const kinds = [
+      [await pages.round('line', questions(...ids)), '#q-1-q6 input', '#q-1-q6 .saved', '.round > header', 'api/session?'],
+      [await pages.brief('line', workstream('a', questions(...ids))), '[id="a/q6/Yes"]', '.item:nth-child(7) .saved', '.workstream > header', 'api/view'],
+    ] as const;
+    for (const [url, pick, saved, header] of kinds) {
+      for (const width of [1280, 390]) {
+        const page = await browser.page(t, url, { width });
+        await until(async () => (await rows(page)).length, 1);
+        await page.eval(() => { dispatchEvent(new Event('offline')); });
+        await page.click(pick);
+        await until(() => page.texts(saved), ['Saved']);
+        await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
+        const bar = width === 390 ? '#drawer-toggle' : header;
+        await page.until((selectors) => {
+          const [line, ...others] = selectors.map((s) => document.querySelector(s)!);
+          const isOnTop = (e: Element) => {
+            const { left, top, height } = e.getBoundingClientRect();
+            const found = document.elementFromPoint(left + 20, top + height / 2);
+            return top >= 0 && found !== null && (e.contains(found) || found.contains(e));
+          };
+          return scrollY > 500 && line.getBoundingClientRect().bottom < innerHeight / 2 && [line, ...others].every(isOnTop);
+        }, true, ['.conn-banner', '#attention', bar]);
+        const offline = page.fault('api/draft', 'lost-request', Infinity);
+        await page.click(pick.replace('q6 input', 'q6 input[value=No]').replace('q6/Yes', 'q6/No'));
+        await until(() => page.texts('.conn-banner'), ['Offline. Keep this page open to save your changes.']);
+        offline.end();
+        await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
+        await page.close();
+      }
+    }
+  });
+
+  test('the jump to an open item ends below the line about the connection', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('jump', workstream('z', { headline: 'long word '.repeat(300) }), workstream('a', questions('x', 'y', 'z')));
+    for (const [width, height, touch] of [[1280, 844, false], [390, 844, false], [844, 390, true]] as const) {
+      const page = await browser.page(t, url, { width, height, touch });
+      await page.eval(() => { dispatchEvent(new Event('offline')); });
+      await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
+      await page.click('.tally .waiting');
+      await page.until(() => document.activeElement?.id, 'a/x/summary');
+      assert.equal(await page.eval(() => {
+        const edges = ['.app-banners', '#drawer-toggle', '.workstream > header'].map((s) => document.querySelector(s)!.getBoundingClientRect()).filter((r) => r.height > 2);
+        return Math.round(document.activeElement!.closest('.item')!.getBoundingClientRect().top - Math.max(...edges.map((r) => r.bottom)));
+      }), 16, `${width}x${height}`);
+      await page.close();
+    }
+  });
+
+  test('the jump to a new question on a low touch screen ends below the line about the connection', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('low', questions('a', 'b', 'c')), { width: 844, height: 390, touch: true });
+    await page.eval(() => { dispatchEvent(new Event('offline')); });
+    await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
+    await pages.round('low', questions('d', 'e', 'f'));
+    await page.click('#new-below');
+    await page.until(() => Math.round(document.querySelector('#q-1-d')!.getBoundingClientRect().top - document.querySelector('.app-banners')!.getBoundingClientRect().bottom), 16);
+  });
+
+  test('a page that has nothing to show yet does not offer to go on reading', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('bare', workstream('a', decision));
+    const page = await browser.page(t, url, { before: () => {
+      const real = window.fetch;
+      window.fetch = (...args) => (String(args[0]).includes('api/view') && !(window as any).__online ? Promise.reject(new TypeError('Failed to fetch')) : real(...args));
+      addEventListener('DOMContentLoaded', () => setTimeout(() => {
+        dispatchEvent(new Event('offline'));
+        setTimeout(() => { (window as any).__seen = document.querySelector<HTMLElement>('.conn-banner')?.innerText; (window as any).__online = true; }, 300);
+      }, 300));
+    } });
+    await page.until(() => (window as any).__seen, 'Offline.');
+    await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
+  });
+
   test('tabs of one browser send one notification for each incident, without the command, also after a reload', async (t) => {
     const pages = await startPages(t);
     pages.herdr.snapshot();
@@ -843,7 +921,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     };
   }
 
-  for (const [outcome, isOn, message] of [[500, false, 'Not saved: refused.'], ['lost-reply', true, 'Not saved: Failed to fetch.']] as const) {
+  for (const [outcome, isOn, message] of [[500, false, 'Not saved: refused.'], ['lost-reply', true, 'Not saved: no connection.']] as const) {
     test(`an old look at Linear that ends after a change that failed (${outcome}) shows nothing`, async (t) => {
       const { page, old, look, state } = await withOldLook(t, 'hold-reply');
       page.fault('api/linear', outcome);
@@ -977,7 +1055,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       await until(() => page.texts('.conn-banner'), ['Reconnecting to server…']);
       await page.type(' typed');
       await page.eval(() => (document.activeElement as HTMLTextAreaElement).setSelectionRange(2, 2));
-      await until(() => page.texts(SAVED), ['Not saved: Failed to fetch']);
+      await until(() => page.texts(SAVED), ['Not saved yet: no connection. Trying again…']);
     }
     server.start();
     for (const [page, notes] of open) {

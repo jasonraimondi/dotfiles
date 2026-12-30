@@ -54,6 +54,7 @@ const serverValues = (draft, sent) => {
  * `edit` is the text in the message field and may still be the agent's own text or empty.
  * `unclear` says that the user asked the agent to explain the question.
  * `savedAt` says for each field when the server last confirmed a save of it.
+ * `takenAt` says when the server last took the draft with a Submit of this page.
  * `known` holds what the server last had for each field; `base` holds the values unsaved local input may replace.
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `triedBlank` says that a save on its way or without a reply was blank, so the server may have no draft any more.
@@ -72,6 +73,7 @@ const serverValues = (draft, sent) => {
  *   sent: any;
  *   agentText: string | null;
  *   savedAt: Record<string, number>;
+ *   takenAt: number;
  *   attachments: Array<{ marker: string; kind: string; name: string; path: string; href: string }>;
  *   known: { picked: string[]; notes: string; edit: string | null; unclear: boolean };
  *   base: Record<string, unknown[]>;
@@ -85,7 +87,7 @@ const serverValues = (draft, sent) => {
 export const emptyAnswer = () =>
   ({
     item: null, mode: 'open', picked: [], notes: '', edit: null, unclear: false, editing: false, reopened: undefined, sent: null,
-    agentText: null, savedAt: {}, attachments: [],
+    agentText: null, savedAt: {}, takenAt: 0, attachments: [],
     known: { picked: [], notes: '', edit: null, unclear: false }, base: {}, held: {}, hasServerDraft: false, triedBlank: false, serverEditNewer: false, unsure: false,
   });
 
@@ -233,6 +235,12 @@ export function confirmSaved(answer, sent, now) {
   answer.triedBlank = false;
 }
 
+/** Takes the server's word at time `now` that a Submit took the draft of this answer. A view that shows it as sent comes later. */
+export function confirmSubmitted(answer, now) {
+  answer.hasServerDraft = false;
+  answer.takenAt = now;
+}
+
 function mergeAttachments(saved = [], local = []) {
   const known = new Set(saved.map((a) => a.marker));
   return [...saved, ...local.filter((a) => !known.has(a.marker))];
@@ -295,8 +303,8 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const triedBlank = old.triedBlank && sent?.at === old.sent?.at && conflicts({ base, known }).length === 0;
 
   const isUnsaved = (field) => field in base || (old.savedAt[field] ?? 0) > asked;
-  // A view asked for before the last save cannot tell whether that save left a draft.
-  const isLate = FIELDS.some((field) => (old.savedAt[field] ?? 0) > asked);
+  // A view asked for before the last save or Submit cannot tell whether that left a draft.
+  const isLate = old.takenAt > asked || FIELDS.some((field) => (old.savedAt[field] ?? 0) > asked);
   const hasServerDraft = isLate ? old.hasServerDraft : Boolean(draft);
   unsure ||= hasServerDraft !== Boolean(draft);
   const serverEditNewer = Boolean((draft ?? sent)?.edit?.newer);
