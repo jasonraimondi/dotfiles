@@ -90,7 +90,7 @@ Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and
 
 prezto and the vim dracula theme are flake inputs, pinned by commit in `flake.lock`.
 
-The root `package.json` holds exact versions. `devDependencies` has the type checker, the Preact and htm that `agent-pages/vendor/` copies, and the Playwright that runs the WebKit tests. `dependencies` is for packages that the agent pages import when they run, and there are none yet: `agent-pages/install.sh` installs these alone, which `merge-and-install` and `setup.sh` run. `.npmrc` turns install scripts off and skips versions younger than a week.
+The root `package.json` holds exact versions. `devDependencies` has the type checker, the Preact and htm that `agent-pages/vendor/` copies, and the Playwright that runs the WebKit tests. `dependencies` has the package that the agent pages import when they run, `zod`: `agent-pages/install.sh` installs it alone, which `merge-and-install` and `setup.sh` run. `.npmrc` turns install scripts off and skips versions younger than a week.
 
 ## Conventions
 

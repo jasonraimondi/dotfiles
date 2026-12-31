@@ -9,7 +9,7 @@ import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 import {
-  action, type Browser, caret, chrome, decision, focused, guard, NOTES, type Page, pasteFile, questions, settled, startBrowser,
+  action, type Browser, caret, chrome, decision, focused, guard, installIn, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
@@ -205,7 +205,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const home = join(scratch, 'home');
     const copy = join(scratch, 'agent-pages');
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
-    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
+    installIn(scratch);
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
 
@@ -1050,7 +1050,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'page-restart-')));
     const [home, copy] = ['home', 'agent-pages'].map((name) => join(scratch, name));
     cpSync(join(import.meta.dirname, '..', 'agent-pages'), copy, { recursive: true });
-    cpSync(join(import.meta.dirname, '..', 'package-lock.json'), join(scratch, 'package-lock.json'));
+    installIn(scratch);
     symlinkSync('/usr/bin/true', join(scratch, 'open'));
     symlinkSync('/usr/bin/false', join(scratch, 'hc'));
     const holder = createServer();

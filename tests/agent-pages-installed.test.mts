@@ -27,6 +27,8 @@ async function setUp(t: TestContext) {
   mkdirSync(bin);
   symlinkSync('/usr/bin/true', join(bin, 'open'));
   symlinkSync('/usr/bin/false', join(bin, 'hc'));
+  // The packages that the pages import come from this folder above the checkouts, so the checks see only the invented ones.
+  symlinkSync(join(repository, 'node_modules'), join(scratch, 'node_modules'));
 
   const asked: string[] = [];
   let answer: 'packages' | 'slowly' | 'halves' | 'errors' | 'nothing' = 'packages';

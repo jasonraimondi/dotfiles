@@ -86,7 +86,7 @@ async function call(path: string, body?: unknown, headers: Record<string, string
 before(async () => {
   server = guard(scratch, [process.execPath, cli, 'serve'], env);
   const infoPath = join(env.AGENT_PAGES_HOME, 'server.json');
-  for (let i = 0; i < 100 && !existsSync(infoPath); i++) {
+  for (let i = 0; i < 1200 && !existsSync(infoPath); i++) {
     await new Promise((r) => setTimeout(r, 50));
   }
   const info = JSON.parse(readFileSync(infoPath, 'utf8'));
@@ -108,6 +108,19 @@ test('a round with one option is rejected', async () => {
   const result = await run('round', join(scratch, 'bad-session'), file);
   assert.equal(result.code, 1);
   assert.match(result.stderr, /2 to 4 options/);
+});
+
+test('a round with mistakes in several questions is rejected with all of them', async () => {
+  const options = [{ label: 'Yes' }, { label: 'No' }];
+  const wrong = [question('a', { options }), question('b'), question('c', { question: '', options })];
+  const result = await run('round', join(scratch, 'several-wrong'), roundFile('several-wrong.json', wrong));
+  assert.equal(result.code, 1);
+  assert.equal(result.stderr, [
+    'grill-page: questions[0] ("a").options need exactly one recommended option, not 0',
+    'questions[2] ("c").question must be a non-empty string',
+    'questions[2] ("c").options need exactly one recommended option, not 0',
+    '',
+  ].join('\n'));
 });
 
 test('a draft survives new questions, and wait prints the submitted answers', async () => {

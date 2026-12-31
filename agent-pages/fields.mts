@@ -1,4 +1,5 @@
 // How the pages read what an agent sends: each function takes a field, or throws an error that names it.
+// Only `list` goes on after a mistake, and names those of all its entries.
 import { InputError, isRecord } from './http.mts';
 
 export function record(value: unknown, at: string): Record<string, unknown> {
@@ -49,7 +50,18 @@ export function list<T>(
   const value = from[key];
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new InputError(`${at}${key} must be an array`);
-  return value.map((entry, i) => parse(entry, `${at}${key}[${i}]`));
+  const wrong: string[] = [];
+  const entries = value.flatMap((entry, i) => {
+    try {
+      return [parse(entry, `${at}${key}[${i}]`)];
+    } catch (err) {
+      if (!(err instanceof InputError)) throw err;
+      wrong.push(err.message);
+      return [];
+    }
+  });
+  if (wrong.length) throw new InputError(wrong.join('\n'));
+  return entries;
 }
 
 export function line(value: unknown, at: string): string {
