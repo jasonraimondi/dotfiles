@@ -2,6 +2,7 @@
 // server changes it.
 // It uses no browser API, so Node can test it.
 import { isEdit } from './message.mjs';
+import { finalTicket, readTicket, writeTicket } from './new-ticket.mjs';
 
 const FIELDS = ['picked', 'notes', 'edit', 'unclear'];
 
@@ -18,15 +19,26 @@ const wordsOf = (item) =>
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
-/** The words of an item that the user can edit: the message of an action, or the comment that a question drafts for a ticket. */
-export const editable = (item) => item?.draft?.comment ?? item?.message;
+/** The one text of a draft or an approval: the comment for a ticket, or all of a new ticket. */
+export const draftText = (draft) => ('title' in draft ? writeTicket(draft).trimEnd() : draft.comment);
+
+/** The words of an item that the user can edit: the message of an action, or what a question drafts for Linear. */
+export const editable = (item) => (item?.draft ? draftText(item.draft) : item?.message);
+
+/** What Submit approves of a draft whose text he sees as `text`. */
+export function approvedText({ draft }, text) {
+  const ticket = 'title' in draft && readTicket(text);
+  return ticket ? draftText(finalTicket(ticket)) : text.trimEnd();
+}
 
 /** Whether `text` is an edit of an item. A comment goes out as it stands but for its end, so there each other space counts. */
 export const isEditOf = (item, text) =>
-  (item?.draft ? text.trim() !== '' && text.trimEnd() !== item.draft.comment : isEdit(item?.message, text));
+  (item?.draft ? text.trim() !== '' && text.trimEnd() !== editable(item) : isEdit(item?.message, text));
+
+const targetOf = (draft) => draft && (draft.ticket ?? 'a new one');
 
 /** Whether two items with one key are still one. A draft for another ticket is another item, which gets nothing of the old answer. */
-export const isSameItem = (a, b) => a?.kind === b?.kind && a?.item.draft?.ticket === b?.item.draft?.ticket;
+export const isSameItem = (a, b) => a?.kind === b?.kind && targetOf(a?.item.draft) === targetOf(b?.item.draft);
 
 /**
  * Whether Submit sends what is saved for an item. The reason for a veto that the user took back is no answer, and neither
@@ -78,6 +90,7 @@ const serverValues = (draft, sent) => {
  * `reopened` is the time of the sent answer that the user opened again to change it.
  * `triedBlank` says that a save on its way or without a reply was blank, so the server may have no draft any more.
  * `sent` is the answer the agent holds, or null.
+ * `later` says that the user put the item off.
  * `agentText` is the edited message the agent holds, or null. It stays when the user undoes a sent edit.
  * @returns {{
  *   item: any;
@@ -101,6 +114,7 @@ const serverValues = (draft, sent) => {
  *   triedBlank: boolean;
  *   serverEditNewer: boolean;
  *   unsure: boolean;
+ *   later?: boolean;
  * }}
  */
 export const emptyAnswer = () =>
@@ -143,19 +157,26 @@ export const keepsSent = (answer) =>
   (answer.sent.picked.length > 0 || answer.sent.notes.trim() !== '' || answer.sent.unclear === true);
 
 /**
- * Whether an item still waits on the user. A note answers a question or a concern, but it does no action, and a decision
- * made without him never waits.
+ * Whether the user still has to answer an item, now or later. A note answers a question or a concern, but it does no
+ * action, and a decision made without him needs no answer.
  */
-export function waiting(answer) {
+export function unanswered(answer) {
   if (answer.kind === 'decision') return false;
   const kept = keepsSent(answer);
   if (answer.kind === 'action') return (kept ? answer.sent : answer).picked.length === 0;
   return !kept && !answered(answer);
 }
 
+/** Whether an item waits on the user now. One that he put off waits on nobody. */
+export const waiting = (answer) => !answer.later && unanswered(answer);
+
 /** Finds the first item that waits, from the workstream at index `start` on and then round from the top. */
 export const nextWaiting = (workstreams, start) =>
   [...workstreams.slice(start), ...workstreams.slice(0, start)].flat().find(waiting);
+
+/** The status to show for a workstream with these answers. The agent does not know yet that he put off all that it waits for. */
+export const statusShown = (status, own) =>
+  (status === 'waiting-on-you' && !own.some(waiting) && own.some((answer) => answer.later) ? 'later' : status);
 
 /** The status to show next to the count of what waits on the user, which already says "waiting on you". */
 export const statusBesideCount = (status, count) => (status === 'waiting-on-you' && count > 0 ? null : status);

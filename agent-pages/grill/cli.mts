@@ -11,6 +11,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  printWarnings,
   pushFolder,
   readJsonFile,
   runCli,
@@ -21,6 +22,7 @@ import {
   adoptSessions,
   allRounds,
   answersOf,
+  claimableRounds,
   claimRound,
   hasRound,
   latestRound,
@@ -28,11 +30,13 @@ import {
   readRound,
   readSessions,
   roundLog,
+  roundWarnings,
   sessionHref,
   sessionId,
 } from './server.mts';
 import { detectPane } from '../hosts.mts';
-import { acquireWaiter } from '../waiter.mts';
+import { shellQuote } from '../unread.mts';
+import { acquireWaiter, requireTerminal } from '../waiter.mts';
 import { oneLine } from '../written.mts';
 
 const USAGE = `usage:
@@ -42,6 +46,8 @@ const USAGE = `usage:
       are added to the bottom of it. It prints each address of the page, the
       one to give the user first. AGENT_PAGES_URL adds the base address of a
       reverse proxy.
+      It warns about each field that the page ignores, and each file or line of
+      a "context" that is not there.
       --repo resolves the session's tenant from <path> instead of the working directory.
   grill-page wait <dir> [--timeout seconds] [--replace]
       Print the round's answers as JSON once it is submitted (exit 0). A
@@ -51,7 +57,8 @@ const USAGE = `usage:
       4 if close ended it and no newer round exists. After exit 4,
       "notSubmitted" holds what the user entered on the page, and authorizes
       nothing. Refuses to start if another wait already runs on <dir>, unless
-      --replace is given.
+      --replace is given, which ends that wait with exit 143. Exit 1, with
+      nothing taken, once Herdr no longer has the terminal of this wait.
   grill-page close <dir> [--note text]
       Close the latest round as answered in chat, and print as "notSubmitted"
       what the user entered on the page. A running wait prints the note and
@@ -116,6 +123,7 @@ async function round(args: string[]): Promise<number> {
   const where = pushed.appended
     ? `Added to round ${pushed.round}`
     : `Round ${pushed.round}`;
+  printWarnings(() => roundWarnings(questions));
   const path = sessionPath(dir);
   console.log(`${where}: ${(await pageUrls(info, path)).join('\n')}`);
   await announce(info, path);
@@ -127,7 +135,8 @@ async function wait(args: string[]): Promise<number> {
   const timeout = parseTimeout(flag(args, '--timeout'));
   const [dirArg] = positional(args, 1);
   const dir = resolve(dirArg);
-  if (!latestRound(dir)) throw new Error(`no round in ${dir}`);
+  const latest = latestRound(dir);
+  if (!latest) throw new Error(`no round in ${dir}`);
   await acquireWaiter(dir, { replace, target: 'session' });
   const pending = () => {
     const latest = latestRound(dir);
@@ -136,7 +145,12 @@ async function wait(args: string[]): Promise<number> {
       ? `round ${latest.n} is still open`
       : `round ${latest.n} was already delivered; waiting for a new round`;
   };
-  return await poll(timeout, pending, () => {
+  if (latest.status !== 'open' && !claimableRounds(dir).length) {
+    console.error(`${pending()}. To read its answers again, run grill-page log ${shellQuote(dir)}`);
+  }
+  return await poll(timeout, pending, async () => {
+    if (!claimableRounds(dir).length) return undefined;
+    await requireTerminal();
     const claimed = claimRound(dir);
     if (!claimed) return undefined;
     if (claimed.status === 'submitted') {

@@ -150,6 +150,12 @@
   .message ul ul { list-style: circle; }
   .message pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
   /* A ligature of the code font can draw `!=` as another character, and `pre-wrap` hides a run of spaces at the end of a line. */
+  .message .fields { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin: 0; padding: 0.4rem 0.75rem; border-block-end: 1px solid var(--line-soft); }
+  .message .fields > * { display: grid; min-width: 0; font-size: var(--fs-note); overflow-wrap: anywhere; }
+  .message .fields select { max-width: 100%; font-size: var(--fs); }
+  .message .title-line { display: grid; padding: 0.4rem 0.75rem; border-block-end: 1px solid var(--line-soft); }
+  .message .title-line textarea { padding: 0.4rem; border: 1px solid var(--edge); border-radius: var(--radius); }
+  .message .title-line .as-written { margin: 0; padding: 0; font-weight: 600; background: none; }
   .message .as-written { font-variant-ligatures: none; white-space: break-spaces; }
   .message pre code { padding: 0; font: inherit; background: none; }
 
@@ -158,6 +164,9 @@
   .tools .notes { margin-inline-end: auto; }
   /* The full label would wrap the row on a phone, and a pick would then move what is below it. */
   .tools .wide { display: none; }
+  /* Clear and Later are never there at once, so they share a place and the row stays as short as without Later. */
+  .tools .shared { flex: none; display: inline-grid; justify-items: end; }
+  .tools .shared > * { grid-area: 1 / 1; }
   .notes { font-size: var(--small); color: var(--muted); }
   /* The line has its height from the first key on: were it to grow when the user leaves the field, what he clicks would move. */
   .saved:is(.due, :not(:empty)) { min-height: 1lh; margin-block-start: 0.2rem; }
@@ -196,6 +205,7 @@
   .formatted pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
   .formatted .diff { padding-inline: 0; background: var(--editor); border: 1px solid var(--line); }
   .formatted pre code { padding: 0; font: inherit; background: none; }
+  .saved-ideas .composer-tools > .delivery { flex: 1 0 100%; }
   .composer .problem { font-size: var(--small); font-weight: 600; color: var(--error); }
   .composer .problem:empty { display: none; }
   .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
@@ -242,6 +252,18 @@
   .workstream > .threads { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-block-start: 0.75rem; }
   .threads li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.6rem; padding: 0.35rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; }
   .threads a { flex: 1; }
+  #workstreams.resting { pointer-events: none; }
+  .put-off-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; margin-block: 0.6rem; padding: 0.35rem 0.75rem; border: 1px dashed var(--line); border-radius: 6px; scroll-margin-block: 1rem; color: var(--muted); }
+  .put-off-line > :first-child { flex: 1; min-width: 0; }
+  .put-off-line strong { font-weight: 600; }
+  .put-off-line button { color: var(--text); }
+  .put-off-line [role="status"] { flex-basis: 100%; }
+  .later { border-block: 1px solid var(--line-soft); }
+  .later > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
+  .later > summary .reserved { visibility: hidden; }
+  .later > summary .held { margin-inline-start: auto; font-size: var(--small); }
+  .later .item:is([data-state="open"], [data-state="sent"]) { border-inline-start-color: var(--line); }
+  .later [data-state="open"] .state { color: var(--muted); }
 
   .past { border-block-start: 1px solid var(--line-soft); font-size: var(--fs-note); }
   .past > summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
@@ -372,7 +394,7 @@
     .ways button { padding-inline: 0.65rem; }
     #drawer :is(a, .tickets-row) { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
-    :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
+    :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary, .later > summary { padding-block: 0.7rem; }
     .related a, .links a, .tasks li a, .tickets a, .ticket-states :is(a, .number), .message .ticket :is(a, .number), .threads a { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
@@ -401,24 +423,25 @@
 </script>
 <script type="module">
 import { render } from 'preact';
-import { useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { refreshAttention } from '../../attention.js';
 import { announce, drawer, drawHeader, refreshPages } from '../../pages.js';
 import { blocks, clipboardTypes, hasHidden, mentionsIn, withoutHidden } from '../../message.mjs';
 import {
-  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, editable, edited, emptyAnswer, enter,
+  agentHasOther, answered, approvedText, asksSame, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, editable, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, isSameItem, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, sends, shownWorkstream, showsSent, statusBesideCount, takeNewer,
-  takeTheirs, toSave, unsaved, waiting, wordsAsked,
+  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, sends, shownWorkstream, showsSent, statusBesideCount, statusShown, takeNewer,
+  takeTheirs, toSave, unanswered, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
+import { peopleOf, readTicket, writeTicket } from '../../new-ticket.mjs';
 import { submitLabel } from '../../blank.mjs';
 import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
 import { tickets } from '../../ea/tickets.js';
 import { ticketsOf } from '../../ea/ticket-state.mjs';
 import {
   AddressButton, ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
-  failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
-  PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS,
+  failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, notifyOnce, OUTDATED,
+  PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, SLOW_MS,
   SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
@@ -430,6 +453,7 @@ const STATUS = {
   blocked: 'Blocked',
   'on-track': 'On track',
   done: 'Done',
+  later: 'Later',
   request: 'Not picked up yet',
   talk: 'Not on the brief',
   off: 'Off the brief',
@@ -460,7 +484,7 @@ const GROUPS = [
   { kind: 'question', title: 'Decisions', one: 'decision', many: 'decisions', items: (ws) => ws.questions },
   { kind: 'concern', title: 'Concerns', one: 'concern', many: 'concerns', items: (ws) => ws.concerns },
 ];
-const DONT_POST = "Don't post";
+const DECLINES = ["Don't post", "Don't create"];
 const RESPONSES = [
   { label: 'Agree', description: 'The plan is right. This does not approve sending, merging or changing anything.' },
   { label: 'Leave it', description: 'Do nothing about this concern.' },
@@ -476,14 +500,16 @@ let ea = null;
 let startError = '';
 let closeError = '';
 let isClosing = false;
-// The last press of "Work in parallel" and of each star, until a view shows what it asked for or the user had time to read that it failed.
+// The last press of "Work in parallel", of each star and of each Later, until a view shows what it asked for or the user had time to read that it failed.
 const presses = new Map();
 const READ_MS = 5_000;
 // The last press on a star, so that a double tap does not take it back.
 let starTap = { at: -Infinity, id: '' };
 /** When the cards of the list last changed their order. */
 let movedAt = -Infinity;
-const STAR_REST_MS = 500;
+const DOUBLE_TAP_MS = 500;
+/** The items that he put off since he opened this card. A line with Undo stands at the place of each. */
+const putOffHere = new Set();
 let askedEa = false;
 // The place of the start button that the user pressed, which stays there with the focus while the EA starts.
 let startedAt = null;
@@ -607,7 +633,7 @@ function releaseHeld(activeId) {
   let isReleased = false;
   for (const answer of answers.values()) {
     if (!isHolding(answer)) continue;
-    if (activeId === `${answer.key}/notes` || activeId === `${answer.key}/message`) continue;
+    if (activeId === `${answer.key}/notes` || activeId?.startsWith(`${answer.key}/message`)) continue;
     releaseAnswer(answer);
     answer.saved = '';
     answer.editSaved = '';
@@ -635,15 +661,55 @@ const entriesOf = (ws) => [
 ];
 const answersOf = (ws) => entriesOf(ws).map(({ key }) => answers.get(key));
 
-/** A comment for a ticket. It is never drawn as Markdown, because a drawing can hide a part of what he approves. */
+/** A text for Linear. It is never drawn as Markdown, because a drawing can hide a part of what he approves. */
 const asWritten = (text) => html`<pre class="as-written">${text}</pre>`;
 
-/** The text of an item that he can edit: the message of an action, or the comment that a question drafts for a ticket. */
+/** The parts of a new ticket. He changes the team, the state and the person right here, and the title and the text while `editing`. */
+function NewTicket({ field, teams, ticket, editing, canChange, change, leave }) {
+  const team = teams.find(({ key }) => key === ticket.team);
+  const put = (values, delay = 0) => change(writeTicket({ ...ticket, ...values }), delay);
+  function pickTeam(key) {
+    const next = teams.find((one) => one.key === key);
+    put({
+      team: key,
+      state: next.states.includes(ticket.state) ? ticket.state : next.states[0],
+      person: peopleOf(next).includes(ticket.person) ? ticket.person : peopleOf(next)[0],
+    });
+  }
+  const pick = (name, label, value, choices, onPick) => {
+    // A newer draft can lack what he picked, and Submit then asks him to pick again.
+    const all = choices.some(([key]) => key === value) ? choices : [[value, `${value} (no longer offered)`], ...choices];
+    return html`
+      <label><span class="label">${label}</span>${canChange ? html`
+        <select id=${`${field}/${name}`} value=${value} onChange=${(e) => onPick(e.currentTarget.value)} onBlur=${leave}>
+          ${all.map(([key, text]) => html`<option key=${key} value=${key} selected=${key === value}>${text}</option>`)}
+        </select>` : html`<strong>${all.find(([key]) => key === value)[1]}</strong>`}</label>
+    `;
+  };
+  const plain = (names) => names.map((name) => [name, name]);
+  return html`
+    <div class="fields">
+      ${pick('team', 'Team', ticket.team, teams.map(({ key, name }) => [key, `${name} (${key})`]), pickTeam)}
+      ${pick('state', 'State', ticket.state, plain(team?.states ?? []), (state) => put({ state }))}
+      ${pick('person', 'Assigned to', ticket.person, plain(peopleOf(team)), (person) => put({ person }))}
+    </div>
+    ${editing ? html`
+      <label key="title" class="title-line"><span class="label">Title</span>
+        <textarea id=${`${field}/title`} rows=${Math.ceil(ticket.title.length / 25) || 1} value=${ticket.title} onBlur=${leave}
+          onKeyDown=${(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+          onInput=${(e) => put({ title: e.currentTarget.value.replace(/[\n\t]/g, ' ') }, 600)}></textarea>
+      </label>
+    ` : html`<div key="shown" class="title-line"><span class="label">Title</span>${asWritten(ticket.title)}</div>`}
+  `;
+}
+
+/** The text of an item that he can edit: the message of an action, or what a question drafts for Linear. */
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
   const { draft } = item;
   const offered = editable(item);
-  const [noun, name] = draft ? ['comment', `Comment on ${draft.ticket}`] : ['message', 'Message'];
+  const isNew = draft !== undefined && 'title' in draft;
+  const [noun, name] = isNew ? ['ticket', 'New ticket in Linear'] : draft ? ['comment', `Comment on ${draft.ticket}`] : ['message', 'Message'];
   const ifEmpty = draft ? 'Empty. Write a comment, or finish editing to get the drafted one back' : 'Empty, so the agent’s text stays';
   const show = (text) => (draft ? asWritten(text) : elements(blocks(text)));
   const isEdited = edited(answer);
@@ -656,7 +722,8 @@ function Message({ answer }) {
   const isNewerOpen = openFolds.has(newerFold) !== Boolean(draft);
   const agentHas = agentHasOther(answer) ? `${key}/agent-has` : null;
   const empty = editing && edit?.text.trim() === '';
-  const mayBePosted = draft && !locked(answer) && !answer.sent?.unclear && answer.sent?.picked.some((label) => label !== DONT_POST);
+  const mayBePosted = draft && !locked(answer) && !answer.sent?.unclear && answer.sent?.picked.some((label) => !DECLINES.includes(label));
+  const ticket = isNew ? readTicket(edit?.text ?? text) : null;
   const mentions = draft ? mentionsIn(text) : [];
 
   function change(next, delay) {
@@ -666,7 +733,7 @@ function Message({ answer }) {
     answer.editing = !editing;
     if (!isEdited) answer.edit = null;
     draw();
-    if (answer.editing) document.getElementById(field).focus();
+    if (answer.editing) document.getElementById(isNew ? `${field}/title` : field).focus();
   }
   function toggleNewer() {
     if (!openFolds.delete(newerFold)) openFolds.add(newerFold);
@@ -680,15 +747,15 @@ function Message({ answer }) {
   return html`
     <div class="message">
       <header>
-        <label for=${editing ? field : null}>${isEdited ? `${name}, edited by you` : empty ? ifEmpty : name}</label>
+        <label for=${editing ? (isNew ? `${field}/title` : field) : null}>${isEdited ? `${name}, edited by you` : empty ? ifEmpty : name}</label>
         ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && offered ? 'Use newer' : 'Undo edits'}</button>` : null}
         ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the ${noun}`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
         <${CopyButton} key="copy" label="Copy" name=${`Copy the ${noun}`} getTypes=${() => clipboardTypes(messageText(answer))} />
       </header>
-      ${draft ? html`<${linear.DraftTicket} draft=${draft} />` : null}
-      ${draft ? html`<p class="change"><span>State</span> ${draft.from} → <strong>${draft.to}</strong></p>` : null}
+      ${draft && !isNew ? html`<${linear.DraftTicket} draft=${draft} />` : null}
+      ${draft && !isNew ? html`<p class="change"><span>State</span> ${draft.from} → <strong>${draft.to}</strong></p>` : null}
       ${agentHas ? html`<div class="newer" id=${agentHas}><span>The agent already has the edited text you sent</span></div>` : null}
-      ${mayBePosted ? html`<div class="newer"><span>You sent an approval of this comment before, so your EA may have posted it already</span></div>` : null}
+      ${mayBePosted ? html`<div class="newer"><span>${`You sent an approval of this ${noun} before, so your EA may have ${isNew ? 'created' : 'posted'} it already`}</span></div>` : null}
       ${newer && offered ? html`
         <details class="newer" open=${isNewerOpen} onToggle=${(e) => { if (e.currentTarget.open !== isNewerOpen) toggleNewer(); }}>
           <summary>${`The agent has a newer version of this ${noun}`}</summary>
@@ -696,11 +763,13 @@ function Message({ answer }) {
         </details>
       ` : null}
       ${newer && !offered ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
+      ${isNew ? html`<${NewTicket} field=${field} teams=${draft.teams} ticket=${ticket} editing=${editing} canChange=${view.links.edit && !locked(answer)}
+        change=${(next, delay) => change({ text: next, newer: edit?.newer ?? false }, delay)} leave=${leaveField(answer)} />` : null}
       ${editing ? html`
-        <textarea key="field" id=${field} rows=${Math.max(3, text.split('\n').length)} value=${edit?.text ?? text}
-          onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${leaveField(answer)}></textarea>
+        <textarea key="field" id=${field} aria-label=${isNew ? 'Text' : undefined} rows=${Math.max(3, text.split('\n').length)} value=${ticket ? ticket.text : edit?.text ?? text}
+          onInput=${({ currentTarget: { value } }) => change({ text: ticket ? writeTicket({ ...ticket, text: value }) : value, newer: edit?.newer ?? false }, 600)} onBlur=${leaveField(answer)}></textarea>
         <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'edit')}</div>
-      ` : html`<div key="text" class="formatted">${show(text)}</div>`}
+      ` : html`<div key="text" class="formatted">${ticket && !ticket.text ? html`<p class="notes">No text</p>` : show(ticket ? ticket.text : text)}</div>`}
       ${mentions.length ? html`<p class="about">${`Can notify ${mentions.join(', ')} in Linear`}</p>` : null}
       ${draft && !locked(answer) && hasHidden(text) ? html`
         <p class="about">Your text has characters that do not show. <button type="button"
@@ -812,6 +881,13 @@ function updateAnswer(key, kind, item, asked, newBrief, busy, isIn) {
   const shownBefore = toSend(answer);
   const hadConflict = conflicts(answer).length > 0;
   Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy, isIn && !answer.isSubmitted));
+  answer.later = view.later.includes(key);
+  // It does not move while he is in it, and `putOff` moves one that he has just pressed.
+  if (!isIn && !presses.get(`later/${key}`)?.isSaving) {
+    // A pick that he made in its place, such as an approval, does not go out of sight.
+    const hasPickInPlace = old && !answer.isAside && answer.picked.length > 0;
+    answer.isAside = answer.later && !hasPickInPlace;
+  }
   answers.set(key, answer);
   if (old && !locked(answer) && toSend(answer) !== shownBefore) isOutdated = true;
   const reworded = old && !sameWords(before, item);
@@ -965,6 +1041,7 @@ function OverallConflict() {
 function changed(answer, values, delay, target = 'notes', keepUploadError = false) {
   answer.savedTarget = target;
   answer.isSubmitted = false;
+  answer.changedAt = ++clock;
   if (target !== 'edit' && !keepUploadError) answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
@@ -972,6 +1049,89 @@ function changed(answer, values, delay, target = 'notes', keepUploadError = fals
   answer.draft.changed(delay);
   refused = null;
   draw();
+}
+
+/** Puts an item off or takes it back, and goes with the focus to where he can undo that or go on with the item. */
+async function putOff(answer, on) {
+  const { key } = answer;
+  const pressedAt = ++clock;
+  const pressedTop = scrollY;
+  const pressedFrom = document.activeElement;
+  const save = (isOn) => press(`later/${key}`, isOn, {
+    link: view.links.later,
+    // The server puts off no item that has an answer there, such as one that he has just cleared.
+    before: () => answer.draft.save(),
+    body: { key, brief: view.n },
+    isOn: () => answer.later,
+    take: () => { answer.later = isOn; },
+  });
+  if (on) putOffHere.add(key);
+  await save(on);
+  if (answers.get(key) !== answer) return;
+  if (on && !unanswered(answer)) {
+    // What he answered since the press is his newer word.
+    if (answer.later) await save(false);
+    if (answer.changedAt > pressedAt) {
+      // A failure would stand where the page says that his answer is saved.
+      presses.delete(`later/${key}`);
+      draw();
+    }
+    return;
+  }
+  if (answer.later !== on) return;
+  const { activeElement } = document;
+  // On an iPhone a tap on a button leaves the focus where it was, and he can go on typing in a field.
+  const isWherePressed = activeElement === pressedFrom && !activeElement.matches('textarea');
+  const isHere = activeElement === document.body || isWherePressed || [`${key}/later`, `${key}/undo`].includes(activeElement.id);
+  // The first view after he leaves it moves it.
+  if (!isHere && activeElement.closest('[data-answer]')?.dataset.answer === key) return;
+  const hasScrolled = scrollY !== pressedTop;
+  if (answer.isAside !== on) {
+    answer.isAside = on;
+    keepPlace(draw);
+  }
+  restTaps();
+  if (isHere) document.getElementById(on ? `${key}/undo` : `${key}/summary`)?.focus({ preventScroll: hasScrolled });
+}
+
+let restTimer;
+/** Keeps the second tap of a double tap from what has just moved under the finger. */
+function restTaps() {
+  $('#workstreams').classList.add('resting');
+  clearTimeout(restTimer);
+  restTimer = setTimeout(() => $('#workstreams').classList.remove('resting'), DOUBLE_TAP_MS);
+}
+
+/** Stands at the place of an item that he put off. */
+function PutOffLine({ answer }) {
+  const { key, kind, item } = answer;
+  const { isSaving, problem } = pressOf(`later/${key}`, answer.later);
+  return html`
+    <div class="put-off-line">
+      <span id=${`${key}/put-off`}><strong>${rich(wordsAsked(kind, item).title)}</strong> is under Later.</span>
+      <button type="button" id=${`${key}/undo`} aria-describedby=${`${key}/put-off`} aria-disabled=${isSaving}
+        onClick=${() => { if (!isSaving) putOff(answer, false); }}>Undo</button>
+      <span role="status">${problem ? failedLine(problem) : null}</span>
+    </div>
+  `;
+}
+
+/** What he put off on a card. He can answer it here, and no number counts it. */
+function Later({ ws, mine }) {
+  const foldKey = `${ws.id}/later`;
+  const toSubmit = mine.filter(ready).length;
+  const held = ws.tasks.filter((t) => ['todo', 'doing'].includes(t.state) && !t.after.length && /^your?\b/i.test(t.waitsOn)).length;
+  return html`
+    <details class="later" open=${openFolds.has(foldKey)} onToggle=${toggleFold(foldKey)}>
+      <summary>Later <span>${mine.length}</span><span class=${toSubmit ? 'ready' : 'ready reserved'}>${`${toSubmit} ready`}</span>${held ? html`<span class="held">${`${plural(held, 'task', 'tasks')} on this card ${held === 1 ? 'waits' : 'wait'} on you`}</span>` : null}</summary>
+      ${mine.map((answer) => html`<${Item} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}
+    </details>
+  `;
+}
+
+/** Opens every fold that hides an element. */
+function unfold(element) {
+  for (let fold = element.closest('details'); fold; fold = fold.parentElement.closest('details')) fold.open = true;
 }
 
 function Item({ answer }) {
@@ -991,6 +1151,8 @@ function Item({ answer }) {
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
   const [dropping, setDropping] = useState(false);
   const picker = useRef(null);
+  const canPutOff = unanswered(answer);
+  const later = pressOf(`later/${key}`, answer.later);
 
   function pick(e, choice) {
     const input = e.currentTarget;
@@ -1003,7 +1165,13 @@ function Item({ answer }) {
   }
   function clear() {
     changed(answer, { picked: [] }, 0);
+    answer.clearedAt = performance.now();
     focusFirst();
+  }
+  function toggleLater({ detail }) {
+    // Later comes to the place of Clear, where the second tap of a double tap lands.
+    if (later.isSaving || (detail > 0 && performance.now() - answer.clearedAt < DOUBLE_TAP_MS)) return;
+    putOff(answer, !answer.later);
   }
   function change() {
     changed(answer, { picked: answer.picked, notes: answer.notes, edit: answer.edit, unclear: answer.unclear }, 0);
@@ -1095,7 +1263,15 @@ function Item({ answer }) {
         <label class="notes" for=${notesId}>
           Notes${canAttach ? html`<span class="drop-hint">${' (paste or drop screenshots and files here)'}</span>` : null}
         </label>
-        <button type="button" class=${answer.picked.length ? 'quiet' : 'quiet reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+        <span class="shared">
+          <button type="button" class=${answer.picked.length ? 'quiet' : 'quiet reserved'} hidden=${isLocked || kind === 'action'} aria-label="Clear selection" onClick=${clear}>Clear<span class="wide"> selection</span></button>
+          ${view.links.later ? html`
+            <button type="button" id=${`${key}/later`} class=${canPutOff ? 'quiet put-off' : 'quiet put-off reserved'} hidden=${isLocked && !canPutOff}
+              aria-pressed=${String(later.isOn)} aria-disabled=${later.isSaving}
+              title=${later.isOn ? 'Press again, and it waits on you again.' : 'It waits on you no longer, and stays on this card under Later. It approves nothing.'}
+              onClick=${toggleLater}>Later</button>
+          ` : null}
+        </span>
         ${kind === 'question' && view.links.explain && !isLocked ? html`
           <button type="button" class="quiet explain" aria-pressed=${String(answer.unclear)}
             title="Mark this question as unclear, so the agent explains it and asks again. Submit then sends no pick, only a note if you wrote one."
@@ -1112,7 +1288,7 @@ function Item({ answer }) {
         onDragOver=${dragOver} onDragLeave=${() => setDropping(false)} onDrop=${drop}></textarea>
       <${AttachmentChips} attachments=${answer.attachments} notes=${answer.notes} onRemove=${isLocked ? null : removeAttachment} />
       ${!isLocked && answer.unclear ? html`<div class="unsent">${willExplain(answer.notes)}</div>` : null}
-      <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'notes')}</div>
+      <div class=${savedClass(answer.draft)} aria-live="polite">${later.problem ? failedLine(later.problem) : savedLine(answer, 'notes')}</div>
       <${ItemConflict} answer=${answer} name=${conflictName} field=${answer.editing ? `${key}/message` : notesId} />
     </details>
   `;
@@ -1367,7 +1543,7 @@ function PastAnswers({ ws }) {
           `}
           ${a.comment ? html`
             <div class="message">
-              <header><label>${`Comment on ${a.comment.ticket}, ${a.comment.isApproved ? 'approved' : 'edited by you and not approved'}`}</label></header>
+              <header><label>${`${a.comment.ticket ? `Comment on ${a.comment.ticket}` : 'New ticket'}, ${a.comment.isApproved ? 'approved' : 'edited by you and not approved'}`}</label></header>
               <div class="formatted">${asWritten(a.comment.text)}</div>
             </div>
           ` : null}
@@ -1381,7 +1557,8 @@ function Workstream({ ws }) {
   const headingId = `${ws.id}/heading`;
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
-  const status = statusBesideCount(ws.status, open);
+  const status = statusBesideCount(statusShown(ws.status, own), open);
+  const aside = own.filter((answer) => answer.isAside);
   const settled = own.filter((answer) => answer.kind === 'decision');
   const vetoes = settled.filter((answer) => answer.picked.length > 0).length;
   const related = relatedLists(ws);
@@ -1390,6 +1567,7 @@ function Workstream({ ws }) {
   // Not whether one is open: the last answer would then move the picture.
   const hasItems = own.length > settled.length;
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;
+  useEffect(() => () => putOffHere.clear(), []);
   return html`
     <section class="workstream" aria-labelledby=${headingId}>
       <header>
@@ -1412,13 +1590,17 @@ function Workstream({ ws }) {
       ${GROUPS.map((group) => {
         const mine = own.filter((answer) => answer.kind === group.kind);
         const n = mine.filter(waiting).length;
+        const inPlace = mine.filter((answer) => !answer.isAside || putOffHere.has(answer.key));
         return html`
-          <section class="group" hidden=${mine.length === 0}>
+          <section class="group" hidden=${inPlace.length === 0}>
             <h3>${group.title}<span>${n ? `${n} open` : 'none open'}</span></h3>
-            <div>${mine.map((answer) => html`<${Item} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}</div>
+            <div>${inPlace.map((answer) => (answer.isAside
+              ? html`<${PutOffLine} key=${`${answer.key} put off`} answer=${answer} />`
+              : html`<${Item} key=${`${answer.key} ${answer.n}`} answer=${answer} />`))}</div>
           </section>
         `;
       })}
+      ${aside.length ? html`<${Later} ws=${ws} mine=${aside} />` : null}
       ${hasItems ? figures : null}
       <section class="group" hidden=${settled.length === 0}>
         <h3>Decided without you<span>${vetoes ? `${vetoes} vetoed` : 'veto what you do not want'}</span></h3>
@@ -1474,9 +1656,9 @@ function Star({ ws }) {
   const { isOn, isSaving, problem } = pressOf(`star/${ws.id}`, isStarred(ws));
   function toggle({ detail }) {
     const at = performance.now();
-    const isDouble = starTap.id === ws.id && at - starTap.at < STAR_REST_MS;
+    const isDouble = starTap.id === ws.id && at - starTap.at < DOUBLE_TAP_MS;
     // A key goes with the focus to the right card, so only a finger or a mouse can hit one that just moved there.
-    if (isSaving || (detail > 0 && (isDouble || at - movedAt < STAR_REST_MS))) return;
+    if (isSaving || (detail > 0 && (isDouble || at - movedAt < DOUBLE_TAP_MS))) return;
     starTap = { at, id: ws.id };
     press(`star/${ws.id}`, !isOn, {
       link: view.links.star,
@@ -1497,13 +1679,14 @@ function Tab({ ws }) {
   const open = own.filter(waiting).length;
   const done = own.filter(ready).length;
   const late = talk.late(ws);
+  const status = statusShown(ws.status, own);
   return html`
     <li class="card">
       <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
         <span class="waiting" hidden=${open === 0}>${open}</span>
         ${ws.name}
-        <span class="status" data-status=${ws.status}>
-          ${STATUS[ws.status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
+        <span class="status" data-status=${status}>
+          ${STATUS[status]}<span class="ready" hidden=${done === 0}>${`${done} ready`}</span>
         </span>
         ${late ? html`<span class="status" data-status="unread">${`Message: ${talk.stateText(late)}`}</span>` : null}
         ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
@@ -1553,7 +1736,7 @@ function Brief() {
     ? [done ? [plural(done, 'answer', 'answers'), ' in ', where] : '', done && noted ? ' and ' : '', noted ? 'your note' : '', ' ready to submit.']
     : toAnswer && !lastSent ? 'Answer what you can and submit.' : '';
   const cleared = all.filter(keepsSent).length;
-  const hasBlank = all.some((answer) => answer.kind !== 'decision' && !locked(answer) && !answered(answer) && !keepsSent(answer));
+  const hasBlank = all.some((answer) => answer.kind !== 'decision' && !answer.later && !locked(answer) && !answered(answer) && !keepsSent(answer));
   const clearedStays = cleared ? `${plural(cleared, 'cleared answer stays', 'cleared answers stay')} as sent.` : '';
   const blanks = [hasBlank ? 'Blank items stay open.' : '', clearedStays];
   const isWaiting = sending && isSlow;
@@ -1771,11 +1954,12 @@ function Brief() {
 }
 
 /** Saves what a press asks for. `take` puts it in the view that the page has, in case the next one does not come. */
-async function press(name, on, { link, body, isOn, take }) {
+async function press(name, on, { link, body, isOn, take, before }) {
   const mine = { on, isOn, isSaving: true, hasFailed: false, failedAt: 0 };
   presses.set(name, mine);
   draw();
   try {
+    await before?.();
     await follow(link, { ...body, on }, AbortSignal.timeout(ANSWER_MS));
     take();
   } catch (err) {
@@ -1796,7 +1980,7 @@ function settlePresses() {
   }
 }
 
-/** What to show of a switch or star that is `isOn` in the view. */
+/** What to show of a switch, a star or a Later that is `isOn` in the view. */
 function pressOf(name, isOn) {
   const last = presses.get(name);
   if (last?.isSaving) return { isOn: last.on, isSaving: true, problem: '' };
@@ -1841,8 +2025,8 @@ function drawToggle() {
   });
   const status = $('#drawer-toggle .status');
   status.hidden = own.some(waiting);
-  status.dataset.status = ws.status;
-  status.textContent = STATUS[ws.status];
+  status.dataset.status = statusShown(ws.status, own);
+  status.textContent = STATUS[status.dataset.status];
   $('#drawer-toggle .current').textContent = ws.name;
   // Without this the button's name is only the workstream, and nothing says that it opens the list.
   $('#drawer-toggle').setAttribute('aria-label',
@@ -1950,7 +2134,7 @@ function topEdge(workstream) {
 function showItem(key) {
   const summary = document.getElementById(`${key}/summary`);
   const item = summary.parentElement;
-  item.open = true;
+  unfold(item);
   item.scrollIntoView({ behavior: 'instant' });
   scrollBy(0, Math.min(0, item.getBoundingClientRect().top - topEdge(item.closest('.workstream')) - ITEM_GAP_PX));
   lastShown = { key, scrollY };
@@ -1975,14 +2159,15 @@ const overallDraft = autosave({
   },
 });
 
-function notify(fresh, count) {
+/** The server tells each open page of this too, with the same id. This page also learns of what came while it had no connection. */
+function notify(before, fresh, count) {
   if (count === 0) return;
-  if (!document.hidden && fresh.some((ws) => ws.id === current)) return;
-  const target = fresh[0];
-  sendNotification(
-    `${view.title}: waiting on you`,
-    { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: location.pathname },
-    () => { if (target.id !== current) location.hash = encodeURIComponent(target.id); },
+  // The server names the news after the brief that brought it, which a later one can have replaced before this page loads.
+  const broughtBy = view.newsIn > before.n ? view.newsIn : view.n;
+  notifyOnce(
+    `brief:${deskChannel}:${broughtBy}`, `${view.title}: waiting on you`,
+    { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: `brief:${deskChannel}` },
+    { isSeen: !document.hidden && fresh.some((ws) => ws.id === current), onClick: () => { location.hash = encodeURIComponent(fresh[0].id); } },
   );
 }
 
@@ -1997,9 +2182,8 @@ function tellReplies(isUpdate) {
     lastReply = Math.max(lastReply, newest);
     if (!isUpdate || newest <= known) continue;
     announce(`Your EA replied in ${ws.name}`);
-    if (!document.hidden && ws.id === current) continue;
-    sendNotification(`${ws.name}: your EA replied`, { body: view.title, tag: `${location.pathname}#${ws.id}` },
-      () => { location.hash = encodeURIComponent(ws.id); });
+    notifyOnce(`reply:${deskChannel}:${newest}`, `${ws.name}: your EA replied`, { body: view.title, tag: `reply:${deskChannel}:${ws.id}` },
+      { isSeen: !document.hidden && ws.id === current, onClick: () => { location.hash = encodeURIComponent(ws.id); } });
   }
 }
 
@@ -2017,8 +2201,8 @@ function show(next, asked) {
   cards.push(...talk.orphans(new Set(cards.map((ws) => ws.id))).map((ws) => offBriefCard({ ...ws, status: 'off' })));
   viewAt = performance.now();
   viewAsked = asked;
-  // An older server knows no stars.
-  view = { ...next, starred: next.starred ?? [] };
+  // An older server knows no stars and no Later.
+  view = { ...next, starred: next.starred ?? [], later: next.later ?? [] };
   const open = cards.filter((ws) => !isDone(ws));
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view.workstreams = [...open.filter(isStarred), ...open.filter((ws) => !isStarred(ws)), ...cards.filter(isDone)];
@@ -2048,7 +2232,7 @@ function show(next, asked) {
       if (old && (!isSameItem(old, { kind, item }) || mayBeOther)) letGo(key);
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
-      const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
+      const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId?.startsWith(`${key}/message`) ? ['edit'] : [];
       const wasOpened = answers.get(key)?.opened;
       if (updateAnswer(key, kind, item, asked, newBrief, busy, key === inKey)) wsFresh += 1;
       if (wasOpened && !answers.get(key).opened) isFolding = true;
@@ -2114,7 +2298,7 @@ function show(next, asked) {
   releaseList?.();
   release();
   if (before === null) returnToPlace();
-  if (before !== null && next.n > before.n) notify(fresh, freshCount);
+  if (before !== null && next.n > before.n) notify(before, fresh, freshCount);
   tellReplies(before !== null);
 }
 
@@ -2224,8 +2408,7 @@ function findConflict() {
 
 function goToChoice(choice) {
   if (!choice) return;
-  const item = choice.closest('.item');
-  if (item) item.open = true;
+  unfold(choice);
   choice.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   choice.focus({ preventScroll: true, focusVisible: true });
 }
@@ -2318,11 +2501,12 @@ async function submit(e) {
   const button = e.currentTarget;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
-  // The comment that he sees of each draft, because the server posts nothing that this page does not show.
+  // The text that he sees of each draft, because the server posts nothing that this page does not show.
   const drafts = [...answers.values()].filter((a) => a.item.draft && !locked(a));
-  const shownComment = (a) => (a.editing && a.edit ? a.edit.text : messageText(a)).trimEnd();
-  const approves = Object.fromEntries(drafts.map((a) => [a.key, shownComment(a)]));
-  const emptied = drafts.find((a) => a.picked.length > 0 && !a.picked.includes(DONT_POST) && !shownComment(a).trim());
+  const shownText = (a) => approvedText(a.item, a.editing && a.edit ? a.edit.text : messageText(a));
+  const lacks = (a) => ('title' in a.item.draft ? !readTicket(shownText(a))?.title : !shownText(a).trim());
+  const approves = Object.fromEntries(drafts.map((a) => [a.key, shownText(a)]));
+  const emptied = drafts.find((a) => a.picked.length > 0 && !a.picked.some((label) => DECLINES.includes(label)) && lacks(a));
   const told = refused?.failures;
   let mine = null;
   sending = true;
@@ -2339,7 +2523,7 @@ async function submit(e) {
   ];
   try {
     requireUploaded(uploadTargets(), told);
-    if (emptied) throw new Error(`the comment for ${emptied.item.draft.ticket} is empty.`);
+    if (emptied) throw new Error('title' in emptied.item.draft ? 'the new ticket has no title.' : `the comment for ${emptied.item.draft.ticket} is empty.`);
     if (anyConflict()) {
       const choice = findConflict();
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'resolve conflicts first');
@@ -2441,6 +2625,7 @@ addEventListener('pagehide', () => {
 
 connectEvents({
   channel: deskChannel,
+  current: () => current,
   isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || refused !== null || uploadTargets().some((a) => a.uploads.size > 0 || a.failed.length > 0) || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.

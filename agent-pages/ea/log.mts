@@ -1,4 +1,5 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
+import { draftText } from '../answer.mjs';
 import { TICKET_WARNING } from '../linear.mts';
 import { THREAD_WARNING } from '../slack/thread.mts';
 import { pictureLines } from '../pictures.mts';
@@ -46,8 +47,8 @@ export type PastAnswer = {
   notes: string;
   /** The text of the user, only when he edited the message. */
   message?: string;
-  /** The comment for a ticket: the one that he approved, or his edit of one that he did not. */
-  comment?: { ticket: string; text: string; isApproved: boolean };
+  /** What he approved for Linear, or his edit of what he did not: a comment for `ticket`, or a new ticket without one. */
+  comment?: { ticket?: string; text: string; isApproved: boolean };
   attachments?: (Attachment | AttachmentView)[];
 };
 
@@ -70,11 +71,11 @@ function pastAnswer({ kind, item, answer }: Reply): Omit<PastAnswer, 'key' | 'at
       const { selected, unclear, notes, attachments, approved, message } = answer;
       const picked = Array.isArray(selected) ? selected.filter((s): s is string => typeof s === 'string') : [];
       const files = safeAttachments(attachments);
-      const comment = approved?.comment ?? message;
+      const comment = approved ? draftText(approved) : message;
       return {
         title: item.header, text: item.question, answer: unclear ? ['Asked to explain'] : picked,
         notes: typeof notes === 'string' ? notes : '',
-        ...(item.draft && typeof comment === 'string' && { comment: { ticket: item.draft.ticket, text: comment, isApproved: approved !== undefined } }),
+        ...(item.draft && typeof comment === 'string' && { comment: { ...('ticket' in item.draft && { ticket: item.draft.ticket }), text: comment, isApproved: approved !== undefined } }),
         ...(files.length && { attachments: files }),
       };
     }
@@ -117,7 +118,7 @@ export function submissionLog(answered: Answered): string {
     const name = brief.workstreams.find((ws) => ws.id === message.workstream)?.name ?? message.workstream;
     const { ticket, thread, unlinked } = message;
     out.push(
-      `### Message on ${name}`, '', `- Mode: ${message.mode}`,
+      `### Message on ${name}`, '', `- Mode: ${message.mode}${message.size ? `, ${message.size}` : ''}`,
       ...(ticket ? [`- Ticket: ${ticket.id}, ${ticket.url}. ${TICKET_WARNING}`] : []),
       ...(thread ? [`- Slack thread: ${thread.id}, ${thread.url}. ${THREAD_WARNING}`] : []),
       ...(unlinked ? [`- Took back the link to the Slack thread ${unlinked.id}`] : []),
@@ -146,8 +147,9 @@ export function submissionLog(answered: Answered): string {
         out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
         const choice = unclear ? 'unclear, so ask again' : selected.join(', ') || UNDECIDED;
         out.push(...pictures, `- Choice: ${choice}`);
-        if (approved) out.push(...written(`Comment for ${approved.ticket}, approved`, approved.comment));
-        out.push(...written('Comment, edited by the user and not approved', message));
+        if (approved) out.push(...written('ticket' in approved ? `Comment for ${approved.ticket}, approved` : 'New ticket, approved', draftText(approved)));
+        const isNew = item.draft && 'title' in item.draft;
+        out.push(...written(`${isNew ? 'New ticket' : 'Comment'}, edited by the user and not approved`, message));
         out.push(...written('Notes', answer.notes), ...attachmentLines(answer.attachments));
         if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
         out.push('');

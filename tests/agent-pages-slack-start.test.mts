@@ -7,6 +7,7 @@ import { describe, test, type TestContext } from 'node:test';
 import { claimSubmission } from '../agent-pages/ea/server.mts';
 import { threadRef } from '../agent-pages/slack/thread.mts';
 import { tenantKey, tenantPath } from '../agent-pages/tenant.mts';
+import { fakeLinear, SHOP as SHOP_TEAM, turnOn } from './fake-linear.mts';
 import { ago, type Behaviour, fakeClaude, FRONTEND, INES, INES_DM, shopDay, SUPPORT } from './fake-claude.mts';
 import { cleanUp, questions, startPages, until, workstream } from './page-harness.mts';
 
@@ -21,11 +22,11 @@ const textsIn = (folder: string) =>
     .filter((path) => statSync(path, { throwIfNoEntry: false })?.isFile()).map((path) => [path, readFileSync(path, 'utf8')] as const);
 
 /** Two repositories with a brief, Slack on in both, and a list from one look. The paths of `send` start at the shop. */
-async function setUp(t: TestContext, day: Behaviour = shopDay()) {
+async function setUp(t: TestContext, day: Behaviour = shopDay(), env: Record<string, string> = {}) {
   const bin = realpathSync(mkdtempSync(join(tmpdir(), 'slack-start-')));
   cleanUp(t, async () => rmSync(bin, { recursive: true, force: true }));
   const claude = fakeClaude(bin, day);
-  const pages = await startPages(t, { AGENT_PAGES_CLAUDE: claude.program });
+  const pages = await startPages(t, { ...env, AGENT_PAGES_CLAUDE: claude.program });
   const desk = await pages.brief('desk', workstream('checkout', { name: 'Checkout' }), workstream('search', { name: 'Search' }), workstream('labels', { name: 'Labels', status: 'done' }));
   const atlasDesk = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('maps', { name: 'Maps' }));
   const root = desk.replace(/t\/[^/]+\/ea\/.*/, '');
@@ -61,6 +62,22 @@ async function setUp(t: TestContext, day: Behaviour = shopDay()) {
     deskView: async (url = desk) => (await send(`${url}api/view`)).body,
     sent: (name = 'desk') => { try { return readdirSync(join(pages.folder(name), 'submissions')).filter((file) => file.endsWith('.json')).length; } catch { return 0; } },
   };
+}
+
+/** As `setUp`, with a saved idea whose draft of a ticket is on the brief. */
+async function setUpDraft(t: TestContext) {
+  const scratch = mkdtempSync(join(tmpdir(), 'slack-idea-'));
+  cleanUp(t, async () => rmSync(scratch, { recursive: true, force: true }));
+  const linear = await fakeLinear(t, scratch);
+  const all = await setUp(t, shopDay(), linear.env);
+  await turnOn(new URL(all.shop, all.root).href, SHOP_TEAM);
+  const say = (body: object) => all.send(`${all.desk}api/message`, body);
+  assert.equal((await say({ key: 'save-the-idea', mode: 'later', text: 'Pot sizes' })).status, 200);
+  assert.equal((await say({ key: 'ask-a-ticket', workstream: 'request-1', mode: 'ticket', size: 'short', text: 'Pot sizes' })).status, 200);
+  const draft = { title: 'Pot sizes', text: '', team: 'SHOP', state: 'Backlog', teams: [{ key: 'SHOP', name: 'Shop', states: ['Backlog'] }] };
+  await all.pages.briefWith('desk', { handled: [1, 2] }, workstream('checkout', { name: 'Checkout' }),
+    workstream('request-1', { name: 'Draft of a ticket', questions: [{ id: 'ticket', header: 'New ticket', question: 'Create this ticket?', draft }] }));
+  return { ...all, ideas: async () => (await all.deskView()).saved.map(({ workstream }: any) => workstream) };
 }
 
 test('the name of a thread holds its two numbers and the workspace, and nothing else of its link', () => {
@@ -152,12 +169,43 @@ describe('work on a Slack thread', { concurrency: 4 }, () => {
     assert.equal((await start({ card: card('nothing') })).status, 409);
     assert.equal((await start({ card: 'ffffffffffff/checkout' })).status, 409, 'a card of a desk that is not the newest');
     assert.equal((await start({ card: 5 })).status, 400);
-    assert.equal((await start({}, root)).status, 409, 'no repository is chosen there');
+    assert.equal((await start({}, root)).status, 404, 'no page is there');
     const outside = await fetch(`${shop}slack/api/start`, { method: 'POST', body: '{}' });
     assert.equal(outside.status, 403);
     await send('slack/api/on', { on: false });
     assert.equal((await start({})).status, 409);
     assert.equal(sent(), 0);
+  });
+
+  test('a thread on the draft of a ticket leaves the idea saved, and names it when the draft is dropped', async (t) => {
+    const { pages, start, card, work, ideas, deskView, threads } = await setUpDraft(t);
+    assert.equal((await start({ key: 'link-the-draft', card: card('request-1'), mode: 'auto', text: 'Guests ask for it' })).status, 200);
+    const { message } = pages.submission('desk', 3).submission;
+    assert.deepEqual([message.isNew, message.thread.id], [false, threads.refund]);
+    assert.deepEqual([await ideas(), await work()], [['request-1'], ['Draft of a ticket', true, false]]);
+    await pages.briefWith('desk', { handled: [3] }, workstream('checkout', { name: 'Checkout' }));
+    const { saved: [idea], offBrief } = await deskView();
+    assert.deepEqual([idea.workstream, idea.words.map(({ text, thread }: any) => [text, thread.id]), offBrief], ['request-1', [['Guests ask for it', threads.refund]], []]);
+    assert.deepEqual(await work(), ['Pot sizes', false, true]);
+  });
+
+  test('a link that says build starts the idea of the card, and is no new request for the thread', async (t) => {
+    const { pages, start, card, ideas, sent, desk } = await setUpDraft(t);
+    const words = { mode: 'build', text: 'Build it' };
+    const linked = await start({ key: 'link-the-draft', card: card('request-1'), ...words });
+    assert.deepEqual(linked, { status: 200, body: { href: `${new URL(desk).pathname}#request-1` } });
+    const { message, howToAnswer } = pages.submission('desk', 3).submission;
+    assert.deepEqual([message.isNew, await ideas()], [true, []]);
+    assert.match(howToAnswer, /With it he links the Slack thread .* to this work/);
+    assert.deepEqual(await start({ key: 'link-it-again', card: card('request-1'), ...words }), linked);
+    assert.deepEqual(await start({ key: 'as-new-work', ...words }), { status: 409, body: 'this thread is already in work' });
+    assert.equal(sent(), 3);
+  });
+
+  test('no thread goes along with the request for a ticket', async (t) => {
+    const { start, card, sent } = await setUpDraft(t);
+    assert.deepEqual(await start({ card: card('request-1'), mode: 'ticket', size: 'short' }), { status: 400, body: 'only work that begins now can take a thread' });
+    assert.equal(sent(), 2);
   });
 
   test('the message route of a brief takes no thread', async (t) => {

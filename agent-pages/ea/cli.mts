@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   announce,
@@ -10,6 +10,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  printWarnings,
   pushFolder,
   readJsonFile,
   runCli,
@@ -17,16 +18,17 @@ import {
 } from '../client.mts';
 import { detectPane } from '../hosts.mts';
 import { HttpError } from '../http.mts';
+import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
-import { parseBrief, unaskedWaits } from './brief.mts';
+import { briefWarnings } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
-import { claimParallel, noteSaid } from './parallel.mts';
+import { claimParallel, hasParallelNews, noteSaid } from './parallel.mts';
 import {
   allSubmissions,
   approvalIn,
@@ -34,13 +36,16 @@ import {
   deskFacts,
   deskPath,
   hasBrief,
+  hasUnclaimed,
   listDesks,
   newestDesk,
+  putOffIn,
   requireSubmission,
+  takeApproval,
 } from './server.mts';
-import { claimStars, noteStarsSaid } from './stars.mts';
+import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
-import { acquireWaiter, liveWaiters, stopWaiters } from '../waiter.mts';
+import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
   ea-page next [<dir>]
@@ -56,6 +61,8 @@ const USAGE = `usage:
       It prints each address of the page, the one to give the user first,
       followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
+      It warns about each field that the page ignores, and each file or line of
+      a "context" that is not there.
       It warns when a workstream waits on the user but has no item for him, and
       once for each dropped item on which he had typed text and not sent it. The
       page keeps such a text for him, and it answers nothing.
@@ -72,17 +79,26 @@ const USAGE = `usage:
   ea-page fold <dir> <request> <workstream>
       Continue the conversation of a request, or of a workstream that is off
       the brief, in another workstream of the brief.
-  ea-page approved <dir> <submission> <workstream>/<question> <folder>
+  ea-page approved <dir> <submission> <workstream>/<question> <folder> [--create]
       Write the comment that the user approved in <submission>, word for word,
       to a new file in <folder>, and print that file, the id for the comment,
       the ticket, the state the ticket must still have, the new state if he
       approved one, and his notes, as JSON. Exit 1 when no approval stands, and
-      delete the file of an earlier run: then post nothing.
+      delete the files of an earlier run: then post nothing.
+      "argsFile" sets the shell array "args" to the arguments that linear needs
+      for the new state, so that no shell reads a name as anything else.
+      For a new ticket it prints its title, team, state and person, and the
+      paths of two files. Only --create writes them, "file" with the text and
+      "argsFile" with all arguments of linear issue create, and only once for
+      each approval, because a create whose reply was lost can have made the
+      ticket. After that it says how to look for it.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
       in a conversation. Exit 2 if the timeout passes first. Refuses to
-      start if another wait already runs on <dir>, unless --replace is given.
+      start if another wait already runs on <dir>, unless --replace is given,
+      which ends that wait with exit 143. Exit 1, with nothing taken, once
+      Herdr no longer has the terminal of this wait.
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
       "Work in parallel" on or off, and "stars" when he starred cards or took
@@ -180,9 +196,18 @@ async function brief(args: string[]): Promise<number> {
     ...(handled.length && { handled }),
     brief: content,
   });
-  for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
+  printWarnings(() => briefWarnings(content));
   for (const key of (pushed.kept as string[] | undefined) ?? []) {
     console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
+  }
+  for (const key of (pushed.laterDropped as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is off the brief, but the user had put it off to answer later. If you still need his answer, push it again word for word, and it is under Later as before.`);
+  }
+  for (const key of (pushed.laterReworded as string[] | undefined) ?? []) {
+    console.error(`warning: the user had put off "${key}", and its new words wait on him again. Change the words of such an item only when you ask for something else.`);
+  }
+  for (const key of (pushed.laterAgain as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.`);
   }
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
@@ -215,19 +240,45 @@ async function fold(args: string[]): Promise<number> {
 }
 
 function approved(args: string[]): number {
+  const isCreating = hasFlag(args, '--create');
   const [dirArg, number, key, folder] = positional(args, 4);
   if (!/^\d+$/.test(number)) throw new UsageError('<submission> is a number, such as 3');
   if (!/^[\w.-]+\/[\w.-]+$/.test(key)) throw new UsageError('the item is <workstream>/<question>');
   // No id holds a "+", so no two approvals share a file.
   const file = join(resolve(folder), `${Number(number)}+${key.replace('/', '+')}.md`);
+  const argsFile = file.replace(/md$/, 'args.sh');
+  const writeArgs = (args: string[], setup = '') => writeFileSync(argsFile, `${setup}args=(${args.map(shellQuote).join(' ')})\n`, { flag: 'wx' });
   // Before any check, so that no refusal leaves a text that he took back.
-  rmSync(file, { force: true });
+  for (const old of [file, argsFile]) rmSync(old, { force: true });
   const dir = deskDir(dirArg);
   const refusal = refusalFor(dir, caller());
   if (refusal) throw new Error(refusal);
-  const { comment, ...update } = approvalIn(dir, Number(number), key);
+  // The EA pastes the printed paths between single quotes, and JSON prints these characters in another way.
+  if (/['"\\\p{Cc}]/u.test(file)) {
+    throw new Error('the path of this folder has a quote, a backslash or a control character, which breaks the next command. The approval is as it was: run this again with another folder');
+  }
+  // An approval is good for one create, so it is not used up for files that cannot be written.
+  accessSync(resolve(folder), constants.W_OK | constants.X_OK);
+  const approval = approvalIn(dir, Number(number), key);
+  if ('title' in approval) {
+    const { text, title, team, state, person, note, submissionNote } = approval;
+    if (isCreating) {
+      takeApproval(dir, Number(number), key, title);
+      writeFileSync(file, text, { flag: 'wx' });
+      writeArgs([
+        `--title=${title}`, `--description-file=${file}`, `--team=${team}`, `--state=${state}`,
+        ...(person === NOBODY ? [] : [`--assignee=${person === ME ? '@me' : person}`]),
+        '--no-use-default-template', '--no-input',
+      ], 'export LINEAR_ISSUE_CREATE_ASSIGN_SELF=never\n');
+    }
+    console.log(JSON.stringify({ file, argsFile, title, team, state, person, note, submissionNote }, null, 2));
+    return 0;
+  }
+  if (isCreating) throw new UsageError('--create is only for a new ticket');
+  const { comment, ...update } = approval;
   writeFileSync(file, comment, { flag: 'wx' });
-  console.log(JSON.stringify({ file, ...update }, null, 2));
+  if (update.to) writeArgs([`--state=${update.to}`]);
+  console.log(JSON.stringify({ file, ...(update.to && { argsFile }), ...update }, null, 2));
   return 0;
 }
 
@@ -271,6 +322,17 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const claimAnswers = () => {
+    const found = claimSubmission(dir);
+    if (!found) return null;
+    try {
+      const putOff = putOffIn(dir);
+      return { ...found, ...(putOff.length && { putOff }) };
+    } catch {
+      // The submission is claimed now, so it has to be printed.
+      return found;
+    }
+  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -278,8 +340,12 @@ async function wait(args: string[]): Promise<number> {
     recordEa(dir);
   }
   try {
-    return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
+    return await poll(timeout, 'nothing submitted yet', async () => {
+      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow));
+      if (isNews) await requireTerminal();
+      // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
+      const found = claimInPlace(dir, me, () =>
+        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
@@ -299,7 +365,7 @@ async function handover(args: string[]): Promise<number> {
   if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
   const info = await ensureServer();
   const { terminal } = readHandover(dir)!.from;
-  if (place === 'asked') await stopWaiters(dir, terminal);
+  if (place === 'asked') await stopWaiters(dir, liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
   const desk = shellQuote(dir);
   try {
     await call(info, 'ea/api/handover', { dir, note: resolve(note), pid: claudePid(), terminal });

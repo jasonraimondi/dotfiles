@@ -2,13 +2,15 @@ import { formatWaiter, type LiveWaiter } from '../waiter.mts';
 import type { Task } from './brief.mts';
 import { MOST_AT_ONCE } from './parallel.mts';
 
-type Submission = { n: number; path: string; message?: { workstream: string; mode: string } };
+type Submission = { n: number; path: string; message?: { workstream: string; mode: string; size?: string } };
 export type DeskFacts = {
   /** Submissions no `wait` has claimed. */
   unread: Submission[];
   /** Claimed submissions that no brief has marked handled. */
   unhandled: Submission[];
   open: number;
+  /** The keys of the items that the user put off, which `open` leaves out. */
+  putOff: string[];
   /** Decisions made without the user that he has not vetoed. */
   vetoable: number;
   drafts: number;
@@ -40,14 +42,14 @@ function reason({ after, waitsOn }: DeskTask, star: string): string {
 }
 
 const what = ({ n, message }: Submission) =>
-  message ? `submission ${n}, a message on ${message.workstream} (mode ${message.mode}),` : `submission ${n},`;
+  message ? `submission ${n}, a message on ${message.workstream} (mode ${[message.mode, message.size].filter(Boolean).join(', ')}),` : `submission ${n},`;
 
 /**
  * What a session that picks the desk up has to know, most urgent first. The pids in `waiters` come
  * before the work, because another session may already be doing it.
  */
 export function nextLines(
-  { unread, unhandled, open, vetoable, drafts, requests, saved, parallel, starred, latestBrief, tasks }: DeskFacts,
+  { unread, unhandled, open, putOff, vetoable, drafts, requests, saved, parallel, starred, latestBrief, tasks }: DeskFacts,
   waiters: LiveWaiter[],
   handover: { alone: boolean; lines: string[] } = { alone: false, lines: [] },
 ): string[] {
@@ -83,7 +85,7 @@ export function nextLines(
     ...(room ? ready.map((t) => `do start task ${t.id}: ${about(t)}`) : []),
   ];
   // He may still send a draft when nothing is open, such as a veto of a decision.
-  const expected = open ? 'items are open' : drafts ? 'a draft is not sent' : '';
+  const expected = open || putOff.length ? 'items are open' : drafts ? 'a draft is not sent' : '';
   if (expected && !waiters.length) lines.push(`do start a wait: ${expected} and no wait is running`);
   if (open) lines.push(`wait ${open} open for the user`);
   lines.push(
@@ -91,6 +93,7 @@ export function nextLines(
     ...todo.filter(blocked).map((t) => `wait task ${t.id}: ${about(t)}`),
     ...doing.map((t) => `note task ${t.id} is in work: ${about(t)}`),
   );
+  if (putOff.length) lines.push(`note he put off ${putOff.join(', ')}: unanswered, so it approves nothing. Keep it on the brief word for word, and do not ask again or remind him`);
   if (saved) lines.push(`note ${saved} ${saved === 1 ? 'idea' : 'ideas'} the user saved for later on this desk`);
   if (lines.length === 0 && !drafts) lines.push('note nothing to do');
   if (parallel) lines.push(`note "Work in parallel" is on: at most ${MOST_AT_ONCE} tasks in work at once. It approves no task, merge, install or message`);

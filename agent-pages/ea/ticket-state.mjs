@@ -8,7 +8,7 @@ const MAX_STATE = 20;
 
 /**
  * The numbers of the tickets that a workstream works on or drafts an update for.
- * @param {{ tickets?: string[]; questions: { draft?: { ticket: string } }[] }} ws
+ * @param {{ tickets?: string[]; questions: { draft?: { ticket?: string; title?: string } }[] }} ws
  * @returns {string[]}
  */
 export const ticketsOf = ({ tickets = [], questions }) => [...tickets, ...questions.flatMap(({ draft }) => draft?.ticket ?? [])];
@@ -17,8 +17,9 @@ export const ticketsOf = ({ tickets = [], questions }) => [...tickets, ...questi
 export const isFresh = (age) => Math.abs(age) < FRESH_MS;
 
 /** How the two disagree, in words. Empty when they agree, or when the state of the ticket is old or not known. */
-export function difference({ status, tasks }, ticket, age) {
-  if (!ticket || !isFresh(age)) return '';
+export function difference({ status, tasks, isTicketCard = false }, ticket, age) {
+  // Such a card is done once the ticket exists, and says nothing of the work.
+  if (isTicketCard || !ticket || !isFresh(age)) return '';
   const { type } = ticket;
   // The line shows the whole name too, and has room for only so many words here.
   const state = ticket.state.length > MAX_STATE ? `${ticket.state.slice(0, MAX_STATE)}…` : ticket.state;

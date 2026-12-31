@@ -58,16 +58,15 @@ export class Inbox {
     this.#tenants = tenants;
   }
 
-  /**
-   * Whether it is on for the tenant with this key, or for any of them. One that the pages no longer list does not count,
-   * because the user could not turn it off there.
-   */
-  isOn(key: string | null): boolean {
-    const on = Object.entries(readChoices()).filter(([of, choice]) => choice.on && (key === null || of === key)).map(([of]) => of);
-    return on.length > 0 && this.#tenants().some((tenant) => on.includes(tenantKey(tenant)));
+  /** The keys of the tenants that have it on. One that the pages no longer list does not count, because the user could not turn it off there. */
+  #tenantsOn(): string[] {
+    const choices = readChoices();
+    return this.#tenants().map(tenantKey).filter((key) => choices[key]?.on);
   }
 
-  view(key: string | null): View {
+  isOn = (key: string) => this.#tenantsOn().includes(key);
+
+  view(key: string): View {
     if (!this.isOn(key)) return { on: false };
     const now = Date.now();
     const isLooking = this.#running !== null;
@@ -90,18 +89,18 @@ export class Inbox {
   }
 
   /** Begins a look, unless one runs or began just now. */
-  check(key: string | null): void {
+  check(key: string): void {
     const view = this.view(key);
     if (view.on && view.canCheck) void this.#look();
   }
 
   #forgetIfOff(): void {
-    if (!this.isOn(null)) this.stop();
+    if (!this.#tenantsOn().length) this.stop();
   }
 
   /** Nothing tells the server or the open tabs that a tenant left the pages, so this looks for it until there is nothing to forget. */
   #watchTenants(): void {
-    const tenantsOn = () => Object.keys(readChoices()).filter((key) => this.isOn(key)).join();
+    const tenantsOn = () => this.#tenantsOn().sort().join();
     let before = tenantsOn();
     clearInterval(this.#watch);
     this.#watch = setInterval(() => {
@@ -164,7 +163,7 @@ function workOn({ threads }: Look, cards: ThreadCard[], start: Links): Record<st
 }
 
 /** Gives a thread of the list that the server has now, unless a card already works on it. */
-function findThread(id: unknown, tenant: string | null, root: string): ThreadRef {
+function findThread(id: unknown, tenant: string, root: string): ThreadRef {
   const view = inbox.view(tenant);
   if (!view.on) throw new HttpError(409, 'Slack is off');
   if (!view.seen) throw new HttpError(409, 'the server has no list now, so check Slack first');
@@ -179,15 +178,14 @@ let listed: () => string[] = () => [];
 const inbox = new Inbox(() => tabs?.send(CHANNEL, { kind: 'look' }), () => listed());
 
 async function handle({ req, res, path, tenant, site }: Parameters<Page['handle']>[0]): Promise<void> {
+  if (tenant === null) return sendText(res, 404, 'not found');
   const at = site.base + MOUNT;
   if (req.method === 'POST' && !fromPage(req)) throw new HttpError(403, 'only the page may do that');
-  const owner = site.tenants().find((t) => tenantKey(t) === tenant);
   const sendView = () => {
     const view = inbox.view(tenant);
     if (!view.on) return sendJson(res, { on: false, links: { settings: { href: `${site.base}settings`, method: 'GET' } } satisfies Links });
     const { canCheck, ...shown } = view;
-    // The page of all tenants has no repository to begin with, so nothing starts there.
-    const start: Links = owner ? { start: { href: `${at}api/start`, method: 'POST' } } : {};
+    const start: Links = { start: { href: `${at}api/start`, method: 'POST' } };
     return sendJson(res, {
       ...shown,
       ...(shown.seen && {
@@ -209,12 +207,12 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
       return sendView();
     case 'POST api/start': {
       const body = await readJsonBody(req);
-      if (!owner) throw new HttpError(409, 'open a repository first');
       return sendJson(res, sendThread(site, req, body, () => findThread(body.thread, tenant, site.root)));
     }
     case 'GET api/on':
     case 'POST api/on': {
-      // The choice is that of one tenant, so the settings of all of them can only say so.
+      const owner = site.tenants().find((t) => tenantKey(t) === tenant);
+      // Without a link the settings say where the user can choose.
       if (!owner && req.method === 'GET') return sendJson(res, { links: {} });
       if (!owner) throw new HttpError(404, 'no such tenant');
       const key = tenantKey(owner);
@@ -241,7 +239,7 @@ export const slackPage: Page = {
     listed = tenants;
   },
   stop: () => inbox.stop(),
-  // Always 0: the same thread shows in each tenant that has it on, so a count of its own would be added up several times.
+  // Always 0: the same thread shows in each tenant that has it on, so a number on each circle would look like several threads.
   waiting: (tenant) => (inbox.isOn(tenant) ? 0 : null),
   tenants: () => [],
   tellLive() {},

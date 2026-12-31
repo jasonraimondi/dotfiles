@@ -50,6 +50,15 @@ export function readJsonFile(file: string): unknown {
   }
 }
 
+/** Prints what a push that went through should have said. It never fails, because the agent would push again. */
+export function printWarnings(warnings: () => string[]): void {
+  try {
+    for (const warning of warnings()) console.error(`warning: ${warning}`);
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+  }
+}
+
 function realOrResolved(path: string): string {
   const abs = resolve(path);
   try {
@@ -100,12 +109,12 @@ export function parseTimeout(timeout: string | undefined): number {
 export async function poll(
   timeout: number | string | undefined,
   pending: string | (() => string),
-  check: () => number | undefined,
+  check: () => number | undefined | Promise<number | undefined>,
 ): Promise<number> {
   const seconds = typeof timeout === 'number' ? timeout : parseTimeout(timeout);
   const deadline = Date.now() + seconds * 1000;
   for (;;) {
-    const code = check();
+    const code = await check();
     if (code !== undefined) return code;
     if (Date.now() >= deadline) {
       console.error(typeof pending === 'function' ? pending() : pending);
@@ -251,7 +260,8 @@ export async function ensureServer(): Promise<ServerInfo> {
     for (;;) {
       const over = child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline;
       const info = await running();
-      if (info?.version === current) return info;
+      // The code can change while the server starts, and then it has another version than this command.
+      if (info && (info.version === current || info.pid === child.pid)) return info;
       if (over) break;
       await sleep(100);
     }
@@ -292,6 +302,12 @@ export async function openPage(path: string): Promise<void> {
   }
 }
 
+/** Exits once stdout is written. `process.exit` alone cuts what a pipe has not taken yet. */
+function exit(code: number): void {
+  process.stdout.once('error', () => process.exit(code));
+  process.stdout.write('', () => process.exit(code));
+}
+
 /** Runs one command of a page and exits with its code. `stop` and `serve` are the same for each page. */
 export async function runCli(
   name: string,
@@ -311,11 +327,11 @@ export async function runCli(
       const info = await running();
       if (info) await stopServer(info);
     } else if (command !== undefined && Object.hasOwn(commands, command)) {
-      process.exit(await commands[command](args));
+      return exit(await commands[command](args));
     } else {
       throw new UsageError(command ? `unknown command ${command}` : 'no command');
     }
-    process.exit(0);
+    exit(0);
   } catch (err) {
     console.error(`${name}: ${(err as Error).message}`);
     if (err instanceof UsageError) console.error(usage);

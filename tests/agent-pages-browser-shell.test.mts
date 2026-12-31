@@ -9,7 +9,7 @@ import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 import {
-  action, type Browser, caret, chrome, decision, focused, guard, installIn, NOTES, type Page, pasteFile, questions, settled, startBrowser,
+  action, type Browser, caret, chrome, decision, focused, guard, installIn, linkOnOtherSite, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
@@ -32,17 +32,17 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       browser.page(t, shop),
       browser.page(t, shop, { width: 390 }),
     ]);
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
-    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
+    await until(() => tenantCircles(phone), ['AT', 'BL', 'SH']);
 
     const shopPath = new URL(shop).pathname;
     await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
-    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(desktop), ['SH', 'AT', 'BL']);
     assert.equal(await desktop.eval(() => location.pathname), shopPath, 'drag suppresses link navigation');
-    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(phone), ['SH', 'AT', 'BL']);
 
     await desktop.reload();
-    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(desktop), ['SH', 'AT', 'BL']);
 
     // Normal click without drag navigates immediately to the clicked tenant.
     const blogTenantPath = new URL('../..', blog).pathname;
@@ -50,30 +50,30 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await desktop.until((prefix) => location.pathname.startsWith(prefix), true, blogTenantPath);
   });
 
-  test('Alt+Arrow keys reorder a focused tenant, keep focus, never move past All, and persist', async (t) => {
+  test('Alt+Arrow keys reorder a focused tenant, keep focus, never move past the first link, and persist', async (t) => {
     const pages = await startPages(t);
     const { shop } = await threeTenantBriefs(pages);
     const [desktop, other] = await Promise.all([browser.page(t, shop), browser.page(t, shop)]);
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
 
     await desktop.eval(() => document.querySelector<HTMLElement>('#tenants a[data-tenant^="shop-"]')!.focus());
     await desktop.press('ArrowUp', { alt: true });
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    await until(() => tenantCircles(desktop), ['AT', 'SH', 'BL']);
     assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
 
     await desktop.press('ArrowUp', { alt: true });
-    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(desktop), ['SH', 'AT', 'BL']);
     await desktop.press('ArrowUp', { alt: true });
-    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL'], 'All stays pinned first');
+    assert.deepEqual(await tenantCircles(desktop), ['SH', 'AT', 'BL'], 'nothing goes above the first tenant');
     assert.match(await desktop.eval(() => (document.activeElement as HTMLElement)?.dataset.tenant ?? ''), /^shop-/);
-    await until(() => tenantCircles(other), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(other), ['SH', 'AT', 'BL']);
 
     await desktop.press('ArrowRight', { alt: true });
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
-    await until(() => tenantCircles(other), ['All', 'AT', 'SH', 'BL']);
+    await until(() => tenantCircles(desktop), ['AT', 'SH', 'BL']);
+    await until(() => tenantCircles(other), ['AT', 'SH', 'BL']);
 
     await desktop.reload();
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'SH', 'BL']);
+    await until(() => tenantCircles(desktop), ['AT', 'SH', 'BL']);
   });
 
   test('touch dragging on the mobile horizontal tenant strip reorders and syncs to desktop', async (t) => {
@@ -83,18 +83,18 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       browser.page(t, shop, { width: 390, touch: true }),
       browser.page(t, shop),
     ]);
-    await until(() => tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(phone), ['AT', 'BL', 'SH']);
     const shopPath = new URL(shop).pathname;
 
     // A quick touch swipe does not start dragging (leaves native touch scrolling unobstructed).
     await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true });
-    assert.deepEqual(await tenantCircles(phone), ['All', 'AT', 'BL', 'SH']);
+    assert.deepEqual(await tenantCircles(phone), ['AT', 'BL', 'SH']);
 
     // Holding for a long press activates touch drag to reorder and syncs to desktop.
     await phone.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { touch: true, longPressMs: 320 });
-    await until(() => tenantCircles(phone), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(phone), ['SH', 'AT', 'BL']);
     assert.equal(await phone.eval(() => location.pathname), shopPath, 'touch drag suppresses tap navigation');
-    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(desktop), ['SH', 'AT', 'BL']);
   });
 
   test('a finger that lands beside a tenant circle opens that tenant, and the next tenant shows at the edge of a phone', async (t) => {
@@ -108,7 +108,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       return { target: [target.width, target.height], next: [next.x - target.x, next.y - target.y], circle: [circle.width, circle.height], room: nextCircle.x - circle.right };
     });
     const [phone, desktop] = await Promise.all([browser.page(t, url, { width: 390, touch: true }), browser.page(t, url)]);
-    for (const page of [phone, desktop]) await until(async () => (await tenantCircles(page)).length, 10);
+    for (const page of [phone, desktop]) await until(async () => (await tenantCircles(page)).length, 9);
     assert.deepEqual(await sizes(phone), { target: [52, 52], next: [52, 0], circle: [36, 36], room: 16 });
     assert.deepEqual(await sizes(desktop), { target: [49, 44], next: [0, 44], circle: [32, 32], room: -32 });
     assert.equal(await phone.eval(() => [...document.querySelectorAll('#tenants .circle')].filter((circle) => {
@@ -124,10 +124,10 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const pages = await startPages(t);
     const { shop } = await threeTenantBriefs(pages);
     const desktop = await browser.page(t, shop);
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
 
     const held = await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]', { hold: true });
-    await until(() => tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(desktop), ['SH', 'AT', 'BL']);
     assert.deepEqual(
       await desktop.eval(() => [
         document.querySelector('#tenants')!.hasAttribute('data-dragging'),
@@ -141,13 +141,13 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await pages.briefIn('/projects/shop', 'shop-desk', workstream('checkout', { ...decision, headline: 'Updated mid-drag.' }));
     await until(() => desktop.texts('.headline'), ['Updated mid-drag.']);
     assert.equal(await desktop.eval(() => document.querySelector('#tenants')!.hasAttribute('data-dragging')), true);
-    assert.deepEqual(await tenantCircles(desktop), ['All', 'SH', 'AT', 'BL']);
+    assert.deepEqual(await tenantCircles(desktop), ['SH', 'AT', 'BL']);
 
     // Fail the reorder POST on drop and confirm the rail re-syncs cleanly back to the server order.
     const failed = desktop.fault('api/tenants/order', 500);
     await held.release();
     await failed.hit();
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
     assert.equal(await desktop.eval(() => document.querySelector('#tenant-drag-ghost')), null);
   });
 
@@ -155,7 +155,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const pages = await startPages(t);
     const { shop } = await threeTenantBriefs(pages);
     const desktop = await browser.page(t, shop);
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
 
     await desktop.eval(() => {
       const real = window.fetch;
@@ -169,14 +169,14 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(() => desktop.texts('.headline'), ['Older server.']);
     await desktop.until(() => document.querySelector('#tenants')!.hasAttribute('data-reorder'), false);
     await desktop.drag('#tenants a[data-tenant^="shop-"]', '#tenants a[data-tenant^="atlas-"]');
-    assert.deepEqual(await tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    assert.deepEqual(await tenantCircles(desktop), ['AT', 'BL', 'SH']);
   });
 
   test('a single in-flight tenant reorder flushes via sendBeacon on pagehide', async (t) => {
     const pages = await startPages(t);
     const { shop } = await threeTenantBriefs(pages);
     const desktop = await browser.page(t, shop);
-    await until(() => tenantCircles(desktop), ['All', 'AT', 'BL', 'SH']);
+    await until(() => tenantCircles(desktop), ['AT', 'BL', 'SH']);
 
     await desktop.eval(() => {
       (window as any).__beacons = [];
@@ -197,7 +197,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.ok(beacons[0].endsWith('/api/tenants/order'));
 
     const fresh = await browser.page(t, shop);
-    await until(() => tenantCircles(fresh), ['All', 'SH', 'AT', 'BL']);
+    await until(() => tenantCircles(fresh), ['SH', 'AT', 'BL']);
   });
 
   test('SSE asset-version hello auto-reloads a clean tab, shows sticky reload banner on a dirty tab, and displays reconnecting banner during server restart', async (t) => {
@@ -415,10 +415,10 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', decision));
     const page = await browser.page(t, await pages.briefIn('/projects/shop', 'shop-desk', workstream('api', decision)));
     pages.herdr.snapshot(terminal('t1', '/projects/blog', blocked('one')), terminal('t2', '/projects/blog', blocked('Which?', 'question')));
-    await until(() => page.texts('#tenants .blocked'), ['2', '2']);
+    await until(() => page.texts('#tenants .blocked'), ['2']);
     assert.deepEqual(
       await page.eval(() => [...document.querySelectorAll('#tenants a')].map((a) => a.getAttribute('aria-label'))),
-      ['All tenants, 2 waiting on you, 2 blocked', 'blog, 1 waiting on you, 2 blocked', 'shop, 1 waiting on you'],
+      ['All open briefs and grills', 'blog, 1 waiting on you, 2 blocked', 'shop, 1 waiting on you'],
     );
     assert.deepEqual(await rows(page), []);
   });
@@ -430,7 +430,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await pages.briefIn('/projects/blog', 'blog-desk', workstream('posts', doing));
     const shop = await pages.briefIn('/projects/shop', 'shop-desk', workstream('api', decision));
     const [moving, still] = await Promise.all([browser.page(t, shop, { motion: true }), browser.page(t, shop, { width: 390 })]);
-    const circles = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLElement>('#tenants a')].map((a) => {
+    const circles = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLElement>('#tenants a[data-tenant]')].map((a) => {
       const ring = getComputedStyle(a.querySelector('.circle')!, '::after');
       return [a.getAttribute('aria-label'), a.title, ring.content === 'none' ? 'no ring' : ring.borderTopStyle];
     }));
@@ -438,7 +438,6 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
       .filter((a) => (a.effect as KeyframeEffect).target!.matches('#tenants *') && a.playState === 'running').length);
     const places = (page: Page) => page.eval(() => [...document.querySelectorAll('#tenants a, #tenants .circle')].map((e) => JSON.stringify(e.getBoundingClientRect())));
     const quiet = [
-      ['All tenants, 1 waiting on you, 2 tasks in progress', 'All tenants, 2 tasks in progress', 'dashed'],
       ['atlas', 'atlas', 'no ring'],
       ['blog, 2 tasks in progress', 'blog, 2 tasks in progress', 'dashed'],
       ['shop, 1 waiting on you', 'shop', 'no ring'],
@@ -452,12 +451,11 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     pages.herdr.snapshot(terminal('t1', '/projects/shop', { app: 'agy', state: 'working' }));
     for (const page of [moving, still]) {
       await until(() => circles(page), [
-        ['All tenants, 1 waiting on you, 1 agent working, 2 tasks in progress', 'All tenants, 1 agent working, 2 tasks in progress', 'solid'],
-        ...quiet.slice(1, 3),
+        ...quiet.slice(0, 2),
         ['shop, 1 waiting on you, 1 agent working', 'shop, 1 agent working', 'solid'],
       ]);
     }
-    assert.deepEqual([await turning(moving), await turning(still)], [2, 0]);
+    assert.deepEqual([await turning(moving), await turning(still)], [1, 0]);
     assert.deepEqual(await Promise.all([moving, still].map(places)), before);
     assert.equal(await moving.eval(() => document.querySelector('#tenants-live')?.textContent ?? ''), '');
 
@@ -687,7 +685,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     block(pages, 't2', blocked('Which?', 'question'), 2_000);
     for (const tab of tabs) await until(async () => (await rows(tab)).length, 2);
     await until(sent, [['Blocked on permission', 't1 agy in shop'], ['Waiting on an answer', 't2 agy in shop']]);
-    await sleep(200);
+    await sleep(1_500);
     assert.equal((await sent()).length, 2);
 
     const later = await browser.page(t, url, { context: first, waitForEventSource: false });
@@ -695,8 +693,137 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     for (const tab of tabs) await tab.close();
     // A new copy of the script knows of no alert, like the page after a reload.
     await later.eval(async () => (await import(new URL('../../attention.js?again', location.href).href)).refreshAttention());
-    await sleep(200);
+    await sleep(1_500);
     assert.deepEqual(await later.eval(() => (window as any).__sent), []);
+  });
+
+  test('a notification of a blocked agent waits a moment for its repository, and the banner does not', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const grill = await pages.round('named-grill', questions('a'));
+    // The brief lists these agents, so its banner shows them also while their folder is not known.
+    const sessions = ['t1', 't2', 't3', 't4'].map((address) => ({ terminal: address, name: address, state: 'working', detail: 'helps' }));
+    const page = await browser.page(t, await pages.brief('named', workstream('api', { ...decision, sessions })), { before: () => {
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(_: string, { body }: { body: string }) { localStorage.setItem('sent', `${localStorage.getItem('sent') ?? ''}${body}. `); }
+        close() {}
+      };
+    } });
+    const sent = () => page.eval(() => localStorage.getItem('sent'));
+    const named = async () => (await rows(page)).map((row) => row.includes('in shop'));
+
+    pages.herdr.slowGet('t1', 1.5);
+    block(pages, 't1', blocked('one'), 1_000);
+    await until(named, [false]);
+    await until(sent, 't1 agy in shop. ');
+
+    pages.herdr.slowGet('t2', 4.5);
+    block(pages, 't2', blocked('two'), 2_000);
+    await until(sent, 't1 agy in shop. t2 agy. ');
+    await until(named, [true, true]);
+    pages.herdr.status('t3', blocked('three'), 3_000);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. ');
+
+    // Only its folder says that this one belongs here.
+    pages.herdr.slowGet('t5', 1);
+    block(pages, 't5', blocked('five'), 3_500);
+    await until(() => page.eval(() => document.querySelector('#tenants-live')?.textContent), 'Blocked on permission: t5 agy');
+    pages.herdr.status('t5', null);
+    await until(async () => (await rows(page)).length, 3);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. ');
+
+    pages.herdr.slowGet('t4', 1.5);
+    block(pages, 't4', blocked('four'), 4_000);
+    await until(named, [true, true, false, false]);
+    await page.eval((url) => { location.href = url; }, grill);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. t4 agy in shop. ');
+    await sleep(1_500);
+    assert.equal(await sent(), 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. t4 agy in shop. ');
+  });
+
+  test('a tab of any tenant tells the news of another once, and none tells what one of them shows', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const ask = (...ids: string[]) => workstream('api', { actions: ids.map((id) => ({ id, text: `Do ${id}.` })) });
+    const spy = () => {
+      (window as any).__sent = [];
+      (window as any).Notification = class {
+        static permission = 'granted';
+        title: string;
+        constructor(title: string) { this.title = title; (window as any).__sent.push(this); }
+        close() {}
+      };
+    };
+    const desks = [await pages.briefIn('/projects/atlas', 'atlas-desk', ask()), await pages.briefIn('/projects/shop', 'shop-desk', ask())];
+    const grill = await pages.round('shop-grill', questions('a'));
+    const atlas = await browser.page(t, desks[0], { before: spy });
+    const shop = await browser.page(t, desks[1], { context: atlas, waitForEventSource: false, before: spy });
+    const grills = await browser.page(t, grill, { context: atlas, waitForEventSource: false, before: spy });
+    for (const tab of [shop, grills]) await tab.eval(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); });
+    const sent = async () => (await Promise.all([atlas, shop, grills].map((tab) => tab.eval(() => (window as any).__sent.map((n: { title: string }) => n.title))))).flat().sort();
+
+    await pages.briefIn('/projects/atlas', 'atlas-desk', ask('one'));
+    await until(() => atlas.texts('.item h4'), ['Do one.']);
+    await sleep(1_500);
+    assert.deepEqual(await sent(), [], 'the user sees it in the tab of atlas');
+
+    const blog = await pages.round('blog-grill', questions('b'), '/projects/blog');
+    await until(sent, ['blog-grill: your turn']);
+    await pages.briefIn('/projects/blog', 'blog-desk', ask('two'));
+    pages.herdr.status('t9', { app: 'agy', cwd: '/', state: 'blocked', kind: 'permission', msg: 'deploy --key hunter2' });
+    await until(sent, ['Blocked on permission', 'blog-desk: waiting on you', 'blog-grill: your turn']);
+    for (const tab of [atlas, shop, grills]) assert.deepEqual(await rows(tab), [], 'the banner is only for the agents of its tenant');
+    await sleep(1_500);
+    assert.equal((await sent()).length, 3);
+
+    for (const tab of [atlas, shop, grills]) await tab.eval(() => (window as any).__sent.find((n: { title: string }) => n.title === 'blog-grill: your turn')?.onclick());
+    const { pathname, hash } = new URL(blog);
+    await until(async () => (await Promise.all([atlas, shop, grills].map((tab) => tab.eval(() => location.pathname + location.hash).catch(() => '')))).includes(pathname + hash), true);
+  });
+
+  test('the only tab tells the news also when it leaves its page just after it heard of them', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('one', questions('a')), { before: () => {
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(title: string) { localStorage.setItem('sent', `${localStorage.getItem('sent') ?? ''}${title}. `); }
+        close() {}
+      };
+      const Source = window.EventSource;
+      window.EventSource = class extends Source {
+        constructor(url: string | URL) {
+          super(url);
+          this.addEventListener('update', ({ data }) => {
+            // Not to a page of the server, which could make good what is lost here, or to `/`, which answers late.
+            if (JSON.parse(data).channel === 'notice') setTimeout(() => { location.href = '/elsewhere'; }, 300);
+          });
+        }
+      };
+    } });
+    await pages.round('two', questions('b'));
+    await page.until(() => location.pathname, '/elsewhere');
+    await sleep(1_500);
+    assert.equal(await page.eval(() => localStorage.getItem('sent')), 'two: your turn. ');
+  });
+
+  test('an old link on another website leads to the page at the bare address', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('home', workstream('api', decision));
+    const page = await browser.page(t, await linkOnOtherSite(t, new URL('../../../../', url).href), { waitForEventSource: false });
+    await page.click('a');
+    await page.until(() => [location.pathname, document.querySelector('h1')?.textContent], ['/', 'Open briefs and grills']);
+  });
+
+  test('the first link of the bar leads to the page at the bare address', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('home', workstream('api', decision)), { width: 390, touch: true });
+    assert.deepEqual(await page.eval(() => {
+      const { width, height } = document.querySelector('#tenants a')!.getBoundingClientRect();
+      return [width, height];
+    }), [52, 52]);
+    await page.tap('#tenants a');
+    await page.until(() => [location.pathname, document.querySelector('h1')?.textContent], ['/', 'Open briefs and grills']);
   });
 
   test('a list of alerts that fails or comes late does not replace a newer one', async (t) => {
@@ -918,7 +1045,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const teams = (page: Page) => page.eval(() =>
       [...document.querySelectorAll('#linear li')].map((li) => `${li.textContent} ${li.querySelector('input')!.checked}`));
     await toSettings(page);
-    await until(() => page.texts('#linear h2'), ['Linear for shop']);
+    await until(() => page.texts('#linear h2'), ['Tickets for shop']);
     assert.deepEqual([await state(page), linear.keyCalls()], [[false, 'false'], []], 'a look at the settings reads no key');
 
     await page.click('#linear-on');
@@ -961,7 +1088,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const first = page.fault('api/linear', 'hold');
     await page.click('#linear li label', 'Atlas');
     await first.hit();
-    await page.click('#linear-on');
+    await page.click('#linear-off');
     const down = page.fault('api/linear', 500, Infinity);
     first.end();
     await down.hit();
@@ -969,10 +1096,10 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(async () => [(await state(page))[0], await teams(page)], [true, ['Shop true', 'Warehouse true', 'Atlas true']]);
     down.end();
 
-    await other.click('#linear-on');
+    await other.click('#linear-off');
     await until(() => state(other), [false, 'false']);
     await other.eval(() => { location.href = location.pathname.replace(/t\/[^/]+\//, ''); });
-    await until(() => other.texts('#linear .about'), ['Linear is set for each tenant. Open one, then its settings.']);
+    await other.until(() => [location.pathname, document.querySelector('h1')?.textContent], ['/', 'Open briefs and grills']);
   });
 
   /** The settings with a look at Linear on its way, which is the oldest request of the page that has not ended. */
@@ -1751,6 +1878,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await page.eval(() => localStorage.setItem('notifications', 'off'));
     await pages.round('shown', questions('c'));
     await until(() => page.texts('#sessions li:first-child .waiting'), ['3 to answer']);
+    await sleep(1_500);
     assert.deepEqual(await sent(), ['elsewhere: your turn']);
   });
 });

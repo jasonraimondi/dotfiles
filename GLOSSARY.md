@@ -47,6 +47,10 @@ _Avoid_: per-task approvals, default orders
 The repository a **Grill** or brief was first shown from, which owns it from then on. Every worktree of a repository belongs to its one tenant, and a folder outside any repository is its own tenant.
 _Avoid_: workspace, space, project
 
+**Ticket**:
+A numbered record of one piece of work that outlives the brief it is worked on. It lives in Linear or on the user's Mac, and each **Tenant** has a default for which, or for none.
+_Avoid_: issue, task, card
+
 **Agent pane**:
 The terminal pane, in Herdr, Rex or another host, where the agent of a grill-page session runs; the page links back to it.
 _Avoid_: origin, home terminal, source pane

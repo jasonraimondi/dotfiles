@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -15,6 +17,14 @@ const TIMEOUT_MS = 15_000;
 // The first start of Chrome on a fresh runner has taken up to 20 seconds.
 const BROWSER_START_MS = 60_000;
 const POLL_MS = 15;
+
+/** Serves a page with a link to `href` at `localhost`, which a browser takes for another website than `127.0.0.1`. */
+export async function linkOnOtherSite(t: TestContext, href: string): Promise<string> {
+  const site = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<main><a class="round" href="${href}">An old link</a></main>`));
+  await new Promise<void>((done) => { site.listen(0, '127.0.0.1', done); });
+  t.after(() => { site.close(); site.closeAllConnections(); });
+  return `http://localhost:${(site.address() as AddressInfo).port}/`;
+}
 
 /** The browser the tests drive, or undefined on a machine that has none. */
 export const chrome = [
@@ -56,6 +66,35 @@ export async function within<T>(promise: Promise<T>, what: string, ms = TIMEOUT_
 /** Lets copies of the pages in `root` run with the packages of this checkout, as after an install there. */
 export function installIn(root: string): void {
   for (const name of ['package-lock.json', 'node_modules']) symlinkSync(join(checkout, name), join(root, name));
+}
+
+/**
+ * Runs in bash the command of the ea-page skill that has `part`, with the paths that a look printed pasted as they stand
+ * there, and gives what reached a `linear` that only writes that down.
+ */
+export function runFromSkill(part: string, { dir, submission, key, folder }: { dir: string; submission: number; key: string; folder: string }) {
+  const skill = readFileSync(join(checkout, 'skills', 'personal', 'ea-page', 'SKILL.md'), 'utf8');
+  const line = skill.match(/ea-page approved [^`\n]*/g)!.find((command) => command.includes(part))!;
+  const bin = mkdtempSync(join(tmpdir(), 'skill-bin-'));
+  const log = join(bin, 'log');
+  const cli = join(checkout, 'agent-pages', 'ea', 'cli.mts');
+  writeFileSync(join(bin, 'ea-page'), `#!/bin/bash\nexec '${process.execPath}' '${cli}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'linear'), `#!/bin/bash\nprintf '%s\\0' "$LINEAR_ISSUE_CREATE_ASSIGN_SELF" "$@" > '${log}'\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AGENT_PAGES_HOME: join(dir, '..', 'home'), EA_HANDOVER: '', LINEAR_ISSUE_CREATE_ASSIGN_SELF: 'always' };
+  try {
+    const look = spawnSync(join(bin, 'ea-page'), ['approved', dir, String(submission), key, folder], { env, encoding: 'utf8' });
+    const printed = (name: string) => new RegExp(`^  "${name}": "(.*)",?$`, 'm').exec(look.stdout)?.[1] ?? 'not-printed';
+    const typed: Record<string, string> = {
+      '<desk>': `'${dir}'`, '<submission>': String(submission), '<workstream>/<question>': key, '<folder>': `'${folder.replaceAll("'", `'"'"'`)}'`,
+      '<ticket>': printed('ticket'), '<id>': printed('id'), '<file>': printed('file'), '<argsFile>': printed('argsFile'),
+    };
+    const command = Object.entries(typed).reduce((text, [name, value]) => text.replaceAll(name, () => value), line);
+    const { stderr } = spawnSync('bash', ['-c', command], { env, cwd: bin, encoding: 'utf8' });
+    const [assignSelf, ...args] = existsSync(log) ? readFileSync(log, 'utf8').split('\0').slice(0, -1) : [];
+    return { stderr, assignSelf, args };
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 }
 
 const cleanups = new WeakMap<TestContext, (() => Promise<void>)[]>();
@@ -271,7 +310,7 @@ fi
 if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
 if [ "$1" = get ]; then
   # The answer is what holds now, however late it comes.
-  if [ -f "hc.$2.slow" ]; then rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep 2; echo "$json"; touch hc.late; exit; fi
+  if [ -f "hc.$2.slow" ]; then late=$(cat "hc.$2.slow"); rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep "$late"; echo "$json"; touch hc.late; exit; fi
   echo "$2" >> hc.gets
 fi
 if [ ! -f "hc.$2.json" ]; then exit 3; fi
@@ -299,8 +338,8 @@ cat "hc.$2.json"
     focused: () => lines(focused),
     /** The terminal of each `hc get` so far. */
     gets: () => lines(gets),
-    /** Makes the next `hc get` of a terminal answer 2 seconds late, with what holds when it is asked. */
-    slowGet: (address: string) => writeFileSync(join(folder, `hc.${address}.slow`), ''),
+    /** Makes the next `hc get` of a terminal answer late, with what holds when it is asked. */
+    slowGet: (address: string, seconds = 2) => writeFileSync(join(folder, `hc.${address}.slow`), String(seconds)),
     /** Whether a late answer has gone out. */
     lateGet: () => existsSync(join(folder, 'hc.late')),
     /** Makes `hc get` of a terminal fail. */

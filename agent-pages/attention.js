@@ -1,14 +1,9 @@
-// The banner that says which agents cannot go on without the user, and the notification for each of them.
+// The banner that says which agents of the tenant cannot go on without the user, and a notification for each one of any tenant.
 import { render } from 'preact';
 import { announce } from './pages.js';
-import { notificationState } from './settings.mjs';
-import { AddressButton, GoButton, html, sendNotification } from './ui.js';
+import { AddressButton, GoButton, html, notifyOnce } from './ui.js';
 
 const TICK_MS = 30_000;
-const NOTIFIED = 'notified-block:';
-const NOTIFIED_MS = 7 * 24 * 60 * 60_000;
-/** By then every tab sees what another one wrote to `localStorage`, which can take a moment. */
-const STORED_MS = 5_000;
 
 const WAITS_ON = { permission: 'Blocked on permission', question: 'Waiting on an answer', auth: 'Blocked on sign-in' };
 const headline = ({ kind }) => WAITS_ON[kind] ?? 'Blocked';
@@ -16,7 +11,8 @@ const nameOf = ({ terminal, agent }) => [terminal, agent].filter(Boolean).join('
 
 const host = document.querySelector('#attention');
 let alerts = [];
-let announced = new Set();
+let known = new Set();
+let told = new Set();
 let asked = 0;
 let drawn = false;
 
@@ -59,24 +55,11 @@ function holdPlace(change) {
   if (seen?.isConnected && !anchored) scrollBy({ top: seen.getBoundingClientRect().top - top, behavior: 'instant' });
 }
 
-/** Each tab of the browser learns of the alert, and the first one to get here tells the user. */
-function notifyOnce(alert) {
-  if (notificationState() !== 'on') return;
-  navigator.locks.request(`agent-pages-notify:${alert.id}`, { ifAvailable: true }, (lock) => {
-    if (!lock) return;
-    if (localStorage.getItem(NOTIFIED + alert.id)) return;
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(NOTIFIED) && localStorage.getItem(key) < Date.now() - NOTIFIED_MS) localStorage.removeItem(key);
-    }
-    localStorage.setItem(NOTIFIED + alert.id, Date.now());
-    // It leaves out the command, which can hold a secret, because the system keeps and shows notifications elsewhere.
-    sendNotification(headline(alert), {
-      body: alert.tenantName ? `${nameOf(alert)} in ${alert.tenantName}` : nameOf(alert),
-      tag: alert.id,
-    });
-    return new Promise((done) => { setTimeout(done, STORED_MS); });
-  });
-}
+/** It leaves out the command, which can hold a secret, because the system keeps and shows notifications elsewhere. */
+const notify = (alert) => notifyOnce(alert.id, headline(alert), {
+  body: alert.tenantName ? `${nameOf(alert)} in ${alert.tenantName}` : nameOf(alert),
+  tag: alert.id,
+});
 
 export async function refreshAttention() {
   const mine = ++asked;
@@ -89,15 +72,18 @@ export async function refreshAttention() {
     return;
   }
   if (mine !== asked) return;
-  const nothing = !next.length && !alerts.length;
-  alerts = next;
+  const shown = next.filter((a) => a.isHere);
+  const nothing = !shown.length && !alerts.length;
+  alerts = shown;
   if (!nothing) holdPlace(draw);
   drawn = true;
-  if (nothing) return;
-  const fresh = alerts.filter((a) => !announced.has(a.id));
-  announced = new Set(alerts.map((a) => a.id));
-  if (fresh.length) announce(fresh.map((a) => `${headline(a)}: ${nameOf(a)}`).join('. '));
-  fresh.forEach(notifyOnce);
+  const news = shown.filter((a) => !known.has(a.id));
+  known = new Set(shown.map((a) => a.id));
+  if (news.length) announce(news.map((a) => `${headline(a)}: ${nameOf(a)}`).join('. '));
+  // A notification cannot get the name of the repository later, as the banner does.
+  const ready = next.filter((a) => !a.isLocating);
+  ready.filter((a) => !told.has(a.id)).forEach(notify);
+  told = new Set(ready.map((a) => a.id));
 }
 
 // What sticks to the top of the page has to stop below the banner.

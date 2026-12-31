@@ -482,10 +482,9 @@ test('the Briefs page of a tenant counts and leads to that tenant\'s newest brie
   assert.equal((await briefs(shopDesk)).waiting, 4);
   assert.equal((await briefs(blogDesk)).waiting, 1);
 
-  const [all, ...tenants]: { name: string; waiting: number }[] =
+  const tenants: { name: string; waiting: number }[] =
     await json(new URL('../../../../api/tenants', shopDesk).href);
   assert.equal(tenants.find((t) => t.name === 'shop')!.waiting, 4);
-  assert.equal(all.waiting, tenants.reduce((sum, t) => sum + t.waiting, 0));
 
   // Pushing to an existing desk from another repository is refused so desks cannot be hijacked across repos.
   await assert.rejects(
@@ -573,15 +572,15 @@ test('a brief pushed from a worktree links to the repository, and a folder outsi
 test('a desk saved by an older version opens, and gets its tenant with the next brief', async () => {
   const dir = join(scratch, 'old-desk');
   const url = await push(dir, workstream());
-  const everyTenant = new URL('../../../..', url).href;
+  const noTenant = new URL('../../../no-tenant/', url).href;
   const id = url.split('/').at(-2)!;
   const desksFile = join(env.AGENT_PAGES_HOME, 'desks.json');
   const { [id]: desk, ...others } = JSON.parse(readFileSync(desksFile, 'utf8'));
   writeFileSync(desksFile, JSON.stringify({ ...others, [id]: desk.dir }));
 
-  assert.equal((await view(`${everyTenant}ea/${id}/`)).title, 'Brief');
+  assert.equal((await view(`${noTenant}ea/${id}/`)).title, 'Brief');
   const opened = await run('open', dir);
-  assert.equal(opened.stdout.split('\n')[0], `${everyTenant}ea/${id}/`);
+  assert.equal(opened.stdout.split('\n')[0], `${noTenant}ea/${id}/`);
   assert.equal(await push(dir, workstream()), url);
 });
 
@@ -739,7 +738,7 @@ test('next knows a live wait with its pane, sweeps dead ones, and wait refuses d
   // A second wait without --replace is refused with the live waiter PID.
   const duplicate = await run('wait', dir, '--timeout', '0');
   assert.equal(duplicate.code, 1);
-  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}.*--replace`));
+  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}; leave this desk to that session, or pass --replace if it is gone or is your own`));
 
   // --replace terminates the old waiter cleanly and records the new waiter's agent pane.
   const firstExited = new Promise<void>((resolve) => first.child.once('exit', () => resolve()));
@@ -1815,6 +1814,24 @@ test('a brief warns about a wait on the user that nothing on the page asks him a
   assert.equal(await warnings({
     tasks: [task({ id: 'build', state: 'doing' }), task({ needs: ['build'], waitsOn: 'your approval' })],
   }), '', 'he cannot approve what is not built yet');
+});
+
+test('a pushed brief is shown, and warns about each field and each line of a file that the page ignores', async () => {
+  const dir = join(scratch, 'ignored');
+  const short = join(scratch, 'ignored-short.ts');
+  writeFileSync(short, 'one\ntwo\n');
+  const gone = join(scratch, 'ignored-gone.ts');
+  assert.deepEqual(await warningsOf(dir, workstream({
+    question: [question('lost')],
+    tasks: [{ id: 'ship', text: 'Ship it', state: 'todo', waitOn: 'Sam' }],
+    questions: [question('gate', { multiselect: true, context: [{ path: gone }, { path: short, lines: '3-4' }] })],
+  })), [
+    'warning: workstream "api": questions[0] ("gate").multiselect is no field here, so the page ignores it',
+    'warning: workstream "api": question is no field here, so the page ignores it',
+    'warning: workstream "api": tasks[0] ("ship").waitOn is no field here, so the page ignores it',
+    `warning: workstream "api": questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
+    `warning: workstream "api": questions[0] ("gate").context[1].lines starts past the end of ${short}, which has 2 lines`,
+  ]);
 });
 
 test('a question brings the answers of other agents to the page, and a wrong one is refused', async () => {
@@ -2951,7 +2968,7 @@ test('a corrupt brief or unread submission degrades cleanly instead of taking do
   const root = new URL('../../../../', goodUrl).href;
   const tenantsRes = await fetch(`${root}api/tenants`);
   assert.equal(tenantsRes.status, 200);
-  const pagesRes = await fetch(`${root}api/pages`);
+  const pagesRes = await fetch(new URL('../../api/pages', goodUrl));
   assert.equal(pagesRes.status, 200);
 
   const viewRes = await fetch(`${goodUrl}api/view`);
@@ -3021,7 +3038,7 @@ test('assets carry baseline security headers and local files carry cache-control
   const url = await push(dir, workstream({ sources: [{ label: 'sec', path: srcFile }] }));
   const root = new URL('../../../../', url).href;
 
-  for (const assetUrl of [url, `${root}pages.js`, `${root}settings`]) {
+  for (const assetUrl of [url, `${root}pages.js`, new URL('../../settings', url).href]) {
     const res = await fetch(assetUrl);
     assert.equal(res.status, 200, assetUrl);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff', assetUrl);

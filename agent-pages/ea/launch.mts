@@ -3,14 +3,14 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type AgentPane, which } from '../hosts.mts';
 import { HttpError, isRecord } from '../http.mts';
 import { dirId, home, readJson, writeJson } from '../store.mts';
 import { tenantName, tenantOf } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
-import { formatWaiter, isSuspended, liveWaiters, matchesWaiter } from '../waiter.mts';
+import { formatWaiter, isSuspended, type LiveWaiter, liveWaiters, matchesWaiter, NOT_FOUND, stopWaiters } from '../waiter.mts';
 import {
   type Caller, damageOf, type Handover, handoverOf, type Holder, isMarked, isSameAgent, type Outcome, outcomesOf, readHandover, setMark, settle, startOf,
   takenOf, updateHandover, writeHandover,
@@ -27,7 +27,6 @@ const SLOW_START_MS = 2 * 60_000;
 /** How long the EA gets to save its notes and agree to end. */
 const AGREE_MS = 60 * 60_000;
 const KILL_MS = 15_000;
-const NOT_FOUND = 3;
 /** How long the tabs of a desk share one look, so that many open tabs do not run many `hc`. */
 const FRESH_MS = 2_000;
 /** How long after its last act on a desk a terminal still counts as its EA. After that it does only while its agent works or asks. */
@@ -54,6 +53,12 @@ export const execHerdr: Exec = (bin, args) =>
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, stdout, stderr });
     });
   });
+
+/** The socket of the core that `hc` asks from here, or undefined where that is not sure: `hc` does not read HC_TERMINAL_SOCKET. */
+function ownCore({ HC_SOCKET, HC_SESSION, HC_TERMINAL_SOCKET } = process.env): string | undefined {
+  if (HC_SOCKET) return HC_SOCKET;
+  return HC_TERMINAL_SOCKET && basename(HC_TERMINAL_SOCKET) === `${HC_SESSION || 'default'}.sock` ? HC_TERMINAL_SOCKET : undefined;
+}
 
 export type LaunchDesk = { dir: string; tenant?: string; agentPane?: AgentPane };
 
@@ -338,6 +343,21 @@ export class Launcher {
     }
   }
 
+  /**
+   * The waits on a desk, without those whose terminal has ended: nobody reads what they print, so they are stopped.
+   * A wait that names no core, or another one than `hc` asks from here, can have a terminal that this `hc` does not know.
+   */
+  async #readWaiters(dir: string): Promise<LiveWaiter[]> {
+    const waiters = liveWaiters(dir);
+    const core = ownCore();
+    const isGone = await Promise.all(waiters.map(async ({ agentPane, core: its }) =>
+      agentPane?.host === 'herdr' && its !== undefined && its === core && await this.#terminal(agentPane.id) === null));
+    const gone = waiters.filter((_, i) => isGone[i]);
+    if (!gone.length) return waiters;
+    for (const waiter of gone) await stopWaiters(dir, [waiter]).catch((err) => console.error(`ea: ${(err as Error).message}`));
+    return liveWaiters(dir);
+  }
+
   /** Whether an EA is open for a desk, and what to tell the user of it. */
   async look(id: string): Promise<EaState> {
     if (this.#starting.has(id)) return say('starting', 'Starting your EA…');
@@ -373,9 +393,11 @@ export class Launcher {
     if (now?.hand.offeredAt && !now.end) return handingOver(now.hand);
     adoptFresh(dir);
     const panes = seenPanes(desk);
-    const waiters = liveWaiters(dir);
-    // The user can have moved the files of a handover away, and then each EA that is still open can act on the desk.
-    const own = await this.#labelled(id, now || outcomesOf(dir).length ? holderOf(dir) : 'any');
+    const [waiters, own] = await Promise.all([
+      this.#readWaiters(dir),
+      // The user can have moved the files of a handover away, and then each EA that is still open can act on the desk.
+      this.#labelled(id, now || outcomesOf(dir).length ? holderOf(dir) : 'any'),
+    ]);
     let launch = readLaunch(dir);
     if (own && launch && launch.terminal !== own.address) {
       // A start that Herdr finished after this server gave up on it, or stopped.

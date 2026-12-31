@@ -258,7 +258,8 @@ test('the start page counts a blocked agent while no other page is open, without
   assert.deepEqual(pages.herdr.starts(), [], 'a request without the cookie does not start hc');
   for (let visit = 0; visit < 2; visit += 1) {
     const html = await startPage(root, cookie);
-    assert.deepEqual(html.match(/\d+ blocked/g), ['1 blocked', '1 blocked']);
+    assert.deepEqual(html.match(/\d+ blocked/g), ['1 blocked']);
+    assert.doesNotMatch(html, /outside this list/);
     assert.doesNotMatch(html, /hunter2/);
   }
   assert.equal(pages.herdr.starts().length, 1);

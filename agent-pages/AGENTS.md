@@ -38,7 +38,7 @@ A push from newer code stops the running server before it starts its own, so a p
 
 ### What an agent sends
 
-`schema.mts` holds the `zod` schema of each kind of field, and `parse`, which puts all wrong fields in one error. `question.mts`, `excerpt.mts`, `pictures.mts` and `ea/brief.mts` build what an agent sends from them. Give every schema its own message, because an agent reads it after the path of the field: the messages of `zod` do not say what to send. A check between fields goes in `checked`, because `refine` on an object does not run while one of its fields is wrong. An object keeps the fields in the order of its shape, and the pages compare the JSON of an item with the stored one, so another order in a shape would drop the answers of the user. In a round, mistakes in `questions` hide those in `settled`, which `grill/server.mts` still reads by hand and which stops at its first. Only the server and the commands import `zod`; a script of a page imports no package.
+`schema.mts` holds the `zod` schema of each kind of field, and `parse`, which puts all wrong fields in one error. `question.mts`, `excerpt.mts`, `pictures.mts` and `ea/brief.mts` build what an agent sends from them. Give every schema its own message, because an agent reads it after the path of the field: the messages of `zod` do not say what to send. A check between fields goes in `checked`, because `refine` on an object does not run while one of its fields is wrong. An object keeps the fields in the order of its shape, and the pages compare the JSON of an item with the stored one, so another order in a shape would drop the answers of the user. In a round, mistakes in `questions` hide those in `settled`, which `grill/server.mts` still reads by hand and which stops at its first. After a push the command compares what was sent with what the schemas made of it, and warns about each field that is gone or has another type, so a schema that renames a field or changes its type gives a false warning. Only the server and the commands import `zod`; a script of a page imports no package.
 
 ### Scripts
 
@@ -48,11 +48,13 @@ The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new
 
 ### Tenants, the token and `/`
 
-All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips an optional `t/<tenant>/` after the token before it routes, so every page, API route and shared file answers at both depths and a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, or everything when it is null, and builds each link to an item from `Site.root` and that item's own tenant.
+All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips `t/<tenant>/` after the token before it routes, so a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, and builds each link to an item from `Site.root` and that item's own tenant. What an older version saved without a tenant has the key `no-tenant`.
+
+No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
-`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token.
+`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token. The first link of the bar on each page leads there.
 
 ## Browser tests
 
@@ -62,7 +64,11 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. Three choices count on every device, so the server keeps them: Linear and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+
+## Notifications
+
+Each open Briefs, Grills or Slack page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
 
 ## Blocked and working agents
 
@@ -72,7 +78,7 @@ It runs one `hc events --json` while a tab is open and for 20 seconds after the 
 
 The same list says which terminals are live. The server adds an `address` to a session only while its terminal is one of them, so an `address` means that the session ran when Herdr last answered, and a phone offers to copy it. The start or end of a terminal goes through `tellLive()` of each page, only to the tabs that show the session and at most every 3 seconds, because each telling loads the brief or grill again.
 
-`attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
+`attention.js` draws the banner on each page, for the agents that `api/attention` marks with `isHere`, and notifies of all of them. A command can hold a secret, so its text stays behind the token: `/` shows only counts, one for each tenant that it lists and one for all other agents, and a notification leaves it out. A block comes without a folder, which `hc get` tells a moment later. The banner and the counts do not wait for it, but the notification does while the alert has `isLocating`: until `hc` answers or fails, and at most 3 seconds. The server ends that wait, so any tab that is open then notifies, also one that opened meanwhile. A request to focus a pane names only the id of an alert.
 
 ## Conversations
 
@@ -116,6 +122,14 @@ The switch at the top of a brief is `parallel.json` in the desk, which only a pa
 
 Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
 
+## Later (`ea/later.mts`)
+
+`later.json` in the desk holds the items that the user put off, which only a page sets, each with its words and the time. A mark counts while the item asks the same (`asksSame`): it rests while the item is off the brief, and a push with other words deletes it, so that the old words cannot hide an item later. A put-off item waits on nobody, so each count of what waits has to leave it out: `waitingIn` on the server, `waiting` in `answer.mjs` on the page, and `undecidedIn` for `ea-page next`, which counts differently on purpose. The status that the agent wrote can still say "waiting on you", and `statusShown` corrects it.
+
+It approves nothing. The server puts off only an item without an answer, so an approval that was sent stays in force until the user clears it, and the page saves what he cleared first. Submit deletes the mark of what it sends, except of an action with only a note, and does so before it stores the submission, because a `wait` in another process can claim that at once. The EA hears of it from `next` and beside a submission, and no `wait` ends for it, because it changes nothing that the EA has to do now.
+
+On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret. An answer that he gives while the press is on its way is his newer word: `putOff()` then takes the mark back, and no view moves a pick that he made in its place.
+
 ## Stars (`ea/stars.mts`)
 
 The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.
@@ -124,11 +138,11 @@ The page moves starred cards to the top of the list and `next` puts their tasks 
 
 ## Who waits in Slack (`slack/`)
 
-The user turns this on for each tenant in its settings, and it is off at first. The tab shows only in a tenant that has it on, and under "All tenants" while one of them does. They all show the same list: `slack/server.mts` holds one `Inbox` for the server, with the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now", in whichever tenant. So two tenants never cause two looks at once.
+The user turns this on for each tenant in its settings, and it is off at first. The tab shows only in a tenant that has it on. They all show the same list: `slack/server.mts` holds one `Inbox` for the server, with the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now", in whichever tenant. So two tenants never cause two looks at once.
 
 When one of several tenants turns it off, only its tab goes. When the last one does, the look ends, and the list and the proven id are forgotten. A tenant that the pages no longer list does not count as on, because nobody could turn it off there. No event tells that a tenant left the pages, so while there is a look or a list, the `Inbox` checks every 10 seconds which tenants have it on: it tells the open tabs of a change, and when none is left, it forgets as above. `slack.json` once held one switch for all tenants (`{"on":true}`): it names no tenant, so it turns none on, and the next choice drops it.
 
-The same thread waits in every tenant that has Slack on, so `waiting()` stays 0: the server adds up the numbers of the tenants, and would count it several times.
+The same thread waits in every tenant that has Slack on, so `waiting()` stays 0: a number on each circle would look like several threads.
 
 In a look, the model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
 
@@ -148,6 +162,7 @@ On a thread of the list the user starts new work in a repository, or links the t
 - The page sends the `ref` of a thread, his words, the mode and where it goes. `findThread` in `slack/server.mts` takes the thread from the server's own list, and `threadRef` builds the id and the address from its numbers. Nothing else of Slack may reach a message, and the message route of a brief takes no thread.
 - A thread starts only while no card holds it, in any repository. A card holds it while it is open on the newest brief of its repository. The server checks this at the start alone: when an EA opens a finished card again, or pushes on an older desk, two open cards can have the thread, and the list shows the one that holds it and was linked last.
 - A card on an older desk holds nothing, because nobody may ever finish it, but the list calls it "In an older brief" and not "Earlier work": two EAs of one repository each have a desk, so that one can still be at work. "Unlink" there starts no EA.
+- A link to the card of a ticket draft goes through `isIdea` like any message: only the mode `build` starts the idea. When the draft goes, the idea is back under "Saved for later", and the thread is free.
 - `sendThread` looks for the key of a message on all desks of the repository before it judges anything else, so a page whose reply was lost learns that its message arrived.
 - While the newest brief of a repository, or a submission beside it, cannot be read, a thread can be in work there without a sign. So nothing starts in any repository until the file is repaired, and the page names it.
 - Direct messages outside of threads go on for ever, so their `ref` names the last message, and a newer one can start other work.
@@ -164,7 +179,7 @@ In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), whi
 Four rules hold there:
 
 - The view of a brief never waits for Linear: the page asks for the tickets in a request of its own, which the server answers from memory, and hears through its stream when there is more.
-- The server asks Linear only when a page asks and what it has is old, or once when the EA handles a submission that approves an update, so there is no timer, and while every tenant has it off it reads no key by itself.
+- The server asks Linear only when a page asks and what it has is old, or once when the EA handles a submission that approves an update or a new ticket, so there is no timer, and while every tenant has it off it reads no key by itself.
 - The key of `bin/secret LINEAR_READ_KEY` stays in one private field, and since an error of `fetch` or `execFile` can quote it, such an error is dropped where it happens and only the kind of the fault and the status go to the log.
 - The text of a ticket comes from other people, so it is shown as text and never goes into an argument or a launch. A page that starts a ticket sends only its number: `findTicket` in `ea/server.mts` takes it from the server's own list for that tenant, and `ticketRef` cuts the title off the address before an agent gets it.
 
@@ -175,7 +190,19 @@ A question of a brief can carry a `draft`: a comment for a ticket and its new st
 - `optionsFor` in `ea/brief.mts` words the options and `approvalOf` reads the picks. A brief that sends its own options is refused.
 - Submit sends in `approves` each comment as the page shows it, and the server refuses it when its own text differs by one character. So neither a second device nor an old page approves unseen text.
 - All of the stored text is in sight. The page shows a comment as it is written (`asWritten` in `ea/page.html`), before and after he approves it, and never draws it as Markdown. `hasHidden` finds the characters that do not show: a brief with one is refused, and so is Submit, where the page offers to remove them from his edit. Only the end of the text is cut, as `linear` does too.
-- `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the file of an earlier run before its own checks. A missing package stops the command before that and leaves the file, so the EA posts only in one command with `ea-page approved … &&`.
+- `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the files of an earlier run before its own checks. A missing package stops the command before that and leaves them, so the EA posts only in one command with `ea-page approved … &&`.
+- A name or a title from a draft reaches the `linear` command only through `argsFile`, a shell array that `ea-page approved` quotes, so no agent has to quote it by hand. The agent does paste the printed paths between single quotes, so a folder whose path would break there is refused before an approval is taken. The command itself stays in sight of whoever approves commands.
 - An edit alone is no answer to a draft, unlike to `action.message`, and another ticket makes it another item (`isSameItem`).
+
+### Making a ticket from an idea
+
+With Linear on, an idea under "Saved for later" has the button "Make a ticket". It sends a message in the mode `ticket`, and the EA answers with a second kind of `draft`: a new ticket. The rules of an update hold for it too, and these come on top:
+
+- The title, team, state, person and text are one text (`writeTicket` in `new-ticket.mjs`), which the page edits in parts. So whatever compares, keeps or approves an edit has all of the ticket, and a new field of a ticket belongs in that text.
+- One idea makes one request. `sendMessage` gives back the open request to a second tap or device, whatever its key and size, and a brief with a second ticket for the workstream is refused.
+- Nothing stores where an idea is. `conversationsOf` lists it as long as none of his messages started it (`isIdea`), and no brief had it as `done` without a draft, or with a task that had begun (`started` in `ea/history.mts`), which is how an idea starts that he asks for in his own words. What was folded into a card counts for neither, nor for a ticket card. So it is back by itself after "Don't create", a dropped draft or an EA that ended. While no card shows what he wrote about the draft, the list does (`words`).
+- `linear issue create` takes no id, so a second run makes a second ticket. `ea-page approved … --create` therefore takes an approval once (`takeApproval`). A later approval for the same workstream counts as taken too until the first submission is handled, and after that while the question has the same words (`takenBefore`). The refusal prints the query that finds the ticket. The server cannot tell whether the EA looked before it marked the submission as handled. Nor can it tell that two workstreams are about the same idea: a draft on another id, also one that the idea was folded into, allows a second create at once. Only the skill, which has the EA draft on the id of the idea, prevents that.
+- A finished card that only names the new ticket is a ticket card (`ticketCards`): it is no work on the ticket, so the ticket can still start from the list and no difference shows.
+- `linear.json` still stores `on` for each tenant. "Tickets" in the settings shows it as Linear or None.
 
 In a test, `AGENT_PAGES_LINEAR_URL` names a fake Linear and `AGENT_PAGES_LINEAR_SECRET` the program that prints its key (`tests/fake-linear.mts`): with that address set, `bin/secret` never runs.
