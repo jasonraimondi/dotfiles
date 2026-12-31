@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { claimRound } from '../agent-pages/grill/server.mts';
 import { guard } from './page-harness.mts';
+import { MP4, wav } from './media-files.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo } from './scratch-repo.mts';
 
@@ -1446,6 +1447,29 @@ test('a round shows copies of its pictures, serves only those, and log names the
 
   await call('api/submit', { session, round: 1 });
   assert.match((await run('log', dir)).stdout, /^Question look\?\n\n- Picture: After, at 390px\n- Choice: skipped/m);
+});
+
+test('a round plays copies of its sounds and videos, in parts, and log names them by their labels', async () => {
+  const dir = join(scratch, 'media');
+  const [audio, video] = [join(scratch, 'mix.wav'), join(scratch, 'motion.mp4')];
+  writeFileSync(audio, wav(1));
+  writeFileSync(video, MP4);
+  const context = [{ audio, label: 'The mix' }, { video, label: 'The motion' }];
+  const pushed = await run('round', dir, roundFile('media.json', [question('hear', { context })]), '--topic', 'media');
+  assert.deepEqual([pushed.code, pushed.stderr], [0, '']);
+  rmSync(audio);
+  rmSync(video);
+  const session = await sessionFor('media');
+  const { rounds: [round] } = await (await call(`api/session?id=${session}`)).json();
+  const [heard, seen] = round.questions[0].context;
+  assert.deepEqual([heard.caption, seen.caption, seen.video.width, seen.video.height], ['The mix', 'The motion', 320, 180]);
+  for (const [href, type, content] of [[heard.audio.href, 'audio/wav', wav(1)], [seen.video.href, 'video/mp4', MP4]] as const) {
+    const res = await fetch(new URL(href, base), { headers: { range: 'bytes=8-19' } });
+    assert.deepEqual([res.status, res.headers.get('content-type')], [206, type]);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), content.subarray(8, 20));
+  }
+  await call('api/submit', { session, round: 1 });
+  assert.match((await run('log', dir)).stdout, /^Question hear\?\n\n- Sound: The mix\n- Video: The motion\n- Choice: skipped/m);
 });
 
 test('a round that was good before there were pictures still is', async () => {

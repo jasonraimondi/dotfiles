@@ -652,6 +652,9 @@
   .picture a:focus-visible { outline-offset: -2px; }
   /* With an automatic width a tall picture would take no space until it loads, so it keeps its width and gets margins. */
   .picture img { display: block; max-width: 100%; height: auto; max-height: 50vh; object-fit: contain; margin-inline: auto; }
+  .player audio { display: block; width: 100%; }
+  /* As a picture, but never too narrow for the controls. */
+  .player video { display: block; min-width: min(100%, 16rem); max-width: 100%; height: auto; max-height: 50vh; margin-inline: auto; }
   /* The rows of the two are shared, so a caption that wraps leaves both pictures at one height. */
   .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pair figure { grid-column: 1 / -1; }

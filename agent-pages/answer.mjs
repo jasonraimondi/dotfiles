@@ -9,13 +9,18 @@ const FIELDS = ['picked', 'notes', 'edit', 'unclear'];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const isBlank = (value) => !value || String(value).trim() === '';
 
-const withoutFiles = (entries) => entries?.map((e) => (e.image ? { picture: e.label } : e));
+const withoutFile = (e) => {
+  if (e.image) return { picture: e.label };
+  if (e.audio) return { audio: e.label };
+  return e.video ? { video: e.label } : e;
+};
+const withoutFiles = (entries) => entries?.map(withoutFile);
 const wordsOf = (item) =>
   ({ ...item, panel: undefined, context: withoutFiles(item?.context), images: withoutFiles(item?.images) });
 
 /**
- * Whether an item still asks the same, so its answer stands. The answers of other agents can come later, and a picture
- * can be taken again.
+ * Whether an item still asks the same, so its answer stands. The answers of other agents can come later, and a picture,
+ * sound or video can be taken again.
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 

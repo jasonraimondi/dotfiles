@@ -15,7 +15,7 @@ import {
   sendJson,
   sendText,
 } from '../http.mts';
-import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
+import { isMedia, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
 import { lenient, type Peer, type Question as AskedQuestion } from '../question.mts';
 import { ignoredFields, list, object, parse, warningLines } from '../schema.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
@@ -582,7 +582,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
       questions: incoming.questions,
     };
   }
-  keepPictures(dir, incoming.questions.flatMap((q) => q.context.filter(isPicture)));
+  keepPictures(dir, incoming.questions.flatMap((q) => q.context.filter(isMedia)));
   writeJson(roundPath(dir, round.n), round);
 
   const sessions = readSessions();
@@ -812,7 +812,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/file':
       return sendFileIn(res, join(sessionById(query.get('session')).dir, 'attachments'), query.get('path') ?? '');
     case 'GET api/picture':
-      return sendPicture(res, sessionById(query.get('session')).dir, query.get('name'));
+      return sendPicture(req, res, sessionById(query.get('session')).dir, query.get('name'));
     case 'GET api/handoff':
       return sendHandoff(res, sessionById(query.get('session')).done?.handoff);
     case 'POST api/push':
