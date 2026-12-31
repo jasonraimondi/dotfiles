@@ -190,5 +190,8 @@ test('a brief gets the value of each field that was left out, and loses a field 
     [brief(workstream({ sources: [{ label: 'x', url: 'https://a.example', path: import.meta.filename }] })), 'workstream "api": sources[0] needs either "path" or "url"'],
     [brief(workstream({ progress: null })), 'workstream "api": progress must be an object'],
     [brief(workstream({ handoff: null, status: 'done' })), 'workstream "api": handoff must be a non-empty string'],
+    [brief(workstream({ isTicketCard: 'yes', status: 'done', tickets: ['SHOP-88'] })), 'workstream "api": isTicketCard must be true or false'],
+    ...[{ tickets: ['SHOP-88'] }, { status: 'done' }, { status: 'done', tickets: ['SHOP-88'], tasks: [{ id: 'a', text: 'a', state: 'done' }] }].map((changes) =>
+      [brief(workstream({ isTicketCard: true, ...changes })), 'workstream "api": isTicketCard is only for a workstream with the status done, a ticket in tickets and no tasks'] as const),
   ] as const) assert.deepEqual(refusal(value), [message]);
 });

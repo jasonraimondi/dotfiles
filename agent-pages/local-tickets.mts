@@ -1,6 +1,6 @@
 // The tickets that live as files in the notebook, in a folder for each tenant. The user and agents can edit these files,
 // so one that cannot be read hides only itself.
-import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { type Attachment, isAttachment } from './attach.mts';
@@ -17,7 +17,7 @@ export const STATES = Object.keys(TYPES) as State[];
 type Content = {
   title: string;
   state: State;
-  /** What the user wrote, as he wrote it. */
+  /** What the user wrote, as he wrote it, each message under its time. */
   words: string;
   /** What an agent wrote for a complete ticket. */
   text: string;
@@ -34,6 +34,11 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const FILE = /^MAC-([1-9]\d{0,8})\.json$/;
 /** Holds the last number, so that the number of a deleted ticket never comes back for another one. */
 const LAST = 'last.txt';
+/** How Syncthing names the version that it sets aside after a change on two machines. */
+const CONFLICT = /^(MAC-[1-9]\d{0,8})\.sync-conflict-.*\.json$/;
+/** What a process that ended in the middle of a write left behind. */
+const LEFT = /^(new|MAC-\d+\.json)\.\d+\.tmp$/;
+const LEFT_MS = 60_000;
 
 const state = oneOf(STATES);
 const content: z.ZodType<Content> = object({
@@ -57,6 +62,15 @@ export function ticketFolder(tenant: string): string {
   return join(notebook, 'topics', 'ea', 'artifacts', '2026-12-31-0323-tickets', tenant);
 }
 
+/** Whether the notebook is there, so that this Mac can hold tickets. */
+export function hasNotebook(): boolean {
+  try {
+    return ticketFolder('') !== '';
+  } catch {
+    return false;
+  }
+}
+
 function filesIn(folder: string): string[] {
   try {
     return readdirSync(folder).filter((name) => name.endsWith('.json'));
@@ -66,7 +80,7 @@ function filesIn(folder: string): string[] {
   }
 }
 
-function readTicket(folder: string, name: string): LocalTicket & { raw: object } {
+function readTicket(folder: string, name: string): LocalTicket & { raw: { history: object[] } } {
   const file = join(folder, name);
   if (!FILE.test(name)) throw new InputError('the name must be a number, such as MAC-3.json');
   const raw = JSON.parse(readRegularFile(file, MAX_FILE_BYTES).toString('utf8'));
@@ -78,12 +92,26 @@ const changedAt = ({ history }: LocalTicket) => Math.max(0, ...history.map(({ at
 const inWorkThenNewest = (a: LocalTicket, b: LocalTicket) =>
   Number(b.state === 'In Progress') - Number(a.state === 'In Progress') || changedAt(b) - changedAt(a);
 
-/** All tickets of a tenant, the open ones also by themselves, and the files that cannot be read, each with the reason. */
-export function readTickets(tenant: string): { all: LocalTicket[]; open: LocalTicket[]; damaged: { name: string; why: string }[] } {
+type Tickets = {
+  all: LocalTicket[];
+  open: LocalTicket[];
+  /** The files that cannot be read, each with the reason. */
+  damaged: { name: string; why: string }[];
+  /** The other versions of a ticket that a sync set aside. None of them is a ticket. */
+  conflicts: { name: string; number: string }[];
+};
+
+export function readTickets(tenant: string): Tickets {
   const folder = ticketFolder(tenant);
   const all: LocalTicket[] = [];
-  const damaged: { name: string; why: string }[] = [];
+  const damaged: Tickets['damaged'] = [];
+  const conflicts: Tickets['conflicts'] = [];
   for (const name of filesIn(folder)) {
+    const number = CONFLICT.exec(name)?.[1];
+    if (number) {
+      conflicts.push({ name, number });
+      continue;
+    }
     try {
       const { raw, ...ticket } = readTicket(folder, name);
       all.push(ticket);
@@ -92,7 +120,16 @@ export function readTickets(tenant: string): { all: LocalTicket[]; open: LocalTi
     }
   }
   all.sort(inWorkThenNewest);
-  return { all, open: all.filter(isOpen), damaged };
+  return { all, open: all.filter(isOpen), damaged, conflicts };
+}
+
+/** Whether a tenant has any file here, also a closed or a damaged one. */
+export function hasTickets(tenant: string): boolean {
+  try {
+    return filesIn(ticketFolder(tenant)).length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function lastNumber(folder: string): number {
@@ -101,15 +138,51 @@ function lastNumber(folder: string): number {
   return Math.max(Number(noted?.[0] ?? 0), ...filesIn(folder).map((name) => Number(FILE.exec(name)?.[1] ?? 0)));
 }
 
+/** Whether a file holds these words, also one that is no ticket. */
+function holds(file: string, words: string): boolean {
+  try {
+    return readRegularFile(file, MAX_FILE_BYTES).includes(words);
+  } catch {
+    return false;
+  }
+}
+
+/** The text of a file, never one that would be too large to read again. */
+function written(ticket: object): string {
+  const whole = `${JSON.stringify(ticket, null, 2)}\n`;
+  if (Buffer.byteLength(whole) > MAX_FILE_BYTES) throw new InputError('the ticket would be larger than 1 MB, so nothing was written');
+  return whole;
+}
+
+function clearLeft(folder: string): void {
+  for (const name of readdirSync(folder)) {
+    const at = LEFT.test(name) && statSync(join(folder, name), { throwIfNoEntry: false })?.mtimeMs;
+    if (at && Date.now() - at > LEFT_MS) rmSync(join(folder, name), { force: true });
+  }
+}
+
+/** The ticket of an idea, one that is not canceled first. Throws while a file that is no ticket names the idea. */
+export function ticketFrom(tenant: string, from: string): LocalTicket | undefined {
+  const { all, damaged, conflicts } = readTickets(tenant);
+  const mine = all.filter((ticket) => ticket.from === from);
+  if (mine.length) return mine.find(({ state }) => state !== 'Canceled') ?? mine[0];
+  const folder = ticketFolder(tenant);
+  const unclear = [...damaged, ...conflicts].find(({ name }) => holds(join(folder, name), JSON.stringify(from)));
+  if (unclear) throw new InputError(`${join(folder, unclear.name)} is no ticket as it is, but it names this idea, so nothing was made. Tell the user, and have it mended first`);
+  return undefined;
+}
+
 /** Makes the ticket of an idea, or gives the one that it has already. */
 export function makeTicket(tenant: string, { title, text, words, attachments, from }: Pick<Content, 'words' | 'attachments' | 'from'> & { title: unknown; text: unknown }): LocalTicket {
-  const known = readTickets(tenant).all.find((ticket) => ticket.from === from);
+  const known = ticketFrom(tenant, from);
   if (known) return known;
   const ticket = parse(content, { title, state: 'Todo', words, text, attachments, from, history: [{ at: new Date().toISOString(), state: 'Todo' }] });
+  const json = written(ticket);
   const folder = ticketFolder(tenant);
   mkdirSync(folder, { recursive: true });
+  clearLeft(folder);
   const whole = join(folder, `new.${process.pid}.tmp`);
-  writeFileSync(whole, `${JSON.stringify(ticket, null, 2)}\n`);
+  writeFileSync(whole, json);
   try {
     for (let n = lastNumber(folder) + 1; ; n += 1) {
       const file = join(folder, `MAC-${n}.json`);
@@ -144,23 +217,27 @@ export function moveTicket(tenant: string, number: string, to: unknown, line: un
   }
   const { raw, ...ticket } = known;
   if (next === ticket.state && !note) return ticket;
-  const history = [...ticket.history, { at: new Date().toISOString(), state: next, text: note }];
-  writeJson(ticket.file, { ...raw, state: next, history });
-  return { ...ticket, state: next, history };
+  const entry = { at: new Date().toISOString(), state: next, text: note };
+  const changed = { ...raw, state: next, history: [...raw.history, entry] };
+  written(changed);
+  clearLeft(folder);
+  writeJson(ticket.file, changed);
+  return { ...ticket, state: next, history: [...ticket.history, entry] };
 }
 
-/** Whether a number is that of a file here, so that Linear is not asked for it after the user changed the setting. */
-export function hasTicket(tenant: string, number: string): boolean {
+/** Whether a number is or was that of a file here. `ifUnknown` is the answer for a number of this form while the folder cannot be read. */
+export function hasTicket(tenant: string, number: string, ifUnknown = false): boolean {
+  const n = Number(FILE.exec(`${number}.json`)?.[1] ?? 0);
   try {
-    return existsSync(join(ticketFolder(tenant), `${number}.json`));
+    return n > 0 && n <= lastNumber(ticketFolder(tenant));
   } catch {
-    return false;
+    return n > 0 && ifUnknown;
   }
 }
 
 export const kindOf = ({ state }: LocalTicket) => TYPES[state];
 
-const minute = (at: string) => new Date(at).toLocaleString('sv', { dateStyle: 'short', timeStyle: 'short' });
+export const minute = (at: string) => new Date(at).toLocaleString('sv', { dateStyle: 'short', timeStyle: 'short' });
 
 /** The whole ticket to read. */
 export const ticketText = ({ number, title, state, words, text, attachments, history }: LocalTicket) => [

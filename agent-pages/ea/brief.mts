@@ -84,8 +84,10 @@ export type Workstream = {
   settled?: Settled[];
   sessions: AgentSession[];
   sources: Source[];
-  /** The numbers of its Linear tickets. Left out when there are none. */
+  /** The numbers of its tickets. Left out when there are none. */
   tickets?: string[];
+  /** Says that the card only names its tickets and is no work on them. Left out when it is. */
+  isTicketCard?: true;
   /** The document for the next agent. Left out when there is none, as in a workstream stored before there were any. */
   handoff?: string;
 };
@@ -155,6 +157,12 @@ export function unaskedWaits(brief: Brief): string[] {
     return waits.map((t) => warn(`task "${t.id}" waits on ${t.waitsOn}`, 'remove waitsOn if the wait is over'));
   });
 }
+
+/** A warning for each finished card with a ticket that nobody began, which `states` tells for the tickets on this Mac. */
+export const unbegunTickets = (brief: Brief, states: Map<string, string>): string[] =>
+  brief.workstreams.filter(({ status, isTicketCard }) => status === 'done' && !isTicketCard).flatMap(({ id, tickets = [] }) =>
+    tickets.filter((number) => states.get(number) === 'Todo').map((number) =>
+      `workstream "${id}" is done, but nobody began ${number}. If the card only names the ticket, push it with "isTicketCard": true, or he cannot start the ticket. If the work is finished, move the ticket.`));
 
 type Sent = Record<string, unknown>;
 
@@ -351,6 +359,7 @@ const workstream = checked<Workstream>(object({
   })),
   sources: list(source),
   tickets: optionalList(ticket),
+  isTicketCard: z.boolean('must be true or false').optional().transform((is) => is || undefined),
   handoff: filePath.optional(),
 }), (sent) => [
   ...usedTwice(['actions', 'questions', 'concerns'].flatMap((key) => sentIn(sent, key)), []),
@@ -358,6 +367,9 @@ const workstream = checked<Workstream>(object({
   ...wrongNewTickets(sent),
   ...sent.handoff !== undefined && STATUSES.some((status) => status !== 'done' && status === sent.status)
     ? [{ path: ['handoff'], message: 'is only for a workstream with the status done' }]
+    : [],
+  ...sent.isTicketCard === true && (sent.status !== 'done' || !sentIn(sent, 'tickets').length || sentIn(sent, 'tasks').length)
+    ? [{ path: ['isTicketCard'], message: 'is only for a workstream with the status done, a ticket in tickets and no tasks' }]
     : [],
 ]);
 

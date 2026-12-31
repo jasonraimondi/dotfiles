@@ -259,7 +259,7 @@ function Linear() {
       <label class="option"><input id="tickets-local" type="radio" name="tickets" checked=${Boolean(isLocal)} onChange=${() => choose(false, true)} />On this Mac</label>
       <label class="option"><input id="linear-off" type="radio" name="tickets" checked=${!on && !isLocal} onChange=${() => choose(false)} />None</label>
     </div>
-    <p id="linear-about" class="about">For this repository, on every device. With Linear, Briefs lists the tickets that are assigned to you and not done, and you can make a ticket from an idea that you saved for later. The pages only read Linear, and your EA creates a ticket only after you approve its exact text. With On this Mac, the tickets are files in your notebook, which your EA makes and closes without asking you.</p>
+    <p id="linear-about" class="about">For this repository, on every device. This is where a new ticket goes, and you can pick another place for each idea that you saved for later. With Linear, Briefs also lists the tickets that are assigned to you and not done. The pages only read Linear, and your EA creates a ticket only after you approve its exact text. A ticket on this Mac is a file in your notebook, with your own words in it, and goes into the git history of the notebook. Your EA makes and closes it without asking you, and Briefs lists it with each choice here.</p>
     <div class="problem">
       <p role="status">${wrong}</p>
       ${wrong && linear.problem?.kind !== 'paused' ? html`

@@ -107,8 +107,18 @@ function readChoices(): Record<string, Choice> {
 
 const choiceOf = (key: string): Choice => readChoices()[key] ?? { on: false, teams: [] };
 
-/** Whether the tickets of a tenant are files on this Mac. */
-export const isLocal = (key: string): boolean => choiceOf(key).isLocal === true;
+/** Where a ticket is: in Linear, or in a file on this Mac. */
+export const PLACES = ['linear', 'local'] as const;
+export type Place = (typeof PLACES)[number];
+
+/** Where the settings of a tenant put a new ticket, or nothing for None. */
+export function defaultPlace(key: string): Place | undefined {
+  const { on, isLocal } = choiceOf(key);
+  return on ? 'linear' : isLocal ? 'local' : undefined;
+}
+
+/** Whether he picked teams for a tenant, which stay after he turned Linear off. */
+export const hasTeams = (key: string): boolean => choiceOf(key).teams.length > 0;
 
 const saveChoice = (key: string, choice: Choice) =>
   writeJson(choicesPath(), { ...readChoices(), [key]: choice }, 0o600);

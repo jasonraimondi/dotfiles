@@ -23,8 +23,8 @@ import {
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
-import { isLocal, isTicketNumber, ticketRef, type TicketRef, ticketWarning } from '../linear.mts';
-import { hasTicket, kindOf, type LocalTicket, makeTicket, moveTicket, readTickets, ticketText } from '../local-tickets.mts';
+import { defaultPlace, hasTeams, isTicketNumber, type Place, ticketRef, type TicketRef, ticketWarning } from '../linear.mts';
+import { hasNotebook, hasTicket, hasTickets, kindOf, type LocalTicket, makeTicket, minute, moveTicket, readTickets, ticketFrom, ticketText } from '../local-tickets.mts';
 import { hasHidden, isEdit } from '../message.mjs';
 import { offers, readTicket } from '../new-ticket.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -290,6 +290,9 @@ function messagesIn(dir: string): SentMessage[] {
   });
 }
 
+/** What a ticket on this Mac says of the idea that it came from. */
+const ideaOf = (dir: string, workstream: string) => `${deskId(dir)}/${workstream}`;
+
 function conversationsIn(dir: string, brief: Brief, all?: string | null): Conversations {
   const { names, started } = historyOf(dir, numbered(join(dir, 'briefs')));
   return conversationsOf(dir, { brief, messages: messagesIn(dir), names, started, all });
@@ -378,7 +381,7 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   const isNew = approved !== undefined && 'title' in approved;
   const refuse = (why: string) => new Error(`${why}. ${isNew ? 'Create' : 'Post'} nothing`);
   if (!approved) throw refuse(`submission ${n} does not approve a comment or a new ticket on ${key}`);
-  const taken = isNew && takenBefore(dir, n, key);
+  const taken = isNew && (takenBefore(dir, n, key) ?? madeHere(dir, ws, submission.submittedAt));
   if (taken) throw refuse(taken);
   if (isHandled(dir, n)) {
     throw refuse(`submission ${n} is handled. ${isNew
@@ -411,6 +414,33 @@ function askedIn(brief: Brief, key: string) {
 // The exact title and the creator, unlike a search, which reads an index that can be behind.
 const CREATED = 'query($title: String!) { viewer { createdIssues(filter: { title: { eq: $title } }, includeArchived: true) { nodes { identifier url createdAt } } } }';
 
+/** The approvals of a new ticket for a workstream on which a create began. */
+const createsOf = (dir: string, workstream: string) => readdirSync(join(dir, 'submissions'))
+  .map((name) => /^(\d+)\.(.+)\+(.+)\.taken$/.exec(name))
+  .filter((found) => found !== null && found[2] === workstream)
+  .map((found) => ({ m: Number(found![1]), item: `${found![2]}/${found![3]}` }));
+
+const mayBeInLinear = (dir: string, { m, item }: { m: number; item: string }) => `a create began already on the approval in submission ${m}, so the ticket can be in Linear. This lists the tickets with its exact title that the user created, in all teams:
+linear api --variable ${shellQuote(`title=@${takenPath(dir, m, item)}`)} ${shellQuote(CREATED)}`;
+
+/**
+ * Why the ticket that an idea has on this Mac allows no create in Linear on an approval of `approvedAt`. One that is
+ * canceled leaves the idea free, but an approval from before it stays ended.
+ */
+function madeHere(dir: string, workstream: string, approvedAt: string): string | undefined {
+  const tenant = tenantOfDesk(dir);
+  if (!tenant || !(defaultPlace(tenantKey(tenant)) === 'local' || hasNotebook())) return undefined;
+  let made: LocalTicket | undefined;
+  try {
+    made = ticketFrom(tenantKey(tenant), ideaOf(dir, workstream));
+  } catch (err) {
+    return (err as Error).message;
+  }
+  if (!made) return undefined;
+  if (made.state !== 'Canceled') return `${made.number} on this Mac is the ticket of this idea, ${made.file}. Only when he wants one in Linear all the same, move it to Canceled and ask again in new words`;
+  return Date.parse(made.history[0]?.at) > Date.parse(approvedAt) ? `${made.number} was made on this Mac after this approval, which ended it. Ask again in new words` : undefined;
+}
+
 /**
  * Why the approval of a new ticket in submission `n` allows no create, when one began before for the same workstream. An
  * earlier one counts until its submission is handled, and also after that while the user is asked in the same words,
@@ -418,13 +448,9 @@ const CREATED = 'query($title: String!) { viewer { createdIssues(filter: { title
  */
 function takenBefore(dir: string, n: number, key: string): string | undefined {
   const asked = (m: number, key: string) => askedIn(readBrief(dir, readSubmission(dir, m).brief), key);
-  const taken = readdirSync(join(dir, 'submissions'))
-    .map((name) => /^(\d+)\.(.+)\+(.+)\.taken$/.exec(name))
-    .filter((found) => found !== null && found[2] === key.split('/')[0])
-    .map((found) => ({ m: Number(found![1]), item: `${found![2]}/${found![3]}` }))
+  const taken = createsOf(dir, key.split('/')[0])
     .find(({ m, item }) => m === n || (m < n && (!isHandled(dir, m) || isDeepStrictEqual(asked(m, item), asked(n, key)))));
-  return taken && `a create began already on the approval in submission ${taken.m}, so the ticket can be in Linear. This lists the tickets with its exact title that the user created, in all teams:
-linear api --variable ${shellQuote(`title=@${takenPath(dir, taken.m, taken.item)}`)} ${shellQuote(CREATED)}
+  return taken && `${mayBeInLinear(dir, taken)}
 Only a question in new words, after submission ${taken.m} is handled, allows another create`;
 }
 
@@ -1060,7 +1086,7 @@ const parseTicket = ({ ticket }: Record<string, unknown>): string | undefined =>
  * Stores one message as a submission. A page that did not get the answer sends the same `key` again, and two devices
  * that start the same ticket with the same words make one message. Other words are refused, so that they are not lost.
  */
-const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket, kind?: TicketKind) => {
+const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket, tenant?: string) => {
   const key = parseKey(body);
   const messages = messagesIn(dir);
   const known = messages.find((m) => m.key === key);
@@ -1078,14 +1104,14 @@ const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: Fin
   const folder = join(dir, 'submissions');
   const n = (numbered(folder).at(-1) ?? 0) + 1;
   const workstream = typeof body.workstream === 'string' ? folded[body.workstream] ?? body.workstream : body.workstream;
-  const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages, ticket });
+  const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages, ticket, defaultPlace: tenant ? defaultPlace(tenantKey(tenant)) : undefined });
   if (message.size) {
-    if (!kind) throw new HttpError(409, 'this repository makes no tickets in Linear');
+    if (!placesFor(tenant).some((place) => place === message.place)) throw new HttpError(409, `this repository makes no tickets ${message.place === 'local' ? 'on this Mac' : 'in Linear'}`);
     const idea = saved.find((idea) => idea.workstream === message.workstream);
     if (!idea) throw new HttpError(409, 'this idea is no longer under Saved for later');
     if (idea.asked) return { n: idea.asked, workstream: message.workstream };
   }
-  const wish = kind === 'local'
+  const wish = message.place === 'local'
     ? `He asks for a new ticket on this Mac from this idea, and for nothing else: a ${message.size} one. It needs no approval. Make it with ea-page make-ticket. `
     : `He asks for the draft of a new Linear ticket from this idea, and for nothing else: a ${message.size} one. Create nothing before he approves the draft. `;
   const submission: Submission = {
@@ -1184,8 +1210,8 @@ async function handleNewDesk({ req, res, query, site }: Request, id: string, pat
         n: 0, title: nameOfKey(key), summary: 'There is no brief for this repository yet. Your first message makes one.',
         workstreams: [], notes: '', drafts: {}, sent: {}, undone: {}, contexts: {}, offBrief: [], saved: [], folded: {},
         maxMessage: MAX_TEXT, now: Date.now(), unread: null, related: {},
-        ...(ticketKind(site, tenant) === 'local' && { isLocal: true }),
-        links: { message: { href: `${at}api/message`, method: 'POST' }, ...ticketsLink(site, tenant, `${at}api/`) } satisfies Links,
+        ...ticketPlaces(tenant),
+        links: { message: { href: `${at}api/message`, method: 'POST' }, ...ticketsLink(tenant, `${at}api/`) } satisfies Links,
       });
     case 'GET api/tickets':
       return sendTickets(res, site, tenant, id, `${at}api/`);
@@ -1217,41 +1243,48 @@ async function handleNewDesk({ req, res, query, site }: Request, id: string, pat
   }
 }
 
-/** Where the tickets of a tenant are, or nothing for one that uses none. */
-type TicketKind = 'linear' | 'local';
-function ticketKind({ linear }: Site, tenant: string | undefined): TicketKind | undefined {
-  if (!tenant) return;
+/** Where he can have the ticket of an idea made, the place of the settings first. */
+function placesFor(tenant: string | undefined): Place[] {
+  if (!tenant) return [];
   const key = tenantKey(tenant);
-  return linear.isOn(key) ? 'linear' : isLocal(key) ? 'local' : undefined;
+  const first = defaultPlace(key);
+  const others: Place[] = [...(hasNotebook() ? ['local' as const] : []), ...(hasTeams(key) ? ['linear' as const] : [])];
+  return [...new Set([...(first ? [first] : []), ...others])];
 }
 
-/** The link to the tickets of a tenant, which only a tenant that uses tickets has. `at` is where the API of its page is. */
-const ticketsLink = (site: Site, tenant: string | undefined, at: string): Links =>
-  ticketKind(site, tenant) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
+/** What a view says of the tickets of its tenant. A page from before the choice asks only for `isLocal`. */
+function ticketPlaces(tenant: string | undefined) {
+  const place = tenant && defaultPlace(tenantKey(tenant));
+  return { ticketPlaces: placesFor(tenant), ...(place && { ticketPlace: place }), ...(place === 'local' && { isLocal: true }) };
+}
 
-/** The numbers without those of tickets on this Mac, which a brief can still name after he changed the setting. */
-const ofLinear = (key: string, numbers?: string[]) => numbers?.filter((number) => !hasTicket(key, number));
+/** The link to the tickets of a tenant, which only a tenant that uses or has some gets. `at` is where the API of its page is. */
+const ticketsLink = (tenant: string | undefined, at: string): Links =>
+  tenant && (defaultPlace(tenantKey(tenant)) || hasTickets(tenantKey(tenant))) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
+
+/** The numbers without those of tickets on this Mac, which Linear could refuse. */
+const ofLinear = (key: string, numbers?: string[]) => numbers?.filter((number) => !hasTicket(key, number, true));
 
 const ticketsIn = (dir: string): string[] => currentBrief(dir)?.brief.workstreams.flatMap(ticketsOf) ?? [];
 
-/** Sends the tickets on this Mac as they are now, in the form of those of Linear. Nothing in them is as old as an answer of Linear can be. */
-function sendLocalTickets(res: ServerResponse, root: string, tenant: string, at: string, linked: string[] = []): void {
+/** The tickets on this Mac as they are now, in the form of those of Linear. Nothing in them is as old as an answer of Linear can be. */
+function localTickets(key: string, at: string, linked: string[] = []) {
   const start = { href: `${at}message`, method: 'POST' as const };
-  const shown = (ticket: LocalTicket) => ({ number: ticket.number, state: ticket.state, url: `${at}ticket?${new URLSearchParams({ number: ticket.number })}` });
+  const shown = (ticket: LocalTicket) => ({ isLocal: true, number: ticket.number, state: ticket.state, url: `${at}ticket?${new URLSearchParams({ number: ticket.number })}` });
   let found: ReturnType<typeof readTickets> | null = null;
   let trouble = '';
   try {
-    found = readTickets(tenantKey(tenant));
+    if (defaultPlace(key) === 'local' || hasNotebook()) found = readTickets(key);
   } catch (err) {
-    trouble = `The tickets cannot be read: ${(err as Error).message}.`;
+    trouble = `The tickets on this Mac cannot be read: ${(err as Error).message}.`;
   }
-  sendJson(res, {
-    isLocal: true, teams: [], readAt: null, now: Date.now(), trouble,
+  return {
+    trouble,
     damaged: found?.damaged.map(({ name }) => name) ?? [],
+    conflicts: found?.conflicts ?? [],
     tickets: found?.open.map((ticket) => ({ ...shown(ticket), title: ticket.title, isStarted: ticket.state === 'In Progress', links: { start } satisfies Links })) ?? null,
     linked: found?.all.filter(({ number }) => linked.includes(number)).map((ticket) => ({ ...shown(ticket), type: kindOf(ticket) })) ?? [],
-    links: { settings: { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' } } satisfies Links,
-  });
+  };
 }
 
 /** Sends one ticket on this Mac to read, also a closed one. */
@@ -1265,28 +1298,32 @@ function sendTicket(res: ServerResponse, tenant: string | undefined, number: str
 function sendTickets(res: ServerResponse, site: Site, tenant: string | undefined, id: string, at: string, asks: { refresh?: boolean; linked?: string[] } = {}): void {
   const { linear, root } = site;
   const key = tenant && tenantKey(tenant);
-  if (key && ticketKind(site, tenant) === 'local') return sendLocalTickets(res, root, tenant, at, asks.linked);
-  if (!key || !linear.isOn(key)) throw new HttpError(404, 'Linear is off here');
-  const { canRefresh, tickets, ...list } = linear.tickets(key, id, { ...asks, linked: ofLinear(key, asks.linked) });
+  if (!key || !ticketsLink(tenant, at).tickets) throw new HttpError(404, 'Linear is off here');
+  const settings = { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' as const };
+  const files = localTickets(key, at, asks.linked);
+  if (!linear.isOn(key)) return sendJson(res, { isLocal: true, teams: [], readAt: null, now: Date.now(), ...files, links: { settings } satisfies Links });
+  const { canRefresh, tickets, linked, ...list } = linear.tickets(key, id, { ...asks, linked: ofLinear(key, asks.linked) });
   const start = { href: `${at}message`, method: 'POST' as const };
+  // A number leads to one ticket everywhere on the page, so of two with the same one only the file is listed.
+  const hidden = tickets?.filter(({ number }) => hasTicket(key, number)).map(({ number }) => number) ?? [];
+  const ofTeams = tickets?.filter(({ number }) => !hidden.includes(number))
+    .map((ticket) => ({ ...ticket, ...(ticketRef(ticket) && { links: { start } satisfies Links }) }));
+  const all = [...files.tickets ?? [], ...ofTeams ?? []].sort((a, b) => Number(b.isStarted) - Number(a.isStarted));
   sendJson(res, {
-    ...list,
-    tickets: tickets?.map((ticket) => ({ ...ticket, ...(ticketRef(ticket) && { links: { start } satisfies Links }) })) ?? null,
-    links: {
-      ...(canRefresh && { refresh: { href: `${at}tickets/refresh`, method: 'POST' } }),
-      settings: { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' },
-    } satisfies Links,
+    ...list, ...files, hidden,
+    tickets: ofTeams || all.length ? all : null,
+    linked: [...files.linked, ...linked],
+    links: { ...(canRefresh && { refresh: { href: `${at}tickets/refresh`, method: 'POST' } }), settings } satisfies Links,
   });
 }
 
 function findTicket(site: Site, tenant: string | undefined, id: string, number: string): TicketRef {
   const { linear } = site;
   const key = tenant && tenantKey(tenant);
-  if (key && ticketKind(site, tenant) === 'local') {
-    const local = readTickets(key).open.find((ticket) => ticket.number === number);
-    if (!local) throw new HttpError(409, `${number} is not in your list of tickets now`);
-    return { id: number, file: local.file };
-  }
+  const isHere = key && hasTicket(key, number);
+  const local = isHere && readTickets(key).open.find((ticket) => ticket.number === number);
+  if (local) return { id: number, file: local.file };
+  if (key && (defaultPlace(key) === 'local' || isHere)) throw new HttpError(409, `${number} is not in your list of tickets now`);
   if (!key || !linear.isOn(key)) throw new HttpError(409, 'Linear is off here');
   const { tickets, isReading } = linear.tickets(key, id);
   const listed = tickets?.find((ticket) => ticket.number === number);
@@ -1330,10 +1367,24 @@ const writeTicket = async (site: Site, req: Request['req']) => {
   if (number !== undefined) {
     ticket = moveTicket(key, String(number), body.state, text);
   } else {
-    if (ticketKind(site, tenant) !== 'local') throw new HttpError(409, 'Tickets is not set to On this Mac for this repository, so nothing was made');
-    const idea = messagesIn(dir).find(({ message }) => message.workstream === workstream)?.message;
-    if (!idea) throw new HttpError(404, `the user wrote no request or idea ${String(workstream)} on this desk`);
-    ticket = makeTicket(key, { title, text, words: idea.text, attachments: idea.attachments, from: `${id}/${idea.workstream}` });
+    const mine = messagesIn(dir).filter(({ message }) => message.workstream === workstream);
+    if (!mine.length) throw new HttpError(404, `the user wrote no request or idea ${String(workstream)} on this desk`);
+    const asked = mine.findLast(({ message }) => message.size)?.message.place;
+    if ((asked ?? defaultPlace(key)) !== 'local' && body.isHere !== true) {
+      throw new HttpError(409, `${asked ? 'he asked for this ticket in Linear' : 'Tickets is not set to On this Mac for this repository'}, so nothing was made. When his own words since then ask for a ticket on this Mac, or name no place while Tickets is set to On this Mac, add --here`);
+    }
+    const creates = createsOf(dir, String(workstream));
+    if (creates.length && body.isNotInLinear !== true) {
+      throw new HttpError(409, `${creates.map((create) => mayBeInLinear(dir, create)).join('\n')}\nNothing was made. Only when Linear has no ticket of this idea and he then said that he wants it on this Mac, add --not-in-linear`);
+    }
+    if (typeof text === 'string' && text.length > MAX_TEXT) throw new HttpError(400, `the text has more than ${MAX_TEXT.toLocaleString('en')} characters, so nothing was made`);
+    // The buttons send the words of the idea again.
+    const own = mine.filter(({ message }, i) => mine.findIndex((m) => m.message.text === message.text) === i);
+    ticket = makeTicket(key, {
+      title, text, from: ideaOf(dir, String(workstream)),
+      words: own.map(({ at, message }) => `${minute(at)}\n${message.text}`).join('\n\n'),
+      attachments: own.flatMap(({ message }) => message.attachments ?? []),
+    });
   }
   recordPane(dir, agentPane);
   recordFirstWrite(dir, agentPane?.id, callerOf(body));
@@ -1576,7 +1627,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const { counts, unreadable } = pastCounts(dir, desk);
   // Before the conversations: a `wait` that takes a message in between then leaves the page asking for its new state.
   const unread = unreadIn(dir);
-  const { of, offBrief, saved, folded, ticketWork, ticketCards, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
+  const { of, offBrief, saved, folded, ticketWork, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
   const history = historyOf(dir, numbered(join(dir, 'briefs')));
   const shownLine = <T extends Line | Kept>(line: T) =>
     line.attachments ? { ...line, attachments: line.attachments.map((a) => attachmentView(a, at)) } : line;
@@ -1592,7 +1643,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const ofWorkstream = (path: string, ws: { id: string }) => `${at}${path}?${new URLSearchParams({ workstream: ws.id })}`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
   const { tenant } = desks()[id] ?? {};
-  const ticketLinks = ticketsLink(site, tenant, at);
+  const ticketLinks = ticketsLink(tenant, at);
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
@@ -1601,7 +1652,8 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
     ...ticketLinks,
-    ...(ticketLinks.tickets && { makeTicket: post('message') }),
+    // A page from before the choice shows its button by this link, and names no place.
+    ...(tenant && defaultPlace(tenantKey(tenant)) && { makeTicket: post('message') }),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
@@ -1627,7 +1679,6 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
       const count = counts.get(ws.id) ?? 0;
       return {
         ...ws,
-        ...(ticketCards.has(ws.id) && { isTicketCard: true }),
         sessions: ws.sessions.map((s) => ({ ...s, ...addressOf(s.terminal) })),
         ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
         ...((count > 0 || unreadable > 0) && {
@@ -1648,7 +1699,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     saved: saved.map((idea) => ({ ...shownLine(idea), words: idea.words.map(shownLine) })),
     folded,
     ticketWork,
-    ...(ticketKind(site, tenant) === 'local' && { isLocal: true }),
+    ...ticketPlaces(tenant),
     ...(lostLines && { lostLines }),
     maxMessage: MAX_TEXT,
     now: Date.now(),
@@ -1784,7 +1835,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/message': {
       const body = await readJsonBody(req);
       const { tenant: owner } = desks()[id];
-      const sent = sendMessage(dir, body, (number) => findTicket(site, owner, id, number), ticketKind(site, owner));
+      const sent = sendMessage(dir, body, (number) => findTicket(site, owner, id, number), owner);
       tabs.send(id, { kind: 'conversation' });
       startFor(id, req, body);
       return sendJson(res, sent);

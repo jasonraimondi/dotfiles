@@ -117,7 +117,7 @@ export function submissionLog(answered: Answered): string {
     const name = brief.workstreams.find((ws) => ws.id === message.workstream)?.name ?? message.workstream;
     const { ticket } = message;
     out.push(
-      `### Message on ${name}`, '', `- Mode: ${message.mode}${message.size ? `, ${message.size}` : ''}`,
+      `### Message on ${name}`, '', `- Mode: ${message.mode}${message.size ? `, ${message.size}` : ''}${message.place ? `, ${message.place === 'local' ? 'on this Mac' : 'in Linear'}` : ''}`,
       ...(ticket ? [`- Ticket: ${ticket.id}, ${'url' in ticket ? ticket.url : ticket.file}. ${ticketWarning(ticket)}`] : []),
       ...written('Text', message.text), ...attachmentLines(message.attachments), '',
     );

@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type Attachment, isAttachment } from '../attach.mts';
 import { InputError, isRecord, readRegularFile } from '../http.mts';
-import { isTicketRef, type TicketRef } from '../linear.mts';
+import { isTicketRef, type Place, PLACES, type TicketRef } from '../linear.mts';
 import type { Brief } from './brief.mts';
 
 export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later', 'ticket'] as const;
@@ -11,8 +11,8 @@ export type Mode = (typeof MODES)[number];
 const SIZES = ['complete', 'short'] as const;
 /** How much a new ticket says: a text that the agent writes for the team, or the words of the idea. */
 type Size = (typeof SIZES)[number];
-/** `isNew` says that the message by itself starts a request, whose id the server made. `size` is there in the mode `ticket` alone. */
-export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size };
+/** `isNew` says that the message by itself starts a request, whose id the server made. `size` and `place` are there in the mode `ticket` alone. */
+export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size; place?: Place };
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
 
@@ -36,6 +36,7 @@ export const isMessage = (value: unknown): value is Message =>
   MODES.some((mode) => mode === value.mode) && typeof value.text === 'string' &&
   (value.ticket === undefined || isTicketRef(value.ticket)) &&
   (value.size === undefined || SIZES.some((size) => size === value.size)) &&
+  (value.place === undefined || PLACES.some((place) => place === value.place)) &&
   (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every(isAttachment)));
 
 const isEntry = (value: unknown): value is Entry =>
@@ -133,7 +134,7 @@ function isIdea(sent: { key?: string; mode?: Mode; size?: Size }[]): boolean {
 export function parseMessage(
   dir: string,
   body: Record<string, unknown>,
-  { n, known, messages, ticket }: { n: number; known: Set<string>; messages: SentMessage[]; ticket?: TicketRef },
+  { n, known, messages, ticket, defaultPlace }: { n: number; known: Set<string>; messages: SentMessage[]; ticket?: TicketRef; defaultPlace?: Place },
 ): Message {
   const mode = MODES.find((m) => m === body.mode);
   if (!mode) throw new InputError(`"mode" must be one of ${MODES.join(', ')}`);
@@ -141,7 +142,10 @@ export function parseMessage(
   const attachments = parseAttachments(dir, body.attachments, text);
   const size = mode === 'ticket' ? SIZES.find((s) => s === body.size) : undefined;
   if (mode === 'ticket' && !size) throw new InputError(`"size" must be one of ${SIZES.join(', ')}`);
-  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }), ...(size && { size }) };
+  // A page from before the choice sends no place.
+  const place = size && (body.place === undefined ? defaultPlace : PLACES.find((p) => p === body.place));
+  if (size && body.place !== undefined && !place) throw new InputError(`"place" must be one of ${PLACES.join(', ')}`);
+  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }), ...(size && { size }), ...(place && { place }) };
   const { workstream } = body;
   if (ticket && (typeof workstream === 'string' || mode === 'later')) throw new InputError('only a new request that begins now can start a ticket');
   if (workstream === undefined || workstream === null) {
@@ -195,8 +199,6 @@ export type Conversations = {
   folded: Record<string, string>;
   /** The workstream of each ticket that is in work, by its number. */
   ticketWork: Record<string, string>;
-  /** The workstreams of the brief that only say which ticket an idea became. */
-  ticketCards: Set<string>;
   ids: Set<string>;
   unreadable: number;
 };
@@ -279,15 +281,12 @@ export function conversationsOf(
     });
   }
   const folded = Object.fromEntries([...folds.keys()].filter((id) => resolve(id) !== id).map((id) => [id, resolve(id)]));
-  const ticketCards = new Set(brief.workstreams
-    .filter(({ id, status, tickets, tasks }) => status === 'done' && tickets?.length && !tasks.length && messages.some(({ message }) => message.workstream === id && message.size))
-    .map(({ id }) => id));
   const ticketWork = Object.fromEntries([
     ...messages.flatMap(({ message: { ticket, workstream } }) => (ticket ? [[ticket.id, resolve(workstream)]] : [])),
-    ...brief.workstreams.filter(({ id }) => !ticketCards.has(id)).flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
+    ...brief.workstreams.filter(({ isTicketCard }) => !isTicketCard).flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
   ]);
   return {
-    of, offBrief, saved, folded, ticketWork, ticketCards, unreadable,
+    of, offBrief, saved, folded, ticketWork, unreadable,
     ids: new Set([
       ...onBrief, ...names.keys(), ...entries.map((e) => e.workstream), ...messages.map((m) => m.message.workstream),
     ]),

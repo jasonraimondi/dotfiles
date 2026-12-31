@@ -20,9 +20,9 @@ import { HttpError } from '../http.mts';
 import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
-import { readTickets, STATES } from '../local-tickets.mts';
-import { isLocal } from '../linear.mts';
-import { parseBrief, unaskedWaits } from './brief.mts';
+import { hasNotebook, readTickets, STATES } from '../local-tickets.mts';
+import { defaultPlace, type Place } from '../linear.mts';
+import { parseBrief, unaskedWaits, unbegunTickets } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
@@ -61,9 +61,10 @@ const USAGE = `usage:
       It prints each address of the page, the one to give the user first,
       followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
-      It warns when a workstream waits on the user but has no item for him, and
-      once for each dropped item on which he had typed text and not sent it. The
-      page keeps such a text for him, and it answers nothing.
+      It warns when a workstream waits on the user but has no item for him, when
+      one is done but nobody began its ticket on this Mac, and once for each
+      dropped item on which he had typed text and not sent it. The page keeps
+      such a text for him, and it answers nothing.
       --handled marks submissions as handled (auto-claiming them if needed).
       --base refuses the push if the desk is not currently at brief N.
       --repo resolves the desk's tenant from <path> instead of the working directory.
@@ -93,11 +94,14 @@ const USAGE = `usage:
   ea-page tickets [<dir>]
       Print one line per open ticket on this Mac for the repository of the desk
       <dir>, or of the working directory: number, state, title as JSON, file.
-  ea-page make-ticket <dir> <workstream> <file>
+  ea-page make-ticket <dir> <workstream> <file> [--here] [--not-in-linear]
       Make a ticket on this Mac from the idea with that id, and print its number
       and its file. The first line of <file> is the title and the rest, which
-      can be empty, your text. The words of the user go in by themselves. An idea
-      that has a ticket gets that one again, so a second try is safe.
+      can be empty, your text. All words of the user on the idea go in by
+      themselves. An idea that has a ticket gets that one again, so a second try
+      is safe. --here is for a repository whose tickets go elsewhere, when his
+      own words ask for one on this Mac. --not-in-linear is for an idea on which a
+      create in Linear began, when none came of it: a refusal says how to look.
   ea-page move-ticket <dir> <number> <state> ["<line>"]
       Set the state of a ticket on this Mac: ${STATES.map((state) => `"${state}"`).join(', ')}.
       <line> goes into its history, also when the state stays.
@@ -164,15 +168,27 @@ function currentTenantDesk(): string {
 const whoAmI = () => ({ pid: claudePid(), start: process.env.EA_HANDOVER });
 const caller = () => new Caller(claudePid(), process.env.EA_HANDOVER);
 
-/** The numbers of the open tickets on this Mac, for a repository that keeps them there. */
-function openTickets(dir: string): string[] {
+/** Where the settings put a new ticket of the repository, and the numbers of its open tickets on this Mac, which it can have with each setting. */
+function ticketFacts(dir: string): { ticketPlace?: Place; tickets: string[] } {
   const tenant = tenantOfDesk(dir);
-  if (!tenant || !isLocal(tenantKey(tenant))) return [];
+  if (!tenant) return { tickets: [] };
+  const ticketPlace = defaultPlace(tenantKey(tenant));
+  if (ticketPlace !== 'local' && !hasNotebook()) return { ticketPlace, tickets: [] };
   try {
-    return readTickets(tenantKey(tenant)).open.map(({ number }) => number);
+    return { ticketPlace, tickets: readTickets(tenantKey(tenant)).open.map(({ number }) => number) };
   } catch (err) {
     console.error(`warning: ${(err as Error).message}`);
-    return [];
+    return { ticketPlace, tickets: [] };
+  }
+}
+
+/** The states of the open tickets on this Mac by number, or none while they cannot be read. */
+function ticketStates(dir: string): Map<string, string> {
+  const tenant = tenantOfDesk(dir);
+  try {
+    return new Map(tenant ? readTickets(tenantKey(tenant)).open.map(({ number, state }) => [number, state]) : []);
+  } catch {
+    return new Map();
   }
 }
 
@@ -186,7 +202,7 @@ function next(args: string[]): number {
   if (placeOf(dir, me) === 'asked') Object.assign(facts, { parallel: false, starred: [] });
   if (facts.parallel && !handover.alone) noteSaid(dir);
   if (!handover.alone) noteStarsSaid(dir, facts.starred);
-  console.log(nextLines({ ...facts, tickets: openTickets(dir) }, liveWaiters(dir), handover).join('\n'));
+  console.log(nextLines({ ...facts, ...ticketFacts(dir) }, liveWaiters(dir), handover).join('\n'));
   return 0;
 }
 
@@ -215,7 +231,8 @@ async function brief(args: string[]): Promise<number> {
     ...(handled.length && { handled }),
     brief: content,
   });
-  for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
+  const shown = parseBrief(content);
+  for (const warning of [...unaskedWaits(shown), ...unbegunTickets(shown, ticketStates(dir))]) console.error(`warning: ${warning}`);
   for (const key of (pushed.kept as string[] | undefined) ?? []) {
     console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
   }
@@ -253,9 +270,10 @@ function tickets(args: string[]): number {
   if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
   const tenant = args.length ? tenantOfDesk(deskDir(args[0])) : tenantOf(process.cwd());
   if (!tenant) throw new Error('this desk belongs to no repository, so it has no tickets');
-  const { open, damaged } = readTickets(tenantKey(tenant));
+  const { open, damaged, conflicts } = readTickets(tenantKey(tenant));
   for (const { number, state, title, file } of open) console.log([number, state, JSON.stringify(title), file].join('\t'));
   for (const { name, why } of damaged) console.error(`warning: cannot read the ticket ${name}: ${why}`);
+  for (const { name, number } of conflicts) console.error(`warning: ${name} is a second version of ${number}, which a sync set aside. It is no ticket: show the user both`);
   return 0;
 }
 
@@ -266,9 +284,11 @@ async function sendTicket(dir: string, ticket: Record<string, unknown>): Promise
 }
 
 async function makeTicket(args: string[]): Promise<number> {
+  const isHere = hasFlag(args, '--here');
+  const isNotInLinear = hasFlag(args, '--not-in-linear');
   const [dir, workstream, file] = positional(args, 3);
   const [title, ...text] = readFileSync(file, 'utf8').trim().split('\n');
-  return sendTicket(dir, { workstream, title, text: text.join('\n').trim() });
+  return sendTicket(dir, { workstream, title, text: text.join('\n').trim(), isHere, isNotInLinear });
 }
 
 async function moveTicket(args: string[]): Promise<number> {

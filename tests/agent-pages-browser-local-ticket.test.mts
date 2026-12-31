@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { tenantKey } from '../agent-pages/tenant.mts';
 import { chrome, decision, startBrowser, startPages, until, workstream, type Browser, type Page } from './page-harness.mts';
-import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
+import { fakeLinear, SHOP, status, turnOn } from './fake-linear.mts';
 
 const IDEA = 'request-1';
 const api = workstream('api', decision);
@@ -78,7 +78,7 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     const [phone, laptop] = await Promise.all([open(), open({ width: 1200 })]);
     for (const page of [phone, laptop]) {
       await unfold(page);
-      assert.equal(await page.value('.saved-ideas select'), 'short');
+      assert.equal(await page.value('.saved-ideas select'), 'local/short');
       assert.doesNotMatch((await page.texts('.saved-ideas')).join(), /Linear/);
     }
     const lost = phone.fault('api/message', 'lost-reply');
@@ -91,7 +91,7 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     await write({ workstream: IDEA, title: 'Show the size of the pot', text: '' });
     await phone.click('#open-tickets');
     await until(() => rows(phone), ['MAC-1 Show the size of the pot Todo']);
-    await pages.brief('desk', api, workstream(IDEA, { name: 'Pot sizes', status: 'done', headline: 'It is MAC-1.', tickets: ['MAC-1'] }));
+    await pages.brief('desk', api, workstream(IDEA, { name: 'Pot sizes', status: 'done', headline: 'It is MAC-1.', tickets: ['MAC-1'], isTicketCard: true }));
     await phone.until(() => document.querySelector('.saved-ideas') === null, true);
     await phone.eval((id) => { location.hash = id; }, IDEA);
     await until(() => phone.texts('.ticket-states li'), ['MAC-1 Todo']);
@@ -159,10 +159,75 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     await turnOn(root, SHOP);
     const page = await open();
     await page.click('#open-tickets');
-    await until(async () => (await rows(page)).length, 3);
+    await until(async () => (await rows(page)).length, 4);
     await choose({ on: false, isLocal: true });
     await until(() => rows(page), ['MAC-1 Water the ferns Todo']);
     await choose({ on: true });
-    await until(async () => (await rows(page)).length, 3);
+    await until(async () => (await rows(page)).length, 4);
+  });
+
+  const options = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLOptionElement>('.saved-ideas option')].map((e) => [e.value, e.textContent]));
+  const wish = (page: Page, value: string) => page.eval((value) => {
+    const select = document.querySelector<HTMLSelectElement>('.saved-ideas select')!;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, value);
+
+  test('with Linear on he sends one idea to this Mac, and the list shows both kinds and what is wrong with each', async (t) => {
+    const { root, linear, save, open, message, count, write, put } = await setUp(t);
+    await turnOn(root, SHOP);
+    await save();
+    const [phone, small] = await Promise.all([open({ touch: true }), open({ width: 320, touch: true })]);
+    for (const page of [phone, small]) {
+      await unfold(page);
+      assert.deepEqual(await options(page), [['linear/complete', 'Linear, complete text'], ['linear/short', 'Linear, my words'], ['local/short', 'This Mac, my words'], ['local/complete', 'This Mac, complete text']]);
+      assert.equal(await page.value('.saved-ideas select'), 'linear/complete');
+      const sizes = await page.eval(() => {
+        const tools = document.querySelector('.saved-ideas .composer-tools')!.getBoundingClientRect();
+        const parts = [...document.querySelectorAll('.saved-ideas .composer-tools :is(select, button)')].map((e) => e.getBoundingClientRect());
+        return { isInside: parts.every((e) => e.left >= tools.left - 1 && e.right <= tools.right + 1), lines: new Set(parts.map((e) => Math.round(e.top + e.height / 2))).size, scrolls: document.documentElement.scrollWidth > innerWidth };
+      });
+      assert.deepEqual([sizes.isInside, sizes.lines <= 2, sizes.scrolls], [true, true, false], JSON.stringify(sizes));
+    }
+    await wish(phone, 'local/short');
+    await phone.click('.saved-ideas button', 'Make a ticket');
+    await until(() => buttons(small), ['Ticket asked for', 'Start']);
+    assert.deepEqual([count(), message(2).place, message(2).size], [2, 'local', 'short']);
+
+    await write({ workstream: IDEA, title: 'Show the size of the pot', text: '' });
+    await phone.click('#open-tickets');
+    await until(async () => (await rows(phone)).map((row) => row.split(' ')[0]), ['SHOP-88', 'MAC-1', 'SHOP-131', 'SHOP-140']);
+    assert.equal((await rows(phone))[1], 'MAC-1 Show the size of the pot Todo On this Mac');
+    assert.equal((await rows(phone)).filter((row) => row.includes('On this Mac')).length, 1);
+    await phone.click('.tickets li:nth-child(2) button', 'Start');
+    assert.equal(await phone.eval(() => document.querySelector('[id="ticket/MAC-1/steer/hint"]')!.textContent), 'Your EA reads the ticket and shows you a plan here. Nothing gets built.');
+
+    put('MAC-4.json', '{ half');
+    linear.fail(status(500));
+    linear.ahead(10 * 60_000);
+    await phone.reload();
+    const wrong = () => phone.eval(() => [...document.querySelectorAll('.tickets .about .late')].map((e) => e.textContent!.replace(/This is from.*ago\. /, '')));
+    await until(wrong, ['Linear does not answer. The page tries again by itself.', 'Cannot be read: MAC-4.json.']);
+    assert.equal((await rows(phone)).length, 4);
+  });
+
+  test('with None only the idea tells of tickets, and the list comes and goes with the files', async (t) => {
+    const { save, open, message, write, put } = await setUp(t);
+    await save();
+    const page = await open();
+    await unfold(page);
+    assert.deepEqual([await options(page), await page.texts('#open-tickets'), await page.texts('.tickets')], [[['local/short', 'This Mac, my words'], ['local/complete', 'This Mac, complete text']], [], []]);
+    await page.click('.saved-ideas button', 'Make a ticket');
+    await until(() => buttons(page), ['Ticket asked for', 'Start']);
+    assert.equal(message(2).place, 'local');
+    await write({ workstream: IDEA, title: 'Show the size of the pot', text: '' });
+    await until(() => page.texts('#open-tickets'), ['Your tickets 1']);
+    await write({ number: 'MAC-1', state: 'Done' });
+    await until(() => page.texts('#open-tickets'), []);
+    put('MAC-1.sync-conflict-20270102-030405-ABCDEFG.json', ticket('Other'));
+    await page.reload();
+    await page.click('#open-tickets');
+    await until(() => page.texts('.tickets .about'), ['A sync kept a second version of MAC-1, which is not in the list: MAC-1.sync-conflict-20270102-030405-ABCDEFG.json.']);
+    assert.deepEqual(await rows(page), []);
   });
 });

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { numbered } from '../agent-pages/ea/server.mts';
+import { writeTicket } from '../agent-pages/new-ticket.mjs';
 import { tenantKey } from '../agent-pages/tenant.mts';
 import { decision, startPages, workstream } from './page-harness.mts';
-import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
+import { fakeLinear, hang, issue, SHOP, status, turnOn } from './fake-linear.mts';
 
 const IDEA = 'request-1';
 const TENANT = '/projects/shop';
@@ -30,7 +31,8 @@ async function setUp(t: TestContext, { isLocal = true } = {}) {
   if (isLocal) assert.equal((await choose({ on: false, isLocal: true })).status, 200);
   const cli = (...args: string[]) => new Promise<{ code: number; stderr: string; stdout: string }>((resolve) => {
     execFile(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), ...args],
-      { env: { ...process.env, AGENT_PAGES_HOME: pages.folder('home'), AI_NOTEBOOK_PATH: pages.notebook, EA_HANDOVER: '' } },
+      // The folder of the pages has an `open` that opens nothing.
+      { env: { ...process.env, PATH: `${dirname(pages.folder('home'))}:${process.env.PATH}`, AGENT_PAGES_HOME: pages.folder('home'), AI_NOTEBOOK_PATH: pages.notebook, EA_HANDOVER: '' } },
       (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stderr, stdout }));
   });
   const get = async (path: string, desk = url) => (await fetch(`${desk}api/${path}`)).json();
@@ -39,17 +41,26 @@ async function setUp(t: TestContext, { isLocal = true } = {}) {
   const drafts = join(folder, 'drafts');
   mkdirSync(drafts);
   let files = 0;
-  const make = (workstream = IDEA, text = 'Show the size of the pot\n', desk = 'desk') => {
+  const make = (workstream = IDEA, text = 'Show the size of the pot\n', ...flags: string[]) => {
     const file = join(drafts, `${files += 1}.md`);
     writeFileSync(file, text);
-    return cli('make-ticket', pages.folder(desk), workstream, file);
+    return cli('make-ticket', pages.folder('desk'), workstream, file, ...flags);
   };
   const tickets = join(pages.notebook, 'topics', 'ea', 'artifacts', '2026-12-31-0323-tickets', tenantKey(TENANT));
   return {
     linear, pages, url, root, cli, choose, save, make, get, tickets,
+    /** The tickets once Linear has answered. */
+    async both() {
+      for (let i = 0; i < 200; i += 1) {
+        const answer = await get('tickets');
+        if (answer.readAt !== null) return answer;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error('Linear did not answer');
+    },
     dir: pages.folder('desk'),
     send: (body: object) => post(`${url}api/message`, body),
-    ask: (size = 'short') => post(`${url}api/message`, { key: `ticket-${IDEA}-0`, workstream: IDEA, mode: 'ticket', size, text: WORDS }),
+    ask: (size = 'short', place?: string) => post(`${url}api/message`, { key: `ticket-${IDEA}-0`, workstream: IDEA, mode: 'ticket', size, place, text: WORDS }),
     move: (...args: string[]) => cli('move-ticket', pages.folder('desk'), ...args),
     read: (number: string) => JSON.parse(readFileSync(join(tickets, `${number}.json`), 'utf8')),
     put: (name: string, content: unknown) => {
@@ -60,6 +71,9 @@ async function setUp(t: TestContext, { isLocal = true } = {}) {
   };
 }
 const ticket = (changes: object = {}) => ({ title: 'Water the ferns', state: 'Todo', words: 'Ferns', history: [{ at: '2026-01-02T03:04:05Z', state: 'Todo' }], ...changes });
+
+/** What the file holds of messages of the user: each under its time. */
+const written = (...texts: string[]) => new RegExp(`^${texts.map((text) => `\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d\\n${RegExp.escape(text)}`).join('\\n\\n')}$`);
 
 describe('tickets on this Mac', { concurrency: 4 }, () => {
   test('the setting is one of three, and Linear and None are stored as before', async (t) => {
@@ -100,11 +114,12 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     const { code, stdout } = await make();
     assert.deepEqual([code, stdout], [0, `MAC-1\tTodo\t"Show the size of the pot"\t${join(tickets, 'MAC-1.json')}\n`]);
     const { title, state, words, history } = read('MAC-1');
-    assert.deepEqual([title, state, words, history.map((h: any) => h.state)], ['Show the size of the pot', 'Todo', WORDS, ['Todo']]);
+    assert.deepEqual([title, state, history.map((h: any) => h.state)], ['Show the size of the pot', 'Todo', ['Todo']]);
+    assert.match(words, written(WORDS));
     assert.ok(Math.abs(Date.now() - Date.parse(history[0].at)) < 60_000);
     assert.deepEqual(await list(), [['MAC-1', 'Show the size of the pot', 'Todo']]);
 
-    await pages.brief('desk', workstream('api', decision), workstream(IDEA, { status: 'done', headline: 'It is MAC-1.', tickets: ['MAC-1'] }));
+    await pages.brief('desk', workstream('api', decision), workstream(IDEA, { status: 'done', headline: 'It is MAC-1.', tickets: ['MAC-1'], isTicketCard: true }));
     await pages.write('desk', { kind: 'progress', workstream: IDEA, text: 'Made MAC-1.', handled: [2] });
     const view = await get('view');
     assert.deepEqual([view.saved, view.ticketWork, view.workstreams[1].isTicketCard], [[], {}, true]);
@@ -211,7 +226,7 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     const fresh = await pages.brief('fresh', workstream('new'));
     const open = [['MAC-3', 'Paint the shed', 'In Progress'], ['MAC-5', 'Newer', 'Todo'], ['MAC-1', 'Water the ferns', 'Todo']];
     assert.deepEqual(await list(fresh), open);
-    assert.match((await cli('next', pages.folder('fresh'))).stdout, /^note 3 open tickets on this Mac, MAC-3, MAC-5, MAC-1: ea-page tickets/m);
+    assert.match((await cli('next', pages.folder('fresh'))).stdout, /^note Tickets is set to On this Mac for this repository\nnote 3 open tickets on this Mac, MAC-3, MAC-5, MAC-1: ea-page tickets/m);
     assert.deepEqual((await cli('tickets', pages.folder('fresh'))).stdout.trim().split('\n').map((line) => line.split('\t').slice(0, 3)),
       open.map(([number, title, state]) => [number, state, JSON.stringify(title)]));
 
@@ -219,7 +234,10 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     await fetch(`${new URL('../..', other).href}api/linear`, { method: 'POST', body: JSON.stringify({ on: false, isLocal: true }) });
     assert.deepEqual(await list(other), []);
     await choose({ on: false });
-    assert.doesNotMatch((await cli('next', pages.folder('fresh'))).stdout, /tickets/);
+    const { stdout } = await cli('next', pages.folder('fresh'));
+    assert.match(stdout, /^note 3 open tickets on this Mac/m, 'they stay open after a change of the setting');
+    assert.doesNotMatch(stdout, /Tickets is set/);
+    assert.deepEqual(await list(fresh), open);
   });
 
   test('a start names the file and not the title, and two devices make one message', async (t) => {
@@ -239,7 +257,7 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     assert.ok((await cli('log', dir)).stdout.includes(`- Ticket: MAC-1, ${file}. It describes work`));
   });
 
-  test('a ticket is made only from what he wrote, only where the setting says so, and only through a desk', async (t) => {
+  test('a ticket is made only from what he wrote, only where the setting or he says so, and only through a desk', async (t) => {
     const { make, choose, tickets, root } = await setUp(t);
     assert.match((await make('api')).stderr, /the user wrote no request or idea api/);
     assert.match((await make(IDEA, '\n')).stderr, /title must be a non-empty string/);
@@ -247,6 +265,7 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     await choose({ on: false });
     assert.match((await make()).stderr, /Tickets is not set to On this Mac/);
     assert.equal(existsSync(join(tickets, 'MAC-1.json')), false);
+    assert.match((await make(IDEA, 'In his words', '--here')).stdout, /^MAC-1\t/);
     assert.equal((await fetch(`${root}ea/api/ticket`, { method: 'POST', body: JSON.stringify({ dir: dirname(tickets), number: 'MAC-1', state: 'Done' }) })).ok, false);
   });
 
@@ -258,5 +277,404 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     await get('tickets');
     for (let i = 0; i < 100 && !linear.askedFor('Tickets').length; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
     assert.deepEqual(linear.askedFor('Tickets').map(({ linked }) => linked), [['SHOP-88']]);
+  });
+
+  test('on Linear one idea can become a ticket on this Mac, and the list then has both kinds', async (t) => {
+    const { root, get, ask, both, make, send, pages, linear, url } = await setUp(t, { isLocal: false });
+    await turnOn(root, SHOP);
+    const { ticketPlaces, ticketPlace, links } = await get('view');
+    assert.deepEqual([ticketPlaces, ticketPlace, 'makeTicket' in links], [['linear', 'local'], 'linear', true]);
+    assert.equal((await ask('short', 'local')).status, 200);
+    const { message, howToAnswer } = pages.submission('desk', 2).submission;
+    assert.equal(message.place, 'local');
+    assert.match(howToAnswer, /new ticket on this Mac.*It needs no approval/);
+    assert.match((await make()).stdout, /^MAC-1\t/);
+    await pages.brief('desk', workstream('api', { ...decision, tickets: ['SHOP-140'] }), workstream(IDEA, { status: 'done', tickets: ['MAC-1'], isTicketCard: true }));
+    const { tickets, linked, isLocal } = await both();
+    assert.equal(isLocal, undefined);
+    assert.deepEqual(tickets.map(({ number, isLocal }: any) => [number, Boolean(isLocal)]), [['SHOP-88', false], ['MAC-1', true], ['SHOP-131', false], ['SHOP-140', false]]);
+    assert.deepEqual(linked.map(({ number, state, isLocal }: any) => [number, state, Boolean(isLocal)]), [['MAC-1', 'Todo', true], ['SHOP-140', 'Triage', false]]);
+    assert.ok((await (await fetch(new URL(tickets[1].url, url))).text()).startsWith('MAC-1: '));
+    assert.equal((await send({ key: 'start-the-file', mode: 'plan', text: 'x', ticket: 'MAC-1' })).status, 200);
+    assert.equal((await send({ key: 'start-of-linear', mode: 'plan', text: 'x', ticket: 'SHOP-131' })).status, 200);
+    assert.deepEqual([3, 4].map((n) => Object.keys(pages.submission('desk', n).submission.message.ticket)), [['id', 'file'], ['id', 'url']]);
+    assert.deepEqual(linear.askedFor('Tickets').flatMap(({ linked }) => linked ?? []).filter((number) => number.startsWith('MAC')), []);
+  });
+
+  test('with None the view says nothing of tickets but the choice on an idea, until a file is there', async (t) => {
+    const { get, ask, make, list, linear, cli, dir } = await setUp(t, { isLocal: false });
+    const { ticketPlaces, ticketPlace, links } = await get('view');
+    assert.deepEqual([ticketPlaces, ticketPlace, links.tickets, links.makeTicket], [['local'], undefined, undefined, undefined]);
+    assert.deepEqual(await ask('short', 'linear'), { status: 409, body: 'this repository makes no tickets in Linear' });
+    assert.doesNotMatch((await cli('next', dir)).stdout, /ticket/i);
+    assert.equal((await ask('short', 'local')).status, 200);
+    assert.equal((await make()).code, 0);
+    assert.deepEqual(await list(), [['MAC-1', 'Show the size of the pot', 'Todo']]);
+    const view = await get('view');
+    assert.deepEqual(['tickets' in view.links, 'makeTicket' in view.links, view.isLocal], [true, false, undefined]);
+    assert.deepEqual([linear.asked.length, linear.keyCalls().length], [0, 0]);
+  });
+
+  test('on this Mac one idea can still go to Linear when teams are picked, and then becomes no file', async (t) => {
+    const { root, choose, get, ask, make, pages } = await setUp(t);
+    assert.deepEqual((await get('view')).ticketPlaces, ['local']);
+    await turnOn(root, SHOP);
+    await choose({ on: false, isLocal: true });
+    assert.deepEqual((await get('view')).ticketPlaces, ['local', 'linear']);
+    assert.equal((await ask('complete', 'linear')).status, 200);
+    assert.match(pages.submission('desk', 2).submission.howToAnswer, /draft of a new Linear ticket.*Create nothing/);
+    assert.match((await make()).stderr, /he asked for this ticket in Linear, so nothing was made/);
+  });
+
+  test('a page from before the choice gets the place of the setting, which a later change leaves alone', async (t) => {
+    const { ask, choose, make, pages } = await setUp(t);
+    assert.equal((await ask()).status, 200);
+    assert.equal(pages.submission('desk', 2).submission.message.place, 'local');
+    await choose({ on: false });
+    assert.match((await make()).stdout, /^MAC-1\t/);
+  });
+
+  test('a fault of Linear hides no file, and a damaged file is no fault of Linear', async (t) => {
+    const { root, linear, put, get, both } = await setUp(t, { isLocal: false });
+    put('MAC-1.json', ticket());
+    put('MAC-2.json', '{ half');
+    await turnOn(root, SHOP);
+    const answer = await both();
+    assert.deepEqual([answer.damaged, answer.problem, answer.tickets.length], [['MAC-2.json'], null, 4]);
+    linear.fail(status(500));
+    linear.ahead(10 * 60_000);
+    let late = await get('tickets');
+    for (let i = 0; i < 200 && !late.problem; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      late = await get('tickets');
+    }
+    assert.deepEqual([late.problem.kind, late.damaged, late.tickets.map(({ number }: any) => number)], ['silent', ['MAC-2.json'], ['SHOP-88', 'MAC-1', 'SHOP-131', 'SHOP-140']]);
+  });
+
+  test('a ticket of Linear with the number of a file is named and not listed, so that a number starts one thing', async (t) => {
+    const { root, linear, put, both } = await setUp(t, { isLocal: false });
+    put('MAC-1.json', ticket());
+    linear.issues = [issue('MAC-1', 'Of the team'), issue('MAC-2', 'Also of the team')];
+    await turnOn(root, SHOP);
+    const { tickets, hidden } = await both();
+    assert.deepEqual([tickets.map(({ number, title }: any) => [number, title]), hidden], [[['MAC-1', 'Water the ferns'], ['MAC-2', 'Also of the team']], ['MAC-1']]);
+  });
+
+  test('only a card that says so names a ticket without work on it, whatever idea the ticket is from', async (t) => {
+    const { make, send, get, pages } = await setUp(t);
+    await make();
+    await send({ key: 'in-his-own-words', mode: 'auto', text: 'Make a ticket: show pot sizes' });
+    const card = async (changes = {}) => {
+      await pages.brief('desk', workstream('request-2', { status: 'done', tickets: ['MAC-1'], ...changes }));
+      const { workstreams: [ws], ticketWork } = await get('view');
+      return [ws.isTicketCard, ticketWork];
+    };
+    assert.deepEqual(await card(), [undefined, { 'MAC-1': 'request-2' }], 'small work that is finished');
+    assert.deepEqual(await card({ isTicketCard: false }), [undefined, { 'MAC-1': 'request-2' }]);
+    assert.deepEqual(await card({ isTicketCard: true }), [true, {}]);
+    assert.equal((await send({ key: 'start-the-ticket', mode: 'build', text: 'Work on MAC-1', ticket: 'MAC-1' })).status, 200);
+    assert.deepEqual((await get('view')).ticketWork, { 'MAC-1': 'request-3' });
+  });
+
+  test('the card of the idea that a ticket came from is work on it too, when it does not say that it only names it', async (t) => {
+    const { ask, make, get, pages } = await setUp(t);
+    await ask();
+    await make();
+    await pages.brief('desk', workstream(IDEA, { status: 'done', tickets: ['MAC-1'] }));
+    assert.deepEqual((await get('view')).ticketWork, { 'MAC-1': IDEA });
+  });
+
+  test('a push warns of a finished card whose ticket on this Mac nobody began, and of no other', async (t) => {
+    const { cli, dir, pages, put } = await setUp(t);
+    put('MAC-1.json', ticket());
+    put('MAC-2.json', ticket({ state: 'Done' }));
+    put('MAC-3.json', ticket({ state: 'In Progress' }));
+    const file = join(pages.folder('home'), 'brief.json');
+    const warned = async (changes: object) => {
+      writeFileSync(file, JSON.stringify({ title: 'Shop', summary: 'All.', workstreams: [workstream('api', { status: 'done', ...changes })] }));
+      const { code, stderr } = await cli('brief', dir, file);
+      assert.equal(code, 0, stderr);
+      return stderr.split('\n').filter((line) => line.includes('isTicketCard'));
+    };
+    const [line, ...more] = await warned({ tickets: ['MAC-1'] });
+    assert.match(line, /^warning: workstream "api" is done, but nobody began MAC-1/);
+    assert.deepEqual(more, []);
+    for (const changes of [{ tickets: ['MAC-1'], isTicketCard: true }, { tickets: ['MAC-1'], status: 'in-progress' }, { tickets: ['MAC-2', 'MAC-3', 'MAC-9', 'SHOP-88'] }, {}]) {
+      assert.deepEqual(await warned(changes), [], JSON.stringify(changes));
+    }
+  });
+
+  test('"next" names the kind of tickets without any ticket', async (t) => {
+    const { cli, dir, root } = await setUp(t);
+    assert.match((await cli('next', dir)).stdout, /^note Tickets is set to On this Mac for this repository$/m);
+    await turnOn(root, SHOP);
+    assert.match((await cli('next', dir)).stdout, /^note Tickets is set to Linear for this repository$/m);
+  });
+
+  test('the version that a sync set aside is named as one, and is never taken for a ticket', async (t) => {
+    const { put, get, list, cli, dir, make, move, tickets } = await setUp(t);
+    const copy = 'MAC-1.sync-conflict-20270102-030405-ABCDEFG.json';
+    await make();
+    renameSync(join(tickets, 'MAC-1.json'), join(tickets, copy));
+    put('MAC-1.json', ticket());
+    assert.deepEqual(await list(), [['MAC-1', 'Water the ferns', 'Todo']]);
+    const answer = await get('tickets');
+    assert.deepEqual([answer.damaged, answer.conflicts], [[], [{ name: copy, number: 'MAC-1' }]]);
+    const { stdout, stderr } = await cli('tickets', dir);
+    assert.equal(stdout.trim().split('\n').length, 1);
+    assert.match(stderr, new RegExp(`${RegExp.escape(copy)} is a second version of MAC-1`));
+    assert.doesNotMatch(stderr, /cannot read/);
+    assert.match((await move(copy.replace('.json', ''), 'Done')).stderr, /cannot be read, so nothing changed/);
+    assert.ok((await make()).stderr.includes(`${copy} is no ticket as it is, but it names this idea`));
+    assert.deepEqual(readdirSync(tickets).sort(), ['MAC-1.json', copy, 'last.txt'].sort());
+  });
+
+  test('an idea whose ticket is damaged gets no second one, and others do', async (t) => {
+    const { make, save, read, put } = await setUp(t);
+    await make();
+    const made = read('MAC-1');
+    put('MAC-1.json', { ...made, state: 'todo' });
+    assert.match((await make()).stderr, /MAC-1\.json is no ticket as it is, but it names this idea, so nothing was made/);
+    assert.match((await make(await save('second-idea', 'Ferns'))).stdout, /^MAC-2\t/);
+    put('MAC-1.json', made);
+    assert.match((await make()).stdout, /^MAC-1\t/);
+  });
+
+  test('a ticket that could not be read again is not written', async (t) => {
+    const { make, move, put, tickets, list } = await setUp(t);
+    assert.match((await make(IDEA, `Long\n${'x'.repeat(20_001)}`)).stderr, /the text has more than 20,000 characters/);
+    assert.equal(existsSync(tickets), false);
+    assert.equal((await make(IDEA, `Long\n${'x'.repeat(20_000)}`)).code, 0);
+    const near = ticket({ mine: 'x'.repeat(1024 * 1024 - 400) });
+    put('MAC-2.json', near);
+    assert.equal((await list()).length, 2);
+    assert.match((await move('MAC-2', 'Done', 'y'.repeat(300))).stderr, /larger than 1 MB, so nothing was written/);
+    assert.equal(readFileSync(join(tickets, 'MAC-2.json'), 'utf8'), JSON.stringify(near));
+  });
+
+  test('all of his words on the idea go into the ticket, each with its time and not twice', async (t) => {
+    const { send, ask, make, read } = await setUp(t);
+    await ask();
+    await send({ key: 'one-more-thought', workstream: IDEA, mode: 'auto', text: 'Also on the phone' });
+    await make();
+    assert.match(read('MAC-1').words, written(WORDS, 'Also on the phone'));
+  });
+
+  test('a deleted file keeps its number from Linear, and so does each one while the notebook is away', async (t) => {
+    const { make, pages, root, linear, get, both, tickets } = await setUp(t);
+    await make();
+    rmSync(join(tickets, 'MAC-1.json'));
+    await pages.brief('desk', workstream('api', { tickets: ['MAC-1', 'MAC-2', 'SHOP-88'] }));
+    await turnOn(root, SHOP);
+    const asked = async (n: number) => {
+      await get('tickets');
+      for (let i = 0; i < 200 && linear.askedFor('Tickets').length < n; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      return linear.askedFor('Tickets')[n - 1]?.linked;
+    };
+    assert.deepEqual(await asked(1), ['MAC-2', 'SHOP-88']);
+    await both();
+    renameSync(pages.notebook, `${pages.notebook}-away`);
+    linear.ahead(10 * 60_000);
+    assert.deepEqual(await asked(2), ['SHOP-88']);
+  });
+
+  test('what a crash left behind goes with the next write, and a write that runs now stays', async (t) => {
+    const { make, move, put, tickets } = await setUp(t);
+    const old = new Date(Date.now() - 5 * 60_000);
+    const leave = (name: string, isOld = true) => {
+      put(name, 'half');
+      if (isOld) utimesSync(join(tickets, name), old, old);
+    };
+    for (const name of ['new.11.tmp', 'MAC-9.json.12.tmp', '.syncthing.MAC-1.json.tmp']) leave(name);
+    leave('new.13.tmp', false);
+    await make();
+    assert.deepEqual(readdirSync(tickets).sort(), ['.syncthing.MAC-1.json.tmp', 'MAC-1.json', 'last.txt', 'new.13.tmp']);
+    leave('new.14.tmp');
+    await move('MAC-1', 'Done');
+    assert.equal(existsSync(join(tickets, 'new.14.tmp')), false);
+  });
+
+  test('a move keeps what others wrote into the history', async (t) => {
+    const { put, move, read } = await setUp(t);
+    put('MAC-1.json', ticket({ history: [{ at: '2026-01-02T03:04:05Z', state: 'Todo', by: 'Kim' }] }));
+    await move('MAC-1', 'Done');
+    assert.deepEqual(read('MAC-1').history[0], { at: '2026-01-02T03:04:05Z', state: 'Todo', by: 'Kim' });
+  });
+
+  const draft = { title: 'Show the size of the pot', team: 'SHOP', state: 'Backlog', person: 'Me', text: 'Shoppers ask.' };
+  /** Has him approve the draft of a Linear ticket from the idea, and gives what `ea-page approved` says of that. */
+  const approve = async ({ pages, url, cli, dir }: Awaited<ReturnType<typeof setUp>>, question = 'Create this ticket?') => {
+    await pages.brief('desk', workstream(IDEA, {
+      questions: [{ id: 'ticket', header: 'New ticket', question, draft: { ...draft, teams: [{ key: 'SHOP', name: 'Shop', states: ['Backlog'] }] } }],
+    }));
+    const brief = numbered(join(dir, 'briefs')).at(-1);
+    const key = `${IDEA}/ticket`;
+    for (const [path, body] of [['draft', { brief, key, picked: ['Create the ticket'], notes: '' }], ['submit', { brief, approves: { [key]: writeTicket(draft) } }]] as const) {
+      const res = await fetch(`${url}api/${path}`, { method: 'POST', body: JSON.stringify(body) });
+      assert.equal(res.status, 200, await res.text());
+    }
+    const n = numbered(join(dir, 'submissions')).at(-1)!;
+    return { n, approved: (...flags: string[]) => cli('approved', dir, String(n), key, pages.folder('home'), ...flags) };
+  };
+
+  test('an idea whose create in Linear began gets a ticket on this Mac only with the word that Linear has none', async (t) => {
+    const desk = await setUp(t);
+    const { root, ask, make, send, pages, tickets, save } = desk;
+    await turnOn(root, SHOP);
+    await ask('complete', 'linear');
+    const { n, approved } = await approve(desk);
+    assert.equal((await approved('--create')).code, 0);
+    await pages.write('desk', { kind: 'progress', workstream: IDEA, text: 'Read.', handled: [2, n] });
+    await pages.brief('desk', workstream('api', decision));
+    assert.equal((await send({ key: 'now-on-this-mac', workstream: IDEA, mode: 'ticket', size: 'short', place: 'local', text: WORDS })).status, 200);
+    for (const flags of [[], ['--here']]) {
+      const { code, stderr } = await make(IDEA, 'Pots', ...flags);
+      assert.equal(code, 1);
+      assert.match(stderr, new RegExp(`create began already on the approval in submission ${n}[^]*linear api --variable 'title=@[^']+\\.taken'[^]*--not-in-linear`));
+    }
+    assert.equal(existsSync(tickets), false);
+    assert.match((await make(await save('second-idea', 'Ferns'), 'Ferns', '--here')).stdout, /^MAC-1\t/, 'another idea is free');
+    assert.match((await make(IDEA, 'Pots', '--not-in-linear')).stdout, /^MAC-2\t/);
+  });
+
+  test('the word that Linear has no ticket does not stand for his wish to have it on this Mac', async (t) => {
+    const { root, ask, make } = await setUp(t, { isLocal: false });
+    await turnOn(root, SHOP);
+    await ask('short', 'linear');
+    assert.match((await make(IDEA, 'Pots', '--not-in-linear')).stderr, /he asked for this ticket in Linear, so nothing was made/);
+  });
+
+  test('an idea with a ticket on this Mac gets one in Linear only after that is canceled and he approves again', async (t) => {
+    const desk = await setUp(t);
+    const { make, move, tickets, pages } = desk;
+    const first = await approve(desk);
+    assert.equal((await first.approved()).code, 0);
+    await make(IDEA, 'Pots', '--here');
+    const refused = async ({ approved }: typeof first, why: RegExp) => {
+      for (const flags of [[], ['--create']]) {
+        const { code, stderr } = await approved(...flags);
+        assert.equal(code, 1);
+        assert.match(stderr, why);
+        assert.match(stderr, /Create nothing/);
+      }
+      assert.deepEqual(readdirSync(pages.folder('home')).filter((name) => name.includes('+')), []);
+    };
+    await refused(first, /MAC-1 on this Mac is the ticket of this idea/);
+    await move('MAC-1', 'Canceled');
+    await refused(first, /MAC-1 was made on this Mac after this approval/);
+    await move('MAC-1', 'Todo');
+    const second = await approve(desk, 'Create it in Linear after all?');
+    await refused(second, /MAC-1 on this Mac is the ticket of this idea/);
+    renameSync(join(tickets, 'MAC-1.json'), join(tickets, 'MAC-1.sync-conflict-20270102-030405-ABCDEFG.json'));
+    await refused(second, /it names this idea/);
+    renameSync(join(tickets, 'MAC-1.sync-conflict-20270102-030405-ABCDEFG.json'), join(tickets, 'MAC-1.json'));
+    await move('MAC-1', 'Canceled');
+    assert.equal((await second.approved('--create')).code, 0);
+    assert.match((await make(IDEA, 'Pots', '--here')).stderr, /create began already/);
+  });
+
+  test('of two tickets of one idea the one that is not canceled counts', async (t) => {
+    const { make, put, read, move } = await setUp(t);
+    await make();
+    put('MAC-2.json', read('MAC-1'));
+    await move('MAC-2', 'Canceled');
+    assert.match((await make()).stdout, /^MAC-1\tTodo/);
+  });
+
+  test('a folder that cannot be read stops no ticket of Linear', { skip: process.getuid?.() === 0 && 'root reads every folder' }, async (t) => {
+    const { root, put, tickets, both, send } = await setUp(t, { isLocal: false });
+    put('MAC-1.json', ticket());
+    await turnOn(root, SHOP);
+    await both();
+    chmodSync(tickets, 0);
+    try {
+      assert.equal((await send({ key: 'start-of-linear', mode: 'plan', text: 'x', ticket: 'SHOP-131' })).status, 200);
+    } finally {
+      chmodSync(tickets, 0o755);
+    }
+  });
+
+  test('a ticket of Linear whose number no file is known to have stays in the list and starts, also without the notebook', async (t) => {
+    const { root, linear, put, pages, both, send } = await setUp(t, { isLocal: false });
+    put('MAC-1.json', ticket());
+    linear.issues = [issue('MAC-1', 'Of the team'), issue('MAC-2', 'Also of the team')];
+    await turnOn(root, SHOP);
+    await both();
+    assert.deepEqual(await send({ key: 'start-of-hidden', mode: 'plan', text: 'x', ticket: 'MAC-2' }).then(({ status }) => status), 200);
+    rmSync(pages.notebook, { recursive: true });
+    const { tickets, hidden } = await both();
+    assert.deepEqual([tickets.map(({ number, isLocal }: any) => [number, isLocal]), hidden], [[['MAC-1', undefined], ['MAC-2', undefined]], []]);
+    assert.equal((await send({ key: 'start-of-first', mode: 'plan', text: 'x', ticket: 'MAC-1' })).status, 200);
+  });
+
+  test('a ticket of Linear that is hidden behind the number of a file cannot start', async (t) => {
+    const { root, linear, make, tickets, both, send } = await setUp(t, { isLocal: false });
+    await make(IDEA, 'Pots', '--here');
+    rmSync(join(tickets, 'MAC-1.json'));
+    linear.issues = [issue('MAC-1', 'Of the team')];
+    await turnOn(root, SHOP);
+    assert.deepEqual((await both()).hidden, ['MAC-1']);
+    assert.deepEqual(await send({ key: 'start-of-hidden', mode: 'plan', text: 'x', ticket: 'MAC-1' }), { status: 409, body: 'MAC-1 is not in your list of tickets now' });
+  });
+
+  test('a refusal after an old button says when his newer words allow a ticket on this Mac', async (t) => {
+    const { root, choose, ask, make, pages, send } = await setUp(t);
+    await turnOn(root, SHOP);
+    await ask('short', 'linear');
+    await pages.write('desk', { kind: 'progress', workstream: IDEA, text: 'Dropped.', handled: [2] });
+    await choose({ on: false, isLocal: true });
+    await send({ key: 'after-all-please', workstream: IDEA, mode: 'auto', text: 'Make the ticket after all' });
+    assert.match((await make()).stderr, /he asked for this ticket in Linear.*name no place while Tickets is set to On this Mac, add --here/);
+    assert.match((await make(IDEA, 'Pots', '--here')).stdout, /^MAC-1\t/);
+  });
+
+  test('the last place that he asked for counts', async (t) => {
+    const { root, ask, send, make, pages } = await setUp(t, { isLocal: false });
+    await turnOn(root, SHOP);
+    await ask('short', 'linear');
+    await pages.write('desk', { kind: 'progress', workstream: IDEA, text: 'Dropped.', handled: [2] });
+    assert.equal((await send({ key: 'now-on-this-mac', workstream: IDEA, mode: 'ticket', size: 'short', place: 'local', text: WORDS })).status, 200);
+    assert.match((await make()).stdout, /^MAC-1\t/);
+  });
+
+  test('a place that there is not is refused, and is never the default', async (t) => {
+    const { send, dir } = await setUp(t);
+    for (const place of ['elsewhere', '', null, 1]) {
+      const { status, body } = await send({ key: 'a-wrong-place', workstream: IDEA, mode: 'ticket', size: 'short', place, text: WORDS });
+      assert.deepEqual([status, body], [400, '"place" must be one of linear, local'], String(place));
+    }
+    assert.deepEqual(numbered(join(dir, 'submissions')), [1]);
+  });
+
+  test('the files of each of his messages are in the ticket', async (t) => {
+    const { url, send, make, read } = await setUp(t);
+    const upload = async (name: string) => {
+      const { href, ...file } = await (await fetch(`${url}api/attach?message=1&name=${name}`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: name })).json();
+      return file;
+    };
+    const files = [await upload('sizes.txt'), await upload('colors.txt')];
+    for (const [i, file] of files.entries()) {
+      assert.equal((await send({ key: `with-a-file-${i}`, ...(i ? { workstream: 'request-2' } : {}), mode: 'auto', text: `Look: ${file.marker}`, attachments: [file] })).status, 200);
+    }
+    await make('request-2');
+    assert.deepEqual(read('MAC-1').attachments, files);
+  });
+
+  test('this Mac is on offer only while the notebook is there', async (t) => {
+    const { root, get, pages, ask } = await setUp(t, { isLocal: false });
+    await turnOn(root, SHOP);
+    rmSync(pages.notebook, { recursive: true });
+    assert.deepEqual((await get('view')).ticketPlaces, ['linear']);
+    assert.deepEqual(await ask('short', 'local'), { status: 409, body: 'this repository makes no tickets on this Mac' });
+  });
+
+  test('while Linear has not answered yet the files are listed, and without any the list is not known', async (t) => {
+    const { root, linear, put, get } = await setUp(t, { isLocal: false });
+    await turnOn(root, SHOP);
+    linear.fail(hang);
+    assert.equal((await get('tickets')).tickets, null);
+    put('MAC-1.json', ticket());
+    const { readAt, tickets } = await get('tickets');
+    assert.deepEqual([readAt, tickets.map(({ number }: any) => number)], [null, ['MAC-1']]);
   });
 });
