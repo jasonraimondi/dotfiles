@@ -144,7 +144,7 @@ In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), whi
 Four rules hold there:
 
 - The view of a brief never waits for Linear: the page asks for the tickets in a request of its own, which the server answers from memory, and hears through its stream when there is more.
-- The server asks Linear only when a page asks and what it has is old, or once when the EA handles a submission that approves an update, so there is no timer, and while every tenant has it off it reads no key by itself.
+- The server asks Linear only when a page asks and what it has is old, or once when the EA handles a submission that approves an update or a new ticket, so there is no timer, and while every tenant has it off it reads no key by itself.
 - The key of `bin/secret LINEAR_READ_KEY` stays in one private field, and since an error of `fetch` or `execFile` can quote it, such an error is dropped where it happens and only the kind of the fault and the status go to the log.
 - The text of a ticket comes from other people, so it is shown as text and never goes into an argument or a launch. A page that starts a ticket sends only its number: `findTicket` in `ea/server.mts` takes it from the server's own list for that tenant, and `ticketRef` cuts the title off the address before an agent gets it.
 
@@ -157,5 +157,16 @@ A question of a brief can carry a `draft`: a comment for a ticket and its new st
 - All of the stored text is in sight. The page shows a comment as it is written (`asWritten` in `ea/page.html`), before and after he approves it, and never draws it as Markdown. `hasHidden` finds the characters that do not show: a brief with one is refused, and so is Submit, where the page offers to remove them from his edit. Only the end of the text is cut, as `linear` does too.
 - `approvalIn` in `ea/server.mts` is the one way out to a file. It gives the text only while the approval stands: not after the user opened his answer again, a changed brief, a later answer or `--handled`. A blank draft that stays on the desk after he clears a sent approval is what ends it. `ea-page approved` deletes the file of an earlier run before its own checks. A missing package stops the command before that and leaves the file, so the EA posts only in one command with `ea-page approved … &&`.
 - An edit alone is no answer to a draft, unlike to `action.message`, and another ticket makes it another item (`isSameItem`).
+
+### Making a ticket from an idea
+
+With Linear on, an idea under "Saved for later" has the button "Make a ticket". It sends a message in the mode `ticket`, and the EA answers with a second kind of `draft`: a new ticket. The rules of an update hold for it too, and these come on top:
+
+- The title, team, state, person and text are one text (`writeTicket` in `new-ticket.mjs`), which the page edits in parts. So whatever compares, keeps or approves an edit has all of the ticket, and a new field of a ticket belongs in that text.
+- One idea makes one request. `sendMessage` gives back the open request to a second tap or device, whatever its key and size, and a brief with a second ticket for the workstream is refused.
+- Nothing stores where an idea is. `conversationsOf` lists it as long as none of his messages started it (`isIdea`), and no brief had it as `done` with a ticket. So it is back by itself after "Don't create", a dropped draft or an EA that ended.
+- `linear issue create` takes no id, so a second run makes a second ticket. `ea-page approved … --create` therefore takes an approval once (`takeApproval`), and an approval of the same words again counts as taken too (`takenBefore`).
+- A finished card that only names the new ticket is a ticket card (`ticketCards`): it is no work on the ticket, so the ticket can still start from the list and no difference shows.
+- `linear.json` still stores `on` for each tenant. "Tickets" in the settings shows it as Linear or None.
 
 In a test, `AGENT_PAGES_LINEAR_URL` names a fake Linear and `AGENT_PAGES_LINEAR_SECRET` the program that prints its key (`tests/fake-linear.mts`): with that address set, `bin/secret` never runs.

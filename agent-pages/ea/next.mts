@@ -2,7 +2,7 @@ import { formatWaiter, type LiveWaiter } from '../waiter.mts';
 import type { Task } from './brief.mts';
 import { MOST_AT_ONCE } from './parallel.mts';
 
-type Submission = { n: number; path: string; message?: { workstream: string; mode: string } };
+type Submission = { n: number; path: string; message?: { workstream: string; mode: string; size?: string } };
 export type DeskFacts = {
   /** Submissions no `wait` has claimed. */
   unread: Submission[];
@@ -40,7 +40,7 @@ function reason({ after, waitsOn }: DeskTask, star: string): string {
 }
 
 const what = ({ n, message }: Submission) =>
-  message ? `submission ${n}, a message on ${message.workstream} (mode ${message.mode}),` : `submission ${n},`;
+  message ? `submission ${n}, a message on ${message.workstream} (mode ${[message.mode, message.size].filter(Boolean).join(', ')}),` : `submission ${n},`;
 
 /**
  * What a session that picks the desk up has to know, most urgent first. The pids in `waiters` come

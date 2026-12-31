@@ -11,7 +11,7 @@ import {
 import type { ServerResponse } from 'node:http';
 import { isAbsolute, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { asksSame, editable, isEditOf, isSameItem, mayReplace, sameWords, sends, wordsAsked } from '../answer.mjs';
+import { asksSame, draftText, editable, isEditOf, isSameItem, mayReplace, sameWords, sends, wordsAsked } from '../answer.mjs';
 import {
   type Attachment,
   type AttachmentView,
@@ -25,6 +25,7 @@ import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isTicketNumber, TICKET_WARNING, ticketRef, type TicketRef } from '../linear.mts';
 import { hasHidden, isEdit } from '../message.mjs';
+import { offers, readTicket } from '../new-ticket.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
@@ -62,7 +63,7 @@ import type { DeskFacts } from './next.mts';
 import { parallelOf, setParallel } from './parallel.mts';
 import { setStar, starsOf } from './stars.mts';
 
-/** The user's text for the message of an action or the comment of a draft. `newer` says that the agent changed its own after the edit. */
+/** The user's text for the message of an action or the draft for Linear. `newer` says that the agent changed its own after the edit. */
 type Edit = { text: string; newer: boolean };
 /**
  * What the user has entered for one item: the labels they picked, a note, their edit of a message or a comment, whether they
@@ -95,9 +96,9 @@ export type SentWorkstream = {
   id: string;
   answers: {
     id: string; escalated: boolean; selected: string[]; notes: string; skipped: false; unclear?: true; attachments?: Attachment[];
-    /** The final text of a comment for a ticket, only when the user approved it. */
+    /** The final text of a comment for a ticket or of a new ticket, only when the user approved it. */
     approved?: Approval;
-    /** His edit of such a comment, only when he did not approve it. */
+    /** His edit of such a text, only when he did not approve it. */
     message?: string;
   }[];
   concerns: { id: string; response: string | null; notes: string; attachments?: Attachment[] }[];
@@ -289,8 +290,8 @@ function messagesIn(dir: string): SentMessage[] {
 }
 
 function conversationsIn(dir: string, brief: Brief, all?: string | null): Conversations {
-  const { names } = historyOf(dir, numbered(join(dir, 'briefs')));
-  return conversationsOf(dir, { brief, messages: messagesIn(dir), names, all });
+  const { names, ticketed } = historyOf(dir, numbered(join(dir, 'briefs')));
+  return conversationsOf(dir, { brief, messages: messagesIn(dir), names, ticketed, all });
 }
 
 /** The number of past answers by workstream, and how many submissions could not be read. It reads no brief, because each view asks for it. */
@@ -373,9 +374,14 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   const [ws, id] = key.split('/');
   const answer = submission.workstreams.find((w) => w.id === ws)?.answers.find((a) => a.id === id);
   const approved = answer?.approved;
-  const refuse = (why: string) => new Error(`${why}. Post nothing`);
-  if (!approved) throw refuse(`submission ${n} does not approve a comment on ${key}`);
-  if (existsSync(join(dir, 'submissions', `${n}.handled`))) throw refuse(`submission ${n} is handled. Whether its comment on ${approved.ticket} was posted is not known here: read the ticket, and ask again if it is not there`);
+  const isNew = approved !== undefined && 'title' in approved;
+  const refuse = (why: string) => new Error(`${why}. ${isNew ? 'Create' : 'Post'} nothing`);
+  if (!approved) throw refuse(`submission ${n} does not approve a comment or a new ticket on ${key}`);
+  if (existsSync(join(dir, 'submissions', `${n}.handled`))) {
+    throw refuse(`submission ${n} is handled. ${isNew
+      ? 'Whether its new ticket was created is not known here: look for the title in Linear, and ask again if it is not there'
+      : `Whether its comment on ${approved.ticket} was posted is not known here: read the ticket, and ask again if it is not there`}`);
+  }
   const desk = readDesk(dir);
   if (desk.drafts[key]) throw refuse('the user opened this answer again and has not submitted it');
   if (isPast(desk, key, submission)) throw refuse('a newer brief or a later answer has replaced this approval');
@@ -383,12 +389,39 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   const item = answerable(currentBrief(dir)!.brief).get(key);
   const shown = item?.kind === 'question' ? approvalOf(item.item, picked, edit?.text) : undefined;
   if (!isDeepStrictEqual(shown, approved)) throw refuse('the page shows another text as sent than the submission holds');
+  const taken = isNew && takenBefore(dir, n, key, item!);
+  if (taken) throw refuse(`a create began already on the approval in submission ${taken}, so the ticket can be in Linear. Look there for its exact title. When it is not there, ask the user again in a question that says so`);
   return {
     ...approved,
     id: commentId([deskId(dir), submission.submittedAt, n, key].join()),
     ...(answer.notes.trim() && { note: answer.notes }),
     ...(submission.notes.trim() && { submissionNote: submission.notes }),
   };
+}
+
+const takenPath = (dir: string, n: number, key: string) => join(dir, 'submissions', `${n}.${key.replace('/', '+')}.taken`);
+
+function askedIn(brief: Brief, key: string) {
+  const item = answerable(brief).get(key);
+  return item && wordsAsked(item.kind, item.item);
+}
+
+/**
+ * The submission whose approval of a new ticket was taken before, up to `n`. That of an earlier one counts as long as the
+ * brief asks the same, because only a question in new words tells the user that the first try can have made the ticket.
+ */
+const takenBefore = (dir: string, n: number, key: string, item: Item | Decision): number | undefined =>
+  numbered(join(dir, 'submissions')).find((m) => m <= n && existsSync(takenPath(dir, m, key)) &&
+    (m === n || isDeepStrictEqual(askedIn(readBrief(dir, readSubmission(dir, m).brief), key), wordsAsked(item.kind, item.item))));
+
+/** Uses up the approval of a new ticket. Linear cannot tell a second create from the first, unlike a comment with an id. */
+export function takeApproval(dir: string, n: number, key: string): void {
+  try {
+    writeFileSync(takenPath(dir, n, key), `${new Date().toISOString()}\n`, { flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    throw new Error('another run has just taken this approval. Create nothing');
+  }
 }
 
 /** An idea saved for later waits for no agent: the page lists it, and the next EA puts it in the backlog. */
@@ -836,13 +869,14 @@ function parseEdit(value: unknown, item: Item | Decision): Edit | undefined {
   if (value === null) return undefined;
   const isDraft = item.kind === 'question' && item.item.draft !== undefined;
   if ((item.kind !== 'action' && !isDraft) || !isRecord(value) || typeof value.text !== 'string' || typeof value.newer !== 'boolean') {
-    throw new HttpError(400, '"edit" must be null, or the "text" of an action\'s message or a draft\'s comment, and whether there is a "newer" one');
+    throw new HttpError(400, '"edit" must be null, or the "text" of an action\'s message or of a draft, and whether there is a "newer" one');
   }
   const { text, newer } = value;
   if (text.length > MAX_EDIT_LENGTH) {
     throw new HttpError(400, `the message is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`);
   }
-  if (isDraft && !text.isWellFormed()) throw new HttpError(400, 'the comment has a broken character');
+  if (isDraft && !text.isWellFormed()) throw new HttpError(400, 'the text has a broken character');
+  if (isDraft && 'title' in item.item.draft! && !readTicket(text)) throw new HttpError(400, 'the text is no new ticket');
   return isEditOf(item.item, text) ? { text, newer } : undefined;
 }
 
@@ -1009,14 +1043,14 @@ const parseTicket = ({ ticket }: Record<string, unknown>): string | undefined =>
  * Stores one message as a submission. A page that did not get the answer sends the same `key` again, and two devices
  * that start the same ticket with the same words make one message. Other words are refused, so that they are not lost.
  */
-const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket) => {
+const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket, canMakeTicket = false) => {
   const key = parseKey(body);
   const messages = messagesIn(dir);
   const known = messages.find((m) => m.key === key);
   if (known) return { n: known.n, workstream: known.message.workstream };
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
-  const { ids, folded, ticketWork } = conversationsIn(dir, current.brief);
+  const { ids, folded, saved, ticketWork } = conversationsIn(dir, current.brief);
   const number = parseTicket(body);
   if (number) {
     const same = messages.find(({ message: m }) => m.ticket?.id === number && m.text === body.text && m.mode === body.mode);
@@ -1028,12 +1062,18 @@ const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: Fin
   const n = (numbered(folder).at(-1) ?? 0) + 1;
   const workstream = typeof body.workstream === 'string' ? folded[body.workstream] ?? body.workstream : body.workstream;
   const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages, ticket });
+  if (message.size) {
+    if (!canMakeTicket) throw new HttpError(409, 'this repository makes no tickets in Linear');
+    const idea = saved.find((idea) => idea.workstream === message.workstream);
+    if (!idea) throw new HttpError(409, 'this idea is no longer under Saved for later');
+    if (idea.asked) return { n: idea.asked, workstream: message.workstream };
+  }
   const submission: Submission = {
     submittedAt: new Date().toISOString(),
     notes: '',
     workstreams: [],
     message,
-    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. ${ticket ? `With it he starts work on the Linear ticket ${ticket.id}. ${TICKET_WARNING} ` : ''}To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not have the mode ${message.mode}, read the skill again before you change anything.`,
+    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. ${ticket ? `With it he starts work on the Linear ticket ${ticket.id}. ${TICKET_WARNING} ` : ''}${message.size ? `He asks for the draft of a new Linear ticket from this idea, and for nothing else: a ${message.size} one. Create nothing before he approves the draft. ` : ''}To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not have the mode ${message.mode}, read the skill again before you change anything.`,
   };
   writeJson(join(folder, `${n}.json`), { brief: current.n, key, submission });
   return { n, workstream: message.workstream };
@@ -1299,11 +1339,18 @@ const requireShownDrafts = (brief: Brief, desk: Desk, approves: unknown) => {
       const key = `${ws.id}/${question.id}`;
       const draft = desk.drafts[key];
       const approval = draft && approvalOf(question, decided(draft), draft.edit?.text);
-      if (approval && !(isRecord(approves) && approves[key] === approval.comment)) {
-        throw new HttpError(409, `the comment for ${approval.ticket} is not the one that this page shows. Check it, then submit again. If it goes on, reload the page.`);
+      if (!approval) continue;
+      const name = 'title' in approval ? 'the new ticket' : `the comment for ${approval.ticket}`;
+      if (!(isRecord(approves) && approves[key] === draftText(approval))) {
+        throw new HttpError(409, `${name} is not the one that this page shows. Check it, then submit again. If it goes on, reload the page.`);
       }
-      if (approval && hasHidden(approval.comment)) {
-        throw new HttpError(409, `the comment for ${approval.ticket} has characters that do not show. Press “Remove them” below it, then submit again.`);
+      if (hasHidden(draftText(approval))) {
+        throw new HttpError(409, `${name} has characters that do not show. Press “Remove them” below it, then submit again.`);
+      }
+      if (!('title' in approval)) continue;
+      if (!approval.title) throw new HttpError(409, 'the new ticket has no title. Write one, then submit again.');
+      if (question.draft && 'teams' in question.draft && !offers(question.draft, approval)) {
+        throw new HttpError(409, 'the new ticket has a team, a state or a person that your EA no longer offers. Pick another one, then submit again.');
       }
     }
   }
@@ -1430,7 +1477,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const { counts, unreadable } = pastCounts(dir, desk);
   // Before the conversations: a `wait` that takes a message in between then leaves the page asking for its new state.
   const unread = unreadIn(dir);
-  const { of, offBrief, saved, folded, ticketWork, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
+  const { of, offBrief, saved, folded, ticketWork, ticketCards, unreadable: lostLines } = conversationsIn(dir, current.brief, all);
   const history = historyOf(dir, numbered(join(dir, 'briefs')));
   const shownLine = <T extends Line | Kept>(line: T) =>
     line.attachments ? { ...line, attachments: line.attachments.map((a) => attachmentView(a, at)) } : line;
@@ -1445,6 +1492,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const agentPane = desks()[id]?.agentPane;
   const ofWorkstream = (path: string, ws: { id: string }) => `${at}${path}?${new URLSearchParams({ workstream: ws.id })}`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
+  const linearLinks = ticketsLink(site, desks()[id]?.tenant, at);
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
@@ -1452,7 +1500,8 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     dismiss: post('dismiss'), parallel: post('parallel'), star: post('star'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
-    ...ticketsLink(site, desks()[id]?.tenant, at),
+    ...linearLinks,
+    ...(linearLinks.tickets && { makeTicket: post('message') }),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
@@ -1478,6 +1527,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
       const count = counts.get(ws.id) ?? 0;
       return {
         ...ws,
+        ...(ticketCards.has(ws.id) && { isTicketCard: true }),
         sessions: ws.sessions.map((s) => ({ ...s, ...addressOf(s.terminal) })),
         ...(handoff && { handoff: { path: handoff, href: ofWorkstream('handoff', ws) } }),
         ...((count > 0 || unreadable > 0) && {
@@ -1629,7 +1679,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     }
     case 'POST api/message': {
       const body = await readJsonBody(req);
-      const sent = sendMessage(dir, body, (number) => findTicket(site, desks()[id].tenant, id, number));
+      const sent = sendMessage(dir, body, (number) => findTicket(site, desks()[id].tenant, id, number), 'tickets' in ticketsLink(site, desks()[id].tenant, at));
       tabs.send(id, { kind: 'conversation' });
       startFor(id, req, body);
       return sendJson(res, sent);

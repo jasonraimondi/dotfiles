@@ -37,6 +37,7 @@ import {
   listDesks,
   newestDesk,
   requireSubmission,
+  takeApproval,
 } from './server.mts';
 import { claimStars, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
@@ -72,12 +73,16 @@ const USAGE = `usage:
   ea-page fold <dir> <request> <workstream>
       Continue the conversation of a request, or of a workstream that is off
       the brief, in another workstream of the brief.
-  ea-page approved <dir> <submission> <workstream>/<question> <folder>
+  ea-page approved <dir> <submission> <workstream>/<question> <folder> [--create]
       Write the comment that the user approved in <submission>, word for word,
       to a new file in <folder>, and print that file, the id for the comment,
       the ticket, the state the ticket must still have, the new state if he
       approved one, and his notes, as JSON. Exit 1 when no approval stands, and
       delete the file of an earlier run: then post nothing.
+      For a new ticket it prints its title, team, state and person, and the
+      paths of two files. Only --create writes them, "titleFile" with the title
+      and "file" with the text, and only once for each approval, because a
+      create whose reply was lost can have made the ticket.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -215,17 +220,31 @@ async function fold(args: string[]): Promise<number> {
 }
 
 function approved(args: string[]): number {
+  const isCreating = hasFlag(args, '--create');
   const [dirArg, number, key, folder] = positional(args, 4);
   if (!/^\d+$/.test(number)) throw new UsageError('<submission> is a number, such as 3');
   if (!/^[\w.-]+\/[\w.-]+$/.test(key)) throw new UsageError('the item is <workstream>/<question>');
   // No id holds a "+", so no two approvals share a file.
   const file = join(resolve(folder), `${Number(number)}+${key.replace('/', '+')}.md`);
+  const titleFile = file.replace(/md$/, 'title.txt');
   // Before any check, so that no refusal leaves a text that he took back.
-  rmSync(file, { force: true });
+  for (const old of [file, titleFile]) rmSync(old, { force: true });
   const dir = deskDir(dirArg);
   const refusal = refusalFor(dir, caller());
   if (refusal) throw new Error(refusal);
-  const { comment, ...update } = approvalIn(dir, Number(number), key);
+  const approval = approvalIn(dir, Number(number), key);
+  if ('title' in approval) {
+    const { text, title, team, state, person, note, submissionNote } = approval;
+    if (isCreating) {
+      takeApproval(dir, Number(number), key);
+      writeFileSync(titleFile, title, { flag: 'wx' });
+      writeFileSync(file, text, { flag: 'wx' });
+    }
+    console.log(JSON.stringify({ file, titleFile, title, team, state, person, note, submissionNote }, null, 2));
+    return 0;
+  }
+  if (isCreating) throw new UsageError('--create is only for a new ticket');
+  const { comment, ...update } = approval;
   writeFileSync(file, comment, { flag: 'wx' });
   console.log(JSON.stringify({ file, ...update }, null, 2));
   return 0;

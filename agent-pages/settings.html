@@ -252,12 +252,13 @@ function Linear() {
   const isStuck = needsKey && !on;
   const wrong = linearError || (problem && (on || needsKey) ? PROBLEMS[problem.kind](problem) : '');
   return html`
-    <h2 id="linear-heading">Linear for ${name}</h2>
-    <label class="option">Show my tickets here
-      <input id="linear-on" type="checkbox" role="switch" checked=${on} aria-disabled=${isStuck} aria-describedby="linear-about"
-        onClick=${(e) => { if (isStuck) e.preventDefault(); }} onChange=${(e) => choose(e.currentTarget.checked)} />
-    </label>
-    <p id="linear-about" class="about">For this repository, on every device. Briefs lists the tickets that are assigned to you and not done. The pages only read Linear.</p>
+    <h2 id="linear-heading">Tickets for ${name}</h2>
+    <div class="choices" role="radiogroup" aria-labelledby="linear-heading" aria-describedby="linear-about">
+      <label class="option"><input id="linear-on" type="radio" name="tickets" checked=${on} aria-disabled=${isStuck}
+        onClick=${(e) => { if (isStuck) e.preventDefault(); }} onChange=${() => choose(true)} />Linear</label>
+      <label class="option"><input id="linear-off" type="radio" name="tickets" checked=${!on} onChange=${() => choose(false)} />None</label>
+    </div>
+    <p id="linear-about" class="about">For this repository, on every device. With Linear, Briefs lists the tickets that are assigned to you and not done, and you can make a ticket from an idea that you saved for later. The pages only read Linear, and your EA creates a ticket only after you approve its exact text.</p>
     <div class="problem">
       <p role="status">${wrong}</p>
       ${wrong && linear.problem?.kind !== 'paused' ? html`
