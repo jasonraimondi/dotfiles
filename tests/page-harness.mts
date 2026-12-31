@@ -857,11 +857,12 @@ async function openPage(
     },
     async press(key, { alt = false } = {}) {
       const codes: Record<string, number> = {
-        Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27,
+        Backspace: 8, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Escape: 27, Tab: 9, Enter: 13,
       };
       const modifiers = alt ? 1 : 0;
       const windowsVirtualKeyCode = codes[key] ?? 0;
-      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, modifiers, windowsVirtualKeyCode });
+      // A button takes Enter only with its character.
+      await send('Input.dispatchKeyEvent', { type: key === 'Enter' ? 'keyDown' : 'rawKeyDown', ...(key === 'Enter' && { text: '\r' }), key, code: key, modifiers, windowsVirtualKeyCode });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, modifiers, windowsVirtualKeyCode });
     },
     async reload() {

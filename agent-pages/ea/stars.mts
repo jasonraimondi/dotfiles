@@ -8,7 +8,7 @@ import { type Caller, placeOf } from './handover.mts';
 import { waitFirst } from './parallel.mts';
 
 /** How long a `wait` holds a change back, so that several quick taps reach the EA as one. */
-const REST_MS = 3_000;
+export const REST_MS = 3_000;
 
 const chosenPath = (dir: string) => join(dir, 'stars.json');
 /** What a `wait` told the EA of the desk. */

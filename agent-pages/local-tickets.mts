@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, sta
 import { join } from 'node:path';
 import { z } from 'zod';
 import { type Attachment, isAttachment } from './attach.mts';
-import { InputError, readRegularFile } from './http.mts';
+import { HttpError, InputError, readRegularFile } from './http.mts';
 import { list, object, oneOf, optionalList, optionalText, parse, text } from './schema.mts';
 import { writeJson } from './store.mts';
 import { attachmentLines, oneLine } from './written.mts';
@@ -87,7 +87,7 @@ function readTicket(folder: string, name: string): LocalTicket & { raw: { histor
   return { ...parse(content, raw), number: name.replace('.json', ''), file, raw };
 }
 
-const isOpen = ({ state }: LocalTicket) => state !== 'Done' && state !== 'Canceled';
+export const isOpen = ({ state }: Pick<LocalTicket, 'state'>) => state !== 'Done' && state !== 'Canceled';
 const changedAt = ({ history }: LocalTicket) => Math.max(0, ...history.map(({ at }) => Date.parse(at)));
 const inWorkThenNewest = (a: LocalTicket, b: LocalTicket) =>
   Number(b.state === 'In Progress') - Number(a.state === 'In Progress') || changedAt(b) - changedAt(a);
@@ -201,21 +201,23 @@ export function makeTicket(tenant: string, { title, text, words, attachments, fr
   }
 }
 
+function ticketToMove(folder: string, number: string): ReturnType<typeof readTicket> {
+  const name = `${number}.json`;
+  if (!filesIn(folder).includes(name)) throw new InputError(`there is no ticket ${number}`);
+  try {
+    return readTicket(folder, name);
+  } catch (err) {
+    throw new InputError(`${join(folder, name)} cannot be read, so nothing changed. Mend it first: ${(err as Error).message}`);
+  }
+}
+
 /** Notes a new state, a line about the work, or both. What else is in the file stays. */
 export function moveTicket(tenant: string, number: string, to: unknown, line: unknown): LocalTicket {
   const next = parse(state, to);
   const note = oneLine(parse(optionalText, line));
   if (note.length > MAX_LINE) throw new InputError(`the line has more than ${MAX_LINE} characters`);
   const folder = ticketFolder(tenant);
-  const name = `${number}.json`;
-  if (!filesIn(folder).includes(name)) throw new InputError(`there is no ticket ${number}`);
-  let known: ReturnType<typeof readTicket>;
-  try {
-    known = readTicket(folder, name);
-  } catch (err) {
-    throw new InputError(`${join(folder, name)} cannot be read, so nothing changed. Mend it first: ${(err as Error).message}`);
-  }
-  const { raw, ...ticket } = known;
+  const { raw, ...ticket } = ticketToMove(folder, number);
   if (next === ticket.state && !note) return ticket;
   const entry = { at: new Date().toISOString(), state: next, text: note };
   const changed = { ...raw, state: next, history: [...raw.history, entry] };
@@ -223,6 +225,42 @@ export function moveTicket(tenant: string, number: string, to: unknown, line: un
   clearLeft(folder);
   writeJson(ticket.file, changed);
   return { ...ticket, state: next, history: [...ticket.history, entry] };
+}
+
+const CLOSED_BY_USER = 'The user closed it on the page';
+const REOPENED_BY_USER = 'The user took that back on the page';
+
+/** Where the history begins to have the state of now. Lines that an agent added since then do not count. */
+const lastMoveAt = ({ history, state }: LocalTicket) => history.findLastIndex((entry) => entry.state !== state) + 1;
+
+/** The time of the last move when the user made it on the page. */
+export function movedByUserAt(ticket: LocalTicket): string | undefined {
+  const move = ticket.history[lastMoveAt(ticket)];
+  return move && [CLOSED_BY_USER, REOPENED_BY_USER].includes(move.text) ? move.at : undefined;
+}
+
+type Press = { number: unknown; state: unknown; was: unknown; closedAt?: unknown };
+
+/**
+ * Closes a ticket that has the state `was`, or with `closedAt` takes that closing back. Gives the ticket and, once it is
+ * closed, the press that takes it back. The same press again changes nothing, because its first reply can be lost.
+ */
+export function moveOnPage(tenant: string, { number: sent, state: to, was: seen, closedAt }: Press): { ticket: LocalTicket; undo?: Press } {
+  const [number, next, was] = [String(sent), parse(state, to), parse(state, seen)];
+  const isUndo = closedAt !== undefined;
+  if (isOpen({ state: next }) !== isUndo || isOpen({ state: was }) === isUndo) throw new InputError('the page can only close an open ticket, or take that back');
+  const line = isUndo ? REOPENED_BY_USER : CLOSED_BY_USER;
+  const { raw, ...known } = ticketToMove(ticketFolder(tenant), number);
+  const at = lastMoveAt(known);
+  const isDone = known.state === next && known.history[at]?.text === line;
+  if (!isDone && (known.state !== was || (isUndo && known.history[at]?.at !== closedAt))) {
+    throw new HttpError(409, `${number} changed in between and is ${known.state} now, so nothing was changed here`);
+  }
+  const ticket = isDone ? known : moveTicket(tenant, number, next, line);
+  if (isUndo) return { ticket };
+  // Another device can have closed it from a newer state than this one saw.
+  const before = isDone ? known.history[at - 1]?.state ?? was : was;
+  return { ticket, undo: { number, state: before, was: next, closedAt: ticket.history[lastMoveAt(ticket)].at } };
 }
 
 /** Whether a number is or was that of a file here. `ifUnknown` is the answer for a number of this form while the folder cannot be read. */

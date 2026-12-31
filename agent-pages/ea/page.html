@@ -233,6 +233,9 @@
   .tickets { scroll-margin-block-start: 0.5rem; }
   .tickets li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
   .tickets .what { flex: 1; min-width: 0; }
+  .tickets .closing { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; min-width: 0; }
+  .tickets .closing p { flex: 1 1 100%; }
+  .tickets .gone { color: var(--muted); }
   .tickets .composer { flex: 1 0 100%; min-width: 0; }
   .tickets > summary .late { margin-inline-start: auto; }
   .tickets .about { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.25rem 0.6rem; }
@@ -336,6 +339,8 @@
   }
   /* The smallest phones have no room for two numbers with all their words. */
   @container content (width < 22rem) {
+    /* Two buttons beside it would leave the title a few letters for each line. */
+    .tickets li:has(.close) .what { flex-basis: 100%; }
     .next-open .unit { display: none; }
   }
   @container content (width < 24rem) {

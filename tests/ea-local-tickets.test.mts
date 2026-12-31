@@ -32,7 +32,7 @@ async function setUp(t: TestContext, { isLocal = true } = {}) {
   const cli = (...args: string[]) => new Promise<{ code: number; stderr: string; stdout: string }>((resolve) => {
     execFile(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), ...args],
       // The folder of the pages has an `open` that opens nothing.
-      { env: { ...process.env, PATH: `${dirname(pages.folder('home'))}:${process.env.PATH}`, AGENT_PAGES_HOME: pages.folder('home'), AI_NOTEBOOK_PATH: pages.notebook, EA_HANDOVER: '' } },
+      { env: { ...process.env, PATH: `${dirname(pages.folder('home'))}:${process.env.PATH}`, AGENT_PAGES_HOME: pages.folder('home'), AI_NOTEBOOK_PATH: pages.notebook, EA_HANDOVER: '', HC_TERMINAL_ID: '' } },
       (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stderr, stdout }));
   });
   const get = async (path: string, desk = url) => (await fetch(`${desk}api/${path}`)).json();
@@ -61,6 +61,15 @@ async function setUp(t: TestContext, { isLocal = true } = {}) {
     dir: pages.folder('desk'),
     send: (body: object) => post(`${url}api/message`, body),
     ask: (size = 'short', place?: string) => post(`${url}api/message`, { key: `ticket-${IDEA}-0`, workstream: IDEA, mode: 'ticket', size, place, text: WORDS }),
+    /** What a press on the page sends. */
+    press: (body: object, headers: Record<string, string> = { origin: new URL(url).origin }, desk = url) =>
+      fetch(`${desk}api/close-ticket`, { method: 'POST', headers, body: JSON.stringify(body) })
+        .then(async (res) => ({ status: res.status, body: res.ok ? await res.json() : await res.text() })),
+    wait: async (timeout = '20') => {
+      const { stdout, stderr } = await cli('wait', pages.folder('desk'), '--timeout', timeout);
+      assert.ok(stdout || /timed out|nothing submitted/.test(stderr), stderr);
+      return stdout ? JSON.parse(stdout) : null;
+    },
     move: (...args: string[]) => cli('move-ticket', pages.folder('desk'), ...args),
     read: (number: string) => JSON.parse(readFileSync(join(tickets, `${number}.json`), 'utf8')),
     put: (name: string, content: unknown) => {
@@ -214,6 +223,112 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     assert.match((await move('MAC-3', 'Merged')).stderr, /must be one of Todo, In Progress, Done, Canceled/);
     for (const other of ['MAC-4', '../MAC-3', '__proto__']) assert.match((await move(other, 'Done')).stderr, /there is no ticket/);
     assert.deepEqual(readdirSync(tickets), ['MAC-3.json']);
+  });
+
+  test('the user closes a ticket on the page and takes that back, and the history says both', async (t) => {
+    const { put, press, read, list, get, url } = await setUp(t);
+    put('MAC-3.json', ticket({ state: 'In Progress', mine: 'kept', history: [{ at: '2026-01-02T03:04:05Z', state: 'In Progress', text: 'Began' }] }));
+    const { links } = (await get('tickets')).tickets[0];
+    assert.deepEqual([links.close.method, new URL(links.close.href, url).href], ['POST', `${url}api/close-ticket`]);
+    const close = { number: 'MAC-3', state: 'Done', was: 'In Progress' };
+    assert.equal((await press(close, {})).status, 403, 'an agent does not close it as the user');
+    const closed = await press(close);
+    assert.deepEqual([closed.status, closed.body.state, await list()], [200, 'Done', []]);
+    assert.deepEqual((await press(close)).body, closed.body, 'a second try after a lost reply gets the same way back');
+    assert.equal(read('MAC-3').history.length, 2);
+    const undone = await press(closed.body.undo);
+    assert.deepEqual([undone.body, await list()], [{ state: 'In Progress' }, [['MAC-3', 'Water the ferns', 'In Progress']]]);
+    assert.deepEqual((await press(closed.body.undo)).body, undone.body);
+    const { history, mine } = read('MAC-3');
+    assert.deepEqual([mine, history.map((h: any) => [h.state, h.text])], ['kept', [
+      ['In Progress', 'Began'], ['Done', 'The user closed it on the page'], ['In Progress', 'The user took that back on the page'],
+    ]]);
+  });
+
+  test('a press on the page replaces no newer state, and Undo takes back only its own closing', async (t) => {
+    const { put, press, move, read } = await setUp(t);
+    put('MAC-1.json', ticket());
+    await move('MAC-1', 'In Progress', 'Began');
+    const refused = await press({ number: 'MAC-1', state: 'Canceled', was: 'Todo' });
+    assert.deepEqual([refused.status, read('MAC-1').state], [409, 'In Progress']);
+    assert.match(refused.body, /^MAC-1 changed in between and is In Progress now, so nothing was changed here$/);
+
+    const { undo } = (await press({ number: 'MAC-1', state: 'Canceled', was: 'In Progress' })).body;
+    assert.equal((await press({ number: 'MAC-1', state: 'Done', was: 'In Progress' })).status, 409, 'another device closed it another way');
+    assert.equal((await press({ number: 'MAC-1', state: 'Canceled', was: 'Todo' })).body.undo.state, 'In Progress', 'an old page gets back the state it really had');
+    await move('MAC-1', 'Canceled', 'He dropped it');
+    assert.equal((await press(undo)).status, 200, 'a line of the EA is no newer state');
+
+    const second = (await press({ number: 'MAC-1', state: 'Canceled', was: 'In Progress' })).body.undo;
+    await move('MAC-1', 'Todo');
+    await move('MAC-1', 'Canceled');
+    assert.equal((await press(second)).status, 409);
+    assert.deepEqual([read('MAC-1').state, read('MAC-1').history.at(-1).text], ['Canceled', '']);
+  });
+
+  test('the page closes nothing that is damaged, unknown or not open, and leaves a second version alone', async (t) => {
+    const { put, press, read, get, tickets } = await setUp(t);
+    put('MAC-1.json', '{ half');
+    put('MAC-2.json', ticket());
+    const copy = 'MAC-2.sync-conflict-20270102-030405-ABCDEFG.json';
+    put(copy, ticket({ title: 'Other' }));
+    assert.match((await press({ number: 'MAC-1', state: 'Done', was: 'Todo' })).body, /MAC-1\.json cannot be read, so nothing changed/);
+    assert.equal(readFileSync(join(tickets, 'MAC-1.json'), 'utf8'), '{ half');
+    for (const number of ['MAC-9', '../MAC-2', undefined]) assert.equal((await press({ number, state: 'Done', was: 'Todo' })).status, 400);
+    for (const body of [{ state: 'In Progress', was: 'Todo' }, { state: 'Done', was: 'Canceled' }, { state: 'Gone', was: 'Todo' }, { state: 'Canceled', was: 'Todo', closedAt: 'x' }]) {
+      assert.equal((await press({ number: 'MAC-2', ...body })).status, 400, JSON.stringify(body));
+    }
+    assert.equal(read('MAC-2').state, 'Todo');
+    assert.equal((await press({ number: 'MAC-2', state: 'Done', was: 'Todo' })).status, 200);
+    assert.equal(JSON.parse(readFileSync(join(tickets, copy), 'utf8')).state, 'Todo');
+    assert.deepEqual((await get('tickets')).conflicts, [{ name: copy, number: 'MAC-2' }]);
+  });
+
+  test('a repository without a brief can close its tickets too, and one of Linear has no way to it', async (t) => {
+    const { root, put, press, both, pages } = await setUp(t, { isLocal: false });
+    put('MAC-1.json', ticket());
+    await turnOn(root, SHOP);
+    const { tickets } = await both();
+    assert.deepEqual(tickets.filter(({ links }: any) => links.close).map(({ number }: any) => number), ['MAC-1']);
+    assert.equal((await press({ number: 'SHOP-88', state: 'Done', was: 'In Progress' })).status, 400);
+
+    const repository = pages.repository('bare');
+    await pages.round('grill', { questions: [{ id: 'q', question: 'Q?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] }, repository);
+    const key = tenantKey(repository);
+    const page = new URL(`../${key}/ea/new-${key}/`, root).href;
+    const folder = join(pages.notebook, 'topics', 'ea', 'artifacts', '2026-12-31-0323-tickets', key);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'MAC-1.json'), JSON.stringify(ticket()));
+    const { links } = (await (await fetch(`${page}api/tickets`)).json()).tickets[0];
+    assert.equal(new URL(links.close.href, page).href, `${page}api/close-ticket`);
+    assert.equal((await press({ number: 'MAC-1', state: 'Done', was: 'Todo' }, undefined, page)).status, 200);
+  });
+
+  test('a wait tells the EA once when he closes a ticket whose work is open on its brief, and when he takes that back', async (t) => {
+    const { pages, put, press, move, wait } = await setUp(t);
+    for (const n of [1, 2, 3]) put(`MAC-${n}.json`, ticket());
+    await pages.brief('desk', workstream('ferns', { tickets: ['MAC-1'] }), workstream('old', { status: 'done', tickets: ['MAC-2'] }));
+    assert.equal((await wait()).n, 1, 'the saved idea comes first');
+    const close = (number: string) => press({ number, state: 'Canceled', was: 'Todo' });
+    await close('MAC-2');
+    await close('MAC-3');
+    const waiting = wait('9');
+    // The wait looks at the desk by then.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    const first = (await close('MAC-1')).body.undo;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await press(first);
+    assert.equal(await waiting, null, 'neither a ticket without open work nor one that he opened again at once');
+
+    const { undo } = (await close('MAC-1')).body;
+    const told = await wait();
+    assert.deepEqual(told.tickets.map(({ number, state }: any) => [number, state]), [['MAC-1', 'Canceled']]);
+    assert.match(told.howToAnswer, /First run ea-page wait .*start nothing more for it.*approves nothing/s);
+    assert.equal(await wait('4'), null, 'once');
+    await press(undo);
+    assert.deepEqual((await wait()).tickets.map(({ number, state }: any) => [number, state]), [['MAC-1', 'Todo']]);
+    await move('MAC-1', 'Done');
+    assert.equal(await wait('4'), null, 'its own moves are no news');
   });
 
   test('a fresh desk lists the open tickets of its repository alone, in work first, and tells its EA of them', async (t) => {

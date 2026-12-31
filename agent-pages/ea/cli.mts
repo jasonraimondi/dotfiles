@@ -45,7 +45,9 @@ import {
   requireSubmission,
   takeApproval,
   tenantOfDesk,
+  ticketsInWork,
 } from './server.mts';
+import { claimClosedTickets, hasClosedTicketNews } from './closed-tickets.mts';
 import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
 import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
@@ -120,7 +122,8 @@ const USAGE = `usage:
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
       "Work in parallel" on or off, and "stars" when he starred cards or took
-      stars away. And it can print a "handover" request to
+      stars away. It prints "tickets" when he closed a ticket on this Mac whose
+      work is open on the brief, or took that back. And it can print a "handover" request to
       an EA whose memory is full, or the outcome of its handover. For the fresh
       EA of a handover, the first wait takes the desk.
   ea-page handover <dir> <note>
@@ -395,6 +398,8 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const tenant = tenantOfDesk(dir);
+  const inWork = () => ticketsInWork(dir);
   const claimAnswers = () => {
     const found = claimSubmission(dir);
     if (!found) return null;
@@ -414,11 +419,11 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', async () => {
-      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow));
+      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow) || hasClosedTicketNews(dir, me, tenant, inWork));
       if (isNews) await requireTerminal();
       // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
       const found = claimInPlace(dir, me, () =>
-        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
+        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClosedTickets(dir, me, tenant, inWork) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {

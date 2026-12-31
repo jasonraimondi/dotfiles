@@ -12,7 +12,9 @@ import { Caller, claimHandover, claimInPlace, type Handover, isMarked, placeOf, 
 import { type Launcher, recordFirstWrite, recordPane } from '../agent-pages/ea/launch.mts';
 import { eaOf, recordEa } from '../agent-pages/ea/memory.mts';
 import { setParallel } from '../agent-pages/ea/parallel.mts';
+import { ticketFolder } from '../agent-pages/local-tickets.mts';
 import { dirId } from '../agent-pages/store.mts';
+import { tenantKey } from '../agent-pages/tenant.mts';
 import { liveWaiters } from '../agent-pages/waiter.mts';
 import { setUp } from './ea-harness.mts';
 import { claude, fakeHerdr, reply, startPages, until, workstream } from './page-harness.mts';
@@ -511,6 +513,24 @@ test('an EA that is to hand over hears of no star, and the fresh EA does', async
   const first = JSON.parse((await wait(fresh, '--timeout', '20').ended).out);
   assert.deepEqual(first.stars, { added: ['api'], removed: [] });
   assert.match((await page(fresh, 'next', dir).ended).out, /he starred api/);
+});
+
+test('an EA that is to hand over hears of no ticket that he closed, and the fresh EA does', async (t) => {
+  const { dir, id, old, tend, wait, tenant, launched } = fullEa(t);
+  writeFileSync(join(process.env.AGENT_PAGES_HOME!, 'desks.json'), JSON.stringify({ [id]: { dir, tenant } }));
+  await tend();
+  assert.ok(JSON.parse((await wait(old).ended).out).handover);
+  writeFileSync(join(dir, 'briefs', '1.json'), JSON.stringify({
+    ...BRIEF, workstreams: [workstream('api', { tasks: [], actions: [], questions: [], concerns: [], tickets: ['MAC-1'] })],
+  }));
+  const folder = ticketFolder(tenantKey(tenant));
+  mkdirSync(folder, { recursive: true });
+  const at = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOString();
+  writeFileSync(join(folder, 'MAC-1.json'), JSON.stringify({ title: 'Ferns', state: 'Done', history: [{ at: at(9), state: 'Todo' }, { at: at(2), state: 'Done', text: 'The user closed it on the page' }] }));
+  assert.equal((await wait(old, '--timeout', '1').ended).code, 2);
+  const { fresh } = await launched();
+  const { tickets } = JSON.parse((await wait(fresh, '--timeout', '20').ended).out);
+  assert.deepEqual(tickets, [{ number: 'MAC-1', state: 'Done', file: join(folder, 'MAC-1.json') }]);
 });
 
 test('an old wait that hangs is stopped by the fresh EA, which needs no --replace', async (t) => {
