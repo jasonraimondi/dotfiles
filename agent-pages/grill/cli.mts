@@ -11,6 +11,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  printWarnings,
   pushFolder,
   readJsonFile,
   runCli,
@@ -29,6 +30,7 @@ import {
   readRound,
   readSessions,
   roundLog,
+  roundWarnings,
   sessionHref,
   sessionId,
 } from './server.mts';
@@ -44,6 +46,8 @@ const USAGE = `usage:
       are added to the bottom of it. It prints each address of the page, the
       one to give the user first. AGENT_PAGES_URL adds the base address of a
       reverse proxy.
+      It warns about each field that the page ignores, and each file or line of
+      a "context" that is not there.
       --repo resolves the session's tenant from <path> instead of the working directory.
   grill-page wait <dir> [--timeout seconds] [--replace]
       Print the round's answers as JSON once it is submitted (exit 0). A
@@ -119,6 +123,7 @@ async function round(args: string[]): Promise<number> {
   const where = pushed.appended
     ? `Added to round ${pushed.round}`
     : `Round ${pushed.round}`;
+  printWarnings(() => roundWarnings(questions));
   const path = sessionPath(dir);
   console.log(`${where}: ${(await pageUrls(info, path)).join('\n')}`);
   await announce(info, path);

@@ -10,6 +10,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  printWarnings,
   pushFolder,
   readJsonFile,
   runCli,
@@ -19,7 +20,7 @@ import { detectPane } from '../hosts.mts';
 import { HttpError } from '../http.mts';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
-import { parseBrief, unaskedWaits } from './brief.mts';
+import { briefWarnings } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
@@ -57,6 +58,8 @@ const USAGE = `usage:
       It prints each address of the page, the one to give the user first,
       followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
+      It warns about each field that the page ignores, and each file or line of
+      a "context" that is not there.
       It warns when a workstream waits on the user but has no item for him, and
       once for each dropped item on which he had typed text and not sent it. The
       page keeps such a text for him, and it answers nothing.
@@ -183,7 +186,7 @@ async function brief(args: string[]): Promise<number> {
     ...(handled.length && { handled }),
     brief: content,
   });
-  for (const warning of unaskedWaits(parseBrief(content))) console.error(`warning: ${warning}`);
+  printWarnings(() => briefWarnings(content));
   for (const key of (pushed.kept as string[] | undefined) ?? []) {
     console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
   }

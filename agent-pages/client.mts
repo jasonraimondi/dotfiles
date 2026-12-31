@@ -50,6 +50,15 @@ export function readJsonFile(file: string): unknown {
   }
 }
 
+/** Prints what a push that went through should have said. It never fails, because the agent would push again. */
+export function printWarnings(warnings: () => string[]): void {
+  try {
+    for (const warning of warnings()) console.error(`warning: ${warning}`);
+  } catch (err) {
+    if (!(err instanceof HttpError)) throw err;
+  }
+}
+
 function realOrResolved(path: string): string {
   const abs = resolve(path);
   try {
