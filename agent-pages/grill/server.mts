@@ -4,6 +4,7 @@ import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
 import { acceptedBlank, isBlank } from '../blank.mjs';
 import { show } from '../excerpt.mts';
+import { list } from '../fields.mts';
 import {
   HttpError,
   isRecord,
@@ -313,9 +314,7 @@ function parseRound(
   input: unknown,
 ): { title?: string; questions: Question[]; settled: Settled[] } {
   if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
-  const questions = optionalArray(input.questions, 'questions').map((q, i) =>
-    newQuestion(q, `questions[${i}]`)
-  );
+  const questions = list(input, 'questions', '', newQuestion);
   const settled = optionalArray(input.settled, 'settled').map((s, i) =>
     parseSettled(s, `settled[${i}]`)
   );

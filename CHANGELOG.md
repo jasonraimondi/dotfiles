@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-30: the agent pages need an install
+
+`ea-page` and `grill-page` now use a package from npm. `merge-and-install` installs it. After a pull by hand, or in a new worktree whose own commands you run, install it yourself. Until then the commands stop and print this command, and a running server keeps running.
+
+```bash
+bash agent-pages/install.sh
+```
+
+The install leaves out the development packages and removes those that are there. `npm ci` brings them back.
+
 ## 2026-12-29: Herdr core gets a PATH with `node` and `pi`
 
 The `herdr-core-serve` launchd agent now sets a PATH, so `hc run pi` works without a shell around it and finds the tools from Nix and Homebrew, like `gh` and `rg`. A core that is already running keeps its old PATH, also after a plain `hc server restart`.

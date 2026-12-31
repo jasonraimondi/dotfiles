@@ -4,16 +4,16 @@ How the local pages of `ea-page` and `grill-page` work, and the rules that a cha
 
 ## Commands
 
-Run these from the root of the checkout.
+Run these from the root of the checkout, after `npm ci`: the pages and their tests need its packages.
 
 ```bash
 bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts'  # Every suite but the browser ones, in parallel
 node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
-npm ci && npx playwright install webkit  # Install the WebKit that the next command drives; repeat after a Playwright update
+npx playwright install webkit     # Install the WebKit that the next command drives; repeat after a Playwright update
 node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
 bash agent-pages/install.sh       # Install what the commands of this checkout need to run; it removes development packages when it installs
 bash tests/agent-pages-attention-hook.test.sh  # Feed the Claude Code hook fake requests, with a stub for curl
-npm ci && npm run typecheck      # Type check the pages and their tests
+npm run typecheck                # Type check the pages and their tests
 npm run vendor                   # Copy the installed Preact and htm into agent-pages/vendor/
 ```
 
@@ -33,8 +33,12 @@ A push from newer code stops the running server before it starts its own, so a p
 
 - `installed.mts` and `guard.mts` import only Node built-ins and each other, because they run while packages can be missing.
 - `serve.mts --check` ends before the first statement that acts, so a module of the server does nothing outside its own process while it is imported.
-- `version()` hashes the locked runtime packages, so a push after an update of one replaces the server. A copy of `agent-pages/` in a test needs `package-lock.json` beside it.
+- `version()` hashes the locked runtime packages, so a push after an update of one replaces the server. A copy of `agent-pages/` in a test needs `package-lock.json` and `node_modules` beside it, which `installIn` of `tests/page-harness.mts` links.
 - On a checkout whose server or commands are in use, install with `agent-pages/install.sh`: `npm ci` by hand empties `node_modules` before it asks the registry. The script runs it in `node_modules.new/` and swaps the folders when it is complete, so the development packages of that checkout are gone until the next `npm ci`. A second install waits for the first.
+
+### What an agent sends
+
+`schema.mts` holds the `zod` schema of each kind of field, and `question.mts` builds a question from them. Give every schema its own message, because an agent reads it after the path of the field: the messages of `zod` do not say what to send. `parse` puts all wrong fields of a question in one error. The rest of a brief is still read by `fields.mts`: its `list` names the mistakes of all entries, those of several questions included, but any other entry stops at its first wrong field or list, and the id of a question is checked before the rest of it. So a wrong id hides the other mistakes of that question. In a round, mistakes in `questions` hide those in `settled`. Only the server and the commands import `zod`; a script of a page imports no package.
 
 ### Scripts
 
