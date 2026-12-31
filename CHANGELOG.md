@@ -8,7 +8,7 @@ If you use the key check in the settings of the pages:
 
 1. Pull and install this change first, so that the rules are there before the key is.
 2. In the 1Password app, add the "User OAuth Token" of your Slack app to the item `dotfiles` in the vault `Agents`, as a password field named `SLACK_USER_TOKEN`.
-3. Run `ea-page stop`, and start the pages again from a terminal on the Mac: a server that still runs the old code cannot find the key.
+3. Run `ea-page stop`, and then `ea-page open` with a folder that `ea-page list` names, from a terminal on the Mac: a server that still runs the old code cannot find the key.
 4. Open the settings of a repository that has Slack on, and press "Check the key".
 5. Once it works, delete the item `agent-pages` from `Private`, if you made it.
 
