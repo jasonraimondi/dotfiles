@@ -262,7 +262,7 @@ import { drawer, drawHeader, refreshPages } from './pages.js';
 import {
   AddressButton, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, failedLine,
   Figures, follow, GoButton, Handoff, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED, PanelAnswers,
-  peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS, SUBMIT_AGAIN,
+  peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, SLOW_MS, SUBMIT_AGAIN,
   UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from './ui.js';
 
@@ -1249,15 +1249,6 @@ async function refresh() {
   await loadSession();
 }
 
-function notify(message) {
-  if (!document.hidden && message.session === current) return;
-  const topic = sessions.find((s) => s.id === message.session)?.topic ?? 'grill';
-  const [title, body] = message.kind === 'done'
-    ? [`${topic}: grill finished`, 'The handoff is ready.']
-    : [`${topic}: your turn`, 'New questions are waiting.'];
-  sendNotification(title, { body, tag: message.session }, () => { location.hash = message.session; });
-}
-
 drawHeader();
 const returnToPlace = rememberPlace();
 drawer($('#drawer-toggle'), $('#drawer'));
@@ -1286,10 +1277,9 @@ addEventListener('pagehide', () => {
   for (const card of allCards()) card.draft.beacon();
 });
 
-const tenantKey = location.pathname.match(/\/t\/([^/]+)\//)?.[1];
-const grillChannel = tenantKey ? `grill:${tenantKey}` : 'grill';
 connectEvents({
-  channel: grillChannel,
+  channel: `grill:${location.pathname.match(/\/t\/([^/]+)\//)[1]}`,
+  current: () => current,
   isDirty: () => anyConflict() || anyUnsaved() || submittingCount > 0 || refused !== null || allCards().some((c) => c.uploads.size > 0 || c.failed.length > 0),
   onOpen: () => { refresh(); refreshPages(); refreshAttention(); },
   onLinks: () => { refresh(); refreshPages(); refreshAttention(); },
@@ -1301,7 +1291,6 @@ connectEvents({
     await loadSessions();
     if (message.session === current) await loadSession();
     else draw();
-    if (message.kind === 'round' || message.kind === 'done') notify(message);
   },
   onWake: () => { refresh(); refreshPages(); refreshAttention(); },
   onStatus: (next) => { connectionStatus = next; draw(); },

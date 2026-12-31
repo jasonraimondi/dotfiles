@@ -1,10 +1,16 @@
 # Changelog
 
+## 2026-12-31: "All tenants" is gone from the agent pages
+
+The circle "All" and the pages that showed the briefs, grills and Slack of all repositories together are gone. The first link in the bar now leads to the page at the bare address (`/`), which lists what is open in every repository. It also counts the blocked agents that work in no repository on that list.
+
+An old link or bookmark to "All" leads to that page. To open a repository directly, bookmark its own page. Notifications now come from all repositories while Briefs, Grills or Slack of any of them is open in a tab. The settings and the page at `/` send none.
+
 ## 2026-12-30: Slack on the agent pages is set for each repository
 
 The one switch for Slack in the settings of the agent pages is now one for each repository, off at first. The old switch named no repository, so Slack is off everywhere after the update, also where it was on.
 
-Open a repository on the pages, then its settings, and turn on "Show who waits on me here". Every repository that has it on shows the same list. An old bookmark of the Slack tab still works and shows the list under "All tenants".
+Open a repository on the pages, then its settings, and turn on "Show who waits on me here". Every repository that has it on shows the same list.
 
 ## 2026-12-30: the agent pages need an install
 

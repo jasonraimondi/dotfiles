@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
@@ -69,7 +70,7 @@ export type Session = {
   cwd: string;
   repo: string | null;
   branch: string | null;
-  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it, and shows only where every tenant does. */
+  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it. */
   tenant?: string;
   agentPane: AgentPane | null;
   updated: number;
@@ -78,13 +79,8 @@ export type Session = {
   /** Where the user moved the session on the page. Unset, it follows `done`. An open round overrides it. */
   group?: Group;
 };
-/** Open grill pages that show every tenant. */
-const PAGE = 'grill';
-/** Open grill pages of the URL a request came to. */
-const channel = (tenant: string | null) => (tenant === null ? PAGE : `${PAGE}:${tenant}`);
 /** The open grill pages that list a session. */
-const channelsOf = ({ tenant }: Pick<Session, 'tenant'>) =>
-  tenant ? [PAGE, channel(tenantKey(tenant))] : [PAGE];
+const channelOf = ({ tenant }: Pick<Session, 'tenant'>) => `grill:${tenantKey(tenant)}`;
 
 const sessionsPath = () => join(home(), 'sessions.json');
 
@@ -388,7 +384,7 @@ function requireRead(dir: string): void {
   }
 }
 
-const waiting = (tenant: string | null): number =>
+const waiting = (tenant: string): number =>
   summaries(tenant).reduce((sum, s) => sum + s.unanswered, 0);
 
 export const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
@@ -459,9 +455,13 @@ const attachmentView = (session: string, a: Attachment, base: string) => ({
 });
 
 const announce = (tabs: Tabs, session: Session, message: Record<string, unknown>) => {
-  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, ...message });
+  tabs.send(channelOf(session), { session: session.id, ...message });
   tabs.linksChanged();
 };
+
+/** Tells the user of news in a grill, on whatever page he has open. */
+const notify = (tabs: Tabs, { id, tenant, topic }: Session, title: string, body: string) =>
+  tabs.notify({ id: `grill:${id}:${randomUUID()}`, title: `${topic}: ${title}`, body, tag: `grill:${id}`, path: tenantPath(tenant), parts: [id] });
 
 const sessionById = (id: unknown): Session => {
   const session = readSessions().find((s) => s.id === id);
@@ -601,6 +601,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   };
   writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
   announce(tabs, session, { kind: 'round', topic: session.topic });
+  notify(tabs, session, 'your turn', 'New questions are waiting.');
   return { round: round.n, appended };
 };
 
@@ -623,14 +624,13 @@ const requireSeen = ({ base, ...body }: Record<string, unknown>, saved: object) 
 };
 
 /** Tells the open pages that there is input to show. `page` lets the one that saved it skip that. */
-const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
-  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
-};
+const announceDraft = (tabs: Tabs, session: Session, page: unknown) =>
+  tabs.send(channelOf(session), { session: session.id, kind: 'draft', page });
 
 const tellLive: Page['tellLive'] = (tabs, terminals) => {
   for (const session of readSessions()) {
     if (!session.agentPane || !terminals.has(session.agentPane.id)) continue;
-    for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'live' });
+    tabs.send(channelOf(session), { session: session.id, kind: 'live' });
   }
 };
 
@@ -751,6 +751,7 @@ const finish = async (tabs: Tabs, req: Request['req']) => {
     ),
   );
   announce(tabs, session, { kind: 'done' });
+  notify(tabs, session, 'grill finished', 'The handoff is ready.');
 };
 
 const move = async (tabs: Tabs, req: Request['req']) => {
@@ -799,7 +800,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET ':
       return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET events':
-      return tabs.open(req, res, channel(tenant));
+      return tabs.open(req, res, `grill:${tenant}`);
     case 'GET api/sessions':
       return sendJson(res, summaries(tenant).map((s) => ({
         ...s,

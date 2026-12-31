@@ -38,8 +38,9 @@ export function requireOwner(
   );
 }
 
-/** A tenant in a URL: its name, and a hash that keeps two folders of one name apart. */
-export function tenantKey(tenant: string): string {
+/** A tenant in a URL: its name, and a hash that keeps two folders of one name apart. What names no tenant, from an older version, shares a key. */
+export function tenantKey(tenant: string | undefined): string {
+  if (!tenant) return 'no-tenant';
   const hash = createHash('sha256').update(tenant).digest('hex').slice(0, 6);
   return `${tenantName(tenant).replace(/[^\w.-]+/g, '-')}-${hash}`;
 }
@@ -50,10 +51,9 @@ export const nameOfKey = (key: string) => key.replace(/-[0-9a-f]{6}$/, '');
 /** Where the pages of the tenant with this key live below the token. */
 export const keyPath = (key: string) => `t/${key}/`;
 
-/** Where a tenant's pages live below the token. Without a tenant, where the pages show every tenant. */
-export const tenantPath = (tenant: string | undefined) =>
-  tenant ? keyPath(tenantKey(tenant)) : '';
+/** Where a tenant's pages live below the token. */
+export const tenantPath = (tenant: string | undefined) => keyPath(tenantKey(tenant));
 
-/** Whether a page asked for under a tenant's key shows what `tenant` owns. Asked for without a key, it shows everything. */
+/** Whether `tenant` is the one with this key. Null stands for every tenant. */
 export const shows = (key: string | null, tenant: string | undefined) =>
-  key === null || (tenant !== undefined && tenantKey(tenant) === key);
+  key === null || tenantKey(tenant) === key;
