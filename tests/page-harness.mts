@@ -310,7 +310,9 @@ fi
 if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
 if [ "$1" = get ]; then
   # The answer is what holds now, however late it comes.
-  if [ -f "hc.$2.slow" ]; then late=$(cat "hc.$2.slow"); rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep "$late"; echo "$json"; touch hc.late; exit; fi
+  if [ -f "hc.$2.slow" ]; then late=$(cat "hc.$2.slow"); rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets
+    if [ "$late" = held ]; then while [ -f hc ] && [ ! -f hc.released ]; do sleep 0.05; done; else sleep "$late"; fi
+    echo "$json"; touch hc.late; exit; fi
   echo "$2" >> hc.gets
 fi
 if [ ! -f "hc.$2.json" ]; then exit 3; fi
@@ -340,6 +342,11 @@ cat "hc.$2.json"
     gets: () => lines(gets),
     /** Makes the next `hc get` of a terminal answer late, with what holds when it is asked. */
     slowGet: (address: string, seconds = 2) => writeFileSync(join(folder, `hc.${address}.slow`), String(seconds)),
+    /** Holds the next `hc get` of a terminal, with what holds when it is asked, until the function that this returns is called. */
+    holdGet(address: string) {
+      writeFileSync(join(folder, `hc.${address}.slow`), 'held');
+      return () => writeFileSync(join(folder, 'hc.released'), '');
+    },
     /** Whether a late answer has gone out. */
     lateGet: () => existsSync(join(folder, 'hc.late')),
     /** Makes `hc get` of a terminal fail. */
@@ -676,7 +683,8 @@ async function openPage(
   const connected = Promise.withResolvers<void>();
   connected.promise.catch(() => {});
   let eventSources = 0;
-  const underway = new Set<string>();
+  /** The document that sent each request on its way, by the id of the request. */
+  const underway = new Map<string, string>();
   let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
@@ -712,8 +720,12 @@ async function openPage(
 
   listen((method, params) => {
     if (method === 'Fetch.requestPaused') intercept(params);
-    if (method === 'Network.requestWillBeSent' && params.type !== 'EventSource') underway.add(params.requestId);
+    if (method === 'Network.requestWillBeSent' && params.type !== 'EventSource') underway.set(params.requestId, params.loaderId);
     if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') underway.delete(params.requestId);
+    // Chrome does not always tell the end of a request that a page left behind.
+    if (method === 'Page.frameNavigated' && !params.frame.parentId) {
+      for (const [id, loader] of underway) if (loader !== params.frame.loaderId) underway.delete(id);
+    }
     if (method === 'Network.responseReceived' && params.type === 'EventSource') {
       eventSources += 1;
       onEventSource();

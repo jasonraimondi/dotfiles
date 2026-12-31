@@ -2569,9 +2569,9 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
   test('a draft shows the title of its ticket and says when the state is another one, in a row of one height', async (t) => {
     const { linear, pages, url, root } = await withLinear(t);
     linear.issues = [issue('SHOP-88', `<b>Pay</b> ${'without an account '.repeat(20)}`, { state: ['Todo', 'unstarted'] })];
-    await turnOn(root, SHOP);
     const page = await browser.page(t, url, { width: 390 });
     const late = page.fault('api/tickets', 'hold', Infinity);
+    await turnOn(root, SHOP);
     await pages.brief('shop-desk', workstream('checkout', update('Guests can pay.')));
     await until(() => page.texts('.message .ticket'), ['SHOP-88']);
     const height = () => page.eval(() => document.querySelector('.message')!.getBoundingClientRect().height);

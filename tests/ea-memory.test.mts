@@ -251,7 +251,8 @@ test('the memory is unknown while nothing can tell that the process is still the
 
 /** A desk whose EA works in the terminal t5, and the wait that any agent can start on it. */
 async function openDesk(t: TestContext) {
-  const pages = await startPages(t);
+  // A full EA is asked for a handover after 30 seconds, which ends its wait.
+  const pages = await startPages(t, { EA_HANDOVER_TOKENS: '1000000' });
   const tenant = pages.repository('shop');
   const pane = (id: string) => ({ tenant, agentPane: { host: 'herdr', id, label: `Herdr ${id}`, bin: '/x/herdr-app', raise: ['-b', 'x'] } });
   const url = await pages.briefWith('desk', pane('t5'), workstream('a'));

@@ -557,7 +557,9 @@ test('a repository without a brief takes a request, which makes one desk for any
   assert.deepEqual(readdirSync(pages.notebook), [], 'a message that is refused makes no desk');
 
   const replies = await Promise.all(['key-0000001', 'key-0000002', 'key-0000001'].map(async (key) => (await send(url, { key })).json()));
-  assert.deepEqual(replies.map((r) => r.workstream).sort(), ['request-1', 'request-1', 'request-2']);
+  const [first, second, again] = replies.map((r) => r.workstream);
+  assert.equal(again, first);
+  assert.deepEqual([first, second].sort(), ['request-1', 'request-2'], 'whichever comes first');
   const desks = readdirSync(join(pages.notebook, '_bulk', 'ea'));
   assert.equal(desks.length, 1);
   assert.match(desks[0], /^\d{4}-\d\d-\d\d-\d{4}-ea-page$/);
