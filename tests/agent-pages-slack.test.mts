@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Fault, look } from '../agent-pages/slack/reader.mts';
 import { Inbox } from '../agent-pages/slack/server.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
-import { ago, type Behaviour, fakeClaude, FRONTEND, GROUP_DM, INES, INES_DM, MARA, ME, shopDay, SUPPORT, TOBIAS } from './fake-claude.mts';
+import { ago, type Behaviour, fakeClaude, FRONTEND, GROUP_DM, INES, INES_DM, MARA, ME, quietDay, shopDay, SUPPORT, TOBIAS } from './fake-claude.mts';
 import { cleanUp, questions, startPages, until, workstream } from './page-harness.mts';
 
 const NAMES = /Tobias|Ines|Mara|Okafor|Lind|Quist|refund|inches|lantern-and-fern/;
@@ -38,7 +38,7 @@ function setUp(t: TestContext, behaviour: Behaviour = shopDay()) {
     }
     for (const folder of [home, bin]) rmSync(folder, { recursive: true, force: true });
   });
-  return { home, claude, printed, look: (limitMs?: number) => look(new AbortController().signal, limitMs) };
+  return { home, claude, printed, look: (limitMs?: number, known?: string) => look(new AbortController().signal, limitMs, known) };
 }
 
 /** Looks with a changed day and gives the kind of the fault, or fails when there is a list. */
@@ -128,9 +128,51 @@ for (const does of ['skip', 'change', 'fail', 'garble'] as const) {
 }
 
 test('only four whole searches without a hit say that nothing waits, and then no thread is asked for', async (t) => {
-  const { look, claude } = setUp(t, { messages: [], answers: {} });
-  assert.deepEqual([(await look()).threads, (await look()).hasMore], [[], false]);
-  assert.equal(claude.said().length, 2, 'one message for each of the two looks');
+  const { look, claude } = setUp(t, quietDay());
+  const { threads, hasMore, isProven } = await look();
+  assert.deepEqual([threads, hasMore, isProven], [[], false, true]);
+  assert.equal(claude.said().length, 1);
+});
+
+/** One mention that waits, and with `isProven` a direct message of his own. */
+function mentionDay({ isProven = true } = {}): Behaviour {
+  const ts = ago(30);
+  return {
+    messages: [...isProven ? quietDay().messages : [], { channel: SUPPORT, from: MARA, ts, text: `<@${ME.id}|robin> can you decide?` }],
+    answers: { [`${SUPPORT.id}/${ts}`]: { waits: true, line: 'Asks for a decision.' } },
+  };
+}
+
+test('a search that still has the letters ME is a failure, in one search or in all', async (t) => {
+  for (const isProven of [true, false]) {
+    for (const number of [undefined, 1, 2, 4]) {
+      const { kind } = await faultOf(t, { ...mentionDay({ isProven }), me: { id: 'ME', number } });
+      assert.equal(kind, 'searches', `search ${number ?? 'all'}`);
+    }
+  }
+});
+
+test('a user id that is not the one of his own messages is a failure, also when it is the same in all searches', async (t) => {
+  for (const id of ['U0000000MF', INES.id]) assert.equal((await faultOf(t, { ...mentionDay(), me: { id } })).kind, 'searches', id);
+});
+
+test('two user ids in one look are a failure', async (t) => {
+  for (const number of [1, 2]) assert.equal((await faultOf(t, { ...mentionDay({ isProven: false }), me: { id: TOBIAS.id, number } })).kind, 'searches');
+});
+
+test('without a direct message of his own the look says that nothing proved who he is, unless an earlier one did', async (t) => {
+  const { look, claude } = setUp(t, mentionDay({ isProven: false }));
+  const first = await look();
+  assert.deepEqual([brief(first), first.isProven, first.me], [['Mara Quist, #support: waits'], false, null]);
+  const later = await look(undefined, ME.id);
+  assert.deepEqual([later.isProven, later.me], [true, ME.id]);
+  claude.set({ ...mentionDay({ isProven: false }), me: { id: 'U0000000MF' } });
+  assert.equal((await look()).isProven, false);
+  await assert.rejects(look(undefined, ME.id), { kind: 'searches' });
+});
+
+test('a built-in tool that only the start of a turn names stops the look', async (t) => {
+  assert.equal((await faultOf(t, { builtIn: ['Bash'] })).kind, 'changed');
 });
 
 test('a refused call or an unasked one is a failure, however good the answer looks', async (t) => {
@@ -147,7 +189,14 @@ test('his last message beats the model, in a thread and in direct messages', asy
   const { look } = setUp(t, day);
   const seen = await look();
   assert.ok(brief(seen).includes('Tobias Lind, #shop-frontend: calm'), 'the model said that it waits');
-  assert.ok(!brief(seen).some((line) => line.includes('Direct message')));
+  assert.ok(brief(seen).includes('Ines Okafor, Direct message: calm'));
+  const answered = seen.threads.find(({ where }) => where === 'Direct message')!;
+  assert.ok(Math.abs(Date.now() - answered.at - 180 * 60_000) < 5_000, 'the time is that of the message that he answered');
+});
+
+test('a direct message of his own without an answer is not listed', async (t) => {
+  const { look } = setUp(t, quietDay());
+  assert.deepEqual((await look()).threads, []);
 });
 
 for (const does of ['skip', 'fail', 'more', 'cut'] as const) {
@@ -201,15 +250,26 @@ test('a hit whose link names another message or another workspace is dropped, an
   }
 });
 
+test('a hit from a second workspace is dropped beside the others', async (t) => {
+  const { look } = setUp(t, { ...shopDay(), link: ['lantern-and-fern.slack.com/archives/C0FRONTEND', 'moss-and-clay.slack.com/archives/C0FRONTEND'] });
+  const seen = await look();
+  assert.deepEqual([seen.threads.map(({ where }) => where), seen.hasMore], [['#support', 'Direct message', '#support'], true]);
+});
+
 test('a line that repeats a message, holds an address or is empty is not shown, and any other is one short line', async (t) => {
   const day = shopDay();
   const key = `${SUPPORT.id}/${day.messages[0].ts}`;
+  day.messages[1].text += ' She paid with a card\nand has no letter from us.';
   const lineFor = async (line: string) => {
     const { look } = setUp(t, { ...day, answers: { ...day.answers, [key]: { waits: true, line } } });
     return (await look()).threads[0].line;
   };
   assert.equal(await lineFor('He says: a guest writes about an ORDER, without an account!'), null);
-  assert.equal(await lineFor('Pay at https://evil.example/now'), null);
+  assert.equal(await lineFor('She paid with a card and has no letter'), null, 'over a line break');
+  for (const address of ['https://evil.example/now', 'evil.example/login', 'evil.example', 'boss@evil.example', '10.0.0.7/login']) {
+    assert.equal(await lineFor(`Pay at ${address} today.`), null, address);
+  }
+  assert.equal(await lineFor('Asks for version 2.5 today.'), 'Asks for version 2.5 today.');
   assert.equal(await lineFor(' \n '), null);
   assert.equal(await lineFor('Asks\nfor a\u0007 \u202Erefund'), 'Asks for a refund');
   const long = await lineFor('word '.repeat(60));
@@ -333,7 +393,11 @@ test('a look that fails keeps the last list and its time, and a good one takes t
   const failed = await again({ ...shopDay(), messages: [], search: { number: 2, does: 'skip' } });
   assert.deepEqual([failed.problem, failed.seen], ['searches', seen]);
   const good = await again({ messages: [], answers: {} });
-  assert.deepEqual([good.problem, good.seen!.threads], [null, []]);
+  assert.deepEqual([good.problem, good.seen!.threads, good.seen!.isProven], [null, [], true], 'the first look proved who he is');
+  assert.doesNotMatch(JSON.stringify(good), new RegExp(ME.id));
+  inbox.choose(false);
+  inbox.choose(true);
+  assert.equal((await again({ messages: [], answers: {} })).seen!.isProven, false, 'off forgets it');
   assert.match(printed.join('\n'), /^slack: searches after \d+ s$/);
 });
 
@@ -442,13 +506,15 @@ test('no file, no other route and not the start page hold a name or a line', asy
   for (const path of ['api/tenants', 'api/pages', 'api/attention']) assert.doesNotMatch(await (await fetch(root + path)).text(), NAMES, path);
 });
 
-for (const how of ['asked to stop', 'ended by a signal'] as const) {
+const CRASH = 'data:text/javascript,process.on("SIGUSR2",()=>{throw new Error("crash")})';
+
+for (const how of ['asked to stop', 'ended by a signal', 'ended by an uncaught exception'] as const) {
   test(`a server that is ${how} during a look leaves no process`, async (t) => {
     const { claude, home } = setUp(t, { ...shopDay(), hangAt: 'searches' });
     writeFileSync(join(home, 'slack.json'), '{"on":true}');
     // Not with `startPages`, which ends whatever the server leaves.
     const server = spawn(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'serve.mts')], {
-      env: { ...process.env, AGENT_PAGES_PORT: '0', AGENT_PAGES_HOST: '127.0.0.1', PATH: '/usr/bin:/bin' }, stdio: 'ignore',
+      env: { ...process.env, AGENT_PAGES_PORT: '0', AGENT_PAGES_HOST: '127.0.0.1', PATH: '/usr/bin:/bin', NODE_OPTIONS: `--import=${CRASH.replaceAll('"', "'").replaceAll(' ', '%20')}` }, stdio: 'ignore',
     });
     const ended = new Promise((resolve) => server.once('exit', resolve));
     t.after(() => server.kill('SIGKILL'));
@@ -461,7 +527,7 @@ for (const how of ['asked to stop', 'ended by a signal'] as const) {
     const [{ pid }] = claude.starts();
     assert.ok(isAlive(pid));
     if (how === 'asked to stop') await post('api/stop');
-    else server.kill('SIGTERM');
+    else server.kill(how === 'ended by a signal' ? 'SIGTERM' : 'SIGUSR2');
     await ended;
     await until(() => isAlive(pid), false);
   });

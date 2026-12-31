@@ -36,6 +36,8 @@ export class Inbox {
   #askedAt = 0;
   #seen: Look | null = null;
   #problem: FaultKind | null = null;
+  /** The user id that Slack proved, for a week without a message of his own. */
+  #me: string | null = null;
 
   constructor(tell: () => void) {
     this.#tell = tell;
@@ -72,6 +74,7 @@ export class Inbox {
     this.#running = null;
     this.#seen = null;
     this.#problem = null;
+    this.#me = null;
     this.#askedAt = 0;
   }
 
@@ -81,14 +84,16 @@ export class Inbox {
     this.#askedAt = Date.now();
     this.#tell();
     const began = performance.now();
-    const result = await look(running.signal).catch((err: Fault) => err);
+    const result = await look(running.signal, undefined, this.#me).catch((err: Fault) => err);
     if (this.#running !== running) return;
     this.#running = null;
     if (result instanceof Fault) {
       this.#problem = result.kind;
       console.error(`slack: ${result.kind} after ${Math.round((performance.now() - began) / 1000)} s`);
     } else {
-      this.#seen = result;
+      const { me, ...seen } = result;
+      this.#me = me;
+      this.#seen = seen;
       this.#problem = null;
     }
     this.#tell();

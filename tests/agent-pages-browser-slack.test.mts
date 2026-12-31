@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
-import { type Behaviour, fakeClaude, shopDay, SUPPORT } from './fake-claude.mts';
+import { type Behaviour, fakeClaude, quietDay, shopDay, SUPPORT } from './fake-claude.mts';
 import { type Browser, chrome, cleanUp, type Page, questions, startBrowser, startPages, until, workstream } from './page-harness.mts';
 
 const NOTHING = /[Nn]othing waits/;
@@ -107,11 +107,11 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
   });
 
   test('it says that nothing waits only after a whole look, and no more when a later one runs or fails', async (t) => {
-    const { claude, open } = await setUp(t, { messages: [], answers: {} });
+    const { claude, open } = await setUp(t, quietDay());
     const page = await open();
     await check(page);
     await until(() => page.texts('.none'), ['Nothing waits on you.']);
-    claude.set({ messages: [], answers: {}, hangAt: 'start' });
+    claude.set({ ...quietDay(), hangAt: 'start' });
     await page.until(() => document.querySelector('.top button')!.getAttribute('aria-disabled'), 'false');
     await page.click('.top button');
     await until(async () => /Looking in Slack/.test(await text(page)), true);
@@ -124,8 +124,8 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
   });
 
   for (const [title, change, words] of [
-    ['a search with more hits', { messages: [], search: { number: 1, does: 'more' } }, 'There can be more: Slack had more than one look takes.'],
-    ['a thread that was not read', { messages: shopDay().messages.slice(0, 2), answers: {} }, 'There can be more: 1 thread was not read.'],
+    ['a search with more hits', { ...quietDay(), search: { number: 1, does: 'more' } }, 'There can be more: Slack had more than one look takes.'],
+    ['a thread that was not read', { messages: [...quietDay().messages, ...shopDay().messages.slice(0, 2)], answers: {} }, 'There can be more: 1 thread was not read.'],
   ] as [string, Partial<Behaviour>, string][]) {
     test(`it never says that nothing waits after ${title}`, async (t) => {
       const { open } = await setUp(t, { ...shopDay(), ...change });
@@ -136,6 +136,39 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
       assert.doesNotMatch(await text(page), NOTHING);
     });
   }
+
+  test('it never says that nothing waits while Slack did not show who he is', async (t) => {
+    const { open } = await setUp(t, { messages: [], answers: {} });
+    const page = await open();
+    await check(page);
+    await until(() => page.texts('.none'), ['No thread was found that waits on you, but it is not sure that the look was for you.']);
+    assert.match((await page.texts('.more'))[0], /^Slack did not show who you are, .* Send a direct message, then check again\.$/);
+    assert.doesNotMatch(await text(page), NOTHING);
+  });
+
+  test('a screen reader hears the start and the result of a look, and not each new age', async (t) => {
+    const { open } = await setUp(t);
+    const page = await open();
+    await until(async () => /Not looked yet/.test(await text(page)), true);
+    await page.eval(() => {
+      const heard: string[] = (globalThis as any).heard = [];
+      for (const region of document.querySelectorAll('.inbox [role="status"]')) {
+        new MutationObserver(() => heard.push(region.textContent!)).observe(region, { childList: true, characterData: true, subtree: true });
+      }
+    });
+    await check(page);
+    const heard = () => page.eval(() => (globalThis as any).heard as string[]);
+    await until(async () => (await heard()).at(-1)?.replace(/at .*?\. /, 'at TIME. '), 'Looked at TIME. 3 threads were waiting on you.');
+    assert.match((await heard())[0], /^Looking in Slack…/);
+    const before = (await heard()).length;
+    await page.eval(() => {
+      const real = Date.now;
+      Date.now = () => real() + 5 * 60_000;
+      (document.querySelector('#groups a[href="#calm"]') as HTMLElement).click();
+    });
+    await until(async () => /Looked 5 min ago/.test(await text(page)), true);
+    assert.equal((await heard()).length, before);
+  });
 
   test('a failed first look shows no list, and one after a good look keeps the old list with its time', async (t) => {
     const { claude, open } = await setUp(t, { ...shopDay(), slack: ['needs-auth'] });

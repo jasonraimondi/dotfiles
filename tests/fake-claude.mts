@@ -31,6 +31,8 @@ export type Behaviour = {
   /** Added to the answer as they are. */
   madeUp?: object[];
   tools?: string[];
+  /** Tools that only the list at the start of a turn names. */
+  builtIn?: string[];
   /** The state of the Slack server for each time that it is asked for, the last one for good. Null is no such server. */
   slack?: (string | null)[];
   signedOut?: boolean;
@@ -38,6 +40,8 @@ export type Behaviour = {
   hangAt?: 'start' | 'searches' | 'threads';
   /** Leaves out the search with this number, changes it, or gets an error for it. */
   search?: { number: number; does: 'skip' | 'change' | 'fail' | 'garble' | 'more' };
+  /** Puts this in place of ME instead of his user id, in the search with this number or in all. `ME` leaves the letters. */
+  me?: { id: string; number?: number };
   /** What happens to the read of the thread with this time stamp. */
   read?: { thread: string; does: 'skip' | 'fail' | 'more' | 'cut' | 'change' };
   /** Calls a tool that nobody asked for with the second message. */
@@ -96,11 +100,13 @@ function speak(folder: string): void {
 
   function search(input: Record<string, any>): string {
     const all = does.messages.filter((m) => Number(m.ts) >= Number(input.after)).sort(newestFirst);
-    const mine = (m: Message) => m.from.id === ME.id;
+    // Slack looks for whoever is named, also for nobody, and knows by itself who `me` is.
+    const who = JSON.stringify(input).match(/<@(\w+)>/)?.[1] ?? ME.id;
+    const mine = (m: Message) => m.from.id === who;
     const root = (m: Message) => `${m.channel.id}/${m.thread ?? m.ts}`;
     const joined = new Set(does.messages.filter(mine).map(root));
     const kinds = {
-      mentions: (m: Message) => m.text.includes(`<@${ME.id}`),
+      mentions: (m: Message) => m.text.includes(`<@${who}`),
       toMe: (m: Message) => isDm(m) && !mine(m),
       fromMe: (m: Message) => (input.channel_types ? isDm(m) : true) && mine(m),
       threads: (m: Message) => m.thread !== undefined && !mine(m) && joined.has(root(m)),
@@ -178,10 +184,13 @@ ${quote(m.text)}
   function onMessage(text: string) {
     turn += 1;
     log({ said: text });
-    write({ type: 'system', subtype: 'init', tools: ['StructuredOutput', ...tools.map((name) => PREFIX + name)], mcp_servers: [{ name: 'claude.ai Slack', status: 'connected' }] });
+    write({ type: 'system', subtype: 'init', tools: ['StructuredOutput', ...does.builtIn ?? [], ...tools.map((name) => PREFIX + name)], mcp_servers: [{ name: 'claude.ai Slack', status: 'connected' }] });
     if (does.hangAt === (turn === 1 ? 'searches' : 'threads')) return hang();
     if (does.dies) process.exit(1);
-    const inputs = text.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line.replaceAll('<@ME>', `<@${ME.id}>`)));
+    const inputs = text.split('\n').filter((line) => line.startsWith('{')).map((line, i) => {
+      const id = does.me && (does.me.number ?? i + 1) === i + 1 ? does.me.id : ME.id;
+      return JSON.parse(line.replaceAll('<@ME>', `<@${id}>`));
+    });
     const answers = turn === 1 ? (searches(inputs), []) : [...threads(inputs, text), ...does.madeUp ?? []];
     call('StructuredOutput', { answers }, 'Structured output provided successfully');
     write({
@@ -206,6 +215,9 @@ ${quote(m.text)}
 }
 
 if (import.meta.main && existsSync(process.argv[2])) speak(process.argv[2]);
+
+/** A day on which nobody waits, and he wrote a direct message, which shows who he is. */
+export const quietDay = (): Behaviour => ({ messages: [{ channel: INES_DM, from: ME, ts: ago(190), text: 'The packing list is ready.' }], answers: {} });
 
 /** An invented day in the workspace: three threads wait, one is an FYI, and he had the last word in one. */
 export function shopDay(): Behaviour {

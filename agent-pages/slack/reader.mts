@@ -96,7 +96,11 @@ export type Look = {
   threads: Thread[];
   /** Whether Slack had more than the look could take. */
   hasMore: boolean;
+  /** Whether Slack showed that the searches were for the user. If not, somebody can wait who is not here. */
+  isProven: boolean;
 };
+/** `me` is the user id that Slack proved, in this look or in the one before that gave it. */
+export type Result = Look & { me: string | null };
 
 type Call = { tool: string; input: Record<string, unknown> };
 type Turn = {
@@ -138,7 +142,7 @@ class Claude {
   #rest = '';
   #limit: NodeJS.Timeout;
   #signal: AbortSignal;
-  /** The user id that the model put in place of ME. It comes from the search tool, because no message was read before. */
+  /** The user id that the model put in place of ME. Only the model says that it is his. */
   me: string | null = null;
 
   constructor(signal: AbortSignal, limitMs: number) {
@@ -152,6 +156,7 @@ class Claude {
     this.#limit = setTimeout(() => this.#fail('slow'), limitMs);
     signal.addEventListener('abort', this.#stop);
     for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(name, this.#onSignal);
+    process.once('exit', this.#onExit);
     if (signal.aborted) this.#stop();
   }
 
@@ -163,6 +168,9 @@ class Claude {
     process.kill(process.pid, name);
   };
 
+  /** The same after an uncaught exception. */
+  #onExit = () => this.end();
+
   #fail(kind: FaultKind): void {
     this.#over.reject(new Fault(kind));
     this.end();
@@ -172,6 +180,7 @@ class Claude {
     clearTimeout(this.#limit);
     this.#signal.removeEventListener('abort', this.#stop);
     for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.off(name, this.#onSignal);
+    process.off('exit', this.#onExit);
     this.#child.kill('SIGKILL');
   }
 
@@ -252,8 +261,11 @@ class Claude {
   }
 
   #called(turn: Turn, { id, name, input }: Record<string, unknown>): void {
+    const written = JSON.stringify(input ?? null);
+    // Below, letters that the model left in place would look like an id that it put there.
+    if (written.includes('<@ME>')) return this.#fail(turn.fault);
     const users = new Set(this.me ? [this.me] : []);
-    const asked = parseJson(JSON.stringify(input ?? null).replace(/<@([UW][A-Z0-9]+)>/g, (_, user) => {
+    const asked = parseJson(written.replace(/<@([UW][A-Z0-9]+)>/g, (_, user) => {
       users.add(user);
       return '<@ME>';
     }));
@@ -348,17 +360,19 @@ function parseThread(answer: string | null, { channel, root, newest }: { channel
 }
 
 /** What the hits have in common. `root` is null for the direct messages outside of threads, which are one conversation. */
-type Conversation = { id: string; channel: string; root: string | null; last: Hit };
+type Conversation = { id: string; channel: string; root: string | null; last: Hit; isAnswered: boolean };
 
-function conversationsOf(hits: Hit[]): Conversation[] {
+/** The conversations in which somebody else wrote. `last` is the last hit of the others. */
+function conversationsOf(hits: Hit[], me: string | null): Conversation[] {
   const all = new Map<string, Conversation>();
-  for (const hit of hits) {
+  for (const hit of hits.toSorted((a, b) => Number(b.ts) - Number(a.ts))) {
     const root = hit.thread ?? (hit.isDm ? null : hit.ts);
     const id = root ? `${hit.channel}/${root}` : hit.channel;
-    const last = all.get(id)?.last;
-    if (!last || Number(hit.ts) > Number(last.ts)) all.set(id, { id, channel: hit.channel, root, last: hit });
+    const known = all.get(id);
+    if (!known) all.set(id, { id, channel: hit.channel, root, last: hit, isAnswered: hit.user === me });
+    else if (known.last.user === me) known.last = hit;
   }
-  return [...all.values()].sort((a, b) => Number(b.last.ts) - Number(a.last.ts));
+  return [...all.values()].filter(({ last }) => last.user !== me).sort((a, b) => Number(b.last.ts) - Number(a.last.ts));
 }
 
 const wordsOf = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
@@ -368,16 +382,19 @@ function runsOf(text: string): Set<string> {
   return new Set(words.slice(QUOTE_WORDS - 1).map((_, i) => words.slice(i, i + QUOTE_WORDS).join(' ')));
 }
 
+/** Also finds a name like `notes.pdf`, because no list of domains is complete. */
+const ADDRESS = /:\/\/|\bwww\.|[\p{L}\p{N}]\.\p{L}{2}|\d(?:\.\d+){3}/iu;
+
 /** The line of the model as the page may show it, or null for one that is empty, has an address or quotes a message. */
 function lineOf(value: unknown, raw: Set<string>): string | null {
   const line = typeof value === 'string' ? tidy(value) : '';
-  if (!line || /:\/\/|\bwww\./i.test(line) || !runsOf(line).isDisjointFrom(raw)) return null;
+  if (!line || ADDRESS.test(line) || !runsOf(line).isDisjointFrom(raw)) return null;
   return cut(line, MAX_LINE);
 }
 
 const listed = (calls: Call[]) => calls.map(({ input }) => JSON.stringify(input)).join('\n');
 
-const askSearches = (calls: Call[]) => `Call ${SEARCH} exactly four times, all at once, with exactly these inputs. Only put the user_id of ME in place of the letters ME. Add no field, make no other call and get no second page.
+const askSearches = (calls: Call[]) => `Call ${SEARCH} exactly four times, all at once, with exactly these inputs. Only put the user_id of ME in place of the letters ME in <@ME>, and leave from:me as it is. Add no field, make no other call and get no second page.
 ${listed(calls)}
 Then answer with an empty list.`;
 
@@ -395,12 +412,13 @@ function searchesFrom(after: number): Call[] {
     { keywords: ['<@ME>'], ...all },
     { channel_types: 'im,mpim', filters: '-from:<@ME>', ...all },
     // Only direct messages: whether he wrote last in a thread, the thread itself says.
-    { channel_types: 'im,mpim', filters: 'from:<@ME>', ...all },
+    // Slack itself knows who `me` is, so the sender of these hits proves the id that the model put into the other searches.
+    { channel_types: 'im,mpim', filters: 'from:me', ...all },
     { filters: 'is:thread with:<@ME> -from:<@ME>', ...all },
   ].map((input) => ({ tool: SEARCH, input }));
 }
 
-async function readAll(claude: Claude): Promise<Look> {
+async function readAll(claude: Claude, known: string | null): Promise<Result> {
   await claude.connect();
   const at = Date.now();
   const after = Math.floor(at / 1000) - DAYS * 24 * 60 * 60;
@@ -408,21 +426,30 @@ async function readAll(claude: Claude): Promise<Look> {
   const found = await claude.say(askSearches(searches), searches, 'searches');
   const results = found.texts.map(parseSearch);
   const { me } = claude;
+  const senders = new Set(results[2].hits.map(({ user }) => user));
+  const proven = senders.size ? [...senders][0] : known;
+  if (senders.size > 1 || (proven !== null && proven !== me)) throw new Fault('searches');
   const hits = results.flatMap((result) => result.hits);
   const own = hits.filter(({ host }) => host === hits[0].host);
   const hasMore = own.length < hits.length || results.some((result) => result.hasMore);
 
-  const candidates = conversationsOf(own).filter(({ last }) => last.user !== me);
+  const conversations = conversationsOf(own, me);
+  const candidates = conversations.filter(({ isAnswered }) => !isAnswered);
   const named = candidates.slice(0, MAX_READS).map((conversation, i) => ({ ref: `T${i + 1}`, ...conversation }));
   const inThreads = named.filter(({ root }) => root !== null);
   const reads = inThreads.map(({ channel, root }) => ({
     tool: READ, input: { channel_id: channel, message_ts: root, oldest: `${after}.000000`, limit: MAX_MESSAGES },
   }));
   const read = named.length ? await claude.say(askThreads(reads, named), reads, 'answer') : { texts: [], answers: [] };
-  const raw = runsOf([...found.texts, ...read.texts].join('\n'));
+  const textIn = (name: string) => (answer: string | null) => partsOf(answer, name)?.text ?? answer ?? '';
+  const raw = runsOf([...found.texts.map(textIn('results')), ...read.texts.map(textIn('messages'))].join('\n'));
 
-  const threads = candidates.map(({ id, channel, root, last }, i): Thread => {
-    const thread: Thread = { id, from: last.from, at: msOf(last.ts), where: last.where, url: last.url, state: 'unread', line: null };
+  const threadOf = ({ id, last }: Conversation, state: Thread['state']): Thread =>
+    ({ id, from: last.from, at: msOf(last.ts), where: last.where, url: last.url, state, line: null });
+  const answered = conversations.filter(({ isAnswered }) => isAnswered).map((conversation) => threadOf(conversation, 'calm'));
+  const judged = candidates.map((conversation, i): Thread => {
+    const { channel, root, last } = conversation;
+    const thread = threadOf(conversation, 'unread');
     if (i >= named.length) return thread;
     if (root !== null) {
       const said = parseThread(read.texts[inThreads.indexOf(named[i])], { channel, root, newest: last.ts });
@@ -436,15 +463,15 @@ async function readAll(claude: Claude): Promise<Look> {
     const waiting = answers.find(({ waits }) => waits);
     return waiting ? { ...thread, state: 'waits', line: lineOf(waiting.line, raw) } : { ...thread, state: 'calm' };
   });
-  return { at, threads: threads.sort((a, b) => b.at - a.at), hasMore };
+  return { at, threads: [...judged, ...answered].sort((a, b) => b.at - a.at), hasMore, isProven: proven !== null, me: proven };
 }
 
-/** Looks at Slack once. It throws only a `Fault`, because any other error can quote what the process printed. */
-export async function look(signal: AbortSignal, limitMs = LOOK_MS): Promise<Look> {
+/** Looks at Slack once. `known` is the user id that an earlier look proved. It throws only a `Fault`, because any other error can quote what the process printed. */
+export async function look(signal: AbortSignal, limitMs = LOOK_MS, known: string | null = null): Promise<Result> {
   let claude: Claude | null = null;
   try {
     claude = new Claude(signal, limitMs);
-    return await readAll(claude);
+    return await readAll(claude, known);
   } catch (err) {
     throw err instanceof Fault ? err : new Fault('ended');
   } finally {

@@ -159,6 +159,8 @@ const Thread = ({ thread: { from, where, at, url, state, line } }) => html`
 `;
 const List = ({ threads }) => html`<ul>${threads.map((thread) => html`<${Thread} key=${thread.id} thread=${thread} />`)}</ul>`;
 
+const UNPROVEN = 'Slack did not show who you are, because you sent no direct message in the last 7 days. Somebody can wait who is not here. Send a direct message, then check again.';
+
 const count = (n) => `${n} ${n === 1 ? 'thread was' : 'threads were'}`;
 
 /** What the list shows, in the words for its age. */
@@ -167,13 +169,14 @@ function groups() {
   const of = (state) => seen.threads.filter((thread) => thread.state === state);
   const isOld = problem !== null || now() - seen.at >= OLD_MS;
   const [waiting, unread, calm] = ['waits', 'unread', 'calm'].map(of);
-  return { waiting, unread, calm, isOld, isWhole: !seen.hasMore && unread.length === 0, time: clockTime(seen.at) };
+  return { waiting, unread, calm, isOld, isWhole: !seen.hasMore && unread.length === 0 && seen.isProven, time: clockTime(seen.at) };
 }
 
 function Seen() {
   const { waiting, unread, calm, isOld, isWhole, time } = groups();
   const more = [view.seen.hasMore && 'Slack had more than one look takes', unread.length > 0 && `${count(unread.length)} not read`].filter(Boolean);
-  const none = !isWhole ? 'No thread that was read waits on you, but the look did not cover all.'
+  const none = more.length ? 'No thread that was read waits on you, but the look did not cover all.'
+    : !isWhole ? 'No thread was found that waits on you, but it is not sure that the look was for you.'
     : isOld || isBusy() ? `At ${time}, nothing waited on you.`
     : 'Nothing waits on you.';
   return html`
@@ -181,7 +184,8 @@ function Seen() {
       <h2 id="waiting">${isOld ? `Waited on you at ${time}` : 'Waiting on you'} (${waiting.length})</h2>
       <${List} threads=${waiting} />
     ` : html`<p id="waiting" class="none">${none}</p>`}
-    ${isWhole ? null : html`<p class="more">There can be more: ${more.join(', and ')}.</p>`}
+    ${more.length ? html`<p class="more">There can be more: ${more.join(', and ')}.</p>` : null}
+    ${view.seen.isProven ? null : html`<p class="more">${UNPROVEN}</p>`}
     ${unread.length ? html`<h2 id="unread">Not read (${unread.length})</h2><${List} threads=${unread} />` : null}
     ${calm.length ? html`
       <details id="calm" open=${isFoldOpen} onToggle=${(e) => { isFoldOpen = e.currentTarget.open; }}>
@@ -192,13 +196,21 @@ function Seen() {
   `;
 }
 
+/** The end of a look for a screen reader. It has no age, which would be read out each time that it changes. */
+function outcome() {
+  const { waiting, isWhole, time } = groups();
+  const result = waiting.length ? `${count(waiting.length)} waiting on you.` : isWhole ? 'Nothing waited on you.' : 'No thread was found that waited on you.';
+  return `Looked at ${time}. ${result}${isWhole ? '' : ' Somebody can wait who is not here.'}`;
+}
+
 function Inbox() {
   if (!view) return html`<h1>Slack</h1><p class="notes" role="status">${loadError ? `This cannot be shown now: ${loadError}. Trying again…` : 'Loading…'}</p>`;
   if (!view.on) return html`<h1>Slack</h1><p class="none">Slack is off. <a href=${view.links.settings.href}>Turn it on in Settings</a>.</p>`;
   const { seen, problem } = view;
   const age = seen ? now() - seen.at : 0;
-  const line = isBusy() ? `Looking in Slack… ${seen ? `This is from ${clockTime(seen.at)}.` : 'This takes about 20 seconds.'}`
-    : !seen ? (problem ? 'No list yet.' : 'Not looked yet.')
+  const status = isBusy() ? `Looking in Slack… ${seen ? `This is from ${clockTime(seen.at)}.` : 'This takes about 20 seconds.'}`
+    : !seen ? (problem ? 'No list yet.' : 'Not looked yet.') : null;
+  const line = status ? null
     : problem !== null || age >= OLD_MS ? `Last looked at ${clockTime(seen.at)}, ${duration(age)} ago.`
     : `Looked ${duration(age)} ago, at the last 7 days.`;
   return html`
@@ -206,7 +218,8 @@ function Inbox() {
       <h1>Slack</h1>
       <button type="button" aria-disabled=${isBusy() || !view.links.check} onClick=${check}>${problem && !isBusy() ? 'Try again' : 'Check now'}</button>
     </div>
-    <p class="notes" role="status">${line}</p>
+    <div class="notes" role="status">${status ?? (problem ? null : html`<span class="sr-only">${outcome()}</span>`)}</div>
+    ${line ? html`<p class="notes">${line}</p>` : null}
     <div role="status">${isBusy() ? null : pressError ? html`<p class="problem"><strong>${pressError}</strong></p>`
       : problem ? html`<p class="problem">${PROBLEMS[problem]()}${seen ? ' The list below is old.' : ''}</p>` : null}</div>
     ${seen ? html`<${Seen} />` : null}
