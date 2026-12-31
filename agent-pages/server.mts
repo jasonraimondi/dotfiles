@@ -183,10 +183,10 @@ export type Page = {
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
-  /** Whether it is one page for all tenants. Its tab leads out of a tenant, and no tenant opens on it. */
-  isShared?: boolean;
-  /** Runs once, when the server starts. */
-  run?(tabs: Tabs): void;
+  /** Whether a tenant never opens on it, although its tab comes before that of another page. */
+  opensNoTenant?: boolean;
+  /** Runs once, when the server starts. `tenants` gives those that own something on any page. */
+  run?(tabs: Tabs, tenants: () => string[]): void;
   /** Runs once, before the server ends because it was asked to. */
   stop?(): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
@@ -254,7 +254,7 @@ export async function serve(pages: Page[]): Promise<void> {
 
   const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
   // A tenant opens on the first page that has something to show: its brief, else its grills.
-  const landing = (key: string | null) => pages.find((p) => !p.isShared && p.waiting(key) !== null)?.mount ?? '';
+  const landing = (key: string | null) => pages.find((p) => !p.opensNoTenant && p.waiting(key) !== null)?.mount ?? '';
   /**
    * Gives the agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists.
    * It is made for one request, because it keeps what it read of the briefs and grills.
@@ -310,9 +310,9 @@ export async function serve(pages: Page[]): Promise<void> {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
       return sendJson(
         res,
-        pages.flatMap(({ name, mount, isShared, waiting, canBegin }) => {
+        pages.flatMap(({ name, mount, waiting, canBegin }) => {
           const n = waiting(tenant) ?? (owner && canBegin?.(owner) ? 0 : null);
-          return n === null ? [] : [{ name, href: (isShared ? prefix : base) + mount, waiting: n }];
+          return n === null ? [] : [{ name, href: base + mount, waiting: n }];
         }),
       );
     }
@@ -489,7 +489,7 @@ export async function serve(pages: Page[]): Promise<void> {
     });
   });
   const port = await listen(server, serverPort());
-  for (const page of pages) page.run?.(tabs);
+  for (const page of pages) page.run?.(tabs, allTenants);
   setInterval(() => tabs.keepAlive(), 25_000).unref();
   writeJson(serverInfoPath(), {
     port,
