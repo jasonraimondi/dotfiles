@@ -100,12 +100,12 @@ export function parseTimeout(timeout: string | undefined): number {
 export async function poll(
   timeout: number | string | undefined,
   pending: string | (() => string),
-  check: () => number | undefined,
+  check: () => number | undefined | Promise<number | undefined>,
 ): Promise<number> {
   const seconds = typeof timeout === 'number' ? timeout : parseTimeout(timeout);
   const deadline = Date.now() + seconds * 1000;
   for (;;) {
-    const code = check();
+    const code = await check();
     if (code !== undefined) return code;
     if (Date.now() >= deadline) {
       console.error(typeof pending === 'function' ? pending() : pending);

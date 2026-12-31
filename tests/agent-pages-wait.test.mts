@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { parseBrief } from '../agent-pages/ea/brief.mts';
 import { writeHandover } from '../agent-pages/ea/handover.mts';
 import { liveWaiters } from '../agent-pages/waiter.mts';
 import { dirId } from '../agent-pages/store.mts';
@@ -13,11 +14,13 @@ import { shellQuote } from '../agent-pages/unread.mts';
 
 const cliOf = (page: string) => join(import.meta.dirname, '..', 'agent-pages', page, 'cli.mts');
 const LONG = 'x'.repeat(100_000);
+const CORE = '/cores/default.sock';
+const IN_CORE = { HC_SOCKET: '', HC_SESSION: '', HC_TERMINAL_SOCKET: CORE };
 
 /** A desk and a grill of the user, and how he answers on each without a server. */
 function answerable(t: TestContext) {
   const { root, dir: desk } = setUp(t);
-  writeFileSync(join(desk, 'briefs', '1.json'), JSON.stringify({ title: 'Shop', asOf: '2026-01-02T03:04:05Z', summary: 'Fine.', workstreams: [] }));
+  writeFileSync(join(desk, 'briefs', '1.json'), JSON.stringify(parseBrief({ title: 'Shop', asOf: '2026-01-02T03:04:05Z', summary: 'Fine.', workstreams: [{ id: 'api', name: 'API', status: 'on-track', headline: 'Fine.' }] })));
   const grill = join(root, 'grill');
   mkdirSync(join(grill, 'rounds'), { recursive: true });
   mkdirSync(join(desk, 'submissions'));
@@ -98,8 +101,49 @@ test('a wait takes the answer when its terminal is live, and when Herdr fails, h
     writeFileSync(join(bin, 'hc'), `#!/bin/sh\n${hc}\n`, { mode: 0o755 });
     await Promise.all(pages.map(async ({ page, dir, answer }) => {
       answer();
+      const asked = Date.now();
       assert.equal((await waitOn(t, page, dir, env).ended).code, 0, `${page}: ${what}`);
+      assert.ok(Date.now() - asked < 30_000, `${page}: ${what} for ${Date.now() - asked} ms`);
     }));
+  }
+});
+
+test('a wait that is stopped while Herdr is asked leaves the answer to the new one', async (t) => {
+  const { pages, env, bin } = answerable(t);
+  await Promise.all(pages.map(async ({ page, dir, answer, taken }) => {
+    const [folder, asked] = [join(bin, page), join(bin, `${page}.asked`)];
+    mkdirSync(folder);
+    writeFileSync(join(folder, 'hc'), `#!/bin/sh\ntouch '${asked}'\nsleep 2\necho '{"address":"t5","state":"live"}'\n`, { mode: 0o755 });
+    const first = waitOn(t, page, dir, { ...env, PATH: `${folder}:${env.PATH}` });
+    await until(() => liveWaiters(dir).length, 1);
+    answer('Yes.');
+    await until(() => existsSync(asked), true);
+    // As --replace does, which can take longer to start than Herdr is asked.
+    first.child.kill('SIGTERM');
+    const { code, out } = await first.ended;
+    assert.deepEqual([code, out, existsSync(taken)], [143, '', false], page);
+    const second = await waitOn(t, page, dir, { ...env, HC_TERMINAL_ID: '' }, '--timeout', '20').ended;
+    assert.equal(second.code, 0);
+    assert.match(second.out, /Yes\./);
+  }));
+});
+
+test('a wait whose terminal is gone takes no change of "Work in parallel" and no star', async (t) => {
+  const { pages: [{ dir }], env } = answerable(t);
+  const before = new Date(Date.now() - 60_000);
+  for (const [name, chosen, told] of [
+    ['parallel', { on: true }, { on: true }],
+    ['stars', { ids: ['api'] }, { added: ['api'], removed: [] }],
+  ] as const) {
+    const file = join(dir, `${name}.json`);
+    writeFileSync(file, JSON.stringify(chosen));
+    // A star is told once it rests.
+    utimesSync(file, before, before);
+    const { code, out, err } = await waitOn(t, 'ea', dir, env, '--timeout', '20').ended;
+    assert.deepEqual([code, out, existsSync(join(dir, `${name}.told.json`))], [1, '', false], name);
+    assert.match(err, /this wait took nothing/);
+    const next = await waitOn(t, 'ea', dir, { ...env, HC_TERMINAL_ID: '' }, '--timeout', '20').ended;
+    assert.deepEqual(JSON.parse(next.out)[name], told, 'and the next one takes it');
   }
 });
 
@@ -124,11 +168,11 @@ const lookAt = async (url: string) => (await (await fetch(`${url}api/ea`)).json(
 
 /** A desk with a wait in the terminal `t5`, whose own Herdr does not answer, so that only the server can end it. */
 async function waitedDesk(t: TestContext) {
-  const pages: Pages = await startPages(t);
+  const pages: Pages = await startPages(t, IN_CORE);
   const url = await pages.briefIn(pages.repository('shop'), 'desk', { id: 'api', name: 'API', status: 'on-track', headline: 'Fine.' });
   const dir = pages.folder('desk');
   pages.herdr.place('t5', dir);
-  const wait = waitOn(t, 'ea', dir, { ...process.env, AGENT_PAGES_HOME: pages.folder('home'), PATH: `${silentBin(pages)}:${process.env.PATH}`, HC_TERMINAL_ID: 't5' });
+  const wait = waitOn(t, 'ea', dir, { ...process.env, ...IN_CORE, AGENT_PAGES_HOME: pages.folder('home'), PATH: `${silentBin(pages)}:${process.env.PATH}`, HC_TERMINAL_ID: 't5' });
   await until(() => lookAt(url), 'waiting');
   return { pages, url, dir, wait };
 }
@@ -162,14 +206,69 @@ test('the page keeps a wait while Herdr does not answer', async (t) => {
   assert.equal((await wait.ended).code, 0, 'and it gets the message');
 });
 
+/** Runs a process that looks like a wait on a desk, with this record. */
+function standIn(t: TestContext, dir: string, record: object) {
+  const child = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  const folder = join(process.env.AGENT_PAGES_HOME!, 'waiters', dirId(dir));
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, `${child.pid}.json`), JSON.stringify({ startedAt: new Date().toISOString(), ...record }));
+  return child;
+}
+
+/** Sets the environment of this process, which is that of the server here, until the test ends. */
+function become(t: TestContext, env: Record<string, string>) {
+  const before = Object.keys(env).map((key) => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of before) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+}
+
+test('the page ends a wait without a terminal only when its own Herdr core had it', async (t) => {
+  const other = '/cores/b.sock';
+  for (const [what, server, core, host, state] of [
+    ['the same core', {}, CORE, 'herdr', 'none'],
+    ['the same core, named by its session', { HC_SESSION: 'b', HC_TERMINAL_SOCKET: other }, other, 'herdr', 'none'],
+    ['the same core, named by its socket', { HC_SOCKET: other }, other, 'herdr', 'none'],
+    ['another core', {}, other, 'herdr', 'waiting'],
+    ['a record of an older version', {}, undefined, 'herdr', 'waiting'],
+    ['a server outside Herdr', { HC_TERMINAL_SOCKET: '' }, CORE, 'herdr', 'waiting'],
+    ['a server outside Herdr, and an older record', { HC_TERMINAL_SOCKET: '' }, undefined, 'herdr', 'waiting'],
+    ['a server that asks another session than that of its terminal', { HC_SESSION: 'b' }, CORE, 'herdr', 'waiting'],
+    ['a server that asks another socket than that of its terminal', { HC_SOCKET: other }, CORE, 'herdr', 'waiting'],
+    ['a pane of Rex', {}, CORE, 'rex', 'waiting'],
+  ] as const) {
+    await t.test(what, async (t) => {
+      const { make, id, dir, pane } = setUp(t);
+      become(t, { ...IN_CORE, ...server });
+      const wait = standIn(t, dir, { agentPane: pane('t5', host), core });
+      assert.equal((await make().look(id)).state, state);
+      // The end of a process is told a moment after the signal.
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(wait.signalCode, state === 'none' ? 'SIGTERM' : null);
+    });
+  }
+});
+
+test('the page ends the wait of its own core and keeps one with the same address in another', async (t) => {
+  const { make, id, dir, pane } = setUp(t);
+  become(t, IN_CORE);
+  const [own, other] = [CORE, '/cores/b.sock'].map((core) => standIn(t, dir, { agentPane: pane('t5'), core }));
+  assert.equal((await make().look(id)).state, 'waiting');
+  await until(() => own.signalCode, 'SIGTERM');
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(other.signalCode, null);
+});
+
 test('the page ends no process whose start time it cannot check, or that is not the one that waited', async (t) => {
+  become(t, IN_CORE);
   for (const [ps, state, startedAt] of [['exit 1', 'waiting', new Date().toISOString()], [null, 'none', '2020-01-01T00:00:00.000Z']] as const) {
     const { make, id, dir, root, pane } = setUp(t);
-    const other = spawn('/bin/sleep', ['60'], { stdio: 'ignore' });
-    t.after(() => other.kill('SIGKILL'));
-    const folder = join(process.env.AGENT_PAGES_HOME!, 'waiters', dirId(dir));
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, `${other.pid}.json`), JSON.stringify({ startedAt, agentPane: pane('t5') }));
+    const other = standIn(t, dir, { startedAt, agentPane: pane('t5'), core: CORE });
     const path = process.env.PATH;
     if (ps) {
       writeFileSync(join(root, 'ps'), `#!/bin/sh\n${ps}\n`);
@@ -191,12 +290,12 @@ test('a second wait is told to leave the work to the first, and one that is repl
   const { pages, env } = answerable(t);
   const bare = { ...env, HC_TERMINAL_ID: '' };
   for (const { page, dir, answer } of pages) {
-    const what = page === 'ea' ? 'desk' : 'session';
+    const [what, again] = page === 'ea' ? ['desk', 'ea-page next'] : ['session', 'grill-page log'];
     const first = waitOn(t, page, dir, bare);
     await until(() => liveWaiters(dir).length, 1);
     assert.match((await waitOn(t, page, dir, bare).ended).err, new RegExp(`leave this ${what} to that session, or pass --replace if it is gone or is your own`));
     const second = waitOn(t, page, dir, bare, '--replace');
-    assert.deepEqual(await first.ended, { code: 143, out: '', err: `this wait was stopped. Unless you did that, another session can have this ${what} now\n` });
+    assert.deepEqual(await first.ended, { code: 143, out: '', err: `this wait was stopped. Unless you did that, another session can have this ${what} now. If it was printing an answer, run ${again} '${dir}' to find that again\n` });
     answer();
     assert.equal((await second.ended).code, 0);
   }

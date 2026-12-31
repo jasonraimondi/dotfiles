@@ -143,9 +143,9 @@ async function wait(args: string[]): Promise<number> {
   if (latest.status !== 'open' && !claimableRounds(dir).length) {
     console.error(`${pending()}. To read its answers again, run grill-page log ${shellQuote(dir)}`);
   }
-  return await poll(timeout, pending, () => {
+  return await poll(timeout, pending, async () => {
     if (!claimableRounds(dir).length) return undefined;
-    requireTerminal();
+    await requireTerminal();
     const claimed = claimRound(dir);
     if (!claimed) return undefined;
     if (claimed.status === 'submitted') {

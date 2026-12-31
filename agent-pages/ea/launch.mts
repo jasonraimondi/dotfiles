@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { type AgentPane, which } from '../hosts.mts';
 import { HttpError, isRecord } from '../http.mts';
@@ -53,6 +53,12 @@ export const execHerdr: Exec = (bin, args) =>
       resolve({ code: err ? (typeof err.code === 'number' ? err.code : null) : 0, stdout, stderr });
     });
   });
+
+/** The socket of the core that `hc` asks from here, or undefined where that is not sure: `hc` does not read HC_TERMINAL_SOCKET. */
+function ownCore({ HC_SOCKET, HC_SESSION, HC_TERMINAL_SOCKET } = process.env): string | undefined {
+  if (HC_SOCKET) return HC_SOCKET;
+  return HC_TERMINAL_SOCKET && basename(HC_TERMINAL_SOCKET) === `${HC_SESSION || 'default'}.sock` ? HC_TERMINAL_SOCKET : undefined;
+}
 
 export type LaunchDesk = { dir: string; tenant?: string; agentPane?: AgentPane };
 
@@ -337,14 +343,18 @@ export class Launcher {
     }
   }
 
-  /** The waits on a desk, without those whose terminal has ended: nobody reads what they print, so they are stopped. */
+  /**
+   * The waits on a desk, without those whose terminal has ended: nobody reads what they print, so they are stopped.
+   * A wait that names no core, or another one than `hc` asks from here, can have a terminal that this `hc` does not know.
+   */
   async #readWaiters(dir: string): Promise<LiveWaiter[]> {
     const waiters = liveWaiters(dir);
-    const ended = await Promise.all(waiters.map(async ({ agentPane }) =>
-      (agentPane?.host === 'herdr' && await this.#terminal(agentPane.id) === null ? agentPane.id : undefined)));
-    const gone = ended.filter((terminal) => terminal !== undefined);
+    const core = ownCore();
+    const isGone = await Promise.all(waiters.map(async ({ agentPane, core: its }) =>
+      agentPane?.host === 'herdr' && its !== undefined && its === core && await this.#terminal(agentPane.id) === null));
+    const gone = waiters.filter((_, i) => isGone[i]);
     if (!gone.length) return waiters;
-    for (const terminal of gone) await stopWaiters(dir, terminal).catch((err) => console.error(`ea: ${(err as Error).message}`));
+    for (const waiter of gone) await stopWaiters(dir, [waiter]).catch((err) => console.error(`ea: ${(err as Error).message}`));
     return liveWaiters(dir);
   }
 

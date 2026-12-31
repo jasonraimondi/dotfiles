@@ -26,7 +26,7 @@ import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
-import { claimParallel, noteSaid } from './parallel.mts';
+import { claimParallel, hasParallelNews, noteSaid } from './parallel.mts';
 import {
   allSubmissions,
   approvalIn,
@@ -39,7 +39,7 @@ import {
   newestDesk,
   requireSubmission,
 } from './server.mts';
-import { claimStars, noteStarsSaid } from './stars.mts';
+import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
 import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
 
@@ -274,12 +274,6 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
-  const claimSent = () => {
-    if (!hasUnclaimed(dir)) return null;
-    requireTerminal();
-    // Herdr can take seconds, in which the desk can go to another EA.
-    return refusalFor(dir, me) ? null : claimSubmission(dir);
-  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -287,8 +281,12 @@ async function wait(args: string[]): Promise<number> {
     recordEa(dir);
   }
   try {
-    return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSent() ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
+    return await poll(timeout, 'nothing submitted yet', async () => {
+      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow));
+      if (isNews) await requireTerminal();
+      // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
+      const found = claimInPlace(dir, me, () =>
+        (isNews ? claimSubmission(dir) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
@@ -308,7 +306,7 @@ async function handover(args: string[]): Promise<number> {
   if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
   const info = await ensureServer();
   const { terminal } = readHandover(dir)!.from;
-  if (place === 'asked') await stopWaiters(dir, terminal);
+  if (place === 'asked') await stopWaiters(dir, liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
   const desk = shellQuote(dir);
   try {
     await call(info, 'ea/api/handover', { dir, note: resolve(note), pid: claudePid(), terminal });
