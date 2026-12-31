@@ -1,6 +1,6 @@
 # Agent pages may use runtime packages, behind an install check
 
-The server and commands of the agent pages may import npm packages, listed under `dependencies` in the root `package.json`. This narrows ADR 0001: there is still no bundler and no build step, and the browser libraries stay vendored, but a checkout needs an install before its commands run. The first such package is `zod`, which checks each question that an agent sends and names all of its wrong fields together.
+The server and commands of the agent pages may import npm packages, listed under `dependencies` in the root `package.json`. This narrows ADR 0001: there is still no bundler and no build step, and the browser libraries stay vendored, but a checkout needs an install before its commands run. The first such package is `zod`, which checks each question and brief that an agent sends and names all of its wrong fields together.
 
 A push from newer code stops the running server and starts its own, so with a package missing nothing would replace the server that stopped. Each command therefore compares the lockfile with `node_modules` first, and refuses to run on a difference: nothing is sent, and the running server goes on. Before a push stops the old server, it also loads the code of the new one once, because a broken import would lose the server in the same way. `merge-and-install` and `setup.sh` install the packages.
 

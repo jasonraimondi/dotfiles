@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseContext, show } from '../agent-pages/excerpt.mts';
+import { context, show } from '../agent-pages/excerpt.mts';
 import { blocks, diffRows } from '../agent-pages/message.mjs';
+import { list, object, parse } from '../agent-pages/schema.mts';
 
+const parseContext = (value: unknown) => parse(object({ context: list(context) }), { context: [value] }).context[0];
 const read = (...lines: string[]) => diffRows(lines)?.map(({ kind, text }) => `${kind}|${text}`);
 
 test('added and removed lines lose their mark, and the lines between them the space before them', () => {
@@ -90,8 +92,8 @@ test('a text without an added or removed line is no diff', () => {
 });
 
 test('a diff beside a question goes to the page as lines, whatever ends them', () => {
-  const context = parseContext({ label: 'save()', diff: '-a\r\n+b\n\n' }, 'context[0]');
-  assert.deepEqual(show(context, String), {
+  const diff = parseContext({ label: 'save()', diff: '-a\r\n+b\n\n' });
+  assert.deepEqual(show(diff, String), {
     caption: 'save()',
     rows: ['-a', '+b', ''].map((text) => ({ n: null, text, hit: false })),
     diff: true,
@@ -100,11 +102,11 @@ test('a diff beside a question goes to the page as lines, whatever ends them', (
 
 test('a diff of over 400 lines is refused with its field, and so is one without a label', () => {
   const diff = (lines: number) => ({ label: 'x', diff: '+a\n'.repeat(lines) });
-  assert.doesNotThrow(() => parseContext(diff(400), 'context[0]'));
-  assert.throws(() => parseContext(diff(401), 'context[0]'), {
+  assert.doesNotThrow(() => parseContext(diff(400)));
+  assert.throws(() => parseContext(diff(401)), {
     status: 400, message: 'context[0].diff has 401 lines, over the limit of 400: send only the lines that decide the answer',
   });
   for (const entry of [{ diff: '+a' }, { label: 'x', diff: ['+a'] }]) {
-    assert.throws(() => parseContext(entry, 'context[0]'), { status: 400, message: /both "label" and "diff"/ });
+    assert.throws(() => parseContext(entry), { status: 400, message: /both "label" and "diff"/ });
   }
 });

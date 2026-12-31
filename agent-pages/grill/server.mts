@@ -4,7 +4,6 @@ import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
 import { acceptedBlank, isBlank } from '../blank.mjs';
 import { show } from '../excerpt.mts';
-import { list } from '../fields.mts';
 import {
   HttpError,
   isRecord,
@@ -16,7 +15,8 @@ import {
   sendText,
 } from '../http.mts';
 import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
-import { lenient, parseQuestion, type Peer, type Question as AskedQuestion } from '../question.mts';
+import { lenient, type Peer, type Question as AskedQuestion } from '../question.mts';
+import { list, object, parse } from '../schema.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
@@ -300,9 +300,9 @@ function parseSettled(s: unknown, at: string): Settled {
   };
 }
 
-const newQuestion = (value: unknown, at: string): Question => ({
+const newQuestion = (asked: AskedQuestion): Question => ({
   panel: [],
-  ...parseQuestion(value, at, lenient),
+  ...asked,
   draft: { selected: [], notes: '', unclear: false, attachments: [] },
 });
 
@@ -314,7 +314,7 @@ function parseRound(
   input: unknown,
 ): { title?: string; questions: Question[]; settled: Settled[] } {
   if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
-  const questions = list(input, 'questions', '', newQuestion);
+  const questions = parse(object({ questions: list(lenient) }), input).questions.map(newQuestion);
   const settled = optionalArray(input.settled, 'settled').map((s, i) =>
     parseSettled(s, `settled[${i}]`)
   );

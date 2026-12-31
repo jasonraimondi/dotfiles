@@ -1,7 +1,9 @@
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
-import { InputError, isRecord, readRegularFile } from './http.mts';
-import { isPicture, parsePicture, type Picture } from './pictures.mts';
+import { z } from 'zod';
+import { isRecord, readRegularFile } from './http.mts';
+import { isPicture, type Picture, picture } from './pictures.mts';
+import { object, picked } from './schema.mts';
 
 /** Shown as evidence: a range of a file, read when the page is, code or a diff the agent sent, or a picture. */
 export type Context =
@@ -18,6 +20,7 @@ export type Shown =
 
 const MAX_SHOWN_LINES = 400;
 const SPAN = /^\d+(-\d+)?$/;
+const SPANS = /^\d+(-\d+)?(,\d+(-\d+)?)*$/;
 
 function span(spec: string): [number, number] {
   const [from, to = from] = spec.split('-').map(Number);
@@ -37,55 +40,40 @@ function lineSet(spec: string): Set<number> {
   return lines;
 }
 
-export function parseContext(c: unknown, at: string): Context {
-  if (!isRecord(c)) throw new InputError(`${at} must be an object`);
-  if (typeof c.path === 'string') {
-    if (!isAbsolute(c.path)) throw new InputError(`${at}.path must be absolute`);
-    const { lines, highlight } = c;
-    if (lines !== undefined) {
-      if (typeof lines !== 'string' || !SPAN.test(lines)) {
-        throw new InputError(`${at}.lines must look like "40" or "40-48"`);
-      }
-      const [from, to] = span(lines);
-      if (from < 1 || to < from || to - from >= MAX_SHOWN_LINES) {
-        throw new InputError(
-          `${at}.lines must be an ascending range of at most ${MAX_SHOWN_LINES} lines`,
-        );
-      }
-    }
-    if (highlight !== undefined) {
-      if (typeof highlight !== 'string' || !highlight.split(',').every((s) => SPAN.test(s))) {
-        throw new InputError(`${at}.highlight must look like "42" or "42,44-45"`);
-      }
-      let total = 0;
-      for (const part of highlight.split(',')) {
-        const [from, to] = span(part);
-        if (from < 1 || to < from) {
-          throw new InputError(`${at}.highlight must have ascending positive line numbers`);
-        }
-        total += to - from + 1;
-        if (total > MAX_SHOWN_LINES) {
-          throw new InputError(`${at}.highlight may mark at most ${MAX_SHOWN_LINES} lines`);
-        }
-      }
-    }
-    return { path: c.path, lines, highlight };
-  }
-  if (typeof c.label === 'string' && typeof c.code === 'string') {
-    return { label: c.label, code: c.code };
-  }
-  if (typeof c.label === 'string' && typeof c.diff === 'string') {
-    const { length } = linesOfDiff(c.diff);
-    if (length > MAX_SHOWN_LINES) {
-      throw new InputError(
-        `${at}.diff has ${length} lines, over the limit of ${MAX_SHOWN_LINES}: send only the lines that decide the answer`,
-      );
-    }
-    return { label: c.label, diff: c.diff };
-  }
-  if (c.image !== undefined) return parsePicture(c, at);
-  throw new InputError(`${at} needs an absolute "path", both "label" and "code", both "label" and "diff", or both "label" and "image"`);
-}
+const isAscending = ([from, to]: [number, number]) => from >= 1 && to >= from;
+const sizeOf = ([from, to]: [number, number]) => to - from + 1;
+const spansOf = (spec: string) => spec.split(',').map(span);
+
+const LINES = 'must look like "40" or "40-48"';
+const HIGHLIGHT = 'must look like "42" or "42,44-45"';
+const excerpt = object({
+  path: z.string().refine(isAbsolute, 'must be absolute'),
+  lines: z.string(LINES).regex(SPAN, { error: LINES, abort: true })
+    .refine((lines) => isAscending(span(lines)) && sizeOf(span(lines)) <= MAX_SHOWN_LINES,
+      `must be an ascending range of at most ${MAX_SHOWN_LINES} lines`)
+    .optional(),
+  highlight: z.string(HIGHLIGHT).regex(SPANS, { error: HIGHLIGHT, abort: true })
+    .refine((spec) => spansOf(spec).every(isAscending), { error: 'must have ascending positive line numbers', abort: true })
+    .refine((spec) => spansOf(spec).reduce((sum, s) => sum + sizeOf(s), 0) <= MAX_SHOWN_LINES, `may mark at most ${MAX_SHOWN_LINES} lines`)
+    .optional(),
+});
+const code = object({ label: z.string(), code: z.string() });
+const diff = object({
+  label: z.string(),
+  diff: z.string().refine((sent) => linesOfDiff(sent).length <= MAX_SHOWN_LINES, {
+    error: ({ input }) =>
+      `has ${linesOfDiff(input as string).length} lines, over the limit of ${MAX_SHOWN_LINES}: send only the lines that decide the answer`,
+  }),
+});
+
+export const context = picked<Context>((sent) => {
+  if (!isRecord(sent)) return z.never('must be an object');
+  if (typeof sent.path === 'string') return excerpt;
+  if (typeof sent.label === 'string' && typeof sent.code === 'string') return code;
+  if (typeof sent.label === 'string' && typeof sent.diff === 'string') return diff;
+  if (sent.image !== undefined) return picture;
+  return z.never('needs an absolute "path", both "label" and "code", both "label" and "diff", or both "label" and "image"');
+});
 
 /** `pictureHref` gives the address of a picture from the name of its copy. */
 export function show(c: Context, pictureHref: (name: string) => string): Shown {

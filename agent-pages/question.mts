@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { type Context, parseContext } from './excerpt.mts';
-import { list, object, optionalFlag, optionalText, parse, readBy, text } from './schema.mts';
+import { type Context, context } from './excerpt.mts';
+import { list, object, optionalFlag, optionalList, optionalText, text } from './schema.mts';
 
 type Option = { label: string; description: string; recommended: boolean };
 /** Another agent's answer to a question, shown above the options. */
@@ -25,7 +25,7 @@ export type Question = {
 
 type Fields = Record<'text' | 'optionalText' | 'evidence', z.ZodType<string>> & { flag: z.ZodType<boolean> };
 
-function questionSchema(read: Fields): z.ZodType<Question> {
+function questionShape(read: Fields) {
   const option = object({ label: read.text, description: read.optionalText, recommended: read.flag });
   const options = list(option).superRefine((all, ctx) => {
     if (all.length < 2 || all.length > 4) return ctx.addIssue(`needs 2 to 4 options, not ${all.length}`);
@@ -40,30 +40,25 @@ function questionSchema(read: Fields): z.ZodType<Question> {
     reason: read.optionalText,
     evidence: list(read.evidence),
   });
-  return object({
+  return {
     id: read.text,
     header: read.optionalText,
     question: read.text,
-    context: list(readBy(parseContext)),
+    context: list(context),
     options,
     multiSelect: read.flag,
     escalated: read.flag,
-    panel: list(peer),
-  }).transform(({ panel, ...question }) => panel.length ? { ...question, panel } : question);
+    panel: optionalList(peer),
+  };
 }
 
 /** Refuses a field of the wrong type, as a brief does. */
-const strict = questionSchema({ text, optionalText, flag: optionalFlag, evidence: text });
+export const strict = questionShape({ text, optionalText, flag: optionalFlag, evidence: text });
 
 /** Takes an optional field of the wrong type as left out, as a grill always has. */
-export const lenient = questionSchema({
+export const lenient: z.ZodType<Question> = object(questionShape({
   text: z.string('must be a non-empty string').min(1, { error: 'must be a non-empty string', abort: true }),
   optionalText: z.string().catch(''),
   flag: z.boolean().catch(false),
   evidence: z.string('must be a string'),
-});
-
-export function parseQuestion(value: unknown, at: string, schema = strict): Question {
-  const id = text.safeParse((value as { id?: unknown } | null | undefined)?.id);
-  return parse(schema, value, id.success ? `${at} ("${id.data}")` : at);
-}
+}));

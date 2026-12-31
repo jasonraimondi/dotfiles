@@ -13,12 +13,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { asksSame, sameWords } from '../agent-pages/answer.mjs';
-import { parseContext } from '../agent-pages/excerpt.mts';
-import { keepPictures, parsePicture } from '../agent-pages/pictures.mts';
+import { context } from '../agent-pages/excerpt.mts';
+import { keepPictures, picture } from '../agent-pages/pictures.mts';
+import { list, object, parse } from '../agent-pages/schema.mts';
 import { png } from './picture-files.mts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'pictures-test-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const parseContext = (value: unknown) => parse(object({ context: list(context) }), { context: [value] }).context[0];
 
 function file(name: string, content: Buffer | string): string {
   const path = join(scratch, name);
@@ -41,9 +44,9 @@ const TURNED = '/9j/4AAQSkZJRgABAQAAAQABAAD/4QBiRXhpZgAATU0AKgAAAAgABQESAAMAAAAB
 test('a picture of each format is measured, so the page can keep its place', () => {
   for (const [name, content] of Object.entries(FILES)) {
     const image = file(name, Buffer.from(content, 'base64'));
-    assert.deepEqual(parsePicture({ image, label: 'After' }, 'x'), { image, label: 'After', width: 3, height: 2 }, name);
+    assert.deepEqual(parse(picture, { image, label: 'After' }), { image, label: 'After', width: 3, height: 2 }, name);
   }
-  const { width, height } = parsePicture({ image: file('turned.jpg', Buffer.from(TURNED, 'base64')), label: 'After' }, 'x');
+  const { width, height } = parse(picture, { image: file('turned.jpg', Buffer.from(TURNED, 'base64')), label: 'After' });
   assert.deepEqual([width, height], [2, 3]);
 });
 
@@ -51,7 +54,7 @@ test('a JPEG with fill bytes before its markers is measured', () => {
   const jpeg = Buffer.from(FILES['a.JPG'], 'base64');
   const fill = Buffer.from([0xff, 0xff, 0xff]);
   const filled = Buffer.concat([jpeg.subarray(0, 2), fill, jpeg.subarray(2)]);
-  const { width, height } = parsePicture({ image: file('filled.jpg', filled), label: 'After' }, 'x');
+  const { width, height } = parse(picture, { image: file('filled.jpg', filled), label: 'After' });
   assert.deepEqual([width, height], [3, 2]);
 });
 
@@ -61,13 +64,13 @@ test('a path that the system refuses is refused with its field', () => {
   const locked = file('locked.png', png(4, 4, 0));
   chmodSync(locked, 0);
   for (const image of ['/a\0.png', loop, locked, `/${'a'.repeat(300)}.png`]) {
-    assert.throws(() => parseContext({ image, label: 'x' }, 'context[0]'), { status: 400, message: /^context\[0\]\.image: / });
+    assert.throws(() => parseContext({ image, label: 'x' }), { status: 400, message: /^context\[0\]\.image: / });
   }
 });
 
 test('an entry with code or a file range stays what it is, whatever else it holds', () => {
-  assert.deepEqual(parseContext({ label: 'x', code: 'y', image: 7 }, 'x'), { label: 'x', code: 'y' });
-  assert.deepEqual(parseContext({ path: '/a.ts', image: 7 }, 'x'), { path: '/a.ts', lines: undefined, highlight: undefined });
+  assert.deepEqual(parseContext({ label: 'x', code: 'y', image: 7 }), { label: 'x', code: 'y' });
+  assert.deepEqual(parseContext({ path: '/a.ts', image: 7 }), { path: '/a.ts' });
 });
 
 test('a picture that cannot be shown is refused with its field', () => {
@@ -89,7 +92,7 @@ test('a picture that cannot be shown is refused with its field', () => {
       /^context\[0\]\.image: .*big\.png is 10\.5 MB, over the limit of 10 MB$/,
     ],
   ];
-  for (const [entry, message] of cases) assert.throws(() => parseContext(entry, 'context[0]'), { status: 400, message });
+  for (const [entry, message] of cases) assert.throws(() => parseContext(entry), { status: 400, message });
 });
 
 test('the same content is copied once, and named by what it holds and not by what its name says', () => {
@@ -100,7 +103,7 @@ test('the same content is copied once, and named by what it holds and not by wha
     file('other.png', png(4, 4, 2)),
     file('really-a-gif.png', Buffer.from(FILES['a.gif'], 'base64')),
   ];
-  const pictures = images.map((image) => parsePicture({ image, label: 'x' }, 'x'));
+  const pictures = images.map((image) => parse(picture, { image, label: 'x' }));
   keepPictures(dir, pictures);
   const [one, same, other, gif] = pictures.map((p) => p.image);
   assert.equal(one, same);

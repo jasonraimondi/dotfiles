@@ -1,12 +1,13 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { line, list, oneOf, optionalFlag, optionalText, record, text } from '../fields.mts';
+import { z } from 'zod';
 import type { Context } from '../excerpt.mts';
-import { InputError } from '../http.mts';
+import { InputError, isRecord } from '../http.mts';
 import { isTicketNumber } from '../linear.mts';
 import { hasHidden } from '../message.mjs';
-import { isPicture, parsePicture, type Picture } from '../pictures.mts';
-import { parseQuestion, type Question } from '../question.mts';
+import { isPicture, type Picture, picture } from '../pictures.mts';
+import { type Question, strict } from '../question.mts';
+import { absent, checked, list, object, oneOf, optionalFlag, optionalList, optionalText, parse, picked, text } from '../schema.mts';
 
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
 export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
@@ -148,18 +149,24 @@ export function unaskedWaits(brief: Brief): string[] {
   });
 }
 
-function parseId(from: Record<string, unknown>, at: string): string {
-  const id = text(from, 'id', at);
-  if (!/^[\w.-]+$/.test(id)) {
-    throw new InputError(`${at}id "${id}" may hold only letters, digits, ".", "_" and "-"`);
-  }
-  return id;
-}
+type Sent = Record<string, unknown>;
 
-function refuseDuplicates(ids: string[], at: string): void {
-  const dupe = ids.find((id, i) => ids.indexOf(id) !== i);
-  if (dupe) throw new InputError(`${at}id "${dupe}" appears twice`);
-}
+/** The entries of a list as they were sent, each in its place. */
+const sentIn = (from: Sent, key: string): Sent[] =>
+  Array.isArray(from[key]) ? from[key].map((entry) => isRecord(entry) ? entry : {}) : [];
+
+const isFilled = (value: unknown): value is string => text.safeParse(value).success;
+
+const usedTwice = (entries: Sent[], path: string[]) => {
+  const ids = entries.map((entry) => entry.id).filter(isFilled);
+  return [...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))]
+    .map((id) => ({ path, message: `${path.length ? ': ' : ''}id "${id}" appears twice` }));
+};
+
+/** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
+const id = text.refine((value) => /^[\w.-]+$/.test(value), {
+  error: ({ input }) => `"${input}" may hold only letters, digits, ".", "_" and "-"`,
+});
 
 /** The longest text that the user can edit. Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
 export const MAX_EDIT_LENGTH = 20_000;
@@ -171,8 +178,8 @@ const andSet = ({ to }: Draft) => `Post and set to ${to}`;
 /** Only the server words the options, so that no agent can say something else about what a pick approves. */
 const optionsFor = (draft: Draft) => [
   { label: andSet(draft), description: 'Posts exactly this text and changes the state.', recommended: true },
-  { label: POST_ONLY, description: 'Posts exactly this text. The state stays as it is.' },
-  { label: "Don't post", description: 'Nothing reaches Linear.' },
+  { label: POST_ONLY, description: 'Posts exactly this text. The state stays as it is.', recommended: false },
+  { label: "Don't post", description: 'Nothing reaches Linear.', recommended: false },
 ];
 
 /** What the picks on a question approve, with the edited text of the user when there is one. */
@@ -185,217 +192,156 @@ export function approvalOf({ draft }: BriefQuestion, picked: string[], edit?: st
   return { ticket, comment: (edit ?? comment).trimEnd(), from, ...(isSet && { to }) };
 }
 
-function parseState(from: Record<string, unknown>, key: string, at: string): string {
-  const state = text(from, key, at).trim();
-  if (state.length > MAX_STATE || /[\n\t]| {2}/.test(state) || hasHidden(state)) {
-    throw new InputError(`${at}${key} must be the name of a state in Linear, such as In Progress`);
+const stateName = text.transform((state) => state.trim()).refine(
+  (state) => state.length <= MAX_STATE && !/[\n\t]| {2}/.test(state) && !hasHidden(state),
+  'must be the name of a state in Linear, such as In Progress',
+);
+
+const ticket = z.custom<string>(isTicketNumber, 'must be the number of a Linear ticket, such as SHOP-131');
+
+const draft = checked<Draft>(object({
+  ticket,
+  comment: text.transform((comment) => comment.replace(/\r\n?/g, '\n').trimEnd())
+    .refine((comment) => comment.length <= MAX_EDIT_LENGTH, `is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`)
+    .refine((comment) => !hasHidden(comment), 'has characters that do not show or a space that is no ordinary one, so the user could not approve them'),
+  from: stateName,
+  to: stateName,
+}), ({ from, to }) =>
+  isFilled(from) && isFilled(to) && from.trim() === to.trim() ? [{ path: ['to'], message: 'must be another state than from' }] : []);
+
+const named = { ...strict, id, images: absent('is not a field of a question: put its pictures in context') };
+const plainQuestion = object(named);
+const draftedQuestion = object({
+  ...named,
+  options: absent('is not a field of a question with a draft: the server writes the options'),
+  multiSelect: absent('is not a field of a question with a draft'),
+  escalated: z.unknown().optional(),
+  draft,
+}).transform(({ id, header, question, context, panel, draft }): BriefQuestion => ({
+  id,
+  header,
+  question,
+  context,
+  options: optionsFor(draft),
+  multiSelect: false,
+  escalated: true,
+  ...(panel && { panel }),
+  draft,
+}));
+
+const figures = {
+  images: optionalList(picture),
+  context: absent('is only a field of a question: put pictures in images here'),
+};
+
+const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
+const NO_WEB_URL = 'must start with http(s)://';
+
+const filePath = text.refine(isAbsolute, { error: 'must be absolute', abort: true })
+  .refine((path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false, { error: ({ input }) => `: no file ${input}` });
+
+const briefQuestion = picked<BriefQuestion>((sent) => isRecord(sent) && sent.draft !== undefined ? draftedQuestion : plainQuestion);
+
+const concern = object({ id, level: oneOf(LEVELS), title: text, detail: optionalText, proposal: text, ...figures });
+
+const action = object({ id, text, detail: optionalText, command: optionalText, message: text.optional(), ...figures });
+
+const task = object({
+  id,
+  text,
+  state: oneOf(TASK_STATES),
+  needs: list(text),
+  waitsOn: optionalText,
+  url: optionalText.refine((url) => url === '' || isWebUrl(url), NO_WEB_URL),
+});
+
+const source = checked<Source>(object({
+  label: text,
+  path: filePath.optional(),
+  url: text.refine(isWebUrl, NO_WEB_URL).optional(),
+}).transform((sent) => sent as Source), ({ path, url }) =>
+  (path === undefined) === (url === undefined) ? [{ path: [], message: 'needs either "path" or "url"' }] : []);
+
+const workstream = checked<Workstream>(object({
+  id,
+  name: text,
+  status: oneOf(STATUSES),
+  headline: text,
+  ...figures,
+  nextStep: object({ goal: text, doneWhen: text, freeze: optionalText }).nullable().default(null),
+  tasks: list(task),
+  progress: object({
+    done: list(text),
+    inFlight: list(text),
+    waitingOnOthers: list(object({ who: text, text, asked: optionalFlag })),
+  }).prefault({}),
+  actions: list(action),
+  concerns: list(concern),
+  questions: list(briefQuestion),
+  settled: optionalList(object({ id, decision: text, reason: optionalText })),
+  sessions: list(object({
+    terminal: text,
+    name: text,
+    agent: optionalText,
+    worktree: optionalText,
+    state: optionalText,
+    closeWhen: optionalText,
+  })),
+  sources: list(source),
+  tickets: optionalList(ticket),
+  handoff: filePath.optional(),
+}), (sent) => [
+  ...usedTwice(['actions', 'questions', 'concerns'].flatMap((key) => sentIn(sent, key)), []),
+  ...usedTwice(sentIn(sent, 'settled'), ['settled']),
+  ...sent.handoff !== undefined && STATUSES.some((status) => status !== 'done' && status === sent.status)
+    ? [{ path: ['handoff'], message: 'is only for a workstream with the status done' }]
+    : [],
+]);
+
+/** Names what keeps an order of tasks from being followed. Ids and needs cross workstreams. */
+function wrongTasks(sent: Sent) {
+  const all = sentIn(sent, 'workstreams').flatMap((ws, w) => sentIn(ws, 'tasks').map((from, i) => ({
+    id: from.id,
+    ws: isFilled(ws.id) ? `workstream "${ws.id}"` : `workstreams[${w}]`,
+    path: ['workstreams', w, 'tasks', i],
+    needs: Array.isArray(from.needs) ? from.needs.filter(isFilled) : [],
+  })));
+  const wrong: { path: (string | number)[]; message: string }[] = [];
+  const tasks = new Map<string, typeof all[number]>();
+  for (const task of all) {
+    if (!isFilled(task.id)) continue;
+    const first = tasks.get(task.id);
+    if (first) wrong.push({ path: task.path, message: `.id is already used in ${first.ws}` });
+    else tasks.set(task.id, task);
   }
-  return state;
-}
-
-function parseDraft(value: unknown, at: string): Draft {
-  const d = record(value, at);
-  const where = `${at}.`;
-  if (!isTicketNumber(d.ticket)) throw new InputError(`${where}ticket must be the number of a Linear ticket, such as SHOP-131`);
-  const comment = text(d, 'comment', where).replace(/\r\n?/g, '\n').trimEnd();
-  if (comment.length > MAX_EDIT_LENGTH) throw new InputError(`${where}comment is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`);
-  if (hasHidden(comment)) {
-    throw new InputError(`${where}comment has characters that do not show or a space that is no ordinary one, so the user could not approve them`);
-  }
-  const [from, to] = [parseState(d, 'from', where), parseState(d, 'to', where)];
-  if (from === to) throw new InputError(`${where}to must be another state than from`);
-  return { ticket: d.ticket, comment, from, to };
-}
-
-/** A desk keeps an answer under "workstream/item", so the id must not hold a "/", which a grill allows. */
-function parseBriefQuestion(value: unknown, at: string): BriefQuestion {
-  const q = record(value, at);
-  const id = parseId(q, `${at}.`);
-  if (q.images !== undefined) {
-    throw new InputError(`${at} ("${id}").images is not a field of a question: put its pictures in context`);
-  }
-  if (q.draft === undefined) return parseQuestion(value, at);
-  const where = `${at} ("${id}").`;
-  if (q.options !== undefined) throw new InputError(`${where}options is not a field of a question with a draft: the server writes the options`);
-  if (q.multiSelect !== undefined) throw new InputError(`${where}multiSelect is not a field of a question with a draft`);
-  const draft = parseDraft(q.draft, `${where}draft`);
-  return { ...parseQuestion({ ...q, options: optionsFor(draft), escalated: true }, at), draft };
-}
-
-function parseImages(from: Record<string, unknown>, at: string): { images?: Picture[] } {
-  if (from.context !== undefined) {
-    throw new InputError(`${at}context is only a field of a question: put pictures in images here`);
-  }
-  const images = list(from, 'images', at, parsePicture);
-  return images.length ? { images } : {};
-}
-
-function parseConcern(value: unknown, at: string): Concern {
-  const c = record(value, at);
-  const id = parseId(c, `${at}.`);
-  const where = `${at} ("${id}").`;
-  return {
-    id,
-    level: oneOf(c, 'level', LEVELS, where),
-    title: text(c, 'title', where),
-    detail: optionalText(c, 'detail', where),
-    proposal: text(c, 'proposal', where),
-    ...parseImages(c, where),
-  };
-}
-
-function parseAction(value: unknown, at: string): Action {
-  const a = record(value, at);
-  const id = parseId(a, `${at}.`);
-  const where = `${at} ("${id}").`;
-  return {
-    id,
-    text: text(a, 'text', where),
-    detail: optionalText(a, 'detail', where),
-    command: optionalText(a, 'command', where),
-    ...(a.message === undefined ? {} : { message: text(a, 'message', where) }),
-    ...parseImages(a, where),
-  };
-}
-
-function parseSettled(value: unknown, at: string): Settled {
-  const s = record(value, at);
-  const id = parseId(s, `${at}.`);
-  const where = `${at} ("${id}").`;
-  return { id, decision: text(s, 'decision', where), reason: optionalText(s, 'reason', where) };
-}
-
-function parseTask(value: unknown, at: string): Task {
-  const t = record(value, at);
-  const id = parseId(t, `${at}.`);
-  const where = `${at} ("${id}").`;
-  return {
-    id,
-    text: text(t, 'text', where),
-    state: oneOf(t, 'state', TASK_STATES, where),
-    needs: list(t, 'needs', where, line),
-    waitsOn: optionalText(t, 'waitsOn', where),
-    url: optionalText(t, 'url', where) && webUrl(t, where),
-  };
-}
-
-/** Refuses an order of tasks that cannot be followed. Ids and needs cross workstreams. */
-function checkTasks(workstreams: Workstream[]): void {
-  const tasks = new Map<string, { ws: string; at: string; needs: string[] }>();
-  for (const ws of workstreams) {
-    for (const [i, { id, needs }] of ws.tasks.entries()) {
-      const at = `workstream "${ws.id}": tasks[${i}] ("${id}").`;
-      const first = tasks.get(id);
-      if (first) throw new InputError(`${at}id is already used in workstream "${first.ws}"`);
-      tasks.set(id, { ws: ws.id, at, needs });
-    }
-  }
-  const checked = new Set<string>();
-  const follow = (id: string, path: string[]): void => {
-    if (checked.has(id)) return;
-    const { at, needs } = tasks.get(id)!;
-    if (path.includes(id)) {
-      const loop = [...path.slice(path.indexOf(id)), id].join(' needs ');
-      throw new InputError(`${at}needs: a loop, ${loop}`);
-    }
+  for (const { path, needs } of all) {
     for (const need of needs) {
-      if (!tasks.has(need)) throw new InputError(`${at}needs: no task "${need}"`);
-      follow(need, [...path, id]);
+      if (!tasks.has(need)) wrong.push({ path: [...path, 'needs'], message: `: no task "${need}"` });
     }
-    checked.add(id);
+  }
+  const followed = new Set<string>();
+  const follow = (id: string, before: string[]): void => {
+    const task = tasks.get(id);
+    if (!task || followed.has(id)) return;
+    if (before.includes(id)) {
+      const loop = [...before.slice(before.indexOf(id)), id].join(' needs ');
+      wrong.push({ path: [...task.path, 'needs'], message: `: a loop, ${loop}` });
+      return;
+    }
+    for (const need of task.needs) follow(need, [...before, id]);
+    followed.add(id);
   };
   for (const id of tasks.keys()) follow(id, []);
+  return wrong;
 }
 
-function webUrl(from: Record<string, unknown>, at: string): string {
-  const url = text(from, 'url', at);
-  if (!/^https?:\/\//i.test(url)) throw new InputError(`${at}url must start with http(s)://`);
-  return url;
-}
-
-function parseSource(value: unknown, at: string): Source {
-  const s = record(value, at);
-  const label = text(s, 'label', `${at}.`);
-  if ((s.path === undefined) === (s.url === undefined)) {
-    throw new InputError(`${at} needs either "path" or "url"`);
-  }
-  if (s.url !== undefined) return { label, url: webUrl(s, `${at}.`) };
-  return { label, path: filePath(s, 'path', `${at}.`) };
-}
-
-function filePath(from: Record<string, unknown>, key: string, at: string): string {
-  const path = text(from, key, at);
-  if (!isAbsolute(path)) throw new InputError(`${at}${key} must be absolute`);
-  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new InputError(`${at}${key}: no file ${path}`);
-  return path;
-}
-
-function parseTicket(value: unknown, at: string): string {
-  if (!isTicketNumber(value)) throw new InputError(`${at} must be the number of a Linear ticket, such as SHOP-131`);
-  return value;
-}
-
-function parseHandoff(w: Record<string, unknown>, at: string): { handoff?: string } {
-  if (w.handoff === undefined) return {};
-  if (w.status !== 'done') throw new InputError(`${at}handoff is only for a workstream with the status done`);
-  return { handoff: filePath(w, 'handoff', at) };
-}
-
-function parseWorkstream(value: unknown, position: string): Workstream {
-  const w = record(value, position);
-  const id = parseId(w, `${position}.`);
-  const at = `workstream "${id}": `;
-  const next = w.nextStep == null ? null : record(w.nextStep, `${at}nextStep`);
-  const settled = list(w, 'settled', at, parseSettled);
-  const tickets = list(w, 'tickets', at, parseTicket);
-  const progress = w.progress === undefined ? {} : record(w.progress, `${at}progress`);
-  const ws: Workstream = {
-    id,
-    name: text(w, 'name', at),
-    status: oneOf(w, 'status', STATUSES, at),
-    headline: text(w, 'headline', at),
-    ...parseImages(w, at),
-    nextStep: next && {
-      goal: text(next, 'goal', `${at}nextStep.`),
-      doneWhen: text(next, 'doneWhen', `${at}nextStep.`),
-      freeze: optionalText(next, 'freeze', `${at}nextStep.`),
-    },
-    tasks: list(w, 'tasks', at, parseTask),
-    progress: {
-      done: list(progress, 'done', `${at}progress.`, line),
-      inFlight: list(progress, 'inFlight', `${at}progress.`, line),
-      waitingOnOthers: list(progress, 'waitingOnOthers', `${at}progress.`, (entry, where) => {
-        const o = record(entry, where);
-        return {
-          who: text(o, 'who', `${where}.`),
-          text: text(o, 'text', `${where}.`),
-          asked: optionalFlag(o, 'asked', `${where}.`),
-        };
-      }),
-    },
-    actions: list(w, 'actions', at, parseAction),
-    concerns: list(w, 'concerns', at, parseConcern),
-    questions: list(w, 'questions', at, parseBriefQuestion),
-    ...(settled.length ? { settled } : {}),
-    sessions: list(w, 'sessions', at, (entry, where) => {
-      const s = record(entry, where);
-      return {
-        terminal: text(s, 'terminal', `${where}.`),
-        name: text(s, 'name', `${where}.`),
-        agent: optionalText(s, 'agent', `${where}.`),
-        worktree: optionalText(s, 'worktree', `${where}.`),
-        state: optionalText(s, 'state', `${where}.`),
-        closeWhen: optionalText(s, 'closeWhen', `${where}.`),
-      };
-    }),
-    sources: list(w, 'sources', at, parseSource),
-    ...(tickets.length ? { tickets } : {}),
-    ...parseHandoff(w, at),
-  };
-  refuseDuplicates(itemsOf(ws).map((i) => i.item.id), at);
-  refuseDuplicates(settled.map((s) => s.id), `${at}settled: `);
-  return ws;
-}
+const brief = checked<Brief>(object({
+  title: text,
+  asOf: optionalText.transform((asOf) => asOf || localIsoNow())
+    .refine((asOf) => !Number.isNaN(Date.parse(asOf)), 'must be an ISO date and time'),
+  summary: text,
+  workstreams: list(workstream).refine((all) => all.length > 0, 'needs at least one workstream'),
+}), (sent) => [...usedTwice(sentIn(sent, 'workstreams'), ['workstreams']), ...wrongTasks(sent)]);
 
 function localIsoNow(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -407,13 +353,6 @@ function localIsoNow(now = new Date()): string {
 }
 
 export function parseBrief(input: unknown): Brief {
-  const b = record(input, 'a brief');
-  const rawAsOf = optionalText(b, 'asOf', '');
-  const asOf = rawAsOf || localIsoNow();
-  if (Number.isNaN(Date.parse(asOf))) throw new InputError('asOf must be an ISO date and time');
-  const workstreams = list(b, 'workstreams', '', parseWorkstream);
-  if (workstreams.length === 0) throw new InputError('workstreams needs at least one workstream');
-  refuseDuplicates(workstreams.map((w) => w.id), 'workstreams: ');
-  checkTasks(workstreams);
-  return { title: text(b, 'title', ''), asOf, summary: text(b, 'summary', ''), workstreams };
+  if (!isRecord(input)) throw new InputError('a brief must be an object');
+  return parse(brief, input);
 }

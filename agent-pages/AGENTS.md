@@ -38,7 +38,7 @@ A push from newer code stops the running server before it starts its own, so a p
 
 ### What an agent sends
 
-`schema.mts` holds the `zod` schema of each kind of field, and `question.mts` builds a question from them. Give every schema its own message, because an agent reads it after the path of the field: the messages of `zod` do not say what to send. `parse` puts all wrong fields of a question in one error. The rest of a brief is still read by `fields.mts`: its `list` names the mistakes of all entries, those of several questions included, but any other entry stops at its first wrong field or list, and the id of a question is checked before the rest of it. So a wrong id hides the other mistakes of that question. In a round, mistakes in `questions` hide those in `settled`. Only the server and the commands import `zod`; a script of a page imports no package.
+`schema.mts` holds the `zod` schema of each kind of field, and `parse`, which puts all wrong fields in one error. `question.mts`, `excerpt.mts`, `pictures.mts` and `ea/brief.mts` build what an agent sends from them. Give every schema its own message, because an agent reads it after the path of the field: the messages of `zod` do not say what to send. A check between fields goes in `checked`, because `refine` on an object does not run while one of its fields is wrong. An object keeps the fields in the order of its shape, and the pages compare the JSON of an item with the stored one, so another order in a shape would drop the answers of the user. In a round, mistakes in `questions` hide those in `settled`, which `grill/server.mts` still reads by hand and which stops at its first. Only the server and the commands import `zod`; a script of a page imports no package.
 
 ### Scripts
 
