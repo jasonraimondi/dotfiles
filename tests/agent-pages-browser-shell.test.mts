@@ -719,9 +719,10 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(named, [false]);
     await until(sent, 't1 agy in shop. ');
 
-    pages.herdr.slowGet('t2', 4.5);
+    const answer = pages.herdr.holdGet('t2');
     block(pages, 't2', blocked('two'), 2_000);
     await until(sent, 't1 agy in shop. t2 agy. ');
+    answer();
     await until(named, [true, true]);
     pages.herdr.status('t3', blocked('three'), 3_000);
     await until(sent, 't1 agy in shop. t2 agy. t3 agy. ');

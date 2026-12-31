@@ -542,13 +542,13 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
   const rows = (page: Page) => page.texts('.put-off li');
   const tab = (page: Page) => page.eval(() => {
     const link = [...document.querySelectorAll('#pages a')].at(-1)!;
-    return [link.textContent!.trim().replace(/\s+/g, ' '), link.getAttribute('aria-current'), link.querySelector('.n') !== null];
+    return link && [link.textContent!.trim().replace(/\s+/g, ' '), link.getAttribute('aria-current'), link.querySelector('.n') !== null];
   });
   /** The item with the focus, whether it shows in the open part "Later", and the repository of the page. */
   const place = (page: Page) => page.eval(() => {
-    const item = document.activeElement!.closest('.later[open] .item');
+    const item = document.activeElement?.closest('.later[open] .item');
     const { top = -1, bottom = 1e6 } = item?.querySelector('summary')!.getBoundingClientRect() ?? {};
-    return [document.activeElement!.id, top >= 0 && bottom <= innerHeight, document.querySelector('#tenant')?.textContent];
+    return [document.activeElement?.id, top >= 0 && bottom <= innerHeight, document.querySelector('#tenant')?.textContent];
   });
 
   test('follows what another device puts off, takes back and answers, and what an agent rewords, and its tab has a plain number', async (t) => {
