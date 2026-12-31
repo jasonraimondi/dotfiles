@@ -8,7 +8,7 @@ Run these from the root of the checkout, after `npm ci`: the pages and their tes
 
 ```bash
 bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts'  # Every suite but the browser ones, in parallel
-node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
+node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none. GitHub does not run them, so run them before a merge
 npx playwright install webkit     # Install the WebKit that the next command drives; repeat after a Playwright update
 node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
 bash agent-pages/install.sh       # Install what the commands of this checkout need to run; it removes development packages when it installs
