@@ -171,6 +171,13 @@ test('without a direct message of his own the look says that nothing proved who 
   await assert.rejects(look(undefined, ME.id), { kind: 'searches' });
 });
 
+test('a thread that does not wait is not called calm while nothing proved who he is', async (t) => {
+  const day = mentionDay({ isProven: false });
+  const { look } = setUp(t, { ...day, answers: Object.fromEntries(Object.entries(day.answers).map(([ref, answer]) => [ref, { ...answer, waits: false }])) });
+  assert.deepEqual(brief(await look()), ['Mara Quist, #support: unread']);
+  assert.deepEqual(brief(await look(undefined, ME.id)), ['Mara Quist, #support: calm']);
+});
+
 test('a built-in tool that only the start of a turn names stops the look', async (t) => {
   assert.equal((await faultOf(t, { builtIn: ['Bash'] })).kind, 'changed');
 });
@@ -297,7 +304,7 @@ test('at most 12 threads are read, the others show as not read, and a full searc
     messages: roots.map((ts) => ({ channel: SUPPORT, from: MARA, ts, text: `<@${ME.id}> look` })),
     answers: Object.fromEntries(roots.map((ts) => [`${SUPPORT.id}/${ts}`, { waits: false, line: 'Nothing.' }])),
   });
-  const seen = await look();
+  const seen = await look(undefined, ME.id);
   assert.deepEqual(seen.threads.map(({ state }) => state), [...Array(12).fill('calm'), ...Array(8).fill('unread')]);
   assert.equal(seen.hasMore, true);
   assert.equal(claude.said()[1].split('\n').filter((line) => line.startsWith('{')).length, 12);

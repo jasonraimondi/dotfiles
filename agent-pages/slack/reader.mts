@@ -461,7 +461,7 @@ async function readAll(claude: Claude, known: string | null): Promise<Result> {
     const answers = read.answers.filter(({ ref, waits }) => ref === named[i].ref && typeof waits === 'boolean');
     if (!answers.length) return thread;
     const waiting = answers.find(({ waits }) => waits);
-    return waiting ? { ...thread, state: 'waits', line: lineOf(waiting.line, raw) } : { ...thread, state: 'calm' };
+    return waiting ? { ...thread, state: 'waits', line: lineOf(waiting.line, raw) } : { ...thread, state: proven === null ? 'unread' : 'calm' };
   });
   return { at, threads: [...judged, ...answered].sort((a, b) => b.at - a.at), hasMore, isProven: proven !== null, me: proven };
 }
