@@ -60,6 +60,7 @@ import { ticketsOf } from './ticket-state.mjs';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
 import { parallelOf, setParallel } from './parallel.mts';
+import { setStar, starsOf } from './stars.mts';
 
 /** The user's text for the message of an action or the comment of a draft. `newer` says that the agent changed its own after the edit. */
 type Edit = { text: string; newer: boolean };
@@ -435,6 +436,8 @@ export function deskFacts(dir: string): DeskFacts {
   const { names } = historyOf(dir, numbered(join(dir, 'briefs')));
   const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
   const after = unfinishedNeeds(brief);
+  const requests = offBrief.filter(({ id }) => !names.has(id)).map(({ id }) => id);
+  const stars = starsOf(dir);
   return {
     unread: unread.map(at),
     unhandled: unhandled.map(at),
@@ -442,11 +445,12 @@ export function deskFacts(dir: string): DeskFacts {
     open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
     vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
     drafts: draftsIn(brief, desk),
-    requests: offBrief.filter(({ id }) => !names.has(id)).map(({ id }) => id),
+    requests,
     saved: saved.length,
     parallel: parallelOf(dir),
+    starred: [...brief.workstreams.filter((ws) => ws.status !== 'done').map((ws) => ws.id), ...requests].filter((id) => stars.includes(id)),
     latestBrief: join(dir, 'briefs', `${n}.json`),
-    tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, after: after(t) }))),
+    tasks: brief.workstreams.flatMap((ws) => ws.tasks.map((t) => ({ ...t, workstream: ws.id, after: after(t) }))),
   };
 }
 
@@ -1445,7 +1449,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
-    dismiss: post('dismiss'), parallel: post('parallel'),
+    dismiss: post('dismiss'), parallel: post('parallel'), star: post('star'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
     ...ticketsLink(site, desks()[id]?.tenant, at),
@@ -1467,6 +1471,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     ...(desk.kept?.length && { kept: desk.kept.map(shownLine) }),
     submitKeys: submitKeys(dir),
     parallel: parallelOf(dir),
+    starred: starsOf(dir),
     ...(agentPane && { agentPane: { ...agentPane, ...addressOf(agentPane.id) } }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
@@ -1602,11 +1607,17 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       dismiss(dir, await readJsonBody(req));
       announceDraft(tabs, id, {});
       return sendJson(res, { ok: true });
-    case 'POST api/parallel': {
+    case 'POST api/parallel':
+    case 'POST api/star': {
       if (!fromPage(req)) throw new HttpError(403, 'only the page may set this');
-      const { on } = await readJsonBody(req);
+      const { on, workstream } = await readJsonBody(req);
       if (typeof on !== 'boolean') throw new InputError('on is not true or false');
-      setParallel(dir, on);
+      if (rest.at(-1) === 'parallel') setParallel(dir, on);
+      else {
+        const { brief } = currentBrief(dir)!;
+        if (typeof workstream !== 'string' || !conversationsIn(dir, brief).ids.has(workstream)) throw new HttpError(404, 'this desk has no such workstream');
+        setStar(dir, workstream, on);
+      }
       announceDraft(tabs, id, {});
       return sendJson(res, { ok: true });
     }

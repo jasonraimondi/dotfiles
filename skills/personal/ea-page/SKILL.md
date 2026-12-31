@@ -15,7 +15,7 @@ Show Jason one **brief** covering every workstream: current state, actions only 
 4. **Wait** with `ea-page wait <desk> [--replace] [--timeout <sec>]`. Keep a wait running also when nothing is open, because he can send a message at any time:
    - **Claude Code / Antigravity (`agy`)** (reactive wakeup): start `ea-page wait <desk>` in the background, then start authorized tasks (step 6).
    - **Pi** (foreground wait): start authorized tasks (step 6) *first*, send `N waiting on you: <url>` as a progress message, then run `ea-page wait <desk>` in the foreground without a timeout.
-   - One live waiter per desk (`wait` refuses duplicates without `--replace`, which cleanly stops the old waiter). It can also print a `parallel`, a `close` or a `handover` ([Working in parallel](#working-in-parallel), [Closing](#closing), [Handing over](#handing-over)). Exit 2 means timeout — wait again. If interrupted, run `ea-page next <desk>`, finish any `do read`/`do act`, and resume `wait` before ending the turn.
+   - One live waiter per desk (`wait` refuses duplicates without `--replace`, which cleanly stops the old waiter). It can also print a `parallel`, a `stars`, a `close` or a `handover` ([Working in parallel](#working-in-parallel), [Starred cards](#starred-cards), [Closing](#closing), [Handing over](#handing-over)). Exit 2 means timeout — wait again. If interrupted, run `ea-page next <desk>`, finish any `do read`/`do act`, and resume `wait` before ending the turn.
 5. **Act on the submission.** `ea-page wait` returns `{ n, brief, submittedAt, notes, workstreams, ... }`. Read every `attachments[].path` before acting. A submission with a `message` is not an answer: follow [Messages](#messages). For the others, first post what an `approved` in them allows ([Updating a Linear ticket](#updating-a-linear-ticket)), because `--handled` ends it. Then push the updated brief with `--handled <n>` (or `--handled 3,4`) and `--base <current>`, then resume `wait`. Done when every submitted item is acted on, asked again or recorded in the brief, and every message is marked handled.
 6. **Start authorized tasks.** Run `ea-page next <desk>` after pushing, because answers change ready tasks. Start a `do start task` line only when Jason authorized that work (in a submission or in chat); otherwise add `waitsOn` and ask him. Push the task as `doing` before starting it.
 
@@ -60,6 +60,13 @@ Each brief has a switch "Work in parallel", off at first. When Jason turns it on
 - **One writer per checkout.** While it is on, the switch approves a worktree of its own for each task on this brief that Jason already authorized. Remove each one after its merge if it is clean. Once it is off, make no new worktree on that approval.
 - **`needs` means that a task builds on the result of another.** Go through `needs` once when you learn that the switch is on. Say in the `text` of a task what it uses, such as "Release the page, with the new index". Two tasks without that link run side by side, also when you would rather have one first.
 - **The switch authorizes nothing else.** Each task, merge, install, message and update of a ticket still needs what the [guardrails](#authorization-guardrails) ask for.
+
+## Starred cards
+
+Jason can star a card (a workstream or a new request) to have it done first. When he changes a star, `ea-page wait` returns `{ stars: { added, removed }, howToAnswer }`: follow `howToAnswer`. `ea-page next` marks what is starred and names it first, then what a starred card needs, so start tasks in its order, and keep your own order in the brief.
+
+- **A star authorizes nothing and stops nothing.** Running work goes on, and a starred task that waits or is not authorized is passed over for the next one.
+- **A star belongs to the id of its card.** It rests while the workstream is `done`, and a fold does not carry it over. When you fold a starred request, put its tasks before the others all the same, but only those that he authorized: the star is no leave to start.
 
 ## Closing
 

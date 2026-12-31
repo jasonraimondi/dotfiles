@@ -8,7 +8,7 @@ Run these from the root of the checkout, after `npm ci`: the pages and their tes
 
 ```bash
 bash -O extglob -c 'node --test --test-concurrency=16 tests/!(agent-pages-browser*|agent-pages-webkit*).test.mts'  # Every suite but the browser ones, in parallel
-node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none
+node --test --test-concurrency=1 tests/agent-pages-browser-*.test.mts  # All pages in a Chrome without a window, one file at a time; skipped where there is none. GitHub does not run them, so run them before a merge
 npx playwright install webkit     # Install the WebKit that the next command drives; repeat after a Playwright update
 node --test tests/agent-pages-webkit.test.mts  # The engine of Safari on a phone size; skipped where there is no WebKit
 bash agent-pages/install.sh       # Install what the commands of this checkout need to run; it removes development packages when it installs
@@ -115,6 +115,12 @@ The label `ea.handover` of a terminal tells the EA after handover `h` from the o
 The switch at the top of a brief is `parallel.json` in the desk, which only a page sets. `parallel.told.json` holds what a `wait` told the EA of the desk, so `ea-page wait` prints only a change that lasts, and an EA that starts later learns the choice from `ea-page next`. When `next` says that it is on, it leaves `parallel.said.json`, so that the EA also hears when it goes off. An EA that is asked to hand over hears nothing of it, because it may start nothing more, and the fresh one does.
 
 Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
+
+## Stars (`ea/stars.mts`)
+
+The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.
+
+The page moves starred cards to the top of the list and `next` puts their tasks and requests first, followed by the tasks that those need, and both keep the order of the agent inside each group. A star never changes which tasks are ready. It belongs to one id: it rests while the card is done or off the brief, and a fold leaves it behind, because otherwise an agent could star a card with `ea-page fold`.
 
 ## Who waits in Slack (`slack/`)
 

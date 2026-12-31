@@ -494,6 +494,23 @@ test('an EA that is to hand over is not asked to work in parallel, and the fresh
   assert.match((await page(fresh, 'next', dir).ended).out, /side by side/);
 });
 
+test('an EA that is to hand over hears of no star, and the fresh EA does', async (t) => {
+  const { dir, old, tend, wait, page, launched } = fullEa(t);
+  await tend();
+  assert.ok(JSON.parse((await wait(old).ended).out).handover);
+  writeFileSync(join(dir, 'briefs', '1.json'), JSON.stringify({
+    ...BRIEF, workstreams: [workstream('api', { tasks: [], actions: [], questions: [], concerns: [] })],
+  }));
+  writeFileSync(join(dir, 'stars.json'), JSON.stringify({ ids: ['api'] }));
+  utimesSync(join(dir, 'stars.json'), new Date(), new Date(Date.now() - MINUTE));
+  assert.equal((await wait(old, '--timeout', '0').ended).code, 2);
+  assert.doesNotMatch((await page(old, 'next', dir).ended).out, /starred/);
+  const { fresh } = await launched();
+  const first = JSON.parse((await wait(fresh, '--timeout', '20').ended).out);
+  assert.deepEqual(first.stars, { added: ['api'], removed: [] });
+  assert.match((await page(fresh, 'next', dir).ended).out, /he starred api/);
+});
+
 test('an old wait that hangs is stopped by the fresh EA, which needs no --replace', async (t) => {
   const { dir, launched, wait } = fullEa(t);
   const { fresh, watch } = await launched();
