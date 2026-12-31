@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -16,10 +16,14 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { type AgentPane, detectPane } from './hosts.mts';
 import { dirId, home, readJson, writeJson } from './store.mts';
+import { shellQuote } from './unread.mts';
 
-export type LiveWaiter = { pid: number; startedAt: string; agentPane?: AgentPane };
+/** `core` is the socket of the Herdr core that has the terminal. Each core counts its terminals from `t1`. */
+export type LiveWaiter = { pid: number; startedAt: string; agentPane?: AgentPane; core?: string };
 
-type WaiterRecord = { startedAt: string; agentPane?: AgentPane };
+type Target = 'desk' | 'session';
+
+type WaiterRecord = Omit<LiveWaiter, 'pid'>;
 
 const waitersOf = (dir: string) => join(home(), 'waiters', dirId(dir));
 
@@ -28,6 +32,9 @@ const START_TOLERANCE_MS = 2_000;
 const LOCK_TIMEOUT_MS = 5_000;
 const TERM_TIMEOUT_MS = 2_000;
 const KILL_TIMEOUT_MS = 500;
+const HERDR_TIMEOUT_MS = 3_000;
+/** The exit code with which `hc` says that it knows no such terminal. */
+export const NOT_FOUND = 3;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,14 +51,19 @@ export const formatWaiter = ({ pid, agentPane }: Pick<LiveWaiter, 'pid' | 'agent
   `pid ${pid}${agentPane?.id ? ` (${agentPane.id})` : ''}`;
 
 /** Records that this process waits on a desk or session, until it exits. Only SIGKILL leaves the record behind. */
-export function recordWaiter(dir: string): void {
+export function recordWaiter(dir: string, target: Target): void {
   const path = join(waitersOf(dir), `${process.pid}.json`);
   const agentPane = detectPane(process.env);
+  const core = process.env.HC_TERMINAL_SOCKET;
+  const again = `${target === 'desk' ? 'ea-page next' : 'grill-page log'} ${shellQuote(dir)}`;
   process.once('exit', () => rmSync(path, { force: true }));
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.once(signal, () => process.exit(128 + constants.signals[signal]));
+    process.once(signal, () => {
+      if (signal === 'SIGTERM') console.error(`this wait was stopped. Unless you did that, another session can have this ${target} now. If it was printing an answer, run ${again} to find that again`);
+      process.exit(128 + constants.signals[signal]);
+    });
   }
-  writeJson(path, { startedAt: new Date().toISOString(), ...(agentPane && { agentPane }) });
+  writeJson(path, { startedAt: new Date().toISOString(), ...(agentPane && { agentPane }), ...(core && { core }) });
 }
 
 /**
@@ -82,7 +94,7 @@ export function liveWaiters(dir: string): LiveWaiter[] {
       continue;
     }
     const pane = record?.agentPane && typeof record.agentPane.id === 'string' ? record.agentPane : undefined;
-    live.push(pane ? { pid, startedAt, agentPane: pane } : { pid, startedAt });
+    live.push({ pid, startedAt, ...(pane && { agentPane: pane }), ...(typeof record?.core === 'string' && { core: record.core }) });
   }
   return live;
 }
@@ -207,9 +219,29 @@ async function terminateWaiters(folder: string, waiters: LiveWaiter[]): Promise<
   }
 }
 
-/** Stops the waits on a desk that run in a terminal. */
-export async function stopWaiters(dir: string, terminal: string): Promise<void> {
-  await terminateWaiters(waitersOf(dir), liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
+/** Stops these waits on a desk. */
+export const stopWaiters = (dir: string, waiters: LiveWaiter[]): Promise<void> => terminateWaiters(waitersOf(dir), waiters);
+
+/**
+ * Throws when Herdr says that the terminal of this process has ended, because nobody would read what a wait takes then.
+ * While Herdr does not answer, the wait goes on. A signal has to get through in that time, or a wait that was replaced takes the answer.
+ */
+export async function requireTerminal(): Promise<void> {
+  const terminal = process.env.HC_TERMINAL_ID;
+  if (!terminal) return;
+  const { status, stdout } = await new Promise<{ status: unknown; stdout: string }>((resolve) => {
+    execFile('hc', ['get', terminal, '--json'], { timeout: HERDR_TIMEOUT_MS, killSignal: 'SIGKILL' }, (err, stdout) => resolve({ status: err ? err.code : 0, stdout }));
+  });
+  if (status !== NOT_FOUND && !(status === 0 && isFinished(stdout))) return;
+  throw new Error(`this wait took nothing, because its terminal ${terminal} is gone from Herdr. If you still read this, run it again with HC_TERMINAL_ID= before the command`);
+}
+
+function isFinished(answer: string): boolean {
+  try {
+    return JSON.parse(answer)?.state === 'finished';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -218,7 +250,7 @@ export async function stopWaiters(dir: string, terminal: string): Promise<void> 
  */
 export async function acquireWaiter(
   dir: string,
-  options: { replace: boolean; target: 'desk' | 'session' },
+  options: { replace: boolean; target: Target },
 ): Promise<void> {
   const folder = waitersOf(dir);
   await withWaiterLock(folder, async () => {
@@ -226,12 +258,12 @@ export async function acquireWaiter(
     if (existing.length > 0) {
       if (!options.replace) {
         throw new Error(
-          `a wait already runs on this ${options.target}: ${existing.map(formatWaiter).join(', ')}; pass --replace to take over`,
+          `a wait already runs on this ${options.target}: ${existing.map(formatWaiter).join(', ')}; leave this ${options.target} to that session, or pass --replace if it is gone or is your own`,
         );
       }
       await terminateWaiters(folder, existing);
     }
-    recordWaiter(dir);
+    recordWaiter(dir, options.target);
   });
 }
 

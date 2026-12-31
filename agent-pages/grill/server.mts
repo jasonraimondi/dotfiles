@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
 import { acceptedBlank, isBlank } from '../blank.mjs';
-import { show } from '../excerpt.mts';
+import { show, wrongExcerpts } from '../excerpt.mts';
 import {
   HttpError,
   isRecord,
@@ -17,7 +17,7 @@ import {
 } from '../http.mts';
 import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
 import { lenient, type Peer, type Question as AskedQuestion } from '../question.mts';
-import { list, object, parse } from '../schema.mts';
+import { ignoredFields, list, object, parse, warningLines } from '../schema.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
@@ -130,18 +130,20 @@ function markDelivered(dir: string, round: Round): void {
 }
 
 /**
- * Atomically claims the oldest ended round no `wait` has printed: `submitted`, `aborted` after the last submitted
- * round, or `closed` when it is the newest, because the agent that closed it knows how it ended. Creating
- * `<n>.delivered` with `wx` guarantees only one waiter wins each round.
+ * The ended rounds no `wait` has printed, the oldest first: `submitted`, `aborted` after the last submitted round, or
+ * `closed` when it is the newest, because the agent that closed it knows how it ended.
  */
-export function claimRound(dir: string): Round | null {
+export function claimableRounds(dir: string): Round[] {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
-  for (const round of rounds) {
-    const claimable = round.status === 'submitted' ||
-      (round.status === 'aborted' && round.n > lastSubmitted) ||
-      (round.status === 'closed' && round === rounds.at(-1));
-    if (!claimable || isDelivered(dir, round)) continue;
+  return rounds.filter((round) => (round.status === 'submitted' ||
+    (round.status === 'aborted' && round.n > lastSubmitted) ||
+    (round.status === 'closed' && round === rounds.at(-1))) && !isDelivered(dir, round));
+}
+
+/** Atomically claims the oldest of them. Creating `<n>.delivered` with `wx` guarantees only one waiter wins each round. */
+export function claimRound(dir: string): Round | null {
+  for (const round of claimableRounds(dir)) {
     try {
       writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
     } catch (err) {
@@ -280,7 +282,7 @@ function optionalArray(value: unknown, at: string): unknown[] {
   return value;
 }
 
-function parseSettled(s: unknown, at: string): Settled {
+function parseSettled(s: unknown, at: string): Omit<Settled, 'veto'> {
   if (!isRecord(s)) throw new HttpError(400, `${at} is not an object`);
   if (typeof s.id !== 'string' || s.id === '') {
     throw new HttpError(400, `${at}.id must be a non-empty string`);
@@ -292,9 +294,10 @@ function parseSettled(s: unknown, at: string): Settled {
     id: s.id,
     decision: s.decision,
     reason: typeof s.reason === 'string' ? s.reason : '',
-    veto: { vetoed: false, reason: '' },
   };
 }
+
+const newSettled = (decided: Omit<Settled, 'veto'>): Settled => ({ ...decided, veto: { vetoed: false, reason: '' } });
 
 const newQuestion = (asked: AskedQuestion): Question => ({
   panel: [],
@@ -308,9 +311,9 @@ function firstDuplicate(ids: string[]): string | undefined {
 
 function parseRound(
   input: unknown,
-): { title?: string; questions: Question[]; settled: Settled[] } {
+): { title?: string; questions: AskedQuestion[]; settled: Omit<Settled, 'veto'>[] } {
   if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
-  const questions = parse(object({ questions: list(lenient) }), input).questions.map(newQuestion);
+  const questions = parse(object({ questions: list(lenient) }), input).questions;
   const settled = optionalArray(input.settled, 'settled').map((s, i) =>
     parseSettled(s, `settled[${i}]`)
   );
@@ -324,6 +327,12 @@ function parseRound(
     questions,
     settled,
   };
+}
+
+/** What a round that can be read says without effect. */
+export function roundWarnings(input: unknown): string[] {
+  const read = parseRound(input);
+  return warningLines(input, ignoredFields(input, read), wrongExcerpts(read.questions, ['questions']));
 }
 
 function groupOf(s: Session, open: boolean): Group {
@@ -529,7 +538,8 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
     throw new HttpError(400, '"dir" must be an absolute path');
   }
-  const incoming = parseRound(body.round);
+  const { title, ...sent } = parseRound(body.round);
+  const incoming = { title, questions: sent.questions.map(newQuestion), settled: sent.settled.map(newSettled) };
   const agentPane = parseAgentPane(body.agentPane);
   const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
   mkdirSync(body.dir, { recursive: true });

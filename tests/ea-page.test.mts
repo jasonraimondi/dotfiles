@@ -738,7 +738,7 @@ test('next knows a live wait with its pane, sweeps dead ones, and wait refuses d
   // A second wait without --replace is refused with the live waiter PID.
   const duplicate = await run('wait', dir, '--timeout', '0');
   assert.equal(duplicate.code, 1);
-  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}.*--replace`));
+  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}; leave this desk to that session, or pass --replace if it is gone or is your own`));
 
   // --replace terminates the old waiter cleanly and records the new waiter's agent pane.
   const firstExited = new Promise<void>((resolve) => first.child.once('exit', () => resolve()));
@@ -1814,6 +1814,24 @@ test('a brief warns about a wait on the user that nothing on the page asks him a
   assert.equal(await warnings({
     tasks: [task({ id: 'build', state: 'doing' }), task({ needs: ['build'], waitsOn: 'your approval' })],
   }), '', 'he cannot approve what is not built yet');
+});
+
+test('a pushed brief is shown, and warns about each field and each line of a file that the page ignores', async () => {
+  const dir = join(scratch, 'ignored');
+  const short = join(scratch, 'ignored-short.ts');
+  writeFileSync(short, 'one\ntwo\n');
+  const gone = join(scratch, 'ignored-gone.ts');
+  assert.deepEqual(await warningsOf(dir, workstream({
+    question: [question('lost')],
+    tasks: [{ id: 'ship', text: 'Ship it', state: 'todo', waitOn: 'Sam' }],
+    questions: [question('gate', { multiselect: true, context: [{ path: gone }, { path: short, lines: '3-4' }] })],
+  })), [
+    'warning: workstream "api": questions[0] ("gate").multiselect is no field here, so the page ignores it',
+    'warning: workstream "api": question is no field here, so the page ignores it',
+    'warning: workstream "api": tasks[0] ("ship").waitOn is no field here, so the page ignores it',
+    `warning: workstream "api": questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
+    `warning: workstream "api": questions[0] ("gate").context[1].lines starts past the end of ${short}, which has 2 lines`,
+  ]);
 });
 
 test('a question brings the answers of other agents to the page, and a wrong one is refused', async () => {

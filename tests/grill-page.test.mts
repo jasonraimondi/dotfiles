@@ -123,6 +123,29 @@ test('a round with mistakes in several questions is rejected with all of them', 
   ].join('\n'));
 });
 
+test('a pushed round is shown, and warns about each field and each line of a file that the page ignores', async () => {
+  const gone = join(scratch, 'ignored-gone.ts');
+  const { code, stdout, stderr } = await run('round', join(scratch, 'ignored'), writeRound('ignored.json', {
+    title: 7,
+    question: 'Go?',
+    questions: [question('gate', { escalated: 'true', multiselect: true, context: [{ path: gone }], draft: { ticket: 'SHOP-1' } })],
+    settled: [{ id: 'S1', decision: 'Keep it', reason: 5, veto: { vetoed: true } }],
+  }));
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /^Round 1: /);
+  assert.deepEqual(stderr.split('\n'), [
+    'warning: title must be a string, so the page ignores it',
+    'warning: question is no field here, so the page ignores it',
+    'warning: questions[0] ("gate").escalated must be true or false, so the page ignores it',
+    'warning: questions[0] ("gate").multiselect is no field here, so the page ignores it',
+    'warning: questions[0] ("gate").draft is no field here, so the page ignores it',
+    'warning: settled[0] ("S1").reason must be a string, so the page ignores it',
+    'warning: settled[0] ("S1").veto is no field here, so the page ignores it',
+    `warning: questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
+    '',
+  ]);
+});
+
 test('a draft survives new questions, and wait prints the submitted answers', async () => {
   const dir = join(scratch, 'session');
   const first = await run('round', dir, roundFile('r1.json', [question('a'), question('b')]), '--topic', 'demo');

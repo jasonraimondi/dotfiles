@@ -670,6 +670,8 @@ test('a slow server gets time to start, a crash fails at once, and only a server
   const shorter = client.replace(/START_TIMEOUT_MS = \d+_000;/, 'START_TIMEOUT_MS = 3_000;');
   assert.notEqual(shorter, client);
   writeFileSync(join(impatient, 'client.mts'), shorter);
+  const changing = join(scratch, 'changing');
+  cpSync(currentPages, changing, { recursive: true });
   const FOREVER = 'setInterval(() => {}, 1000); await new Promise(() => {});';
   /** Opens a page while the server first runs `start`, and returns the pid of that server. */
   const openWith = async (name: string, start: string, pages: string, failure?: RegExp) => {
@@ -692,12 +694,13 @@ if (process.argv[1].endsWith('serve.mts')) {
   };
   const failed = /the server didn't start/;
   const began = Date.now();
-  const [silent, answering, slow] = await Promise.all([
+  const [silent, answering, slow, changed] = await Promise.all([
     openWith('silent', FOREVER, impatient, failed),
     openWith('answering', `writeFileSync(${JSON.stringify(join(scratch, 'answering', 'server.json'))},
     JSON.stringify({ port: 1, token: 'x', pid: process.pid, version: 'other' }));
   ${FOREVER}`, impatient, failed),
     openWith('slow', 'await new Promise((r) => setTimeout(r, 6000));', currentPages),
+    openWith('changed', `writeFileSync(${JSON.stringify(join(changing, 'store.mts'))}, '// A pull came in between.\\n', { flag: 'a' });`, changing),
     openWith('crash', 'process.exit(1);', currentPages, failed)
       .then(() => assert.ok(Date.now() - began < 20_000, 'a crash does not wait for the timeout')),
   ]);
@@ -705,6 +708,7 @@ if (process.argv[1].endsWith('serve.mts')) {
   assert.equal(alive(silent), false);
   assert.equal(alive(answering), true);
   assert.equal(alive(slow), true);
+  assert.equal(alive(changed), true, 'a server whose code changed while it started is used');
 });
 
 test('home, server.json, and serve.log get strict permissions, serve.log omits raw token, and proxy headers are refused', async (t) => {
