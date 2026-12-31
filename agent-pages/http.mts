@@ -139,7 +139,7 @@ export function sendHandoff(res: ServerResponse, path: string | null | undefined
   res.end(bytes);
 }
 
-export function sendAsset(res: ServerResponse, type: 'html' | 'javascript' | 'css', file: string): void {
+export function sendAsset(res: ServerResponse, type: 'html' | 'javascript' | 'css', file: string, change = (text: string) => text): void {
   res.writeHead(200, {
     'content-type': `text/${type}; charset=utf-8`,
     'cache-control': 'no-store',
@@ -148,7 +148,7 @@ export function sendAsset(res: ServerResponse, type: 'html' | 'javascript' | 'cs
     'referrer-policy': 'same-origin',
     'content-security-policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
   });
-  res.end(readFileSync(file));
+  res.end(change(readFileSync(file, 'utf8')));
 }
 
 /** Opens a file only when it is right in `folder` once every link is followed. */

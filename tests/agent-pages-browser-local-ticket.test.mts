@@ -54,12 +54,12 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     assert.deepEqual(await other.texts('#open-tickets'), []);
     await page.click('#header-icons a[aria-label=Settings]');
     await until(() => page.texts('#linear .choices label'), ['Linear', 'On this Mac', 'None']);
-    assert.deepEqual(await picked(page), ['None']);
+    await until(() => picked(page), ['None']);
     await page.click('#tickets-local');
     await until(() => other.texts('#open-tickets'), ['Your tickets 0']);
     await page.eval(() => { (window as any).__old = true; location.reload(); });
     await page.until(() => !('__old' in window) && document.querySelector('#tickets-local') !== null, true);
-    assert.deepEqual(await picked(page), ['On this Mac']);
+    await until(() => picked(page), ['On this Mac']);
     assert.deepEqual(await page.texts('#linear-teams'), []);
     await page.click('#linear-on');
     await until(() => page.texts('#linear-teams'), ['Tickets from these teams']);

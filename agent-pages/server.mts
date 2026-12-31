@@ -449,7 +449,10 @@ export async function serve(pages: Page[]): Promise<void> {
     if (rest === 'stream' && req.method === 'GET') {
       return tabs.open(req, res, '*');
     }
-    if (rest === 'settings') return sendAsset(res, 'html', join(import.meta.dirname, 'settings.html'));
+    if (rest === 'settings') {
+      const isListed = allTenants().some((t) => tenantKey(t) === tenant);
+      return sendAsset(res, 'html', join(import.meta.dirname, 'settings.html'), (page) => (isListed ? page : page.replace('<html', '<html data-no-repository')));
+    }
     if (rest === 'api/stop' && req.method === 'POST') {
       if (!local) return refuse();
       const raw = (await readBody(req, 4096)).toString('utf8').trim();
