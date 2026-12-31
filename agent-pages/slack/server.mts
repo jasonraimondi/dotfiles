@@ -1,10 +1,12 @@
 // The page that lists who waits on the user in Slack, the same in each tenant that has it on. It keeps the list in memory and only there.
 import { join } from 'node:path';
+import { holdsThread, type Repository, repositoriesOf, sendThread, type ThreadCard, threadCards, unreadableRepositories } from '../ea/server.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import type { Links, Page, Tabs } from '../server.mts';
 import { home, readJson, writeJson } from '../store.mts';
 import { tenantKey, tenantName } from '../tenant.mts';
 import { Fault, type FaultKind, type Look, look } from './reader.mts';
+import { threadRef, type ThreadRef } from './thread.mts';
 
 const MOUNT = 'slack/';
 const CHANNEL = 'slack';
@@ -144,6 +146,33 @@ export class Inbox {
   }
 }
 
+/** What the page adds to a thread of the list. `ref` names it when he starts it, and the link is there while no card holds it. */
+type Work = { ref?: string; card?: Omit<ThreadCard, 'thread' | 'at'>; links: Links };
+
+/** By the id that each thread has in the list. For direct messages, a card counts that got an earlier one too. */
+function workOn({ threads }: Look, cards: ThreadCard[], start: Links): Record<string, Work> {
+  const newestFirst = cards.toSorted((a, b) => Number(holdsThread(b)) - Number(holdsThread(a)) || Date.parse(b.at) - Date.parse(a.at));
+  return Object.fromEntries(threads.map((shown) => {
+    const ref = threadRef(shown)?.id;
+    // A thread below a direct message has an id that begins the same.
+    const found = newestFirst.find(({ thread }) => thread === shown.id || (thread.startsWith(`${shown.id}/`) && !threads.some(({ id }) => id === thread)));
+    const { thread: _, at, ...card } = found ?? {} as ThreadCard;
+    const isTaken = newestFirst.some((card) => holdsThread(card) && card.thread === ref);
+    return [shown.id, { ...(ref && { ref }), ...(found && { card }), links: ref && !isTaken ? start : {} }];
+  }));
+}
+
+/** Gives a thread of the list that the server has now, unless a card already works on it. */
+function findThread(id: unknown, tenant: string, root: string): ThreadRef {
+  const view = inbox.view(tenant);
+  if (!view.on) throw new HttpError(409, 'Slack is off');
+  if (!view.seen) throw new HttpError(409, 'the server has no list now, so check Slack first');
+  const ref = view.seen.threads.map(threadRef).find((ref) => ref?.id === id);
+  if (!ref) throw new HttpError(409, 'this thread is not in the list now');
+  if (threadCards(root).some((card) => holdsThread(card) && card.thread === ref.id)) throw new HttpError(409, 'this thread is already in work');
+  return ref;
+}
+
 let tabs: Tabs | null = null;
 let listed: () => string[] = () => [];
 const inbox = new Inbox(() => tabs?.send(CHANNEL, { kind: 'look' }), () => listed());
@@ -156,7 +185,16 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
     const view = inbox.view(tenant);
     if (!view.on) return sendJson(res, { on: false, links: { settings: { href: `${site.base}settings`, method: 'GET' } } satisfies Links });
     const { canCheck, ...shown } = view;
-    return sendJson(res, { ...shown, links: (canCheck ? { check: { href: `${at}api/check`, method: 'POST' } } : {}) satisfies Links });
+    const start: Links = { start: { href: `${at}api/start`, method: 'POST' } };
+    return sendJson(res, {
+      ...shown,
+      ...(shown.seen && {
+        work: workOn(shown.seen, threadCards(site.root), start),
+        repositories: repositoriesOf(site.tenants()).map(({ key, name, cards }): Repository & { isHere: boolean } => ({ key, name, isHere: key === tenant, cards })),
+        unreadable: unreadableRepositories().map(({ name }) => name),
+      }),
+      links: { ...(canCheck && { check: { href: `${at}api/check`, method: 'POST' } }), ...start } satisfies Links,
+    });
   };
   switch (`${req.method} ${path}`) {
     case 'GET ':
@@ -167,6 +205,10 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
       if (!inbox.isOn(tenant)) throw new HttpError(409, 'Slack is off');
       inbox.check(tenant);
       return sendView();
+    case 'POST api/start': {
+      const body = await readJsonBody(req);
+      return sendJson(res, sendThread(site, req, body, () => findThread(body.thread, tenant, site.root)));
+    }
     case 'GET api/on':
     case 'POST api/on': {
       const owner = site.tenants().find((t) => tenantKey(t) === tenant);
