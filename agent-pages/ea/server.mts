@@ -57,6 +57,7 @@ import { Caller, refusalFor } from './handover.mts';
 import { closesOld, type EaState, Launcher, recordFirstWrite, recordPane, setClosesOld, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import { ticketsOf } from './ticket-state.mjs';
+import { dropReworded, laterOf, setLater, takeBack } from './later.mts';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
 import { parallelOf, setParallel } from './parallel.mts';
@@ -422,6 +423,21 @@ function oldestIn(dir: string): string | null | undefined {
   }
 }
 
+/**
+ * The items that the user has not decided. Unlike in `waits`, a draft can still change, and a note alone or
+ * "Explain this" decides nothing.
+ */
+const undecidedIn = (brief: Brief, desk: Desk): string[] =>
+  brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`))
+    .filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length);
+
+/** The items that the user put off and has not decided since. */
+export function putOffIn(dir: string): string[] {
+  const { brief } = currentBrief(dir)!;
+  const later = laterOf(dir, answerable(brief));
+  return undecidedIn(brief, readDesk(dir)).filter((key) => later.has(key));
+}
+
 export function deskFacts(dir: string): DeskFacts {
   const folder = join(dir, 'submissions');
   const { unread, unhandled } = notHandled(dir);
@@ -434,15 +450,15 @@ export function deskFacts(dir: string): DeskFacts {
   const { n, brief } = currentBrief(dir)!;
   const { offBrief, saved } = conversationsIn(dir, brief);
   const { names } = historyOf(dir, numbered(join(dir, 'briefs')));
-  const keys = brief.workstreams.flatMap((ws) => itemsOf(ws).map(({ item }) => `${ws.id}/${item.id}`));
+  const putOff = putOffIn(dir);
   const after = unfinishedNeeds(brief);
   const requests = offBrief.filter(({ id }) => !names.has(id)).map(({ id }) => id);
   const stars = starsOf(dir);
   return {
     unread: unread.map(at),
     unhandled: unhandled.map(at),
-    // Unlike `waitingIn`: a draft can still change, and a note alone or "Explain this" decides nothing.
-    open: keys.filter((key) => desk.drafts[key] || !desk.sent[key]?.picked.length).length,
+    open: undecidedIn(brief, desk).length - putOff.length,
+    putOff,
     vetoable: brief.workstreams.flatMap((ws) => decisionsOf(ws).filter((d) => !desk.sent[settledKey(ws, d.item)])).length,
     drafts: draftsIn(brief, desk),
     requests,
@@ -673,19 +689,23 @@ const shownDesks = (tenant: string | null) =>
     .filter(([, desk]) => hasBrief(desk.dir) && shows(tenant, desk.tenant))
     .map(([id, desk]) => ({ id, ...desk }));
 
-function waitingIn(ws: Workstream, desk: Desk): number {
-  return itemsOf(ws).filter(({ kind, item }) => {
-    const key = `${ws.id}/${item.id}`;
-    const answer = desk.drafts[key] ?? desk.sent[key];
-    if (!answer) return true;
-    return answer.picked.length === 0 && (kind === 'action' || (answer.notes.trim() === '' && !answer.unclear));
-  }).length;
+function isUnanswered(kind: Item['kind'], key: string, desk: Desk): boolean {
+  const answer = desk.drafts[key] ?? desk.sent[key];
+  if (!answer) return true;
+  return answer.picked.length === 0 && (kind === 'action' || (answer.notes.trim() === '' && !answer.unclear));
 }
 
+/** How many items of a workstream wait on the user. One that he put off waits on nobody. */
+const waitingIn = (ws: Workstream, desk: Desk, later: Set<string>): number =>
+  itemsOf(ws).filter(({ kind, item }) => {
+    const key = `${ws.id}/${item.id}`;
+    return !later.has(key) && isUnanswered(kind, key, desk);
+  }).length;
+
 function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
-  const desk = readDesk(dir);
-  return (brief?.workstreams ?? [])
-    .reduce((sum, ws) => sum + waitingIn(ws, desk), 0);
+  if (!brief) return 0;
+  const [desk, later] = [readDesk(dir), laterOf(dir, answerable(brief))];
+  return brief.workstreams.reduce((sum, ws) => sum + waitingIn(ws, desk, later), 0);
 }
 
 /** The newest desk of a tenant that has a brief, or null if none exists. */
@@ -726,11 +746,11 @@ function related(terminal: string, root: string): Related[] {
   return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
     const current = safeCurrentBrief(dir);
     if (!current) return [];
-    const desk = readDesk(dir);
+    const [desk, later] = [readDesk(dir), laterOf(dir, answerable(current.brief))];
     return current.brief.workstreams
       .filter((ws) => ws.sessions.some((s) => s.terminal === terminal))
       .map((ws) => {
-        const n = waitingIn(ws, desk);
+        const n = waitingIn(ws, desk, later);
         return {
           title: ws.name,
           href: `${deskHref(root, id, tenant)}#${ws.id}`,
@@ -807,6 +827,9 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const desk = readDesk(dir);
   const carried = before ? carryOver(desk, before.brief, brief) : desk;
   if (before) writeDesk(dir, carried);
+  const items = answerable(brief);
+  const notLater = before ? [...laterOf(dir, answerable(before.brief))].filter((key) => !laterOf(dir, items).has(key)) : [];
+  dropReworded(dir, items);
   const briefNumber = currentN + 1;
   writeJson(join(dir, 'briefs', `${briefNumber}.json`), { ...brief, pushedAt: new Date().toISOString() });
   const { [id]: existing, ...others } = desks();
@@ -820,7 +843,12 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
   tabs.linksChanged();
-  return { brief: briefNumber, kept: (carried.kept ?? []).slice(desk.kept?.length ?? 0).map(({ key }) => key) };
+  return {
+    brief: briefNumber,
+    kept: (carried.kept ?? []).slice(desk.kept?.length ?? 0).map(({ key }) => key),
+    laterDropped: notLater.filter((key) => !items.has(key)),
+    laterReworded: notLater.filter((key) => items.has(key)),
+  };
 };
 
 /** Refuses a request made on a brief that a newer one has replaced. */
@@ -1407,6 +1435,8 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     ...(uploads && Object.keys(uploads).length > 0 && { uploads }),
     ...(desk.kept && { kept: desk.kept }),
   });
+  // A note alone does no action, so that one stays put off.
+  takeBack(dir, [...answerable(brief)].filter(([key, { kind }]) => sent[key]?.at === at && (kind !== 'action' || sent[key].picked.length)).map(([key]) => key));
 };
 
 const answerView = <T extends Answer>(
@@ -1449,7 +1479,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
     attach: post('attach'), note: post('note'), submit: post('submit'), message: post('message'),
-    dismiss: post('dismiss'), parallel: post('parallel'), star: post('star'),
+    dismiss: post('dismiss'), parallel: post('parallel'), star: post('star'), later: post('later'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
     ...ticketsLink(site, desks()[id]?.tenant, at),
@@ -1472,6 +1502,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     submitKeys: submitKeys(dir),
     parallel: parallelOf(dir),
     starred: starsOf(dir),
+    later: [...laterOf(dir, items)],
     ...(agentPane && { agentPane: { ...agentPane, ...addressOf(agentPane.id) } }),
     contexts: Object.fromEntries(contexts),
     workstreams: current.brief.workstreams.map(({ handoff, ...ws }) => {
@@ -1619,6 +1650,21 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
         setStar(dir, workstream, on);
       }
       announceDraft(tabs, id, {});
+      return sendJson(res, { ok: true });
+    }
+    case 'POST api/later': {
+      if (!fromPage(req)) throw new HttpError(403, 'only the page may set this');
+      const body = await readJsonBody(req);
+      const { key, on } = body;
+      const item = answerable(briefFor(dir, body)).get(String(key));
+      if (typeof key !== 'string' || !item || item.kind === 'decision') throw new HttpError(404, `no item ${String(key)}`);
+      if (typeof on !== 'boolean') throw new InputError('on is not true or false');
+      if (!on) takeBack(dir, [key]);
+      // An approval that he sent would stay in force under Later, and an answer of another device would be out of sight.
+      else if (isUnanswered(item.kind, key, readDesk(dir))) setLater(dir, key, item);
+      else throw new HttpError(409, 'this item has an answer');
+      announceDraft(tabs, id, {});
+      tabs.linksChanged();
       return sendJson(res, { ok: true });
     }
     case 'POST api/note': {

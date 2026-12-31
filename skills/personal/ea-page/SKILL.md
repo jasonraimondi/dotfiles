@@ -68,6 +68,14 @@ Jason can star a card (a workstream or a new request) to have it done first. Whe
 - **A star authorizes nothing and stops nothing.** Running work goes on, and a starred task that waits or is not authorized is passed over for the next one.
 - **A star belongs to the id of its card.** It rests while the workstream is `done`, and a fold does not carry it over. When you fold a starred request, put its tasks before the others all the same, but only those that he authorized: the star is no leave to start.
 
+## Items he put off
+
+Jason can put off a question, an action or a concern with "Later". Such an item is parked: it stays undecided and authorizes nothing, and he answers it when he wants. You hear of it at your next step, from `note he put off …` in `ea-page next` and from `putOff` beside a submission.
+
+- **Keep a parked item on the brief under its id, word for word.** New words or a new id make it wait on him again, so change them only when you ask for something else.
+- **Leave the timing to him.** Work that needs his answer keeps its `waitsOn`; go on with the rest. Name the item in chat or in a conversation only when he does.
+- **Take it off the brief only when its answer no longer matters.** `ea-page brief` warns when a push drops or rewords one; when you did not mean to drop it, push it again word for word.
+
 ## Closing
 
 When `ea-page wait` returns `{ close, howToAnswer }`, follow `howToAnswer`.
