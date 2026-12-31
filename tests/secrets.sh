@@ -57,14 +57,4 @@ chmod +x "$stubs/security" "$stubs/op"
 PATH="$stubs:$PATH" "$repo/bin/secret" SOME_KEY
 [[ "$(cat "$stubs/op-call")" == "ops_token|read op://Agents/dotfiles/SOME_KEY" ]] || fail "bin/secret called: op $(cat "$stubs/op-call")"
 
-echo "case: bin/secret --touch-id reads the Private vault through the app, with no token of the agents"
-cat >"$stubs/op" <<'STUB'
-#!/usr/bin/env bash
-printf '%s|%s\n' "${OP_SERVICE_ACCOUNT_TOKEN-}${OP_CONNECT_HOST-}${OP_CONNECT_TOKEN-}" "$*" >"$(dirname "$0")/op-call"
-STUB
-printf '#!/usr/bin/env bash\ntouch "$(dirname "$0")/security-call"\n' >"$stubs/security"
-OP_SERVICE_ACCOUNT_TOKEN=inherited OP_CONNECT_HOST=inherited OP_CONNECT_TOKEN=inherited PATH="$stubs:$PATH" "$repo/bin/secret" --touch-id some-item/SOME_KEY
-[[ "$(cat "$stubs/op-call")" == "|read --account raimondi.1password.com op://Private/some-item/SOME_KEY" ]] || fail "bin/secret --touch-id called: op $(cat "$stubs/op-call")"
-[[ ! -e "$stubs/security-call" ]] || fail "bin/secret --touch-id read the token of the agents from the Keychain"
-
 echo "secrets: all cases passed"

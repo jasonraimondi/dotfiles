@@ -119,7 +119,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
   });
 
-  test('the settings ask for the finger only after a press, wait for it on each device, and say what came of it', async (t) => {
+  test('the settings check the key only after a press, wait for it on each device, and say what came of it', async (t) => {
     const { shop, atlas, choose, slackApp } = await setUp(t);
     const page = await openSettings(t, shop, { width: 320, touch: true });
     const status = (tab: Page) => tab.texts('#slack-app [role=status]');
@@ -128,21 +128,21 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     assert.match((await status(page))[0], /^The pages hold no key now/);
     await page.eval(() => { dispatchEvent(new Event('focus')); });
     await page.idle();
-    assert.deepEqual(slackApp.prompts(), []);
+    assert.deepEqual(slackApp.reads(), []);
 
     slackApp.lock();
     await page.click('#slack-app button');
-    await until(async () => /^Confirm with Touch ID on the Mac/.test((await status(page))[0]), true);
+    await until(async () => /^Checking the key/.test((await status(page))[0]), true);
     assert.deepEqual(await press(page), ['Checking…']);
     await page.click('#slack-app button');
     const other = await openSettings(t, shop);
-    await until(async () => /^Confirm with Touch ID on the Mac/.test((await status(other))[0]), true);
+    await until(async () => /^Checking the key/.test((await status(other))[0]), true);
     // A phone loses its connection while it waits, and goes on by itself.
     const lost = page.fault('api/app', 'lost-request');
     await lost.hit();
     slackApp.unlock();
     for (const tab of [page, other]) await until(async () => WORKS.test((await status(tab))[0]), true);
-    assert.equal(slackApp.prompts().length, 1);
+    assert.equal(slackApp.reads().length, 1);
     assert.equal(await page.eval(() => document.activeElement?.textContent), 'Check again', 'the focus stays on the button');
 
     slackApp.scopes = SCOPES.filter((name) => name !== 'im:history' && name !== 'usergroups:read');
@@ -154,7 +154,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await until(async () => /^This key runs out/.test((await status(page))[0]), true);
     slackApp.setKey(null);
     await page.click('#slack-app button', 'Check again');
-    await until(async () => /^1Password gave no key.*Private has no agent-pages\/SLACK_USER_TOKEN\.$/.test((await status(page))[0]), true);
+    await until(async () => /^The pages got no key from 1Password\. Store .* as the field SLACK_USER_TOKEN of the item dotfiles in the vault Agents/.test((await status(page))[0]), true);
 
     const off = await openSettings(t, atlas);
     await off.until(() => document.querySelector('#slack')!.getAttribute('aria-disabled'), 'false');
@@ -176,7 +176,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const unheard = page.fault('api/app/check', 'lost-reply');
     await page.click('#slack-app button');
     await unheard.hit();
-    await until(async () => /^Confirm with Touch ID/.test((await page.texts('#slack-app [role=status]'))[0]), true);
+    await until(async () => /^Checking the key/.test((await page.texts('#slack-app [role=status]'))[0]), true);
     slackApp.unlock();
     await until(async () => WORKS.test((await page.texts('#slack-app [role=status]'))[0]), true);
     slackApp.fault = answer({ ok: false, error: 'ratelimited' }, { 'retry-after': '3' }, 429);

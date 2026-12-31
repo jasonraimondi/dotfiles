@@ -1,5 +1,5 @@
 // The user's own Slack app: the only file that knows the address of Slack and the key. It can only read, because it asks for nothing but `METHODS`.
-import { spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { z } from 'zod';
 
@@ -11,10 +11,7 @@ const SCOPES = [
   'search:read.public', 'search:read.private', 'search:read.im', 'search:read.mpim',
   'channels:history', 'groups:history', 'im:history', 'mpim:history', 'users:read', 'usergroups:read',
 ];
-/** The item and the field in the vault of the user. */
-const KEY_AT = 'agent-pages/SLACK_USER_TOKEN';
-/** Long enough to walk to the Mac after a press on the phone. */
-const CONFIRM_MS = 120_000;
+const SECRET = 'SLACK_USER_TOKEN';
 const ANSWER_MS = 10_000;
 const ASK_AGAIN_MS = 1_000;
 const MIN_PAUSE_MS = 1_000;
@@ -25,19 +22,18 @@ const PLAIN_ERROR = /^[a-z_]{1,80}$/;
 
 type NamedKind = 'expires' | 'wrongKind' | 'refused' | 'denied' | 'twoFactor' | 'moving' | 'down';
 /**
- * Why the key does not work. `unconfirmed` is a prompt without an answer in time, `unreadable` one that was refused or gave
- * no key, `wrongKind` no user token, `refused` a key that Slack does not take, `denied` an app that the workspace does not
- * let in, `twoFactor` an account that has to set that up first, `moving` a workspace on its way into an organization, `down`
- * a fault of Slack itself, `unknown` any other error, with its name if that is a plain one, and `silent` no answer in a
- * known form.
+ * Why the key does not work. `unreadable` is a program that gave no key in time, `wrongKind` no user token, `refused` a key
+ * that Slack does not take, `denied` an app that the workspace does not let in, `twoFactor` an account that has to set that
+ * up first, `moving` a workspace on its way into an organization, `down` a fault of Slack itself, `unknown` any other error,
+ * with its name if that is a plain one, and `silent` no answer in a known form.
  */
 type Problem =
-  | { kind: 'unconfirmed' | 'silent' | NamedKind }
+  | { kind: 'silent' | NamedKind }
   | { kind: 'unknown'; error: string | null }
-  | { kind: 'unreadable'; keyAt: string }
+  | { kind: 'unreadable'; field: string }
   | { kind: 'scopes'; missing: string[] }
   | { kind: 'paused'; until: number };
-type State = Problem | { kind: 'unchecked' | 'confirming' | 'asking' } | { kind: 'works'; user: string; team: string; readAt: number };
+type State = Problem | { kind: 'unchecked' | 'asking' } | { kind: 'works'; user: string; team: string; readAt: number };
 
 class Fault extends Error {
   problem: Problem;
@@ -73,46 +69,19 @@ function endpoint(): { url: string; program: string | undefined } {
     : { url: 'https://slack.com/api/', program: join(import.meta.dirname, '..', '..', 'bin', 'secret') };
 }
 
-/** Asks for the finger of the user and gives what the program printed. Every way out ends the program. */
-async function readSecret(program: string, signal: AbortSignal): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const child = spawn(program, ['--touch-id', KEY_AT], {
-    // The agent whose command started the server can lack the folder of Homebrew, where `op` is. With its cache on, `op` leaves a process behind.
-    env: { ...process.env, PATH: `${process.env.PATH}:/opt/homebrew/bin:/usr/local/bin`, OP_CACHE: 'false' },
-    stdio: ['ignore', 'pipe', 'ignore'],
+/** Gives what the program printed, or nothing for whatever goes wrong: an error of `execFile` holds the output. */
+function readSecret(program: string, signal: AbortSignal): Promise<string> {
+  // The agent whose command started the server can lack the folder of Homebrew, where `op` is. With its cache on, `op` leaves a process behind.
+  const env = { ...process.env, PATH: `${process.env.PATH}:/opt/homebrew/bin:/usr/local/bin`, OP_CACHE: 'false' };
+  return new Promise((resolve) => {
+    execFile(program, [SECRET], { env, signal, timeout: ANSWER_MS, killSignal: 'SIGKILL' }, (err, stdout) => resolve(err ? '' : stdout.trim()));
   });
-  const end = () => { child.kill('SIGKILL'); };
-  /** A prompt that nobody answers would outlive a server that a signal ends. */
-  const onSignal = (signalName: NodeJS.Signals) => {
-    end();
-    process.kill(process.pid, signalName);
-  };
-  const signals = ['SIGTERM', 'SIGINT', 'SIGHUP'] as const;
-  const unreadable = () => reject(new Fault({ kind: 'unreadable', keyAt: KEY_AT }));
-  const stopped = () => reject(new Error('stopped'));
-  let printed = '';
-  child.stdout.setEncoding('utf8').on('data', (text: string) => { printed += text; });
-  child.on('error', unreadable);
-  child.on('close', (code) => (code === 0 ? resolve(printed.trim()) : unreadable()));
-  const limit = setTimeout(() => reject(new Fault({ kind: 'unconfirmed' })), CONFIRM_MS);
-  signal.addEventListener('abort', stopped);
-  for (const signalName of signals) process.once(signalName, onSignal);
-  process.once('exit', end);
-  try {
-    return await promise;
-  } finally {
-    clearTimeout(limit);
-    signal.removeEventListener('abort', stopped);
-    for (const signalName of signals) process.off(signalName, onSignal);
-    process.off('exit', end);
-    end();
-  }
 }
 
 async function readKey(signal: AbortSignal): Promise<string> {
   const { program } = endpoint();
   const key = program ? await readSecret(program, signal) : '';
-  if (!key) throw new Fault({ kind: 'unreadable', keyAt: KEY_AT });
+  if (!key) throw new Fault({ kind: 'unreadable', field: SECRET });
   if (/^xoxe[.-]/.test(key)) throw new Fault({ kind: 'expires' });
   if (!/^xoxp-[\x21-\x7e]+$/.test(key)) throw new Fault({ kind: 'wrongKind' });
   return key;
@@ -130,8 +99,8 @@ function missingIn(res: Response): string[] | null {
 }
 
 /**
- * The key of the user's own Slack app, and what came of its last check. Only `check()` can ask for a finger. The key stays
- * in memory while it works, so one finger is enough until `stop()`.
+ * The key of the user's own Slack app, and what came of its last check. Only `check()` reads it. The key stays in memory
+ * while it works, until `stop()`.
  */
 export class SlackApp {
   #key: string | null = null;
@@ -154,7 +123,7 @@ export class SlackApp {
     if (this.view().canCheck) void this.#check();
   }
 
-  /** Ends a check and its prompt, and forgets the key. A pause that Slack asked for stays. */
+  /** Ends a check, and forgets the key. A pause that Slack asked for stays. */
   stop(): void {
     this.#running?.abort();
     this.#running = null;
@@ -165,7 +134,7 @@ export class SlackApp {
   async #check(): Promise<void> {
     const running = new AbortController();
     this.#running = running;
-    this.#state = { kind: this.#key ? 'asking' : 'confirming' };
+    this.#state = { kind: 'asking' };
     let result: State;
     try {
       if (!this.#key) {
@@ -173,7 +142,6 @@ export class SlackApp {
         if (this.#running !== running) return;
         this.#key = key;
         this.#readAt = Date.now();
-        this.#state = { kind: 'asking' };
       }
       const { user, team } = await this.call('auth.test', running.signal);
       result = { kind: 'works', user, team, readAt: this.#readAt };
@@ -190,7 +158,7 @@ export class SlackApp {
   /** Asks Slack with the key in memory. It throws no error of `fetch`, which can quote the key. */
   async call(method: Method, signal?: AbortSignal): Promise<z.infer<typeof Owner>> {
     if (!METHODS.includes(method)) throw new Error('this method of Slack is not on the list');
-    if (!this.#key) throw new Fault({ kind: 'unreadable', keyAt: KEY_AT });
+    if (!this.#key) throw new Fault({ kind: 'unreadable', field: SECRET });
     let res: Response;
     let body: unknown;
     try {

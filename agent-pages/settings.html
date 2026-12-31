@@ -178,7 +178,7 @@ const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, on, links }) 
   showSlackApp(on ? links.app : null);
 });
 
-// Whether the key of the user's own Slack app works. Only a press of the button asks for his finger.
+// Whether the key of the user's own Slack app works. Only a press of the button reads it.
 let slackLink = null;
 let slackApp = null;
 let slackAppError = '';
@@ -188,14 +188,12 @@ let slackAppTurn = 0;
 let isPressed = false;
 
 const SLACK_APP = {
-  unchecked: () => 'The pages hold no key now. The check asks for your finger on the Mac.',
-  confirming: () => 'Confirm with Touch ID on the Mac. 1Password asks there now, and the check ends by itself after 2 minutes.',
-  asking: () => 'Asking Slack about the key…',
+  unchecked: () => 'The pages hold no key now. The check reads it from 1Password.',
+  asking: () => 'Checking the key…',
   works: ({ user, team, readAt }) => `Works, as ${user} in ${team}. This is the key that was in 1Password on ${dayAndTime(readAt)}. If you changed it since, turn Slack off in every repository and on again, so that the next check reads the new one.`,
 };
 const SLACK_APP_PROBLEMS = {
-  unconfirmed: () => 'Nobody confirmed on the Mac in time, so there is no key.',
-  unreadable: ({ keyAt }) => `1Password gave no key: it was not confirmed on the Mac, or 1Password is not running there with its CLI integration on, or the vault Private has no ${keyAt}.`,
+  unreadable: ({ field }) => `The pages got no key from 1Password. Store the “User OAuth Token” of your Slack app as the field ${field} of the item dotfiles in the vault Agents, then check again. If it is there, the Mac may be offline, or the server was started over SSH and cannot reach the Keychain: run ea-page stop, and start it again from a terminal on the Mac.`,
   expires: () => 'This key runs out after a few hours, so it is not used. A key that lasts begins with xoxp-.',
   wrongKind: () => 'This is not the key that the pages need. Copy the “User OAuth Token” of your Slack app, which begins with xoxp-.',
   refused: () => 'Slack does not take this key.',
@@ -241,14 +239,14 @@ async function checkSlackApp() {
   await loadSlackApp(() => follow(slackApp.links.check, {}));
   isPressed = false;
   drawSlackApp();
-  // The server can have taken the press although its reply was lost, and then the Mac asks for the finger.
+  // The server can have taken the press although its reply was lost, and then the check goes on.
   if (slackAppError && slackLink) loadSlackApp(() => request(slackLink.href), slackAppError);
 }
 
 function SlackApp() {
   if (!slackLink) return null;
   const { kind, missing, links } = slackApp ?? {};
-  const isBusy = isPressed || kind === 'confirming' || kind === 'asking';
+  const isBusy = isPressed || kind === 'asking';
   const wrong = slackAppError || SLACK_APP_PROBLEMS[kind]?.(slackApp);
   return html`
     <h3>Your Slack app</h3>
