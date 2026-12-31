@@ -6,7 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { numbered } from '../agent-pages/ea/server.mts';
 import { claimRound } from '../agent-pages/grill/server.mts';
 import {
-  action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
+  action, type Browser, caret, chrome, conflict, decision, focused, FOLDED, NOTES, type Page, type Pages, questions, settled,
   startBrowser, startPages, until, update, vetoBox, vetoes, workstream,
   confirmEnd,
 } from './page-harness.mts';
@@ -113,7 +113,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.eval((s) => (document.querySelector(s) as HTMLTextAreaElement).select(), MESSAGE);
     await page.type('Mine');
     await page.click('.primary');
-    await until(() => itemState(page), 'sent');
+    await until(async () => (await page.texts(FOLDED)).length, 1);
     await page.click('[id="api/send/summary"]');
     await page.click('button', 'Change');
     await until(() => page.texts('.item .saved'), ['Saved']);
@@ -380,7 +380,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await page.click(notes);
     await page.type('orig');
     await page.click('#send .primary');
-    await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
+    await until(() => page.texts(FOLDED), ['✓ Sent: Yes · orig']);
 
     await page.click('[id="a/gate/summary"]');
     await page.click('button', 'Change');
@@ -411,7 +411,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts(FOLDED), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     await mine.click('button', 'Change');
@@ -464,7 +464,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('[id="a/gate/notes"]');
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts(FOLDED), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     const qOffline = goOffline();
@@ -564,7 +564,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click(notes);
     await mine.type('orig');
     await mine.click('#send .primary');
-    for (const p of [mine, other]) await until(() => p.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
+    for (const p of [mine, other]) await until(() => p.texts(FOLDED), ['✓ Sent: Yes · orig']);
 
     await mine.click('[id="a/gate/summary"]');
     await mine.click('button', 'Change');
@@ -576,7 +576,7 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.press('Backspace');
     await until(async () => (await (await fetch(`${url}api/view`)).json()).drafts['a/gate'], undefined);
     await until(() => mine.texts('.item .saved'), ['Saved']);
-    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes · orig']);
+    await until(() => other.texts(FOLDED), ['✓ Sent: Yes · orig']);
 
     const hideView = mine.fault('api/view', 'lost-request', Infinity);
     await other.click('[id="a/gate/summary"]');
@@ -620,8 +620,8 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await mine.click('.conflict button', 'Take theirs');
     await until(() => conflict(mine), []);
     await mine.click('#send .primary');
-    await until(() => mine.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text']);
-    await until(() => other.texts('.item[data-state=sent] .state'), ['✓ Sent: remote text']);
+    await until(() => mine.texts(FOLDED), ['✓ Sent: remote text']);
+    await until(() => other.texts(FOLDED), ['✓ Sent: remote text']);
 
     // Expand submitted item and focus its readOnly textarea on mine.
     await mine.click('[id="a/gate/summary"]');

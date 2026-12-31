@@ -332,13 +332,19 @@ export function UnreadLine({ message, children }) {
 export function askLater(ask) {
   let delay;
   let timer;
+  let isDue = false;
   function plan(next) {
+    // An older answer that comes before the page has asked knows nothing of the news, so it must not put that off.
+    if (isDue) return;
+    isDue = next === 0;
     delay = next;
     clearTimeout(timer);
     if (delay !== undefined) timer = setTimeout(run, delay);
   }
   function run() {
-    if (!document.hidden) ask().catch(() => plan(RETRY_MS));
+    if (document.hidden) return;
+    isDue = false;
+    ask().catch(() => plan(RETRY_MS));
   }
   document.addEventListener('visibilitychange', () => {
     if (delay !== undefined) run();

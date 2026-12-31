@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -92,7 +92,11 @@ Date.now = () => now() + Number(readFileSync(${JSON.stringify(ahead)}, 'utf8'));
     /** Makes Linear do this with each request, or answer again. */
     fail(next: Fault | null) { fault = next; },
     /** Sets the clock of the server this far ahead. */
-    ahead: (ms: number) => writeFileSync(ahead, String(ms)),
+    ahead(ms: number) {
+      // The server can read the file at any moment, and an empty one would set its clock back to now.
+      writeFileSync(`${ahead}.new`, String(ms));
+      renameSync(`${ahead}.new`, ahead);
+    },
     /** Stores another key, or takes it away. */
     setKey: (key: string | null) => (key === null ? rmSync(keyFile) : writeFileSync(keyFile, key)),
     /** What the program that prints the key was given, for each time that it ran. */

@@ -2215,6 +2215,45 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.deepEqual(await summary(page), ['Your tickets (0)']);
   });
 
+  test('news that comes in the same moment as an older answer is not lost', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url, { before: () => {
+      const w = window as any;
+      w.__news = [];
+      const add = EventSource.prototype.addEventListener as any;
+      EventSource.prototype.addEventListener = function (this: EventSource, type: string, take: (e: Event) => void) {
+        add.call(this, type, (e: Event) => (type === 'update' && w.__isHeld ? w.__news.push(() => take(e)) : take(e)));
+      } as any;
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!w.__isNext || !String(args[0]).endsWith('api/tickets')) return res;
+        w.__isNext = false;
+        w.__isHeld = true;
+        const text = await res.text();
+        await new Promise<void>((resolve) => { w.__answer = resolve; });
+        return { ok: true, text: async () => text } as Response;
+      };
+    } });
+    await page.click('#open-tickets');
+    await until(() => summary(page), ['Your tickets (3)']);
+    await page.eval(() => { (window as any).__isNext = true; });
+    await news(root);
+    await page.until(() => (window as any).__answer !== undefined, true);
+    linear.issues = [];
+    linear.ahead(60_000);
+    await news(root);
+    await page.until(() => (window as any).__news.length > 0, true);
+    await page.eval(() => {
+      const w = window as any;
+      w.__isHeld = false;
+      for (const take of w.__news) take();
+      w.__answer();
+    });
+    await until(() => summary(page), ['Your tickets (0)']);
+  });
+
   test('tickets that arrive late move neither the field that the user types in nor its caret', async (t) => {
     const { linear, pages, url, root } = await withLinear(t);
     await pages.brief('shop-desk', workstream('checkout', questions('a', 'b', 'c')));
@@ -2348,15 +2387,23 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
     await until(async () => (await differing(page)).length, 1);
+    const asked = linear.askedFor('Tickets').length;
+    /** Waits until the server knows that Linear failed `times` reads, because a failure that comes later puts off the next read. */
+    const failed = async (times: number) => {
+      await until(() => linear.askedFor('Tickets').length, asked + times);
+      await until(async () => (await (await fetch(`${url}api/tickets`)).json()).isReading, false);
+    };
     linear.fail(status(502));
     linear.ahead(9 * 60_000);
     await news(root);
     const old = 'The work here is done, but the ticket is still In Progress.';
     await until(() => states(page), [`SHOP-88 In Progress Draft an update ${old} 9 min ago`]);
+    await failed(1);
     linear.ahead(10 * 60_000);
     await news(root);
     await until(async () => /^SHOP-88 was In Progress at (\w+ \d+, )?\d+:\d\d [AP]M$/.test((await states(page))[0]), true);
     assert.deepEqual(await differing(page), []);
+    await failed(2);
 
     linear.fail(null);
     linear.ahead(30 * 60_000);
@@ -2364,6 +2411,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(async () => (await differing(page)).length, 1);
     // A computer that slept, on which only the clock went on, and a server that does not answer.
     page.fault('api/', 'lost-request', 1_000);
+    await page.idle();
     const setClock = (minutes: number) => page.eval((minutes) => {
       const w = window as any;
       w.__now ??= Date.now;

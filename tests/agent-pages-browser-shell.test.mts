@@ -636,7 +636,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const page = await browser.page(t, url, { before: () => {
       const real = window.fetch;
       window.fetch = (...args) => (String(args[0]).includes('api/view') && !(window as any).__online ? Promise.reject(new TypeError('Failed to fetch')) : real(...args));
-      addEventListener('DOMContentLoaded', () => setTimeout(() => {
+      const goOffline = () => {
         dispatchEvent(new Event('offline'));
         const look = setInterval(() => {
           const seen = document.querySelector<HTMLElement>('.conn-banner')?.innerText;
@@ -645,7 +645,15 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
           (window as any).__seen = seen;
           (window as any).__online = true;
         }, 20);
-      }, 300));
+      };
+      // A stream that opens after the event would take the page online again.
+      const Real = window.EventSource;
+      window.EventSource = class extends Real {
+        constructor(url: string | URL) {
+          super(url);
+          this.addEventListener('open', () => setTimeout(goOffline), { once: true });
+        }
+      };
     } });
     await page.until(() => (window as any).__seen, 'Offline.');
     await until(() => page.texts('.conn-banner'), ['Offline. You can go on reading and answering.']);
@@ -949,6 +957,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await page.texts('#linear .problem p'), ['Not saved: refused.']);
 
     // The first of two changes is saved, and then the server answers nothing more.
+    await page.idle();
     const first = page.fault('api/linear', 'hold');
     await page.click('#linear li label', 'Atlas');
     await first.hit();
@@ -1479,7 +1488,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.ok(await page.eval(() => scrollY) > start + 1000);
     await follow('#b');
     await push('abcdefgijkl');
-    await sleep(300);
+    await until(() => page.texts('.tally .waiting'), ['23 waiting on you']);
     await page.eval(() => history.back());
     await page.until(() => document.getElementById('a/a/summary') !== null, true);
     await sleep(600);

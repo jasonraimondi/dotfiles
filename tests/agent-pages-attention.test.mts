@@ -123,14 +123,16 @@ test('a list that is stopped while hc is gone does not start hc again', async (t
 });
 
 test('a request that outlasts its hook report and every tab is still the same incident', async (t) => {
-  const { herdr, attention, shown } = follow(t, { ttlMs: 100 });
+  const { herdr, attention, shown } = follow(t);
+  const realNow = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => realNow() + ahead);
   attention.report(report());
   const [{ id }] = attention.alerts();
   herdr.snapshot(terminal('t1', tmpdir(), blocked('Bash')));
   attention.tabsOpen(1);
-  await until(() => attention.alerts()[0]?.tenant, tmpdir());
-  await until(() => herdr.starts().length, 1);
-  await sleep(150);
+  await until(() => attention.isLive('t1'), true);
+  ahead = 11 * 60_000;
   assert.equal(attention.alerts()[0].id, id);
   attention.tabsOpen(0);
   await until(shown, []);
