@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { list } from '../agent-pages/fields.mts';
+import type { z } from 'zod';
 import { InputError } from '../agent-pages/http.mts';
-import { lenient, parseQuestion } from '../agent-pages/question.mts';
-import { parse, readBy } from '../agent-pages/schema.mts';
+import { lenient, type Question, strict } from '../agent-pages/question.mts';
+import { list, object, parse, readBy } from '../agent-pages/schema.mts';
 
 const yes = { label: 'Yes', recommended: true };
 const no = { label: 'No' };
 const valid = { id: 'q', question: 'Go?', options: [yes, no] };
 const peer = { name: 'opus', answer: 'Yes' };
 
-const inBrief = (value: unknown) => parseQuestion(value, 'questions[0]');
-const inRound = (value: unknown) => parseQuestion(value, 'questions[0]', lenient);
+const readAs = (question: z.ZodType<Question>) => (value: unknown) => parse(object({ questions: list(question) }), { questions: [value] }).questions[0];
+const inBrief = readAs(object(strict));
+const inRound = readAs(lenient);
 
 function refusal(read: (value: unknown) => unknown, value: unknown): string | null {
   try {
@@ -110,6 +111,14 @@ const REFUSED: [value: unknown, brief: string, round?: string | null][] = [
   [{ ...valid, context: [{}] }, 'questions[0] ("q").context[0] needs an absolute "path", both "label" and "code", both "label" and "diff", or both "label" and "image"'],
   [{ ...valid, context: [{ path: 'a.ts' }] }, 'questions[0] ("q").context[0].path must be absolute'],
   [{ ...valid, context: [{ path: '/a.ts', lines: 'x' }] }, 'questions[0] ("q").context[0].lines must look like "40" or "40-48"'],
+  [{ ...valid, context: [{ path: '/a.ts', lines: null }] }, 'questions[0] ("q").context[0].lines must look like "40" or "40-48"'],
+  [{ ...valid, context: [{ path: '/a.ts', lines: '0' }] }, 'questions[0] ("q").context[0].lines must be an ascending range of at most 400 lines'],
+  [{ ...valid, context: [{ path: '/a.ts', lines: '8-4' }] }, 'questions[0] ("q").context[0].lines must be an ascending range of at most 400 lines'],
+  [{ ...valid, context: [{ path: '/a.ts', lines: '1-401' }] }, 'questions[0] ("q").context[0].lines must be an ascending range of at most 400 lines'],
+  [{ ...valid, context: [{ path: '/a.ts', highlight: '4,' }] }, 'questions[0] ("q").context[0].highlight must look like "42" or "42,44-45"'],
+  [{ ...valid, context: [{ path: '/a.ts', highlight: '1,0' }] }, 'questions[0] ("q").context[0].highlight must have ascending positive line numbers'],
+  [{ ...valid, context: [{ path: '/a.ts', highlight: '1,5-4' }] }, 'questions[0] ("q").context[0].highlight must have ascending positive line numbers'],
+  [{ ...valid, context: [{ path: '/a.ts', highlight: '1-400,2' }] }, 'questions[0] ("q").context[0].highlight may mark at most 400 lines'],
   [{ ...valid, context: [{ label: 'x', code: 'y' }, { label: 'x', image: '/none.png' }] }, 'questions[0] ("q").context[1].image: no file /none.png'],
 ];
 
@@ -124,7 +133,7 @@ test('a wrong field is refused with its place and what it must be', () => {
 test('every wrong field of a question is named at once', () => {
   const value = {
     header: 7,
-    context: [{ path: 'a.ts' }, 5],
+    context: [{ path: 'a.ts', lines: 'x', highlight: '0' }, 5],
     options: [{ label: ' ' }, { label: ' ', recommended: 'no' }],
     panel: [{ name: 'opus', confidence: 'sure' }],
   };
@@ -133,6 +142,8 @@ test('every wrong field of a question is named at once', () => {
     'questions[0].header must be a string',
     'questions[0].question must be a non-empty string',
     'questions[0].context[0].path must be absolute',
+    'questions[0].context[0].lines must look like "40" or "40-48"',
+    'questions[0].context[0].highlight must have ascending positive line numbers',
     'questions[0].context[1] must be an object',
     'questions[0].options[0].label must be a non-empty string',
     'questions[0].options[1].label must be a non-empty string',
@@ -154,6 +165,5 @@ test('a fault of our own is not told to the agent as its mistake', () => {
   const read = (value: unknown): never => {
     throw value === 'wrong' ? new InputError('is wrong') : fault;
   };
-  assert.throws(() => parse(readBy(read), 'x', 'context[0]'), (err) => err === fault);
-  assert.throws(() => list({ tasks: ['wrong', 'x'] }, 'tasks', '', read), (err) => err === fault);
+  assert.throws(() => parse(list(readBy(read)), ['wrong', 'x']), (err) => err === fault);
 });

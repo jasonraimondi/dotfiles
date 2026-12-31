@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { extname, isAbsolute, join } from 'node:path';
-import { record, text } from './fields.mts';
+import type { z } from 'zod';
 import { IMAGE_TYPES, InputError, sendFileIn } from './http.mts';
+import { object, readBy, text } from './schema.mts';
 import { oneLine } from './written.mts';
 
 type Size = { width: number; height: number };
@@ -101,16 +102,14 @@ function readPicture(path: string, at: string) {
   return { bytes, ...found };
 }
 
-export function parsePicture(value: unknown, at: string): Picture {
-  const p = record(value, at);
-  const image = text(p, 'image', `${at}.`);
-  const label = text(p, 'label', `${at}.`);
-  if (!isAbsolute(image)) throw new InputError(`${at}.image must be absolute`);
-  if (!Object.hasOwn(IMAGE_TYPES, extname(image).toLowerCase())) {
-    throw new InputError(`${at}.image must be a png, jpg, jpeg, gif or webp file`);
-  }
-  return { image, label, ...readPicture(image, `${at}.image`).size };
-}
+const isImage = (path: string) => Object.hasOwn(IMAGE_TYPES, extname(path).toLowerCase());
+
+export const picture: z.ZodType<Picture> = object({
+  image: text.refine(isAbsolute, 'must be absolute')
+    .refine(isImage, 'must be a png, jpg, jpeg, gif or webp file')
+    .pipe(readBy((path) => ({ image: path, ...readPicture(path, '').size }))),
+  label: text,
+}).transform(({ image: { image, ...size }, label }) => ({ image, label, ...size }));
 
 export const isPicture = (entry: object): entry is Picture => 'image' in entry;
 

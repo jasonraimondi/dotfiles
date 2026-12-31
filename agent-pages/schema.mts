@@ -1,19 +1,44 @@
 // How the pages read what an agent sends: a schema for each kind of field, and errors that name each wrong one.
 import { z } from 'zod';
-import { InputError } from './http.mts';
+import { InputError, isRecord } from './http.mts';
 
 export const text = z.string('must be a non-empty string')
   .refine((value) => value.trim() !== '', { error: 'must be a non-empty string', abort: true });
 export const optionalText = z.string('must be a string').default('')
   .transform((value) => value.trim() === '' ? '' : value);
 export const optionalFlag = z.boolean('must be true or false').default(false);
+export const oneOf = <T extends string>(allowed: readonly T[]) => z.enum(allowed, `must be one of ${allowed.join(', ')}`);
 export const list = <T extends z.ZodType>(entry: T) => z.array(entry, 'must be an array').default([]);
-export const object = <T extends z.ZodRawShape>(shape: T) => z.object(shape, 'must be an object');
+/** A list that the result leaves out when it is empty. */
+export const optionalList = <T extends z.ZodType>(entry: T) => list(entry).transform((all) => all.length ? all : undefined);
+/** A field that only another kind of entry has. */
+export const absent = (message: string) => z.undefined(message).optional();
+/** The result has the fields in the order of the shape, and none that is undefined. */
+export const object = <T extends z.ZodRawShape>(shape: T) => z.object(shape, 'must be an object')
+  .transform((value) => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as typeof value);
 
-/** A field that a parser without a schema reads. Its error begins with the rest of the path, or with a space. */
-export const readBy = <T,>(read: (value: unknown, at: string) => T) => z.unknown().transform((value, ctx): T => {
+type Wrong = { path: PropertyKey[]; message: string };
+/** Reads a value with the schema that `pick` finds for it. */
+export const picked = <T,>(
+  pick: (value: unknown) => z.ZodType<T>,
+  across: (sent: Record<string, unknown>) => Wrong[] = () => [],
+) => z.unknown().transform((value, ctx): T => {
+  const { data, error } = pick(value).safeParse(value);
+  const wrong = [...error?.issues ?? [], ...isRecord(value) ? across(value) : []];
+  for (const { path, message } of wrong) ctx.addIssue({ code: 'custom', path, message });
+  return wrong.length ? z.NEVER : data as T;
+});
+
+/**
+ * Adds the mistakes that show only between fields. `across` gets the value as it was sent, because `zod` checks an object
+ * as a whole only when each field is right.
+ */
+export const checked = <T,>(schema: z.ZodType<T>, across: (sent: Record<string, unknown>) => Wrong[]) => picked(() => schema, across);
+
+/** A value that a function reads. Its error begins with what follows the path. */
+export const readBy = <T,>(read: (value: string) => T) => z.string().transform((value, ctx): T => {
   try {
-    return read(value, '');
+    return read(value);
   } catch (err) {
     if (!(err instanceof InputError)) throw err;
     ctx.addIssue(err.message);
@@ -21,12 +46,29 @@ export const readBy = <T,>(read: (value: unknown, at: string) => T) => z.unknown
   }
 });
 
+/** The path in words, where an entry also has its id. Not before the id itself, which is told on its own. */
+function placeOf(sent: unknown, path: PropertyKey[]): string {
+  let at = '';
+  let value = sent;
+  for (const [i, key] of path.entries()) {
+    value = (value as Record<PropertyKey, unknown> | undefined)?.[key];
+    if (typeof key !== 'number') {
+      at += at === '' || at.endsWith(' ') ? String(key) : `.${String(key)}`;
+      continue;
+    }
+    const id = path[i + 1] !== 'id' && isRecord(value) ? text.safeParse(value.id).data : undefined;
+    if (id === undefined) at += `[${key}]`;
+    else at = at === 'workstreams' ? `workstream "${id}": ` : `${at}[${key}] ("${id}")`;
+  }
+  return at;
+}
+
 /** Throws one error with a line for each wrong field. */
-export function parse<T>(schema: z.ZodType<T>, value: unknown, at: string): T {
+export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const { data, error } = schema.safeParse(value);
   if (!error) return data;
   throw new InputError(error.issues.map(({ path, message }) => {
-    const field = path.map((key) => typeof key === 'number' ? `[${key}]` : `.${String(key)}`).join('');
-    return `${at}${field}${/^[. ]/.test(message) ? '' : ' '}${message}`;
+    const at = placeOf(value, path);
+    return `${at}${at === '' || at.endsWith(' ') || /^[.:]/.test(message) ? '' : ' '}${message}`;
   }).join('\n'));
 }
