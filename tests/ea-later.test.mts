@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
-import { numbered } from '../agent-pages/ea/server.mts';
+import { numbered, putOffItems } from '../agent-pages/ea/server.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import { questions, settled, startPages, terminal, until, update, workstream } from './page-harness.mts';
 
@@ -166,6 +166,39 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
     await push(card({ headline: 'Pushed.' }));
     assert.equal(await later('shop/risk'), 200);
     assert.deepEqual((await shown()).sort(), ['shop/gate', 'shop/risk']);
+  });
+
+  test('stops no Submit when its mark is damaged', async (t) => {
+    const { pages, dir, later, save, post } = await setUp(t, card());
+    await later('shop/risk');
+    await save('shop/gate', { picked: ['Yes'] });
+    const file = join(dir, 'later.json');
+    const marks = JSON.parse(readFileSync(file, 'utf8'));
+    marks['shop/risk'].item.context = [null];
+    writeFileSync(file, JSON.stringify(marks));
+    assert.equal(await post('submit', {}), 200);
+    assert.deepEqual(pages.submission('desk').submission.workstreams[0].answers.map(({ selected }: { selected: string[] }) => selected), [['Yes']]);
+  });
+
+  test('leaves a Submit without its brief a conflict', async (t) => {
+    const { dir, later, save, post } = await setUp(t, card());
+    await later('shop/risk');
+    await save('shop/gate', { picked: ['Yes'] });
+    rmSync(join(dir, 'briefs', '1.json'));
+    assert.equal(await post('submit', { brief: 1 }), 409);
+  });
+
+  test('is named in the log, once, when its desk is damaged', async (t) => {
+    const { dir, scratch, later } = await setUp(t, card());
+    await later('shop/gate');
+    writeFileSync(join(dir, 'briefs', '1.json'), '{');
+    const { mock } = t.mock.method(console, 'error', () => {});
+    process.env.AGENT_PAGES_HOME = join(scratch, 'home');
+    for (let i = 0; i < 2; i += 1) assert.deepEqual(putOffItems(''), []);
+    delete process.env.AGENT_PAGES_HOME;
+    const lines = mock.calls.map(({ arguments: [line] }) => String(line)).filter((line) => line.includes(dir));
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^ea: ignoring damaged desk /);
   });
 
   test('is named to the agent as undecided at its next step, wakes no wait and makes no task ready', async (t) => {

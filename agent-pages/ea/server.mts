@@ -2026,15 +2026,12 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       if (!pane) throw new HttpError(404, 'this desk has no agent pane');
       return sendJson(res, { result: await focusPane(pane) });
     }
-    case 'POST api/submit': {
-      const body = await readJsonBody(req);
-      const before = putOffIn(dir).length;
-      submit(dir, body);
+    case 'POST api/submit':
+      submit(dir, await readJsonBody(req));
       tabs.send(id, { kind: 'submitted' });
-      if (putOffIn(dir).length !== before) tabs.linksChanged();
+      tabs.linksChanged();
       startFor(id, req);
       return sendJson(res, { ok: true });
-    }
     default:
       return sendText(res, 404, 'not found');
   }

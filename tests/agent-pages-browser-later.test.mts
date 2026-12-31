@@ -629,7 +629,9 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
     const pages = await startPages(t);
     const ids = Array.from({ length: 30 }, (_, i) => `q${i}`);
     const url = await pages.briefIn('/projects/harbour', 'harbour', workstream('boats', questions(...ids)));
-    for (const id of ids) await fetch(`${url}api/later`, { method: 'POST', headers: { origin: new URL(url).origin }, body: JSON.stringify({ brief: 1, key: `boats/${id}`, on: true }) });
+    const later = (id: string, on: boolean) =>
+      fetch(`${url}api/later`, { method: 'POST', headers: { origin: new URL(url).origin }, body: JSON.stringify({ brief: 1, key: `boats/${id}`, on }) });
+    for (const id of ids) await later(id, true);
     const page = await browser.page(t, url.replace(/ea\/.*$/, 'later/'), PHONE);
     const top = () => page.eval(() => Math.round(scrollY));
     const goAndReturn = async () => {
@@ -647,6 +649,13 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
     await page.eval(() => document.querySelector<HTMLElement>('.skip-link')!.click());
     await until(() => page.eval(() => location.hash), '#main');
     await goAndReturn();
+
+    await page.reload();
+    assert.equal(await top(), 1200);
+    await page.eval(() => scrollTo(0, 300));
+    await later('q0', false);
+    await until(async () => (await rows(page)).length, 29);
+    assert.equal(await top(), 300, 'what another device changes below does not take him back');
   });
 
   test('gives the focus of a row that goes to the heading, and leaves it on one that stays', async (t) => {
