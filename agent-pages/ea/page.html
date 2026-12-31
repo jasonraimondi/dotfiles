@@ -237,6 +237,7 @@
   .tickets > summary .late { margin-inline-start: auto; }
   .tickets .about { display: flex; align-items: center; gap: 0.75rem; padding: 0.25rem 0.25rem 0.6rem; }
   .tickets .about p { flex: 1; min-width: 0; }
+  .tickets .about .late + .late { display: block; }
   .tickets .facts { display: flex; flex-wrap: wrap; gap: 0 0.75rem; margin-block-start: 0.15rem; font-size: var(--small); color: var(--muted); }
 
   .workstream > .ticket-states { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-block-start: 0.75rem; }
@@ -586,6 +587,7 @@ if (talk.openTickets().length) openFolds.add('tickets');
 
 const linear = tickets({
   getLink: () => view?.links.tickets,
+  getPlace: () => view?.ticketPlace,
   workOf: (number) => view.workstreams.find((ws) => ws.id === view.ticketWork?.[number]),
   getNamed: () => view.workstreams.flatMap(ticketsOf),
   talk,
@@ -2643,7 +2645,8 @@ connectEvents({
   onLinks: () => { load({ resend: false }); refreshPages(); refreshAttention(); },
   onMessage: ({ kind, page }) => {
     if (kind === 'ea') return askEaLater(0);
-    if (kind === 'tickets') return linear.ask();
+    // The first ticket of a repository brings the link to the list.
+    if (kind === 'tickets') return view?.links.tickets ? linear.ask() : load({ resend: false });
     if (page !== PAGE) load({ resend: !['draft', 'conversation', 'live'].includes(kind) });
   },
   onWake: ({ online }) => { load({ resend: online }).then(talk.flush); refreshPages(); refreshAttention(); },

@@ -61,7 +61,7 @@ async function setUp(t: TestContext, { isOff = false } = {}) {
   mkdirSync(out);
   const cli = (...args: string[]) => new Promise<{ code: number; stderr: string; stdout: string }>((resolve) => {
     execFile(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), ...args],
-      { env: { ...process.env, AGENT_PAGES_HOME: join(dir, '..', 'home'), EA_HANDOVER: '' } },
+      { env: { ...process.env, AGENT_PAGES_HOME: join(dir, '..', 'home'), AI_NOTEBOOK_PATH: pages.notebook, EA_HANDOVER: '' } },
       (err, stdout, stderr) => resolve({ code: err ? 1 : 0, stderr, stdout }));
   });
   const view = async () => (await fetch(`${url}api/view`)).json();
@@ -220,15 +220,6 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
     }
   });
 
-  test('a request for a ticket that was folded into a card makes that card no ticket card', async (t) => {
-    const { make, pages, view } = await setUp(t);
-    await make();
-    await pages.write('desk', { kind: 'fold', workstream: IDEA, into: 'api' });
-    await pages.brief('desk', workstream('api', { status: 'done', tickets: ['SHOP-131'] }));
-    const { workstreams: [card], ticketWork } = await view();
-    assert.deepEqual([Boolean(card.isTicketCard), ticketWork], [false, { 'SHOP-131': 'api' }]);
-  });
-
   test('a card that an idea was folded into is no idea, and an idea stays one', async (t) => {
     const { make, ideas, handled, pages, send, view } = await setUp(t);
     const api = workstream('api', decision);
@@ -253,7 +244,7 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
   test('once the ticket exists the idea leaves the list, and a done card holds the ticket and no difference', async (t) => {
     const { make, ideas, handled, pages, view } = await setUp(t);
     await make();
-    await pages.brief('desk', workstream(IDEA, { status: 'done', tickets: ['SHOP-131'] }));
+    await pages.brief('desk', workstream(IDEA, { status: 'done', tickets: ['SHOP-131'], isTicketCard: true }));
     await handled(2);
     const { workstreams: [card], ticketWork } = await view();
     assert.deepEqual([await ideas(), card.status, card.tickets, card.isTicketCard], [[], 'done', ['SHOP-131'], true]);
@@ -261,6 +252,19 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
     assert.equal((await make({ key: `ticket-${IDEA}-1` })).status, 409);
     await pages.brief('desk', workstream('api', decision));
     assert.deepEqual(await ideas(), [], 'also after the card left the brief');
+  });
+
+  test('a card that only names a ticket leaves it free to start, and no draft or button makes one of it', async (t) => {
+    const { pages, view, make } = await setUp(t);
+    await make();
+    await pages.brief('desk', drafting());
+    const card = async (changes = {}) => {
+      await pages.brief('desk', workstream(IDEA, { status: 'done', tickets: ['SHOP-131'], ...changes }));
+      const { workstreams: [ws], ticketWork } = await view();
+      return [ws.isTicketCard, ticketWork];
+    };
+    assert.deepEqual(await card(), [undefined, { 'SHOP-131': IDEA }]);
+    assert.deepEqual(await card({ isTicketCard: true }), [true, {}]);
   });
 
   test('a card with a ticket takes no draft of a second one', async (t) => {

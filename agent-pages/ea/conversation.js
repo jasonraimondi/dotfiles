@@ -10,7 +10,12 @@ export const MODES = {
   build: { label: 'Build', hint: 'Starts the work, up to a draft PR. It asks before a merge.' },
   later: { label: 'Save for later', hint: 'Your EA puts it in the backlog. Start it when you want.' },
   ticket: { label: 'Make a ticket' },
-  plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.' },
+  plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.', localHint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built.' },
+};
+// The tickets that he can ask for in each place, the usual one first.
+const WISHES = {
+  linear: [{ size: 'complete', label: 'Linear, complete text' }, { size: 'short', label: 'Linear, my words' }],
+  local: [{ size: 'short', label: 'This Mac, my words' }, { size: 'complete', label: 'This Mac, complete text' }],
 };
 const TICKET_MODES = ['plan', 'build', 'brainstorm'];
 const WORK_MODES = ['auto', 'brainstorm', 'research', 'build'];
@@ -53,8 +58,8 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
   let landed = [];
   // The workstream whose earlier lines the user asked for.
   let expanded = null;
-  // How long the ticket of each saved idea is to be, where he changed that.
-  const sizes = new Map();
+  // Where the ticket of each saved idea goes and what it says, where he changed that.
+  const picks = new Map();
   let uploads = 0;
   let sending = false;
   let retry = null;
@@ -100,6 +105,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
 
   const now = () => Date.now() - skew;
   const linkOf = () => getView()?.links.message;
+  const ticketWishes = () => (getView().ticketPlaces ?? []).flatMap((place) => WISHES[place].map((wish) => ({ ...wish, place, value: `${place}/${wish.size}` })));
 
   async function flush() {
     clearTimeout(retry);
@@ -109,10 +115,10 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       for (;;) {
         const message = outbox.find((m) => !m.refused && !m.taken);
         if (!message || !linkOf()) return;
-        const { key, workstream, mode, text, attachments, ticket, size } = message;
+        const { key, workstream, mode, text, attachments, ticket, size, place } = message;
         let reply;
         try {
-          reply = await follow(linkOf(), { key, workstream, mode, text, attachments, ticket, size });
+          reply = await follow(linkOf(), { key, workstream, mode, text, attachments, ticket, size, place });
         } catch (err) {
           if (err.status >= 400 && err.status < 500) {
             message.refused = err.message;
@@ -145,10 +151,10 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     outbox = outbox.filter((m) => m.key !== key);
     save(store('outbox', key), null);
   }
-  function post({ workstream, mode, text, attachments, ticket, size, key = newKey() }) {
+  function post({ workstream, mode, text, attachments, ticket, size, place, key = newKey() }) {
     outbox = outbox.filter((m) => m.key !== key || !m.refused);
     if (outbox.some((m) => m.key === key)) return;
-    const message = { key, workstream, mode, text, attachments, ticket, size, at: Date.now() };
+    const message = { key, workstream, mode, text, attachments, ticket, size, place, at: Date.now() };
     outbox.push(message);
     save(store('outbox', key), message);
     draw();
@@ -207,8 +213,8 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     goTo(ws.id);
   }
 
-  /** `ws` is the workstream that the ticket of this composer is in already, and `cannot` says why it cannot start. */
-  function Composer({ id, label, closable = false, ws, cannot = '' }) {
+  /** `ws` is the workstream that the ticket of this composer is in already, `cannot` says why it cannot start, and `isLocal` that it is on this Mac. */
+  function Composer({ id, label, closable = false, ws, cannot = '', isLocal = false }) {
     const own = composer(id);
     const field = fieldId(id);
     const picker = useRef(null);
@@ -247,7 +253,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
           ${closable && !own.text ? html`<button type="button" onClick=${() => close(id)}>Close</button>` : null}
           <button type="submit" class="primary" aria-disabled=${cannot && !ws ? 'true' : undefined}>${ws ? 'Go on there' : ticket ? `Start ${ticket}` : 'Send'}</button>
         </div>
-        <p id=${`${field}/hint`} class="notes">${ws ? null : MODES[own.mode].hint}</p>
+        <p id=${`${field}/hint`} class="notes">${ws ? null : (isLocal && MODES[own.mode].localHint) || MODES[own.mode].hint}</p>
         <p id=${`${field}/error`} class="problem" role="status">${own.error || (own.uploading ? 'Uploading…' : cannot)}</p>
       </form>
     `;
@@ -270,7 +276,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       <li class=${line.from === 'user' ? 'mine' : 'theirs'}>
         <div class="by">
           <strong>${line.from === 'user' ? 'You' : 'Your EA'}</strong>
-          ${line.ticket ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : null}
+          ${line.ticket?.url ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : line.ticket ? html`<span class="tag">${line.ticket.id}</span>` : null}
           ${line.thread ? html`<a class="tag" href=${line.thread.url} target="_blank" rel="noreferrer">Slack thread</a>` : null}
           ${line.isPlan ? html`<span class="tag">${MODES.plan.label}</span>` : null}
           ${line.size ? html`<span class="tag">${MODES.ticket.label}</span>` : null}
@@ -372,13 +378,13 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
   }
 
   /** The way to start a ticket, or on to `ws` with what he typed for one that is in work already. */
-  function TicketStart({ number, canStart, ws }) {
+  function TicketStart({ number, canStart, ws, isLocal }) {
     if (!linkOf()) return null;
     const id = TICKET + number;
     if (composer(id).open) {
       const cannot = ws ? `${number} is already in work. You can go on with your text there, and pick the mode again.`
         : canStart ? '' : `${number} is not in your list now, so it cannot start.`;
-      return html`<${Composer} id=${id} label="Anything to add for your EA? You can leave this empty." closable ws=${ws} cannot=${cannot} />`;
+      return html`<${Composer} id=${id} label="Anything to add for your EA? You can leave this empty." closable ws=${ws} cannot=${cannot} isLocal=${isLocal} />`;
     }
     if (ws || !canStart) return null;
     const isStarting = outbox.some((m) => m.ticket === number && !m.refused);
@@ -406,25 +412,25 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     `;
   }
 
-  /** Asks the EA for the draft of a ticket from an idea. One button stays through all of it, so that it keeps the focus. */
+  /** Asks the EA for a ticket from an idea. One button stays through all of it, so that it keeps the focus. */
   function MakeTicket({ idea }) {
-    if (!getView().links.makeTicket) return null;
+    const choices = ticketWishes();
+    if (!choices.length) return null;
     const { workstream, asks, wish } = idea;
-    // Two devices that see the same idea make one request, also when he picked another size on each.
+    // Two devices that see the same idea make one request, also when he picked something else on each.
     const key = `ticket-${workstream}-${asks}`;
     const own = outbox.find((m) => m.key === key);
     const isAsking = own && !own.refused;
-    const size = sizes.get(workstream) ?? 'complete';
+    const wanted = choices.find(({ value }) => value === picks.get(workstream)) ?? choices[0];
     function press() {
       if (wish === 'card') location.hash = encodeURIComponent(workstream);
-      else if (!wish && !isAsking) post({ key, workstream, mode: 'ticket', size, text: idea.text, attachments: idea.attachments ?? [] });
+      else if (!wish && !isAsking) post({ key, workstream, mode: 'ticket', size: wanted.size, place: wanted.place, text: idea.text, attachments: idea.attachments ?? [] });
     }
     return html`
       ${wish || isAsking ? null : html`
-        <label class="mode"><span class="sr-only">Text of the ticket</span>
-          <select value=${size} onChange=${(e) => { sizes.set(workstream, e.currentTarget.value); draw(); }}>
-            <option value="complete" selected=${size === 'complete'}>Complete text</option>
-            <option value="short" selected=${size === 'short'}>Short, in my words</option>
+        <label class="mode"><span class="sr-only">Place and text of the ticket</span>
+          <select value=${wanted.value} onChange=${(e) => { picks.set(workstream, e.currentTarget.value); draw(); }}>
+            ${choices.map(({ value, label }) => html`<option value=${value} selected=${value === wanted.value}>${label}</option>`)}
           </select>
         </label>
       `}
@@ -432,6 +438,12 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
         wish === 'card' ? 'Open its card' : wish ? 'Ticket asked for' : isAsking ? 'Asking…' : 'Make a ticket'}</button>
     `;
   }
+
+  /** What a new ticket starts with, for each place that this repository can have one made in. */
+  const howMade = () => (getView().ticketPlaces ?? []).map((place, _, { length }) => ({
+    linear: `A ticket ${length > 1 ? 'for Linear ' : ''}starts as a draft on this page. Nothing reaches Linear before you approve it.`,
+    local: 'Your EA makes a ticket on this Mac by itself, and you can change it later.',
+  }[place])).join(' ');
 
   /** The ideas that he saved, from the stored messages, so they show without an EA. */
   function Saved({ open: isOpen, onToggle }) {
@@ -464,7 +476,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
             </li>
           `;
         })}</ul>
-        ${getView().links.makeTicket ? html`<p class="notes">A ticket starts as a draft on this page. Nothing reaches Linear before you approve it.</p>` : null}
+        ${getView().ticketPlaces?.length ? html`<p class="notes">${howMade()}</p>` : null}
       </details>
     `;
   }

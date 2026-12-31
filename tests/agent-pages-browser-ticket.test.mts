@@ -62,9 +62,9 @@ describe('a ticket from an idea', { skip: !chrome && !process.env.CI && 'no Chro
       await page.until(() => document.querySelector('.saved-ideas') !== null, true);
       if (!(await buttons(page)).length) await unfold(page);
       assert.deepEqual(await buttons(page), ['Make a ticket', 'Start']);
-      assert.equal(await page.value('.saved-ideas select'), 'complete');
+      assert.equal(await page.value('.saved-ideas select'), 'linear/complete');
     }
-    await choose(phone, '.saved-ideas select', 'short');
+    await choose(phone, '.saved-ideas select', 'linear/short');
     const lost = phone.fault('api/message', 'lost-reply');
     await phone.click('.saved-ideas button', 'Make a ticket');
     await lost.hit();
@@ -91,7 +91,7 @@ describe('a ticket from an idea', { skip: !chrome && !process.env.CI && 'no Chro
       if (!(await buttons(page)).length) await unfold(page);
       holds.push(page.fault('api/message', 'hold'));
     }
-    await choose(two, '.saved-ideas select', 'short');
+    await choose(two, '.saved-ideas select', 'linear/short');
     await Promise.all([one, two].map((page) => page.eval(() => {
       const button = [...document.querySelectorAll<HTMLElement>('.saved-ideas button')].find((b) => b.innerText === 'Make a ticket')!;
       button.click();
@@ -209,7 +209,7 @@ describe('a ticket from an idea', { skip: !chrome && !process.env.CI && 'no Chro
     if (!(await buttons(page)).length) await unfold(page);
     await page.click('.saved-ideas button', 'Make a ticket');
     await until(() => buttons(page), ['Ticket asked for', 'Start']);
-    await pages.brief('desk', api, workstream(IDEA, { name: 'Pot sizes', status: 'done', headline: 'The ticket is in Linear.', tickets: ['SHOP-88'] }));
+    await pages.brief('desk', api, workstream(IDEA, { name: 'Pot sizes', status: 'done', headline: 'The ticket is in Linear.', tickets: ['SHOP-88'], isTicketCard: true }));
     await page.until(() => document.querySelector('.saved-ideas') === null, true);
     await openCard(page);
     await until(() => page.eval(() => [...document.querySelectorAll<HTMLAnchorElement>('.ticket-states a')].map((a) => a.href)), ['https://linear.app/plants/issue/SHOP-88']);

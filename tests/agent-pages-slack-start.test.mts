@@ -208,6 +208,38 @@ describe('work on a Slack thread', { concurrency: 4 }, () => {
     assert.equal(sent(), 2);
   });
 
+  test('a ticket on this Mac names each thread of its idea, also one that he took back', async (t) => {
+    const { pages, start, card, threads, send, desk, root } = await setUpDraft(t);
+    const text = 'This Slack thread belongs to this work.';
+    const link = async (thread: string) => assert.equal((await start({ key: `link-${thread.replace(/\W/g, '-')}`, thread, card: card('request-1'), mode: 'auto', text })).status, 200);
+    await link(threads.refund);
+    await link(threads.wording);
+    await send(`${desk}api/unlink`, { workstream: 'request-1', thread: threads.refund });
+    const { status, body } = await send(`${root}ea/api/ticket`, { dir: pages.folder('desk'), workstream: 'request-1', title: 'Pot sizes', text: '', isHere: true });
+    assert.equal(status, 200, body);
+    const said = JSON.parse(readFileSync(body.file, 'utf8')).words.split('\n\n').map((words: string) => words.split('\n').slice(1));
+    const address = (id: string) => `${ADDRESS}${id.replace('/', '/p').replace('.', '')}`;
+    assert.deepEqual(said, [
+      ['Pot sizes'],
+      [text, address(threads.refund)],
+      [text, address(threads.wording)],
+      ['This Slack thread does not belong to this work. I took the link back.', address(threads.refund)],
+    ]);
+  });
+
+  test('a ticket on this Mac holds the words of a request that was folded into its idea, and is there for an idea that was folded itself', async (t) => {
+    const { pages, start, threads, send, root } = await setUpDraft(t);
+    const wordsOf = async (workstream: string) => {
+      const { status, body } = await send(`${root}ea/api/ticket`, { dir: pages.folder('desk'), workstream, title: 'Pot sizes', text: '', isHere: true });
+      assert.equal(status, 200, body);
+      return JSON.parse(readFileSync(body.file, 'utf8')).words;
+    };
+    assert.equal((await start({ thread: threads.refund, text: 'Guests ask for it' })).status, 200);
+    await pages.write('desk', { kind: 'fold', workstream: 'request-3', into: 'request-1' });
+    assert.match(await wordsOf('request-1'), /Pot sizes\n\n.*\nGuests ask for it\nhttps:/);
+    assert.match(await wordsOf('request-3'), /Guests ask for it/);
+  });
+
   test('the message route of a brief takes no thread', async (t) => {
     const { send, desk, threads, pages, work } = await setUp(t);
     await send(`${desk}api/message`, { key: 'plain-message', mode: 'auto', text: 'Hello', thread: threads.refund });
