@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
+import { MP4, wav } from './media-files.mts';
 import {
   action, caret, decision, focused, linkOnOtherSite, NOTES, picksOfAll, questions, spots, startPages, terminal, threeKinds, until, workstream,
 } from './page-harness.mts';
@@ -239,6 +240,47 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     await until(isOn, false);
     await page.reload();
     assert.equal(await isOn(), false);
+  });
+
+  test('a sound and a video play on a phone, also from a later place and through a push, and pause in a fold', async (t) => {
+    const pages = await startPages(t);
+    const folder = mkdtempSync(join(tmpdir(), 'webkit-media-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const [audio, video] = [join(folder, 'mix.wav'), join(folder, 'motion.mp4')];
+    writeFileSync(audio, wav(30));
+    writeFileSync(video, MP4);
+    const push = (headline: string, text: string) => pages.brief('media', workstream('api', {
+      headline, actions: [{ id: 'hear', text, images: [{ audio, label: 'The mix' }, { video, label: 'The motion' }] }],
+    }));
+    const page = await openPage(t, browser, await push('One', 'Listen.'), 'phone');
+    const state = (kind: string) => page.evaluate((kind) => {
+      const { paused, currentTime, error, duration } = document.querySelector<HTMLMediaElement>(kind)!;
+      return { paused, currentTime, error: error?.code, duration: Math.round(duration) };
+    }, kind);
+    let words = 0;
+    for (const kind of ['audio', 'video']) {
+      await until(async () => (await state(kind)).duration, 30);
+      assert.deepEqual(await state(kind), { paused: true, currentTime: 0, error: undefined, duration: 30 });
+      await page.tap('h1');
+      await page.evaluate((kind) => document.querySelector<HTMLMediaElement>(kind)!.play(), kind);
+      await until(async () => (await state(kind)).currentTime > 0.2, true);
+      await page.evaluate((kind) => { document.querySelector<HTMLMediaElement>(kind)!.currentTime = 20; }, kind);
+      await until(async () => (await state(kind)).currentTime > 20.2, true);
+      words++;
+      await push(`More ${words}`, `Listen, ${words}.`);
+      await until(() => texts(page, '.headline'), [`More ${words}`]);
+      const { currentTime } = await state(kind);
+      assert.ok(currentTime > 20.2, `the ${kind} started over`);
+      await until(async () => (await state(kind)).currentTime > currentTime + 0.2, true);
+      assert.equal((await state(kind)).paused, false);
+      await page.tap('.item > summary');
+      await until(async () => (await state(kind)).paused, true);
+      // WebKit goes back to the place of a jump when a pause follows it within about a second.
+      const { currentTime: place } = await state(kind);
+      assert.ok(place >= 20 && place < 29, `the ${kind} is at ${place} in the fold`);
+      await page.tap('.item > summary');
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
 
   test('Submit, Back and a reload keep the item of a brief where it is', async (t) => {

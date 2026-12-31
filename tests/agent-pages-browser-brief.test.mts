@@ -11,6 +11,7 @@ import {
 import { numbered } from '../agent-pages/ea/server.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { fakeLinear, hang, issue, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
+import { MP4, wav } from './media-files.mts';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -1213,6 +1214,185 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       const desktop = await seen(await browser.page(t, url, { width: 1280 }));
       assert.deepEqual(desktop[0], { rows: [2], tops: 1, height: 591 });
       assert.ok(desktop.slice(1).every(({ height }) => height <= 422), `half of the 844 pixels: ${JSON.stringify(desktop)}`);
+    }
+  });
+
+  /** Writes a sound and a video, and gives the entries that show them. */
+  function soundAndVideo(t: TestContext) {
+    const folder = mkdtempSync(join(tmpdir(), 'browser-media-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const [audio, video] = [join(folder, 'mix.wav'), join(folder, 'motion.mp4')];
+    writeFileSync(audio, wav(30));
+    writeFileSync(video, MP4);
+    return { sound: { audio, label: 'The mix, in stereo' }, film: { video, label: 'The motion' }, folder };
+  }
+
+  test('a sound and a video wait for the user under their label, and keep their place while they load', async (t) => {
+    const pages = await startPages(t);
+    const { sound, film, folder } = soundAndVideo(t);
+    const image = join(folder, 'after.png');
+    writeFileSync(image, png(390, 844, 1));
+    const media = [sound, film, { image, label: 'After' }];
+    const urls = [
+      await pages.brief('media', workstream('a', {
+        images: [film],
+        actions: [{ id: 'hear', text: 'Listen.', images: media }],
+        concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.', images: [sound] }],
+        questions: [{ ...question('b'), context: media }],
+      })),
+      await pages.round('media', { questions: [{ ...question('b'), context: media }] }),
+    ];
+    const players = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLMediaElement>('audio, video')].map((e) => {
+      const { width, height } = e.getBoundingClientRect();
+      const label = e.closest('figure')!.querySelector('figcaption')!.textContent;
+      return { kind: e.localName, label, named: e.ariaLabel === label, controls: e.controls, inline: e.hasAttribute('playsinline'), auto: e.autoplay, width, height: Math.round(height) };
+    }));
+    const states = (page: Page) => page.eval(() => [...document.querySelectorAll<HTMLMediaElement>('audio, video')].map((e) =>
+      [e.readyState > 0, e.error, e.paused, e.currentTime]));
+    for (const url of urls) {
+      for (const width of [320, 1280]) {
+        const shown = await browser.page(t, url, { width, touch: width === 320 });
+        await until(async () => (await states(shown)).every(([hasLength, error]) => hasLength && error === null), true);
+        const loaded = await players(shown);
+        assert.deepEqual(loaded.map(({ kind }) => kind), url === urls[0] ? ['audio', 'video', 'audio', 'video', 'audio', 'video'] : ['audio', 'video']);
+        for (const { kind, label, named, controls, inline, auto, width: wide, height } of loaded) {
+          assert.deepEqual([label, named, controls, inline, auto], [kind === 'audio' ? sound.label : film.label, true, true, kind === 'video', false]);
+          assert.ok(wide >= 200 && wide <= width, `${kind} is ${wide} wide`);
+          if (kind === 'video') assert.equal(height, Math.round(wide * 180 / 320));
+        }
+        assert.equal(await shown.eval(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), 0);
+        assert.ok((await states(shown)).every(([, , paused, time]) => paused && time === 0), 'nothing plays by itself');
+        const held = shown.fault('api/picture', 'hold', Infinity);
+        await shown.reload();
+        await held.hit();
+        await until(() => players(shown), loaded);
+        assert.ok((await states(shown)).every(([hasLength]) => !hasLength), 'nothing has loaded');
+        held.end();
+      }
+    }
+  });
+
+  test('what plays goes on through a push, other words and a new round', async (t) => {
+    const pages = await startPages(t);
+    const { sound, film, folder } = soundAndVideo(t);
+    const image = join(folder, 'after.png');
+    writeFileSync(image, png(300, 200, 1));
+    const picture = { image, label: 'After' };
+    const start = async (page: Page, selector: string) => {
+      // Chrome plays a sound only on a page that he has touched.
+      await page.click('h1');
+      await page.eval(async (selector) => {
+        const player = document.querySelector<HTMLMediaElement>(selector)!;
+        const heard: string[] = [];
+        for (const type of ['pause', 'emptied', 'seeking', 'ended']) player.addEventListener(type, () => heard.push(type));
+        Object.assign(window, { __player: player, __heard: heard });
+        await player.play();
+      }, selector);
+    };
+    const goesOn = async (page: Page, what: string) => {
+      const at = () => page.eval(() => {
+        const { __player: player, __heard: heard } = window as any;
+        return { isShown: player.isConnected && player.checkVisibility(), paused: player.paused, heard: [...heard], time: player.currentTime };
+      });
+      const { time } = await at();
+      await until(async () => (await at()).time > time + 0.2, true);
+      const { time: _, ...rest } = await at();
+      assert.deepEqual(rest, { isShown: true, paused: false, heard: [] }, what);
+    };
+
+    const push = (text: string, images: object[], extra = {}) => pages.brief('playing', workstream('a', {
+      images: [film], actions: [{ id: 'hear', text, images }], ...extra,
+    }));
+    const page = await browser.page(t, await push('Listen.', [sound]));
+    const says = (text: string) => until(async () => (await page.texts('.item > summary')).some((line) => line.includes(text)), true);
+    await start(page, '.item audio');
+    await push('Listen.', [sound], { headline: 'More came.' });
+    await until(() => page.texts('.headline'), ['More came.']);
+    await goesOn(page, 'the same item in a new brief');
+    await push('Listen to it.', [picture, { ...film, label: 'Another film' }, sound], { concerns: [{ id: 'risk', level: 'low', title: 'Risk', proposal: 'Wait.' }] });
+    await says('Listen to it.');
+    await goesOn(page, 'an item with other words and a picture before the sound');
+    await push('Listen to it.', [film, sound]);
+    await until(() => page.eval(() => document.querySelectorAll('.item img').length), 0);
+    await goesOn(page, 'an entry before the sound goes');
+    await page.eval(() => (window as any).__player.pause());
+
+    await start(page, '.workstream > .figures video');
+    await pages.brief('playing', workstream('a', { images: [film], headline: 'Nothing waits.' }));
+    await until(() => page.texts('.headline'), ['Nothing waits.']);
+    await goesOn(page, 'the video of a card whose last item goes');
+
+    const ask = (id: string) => ({ questions: [{ ...question(id), context: [sound] }] });
+    const grill = await browser.page(t, await pages.round('playing', ask('one')));
+    await start(grill, 'audio');
+    await pages.round('playing', ask('two'));
+    await until(() => grill.eval(() => document.querySelectorAll('audio').length), 2);
+    await goesOn(grill, 'a new round');
+  });
+
+  test('a sound that two items share stays with the item where it plays', async (t) => {
+    const pages = await startPages(t);
+    const { sound } = soundAndVideo(t);
+    const push = (words: string, ids = ['one', 'two']) => pages.brief('shared', workstream('a', {
+      actions: ids.map((id) => ({ id, text: `${words} ${id}.`, images: [sound] })),
+    }));
+    const page = await browser.page(t, await push('Hear'));
+    await page.click('h1');
+    await page.eval(async () => {
+      const [first, second] = document.querySelectorAll('audio');
+      first.currentTime = 5;
+      second.currentTime = 20;
+      await second.play();
+    });
+    const players = () => page.eval(() => [...document.querySelectorAll('audio')].map((e) =>
+      [e.closest<HTMLElement>('.item')!.dataset.answer, e.paused, Math.floor(e.currentTime / 5) * 5]));
+    const both = [['a/one', true, 5], ['a/two', false, 20]];
+    await until(players, both);
+    await push('Hear again');
+    await until(async () => (await page.texts('.item > summary')).filter((line) => line.includes('Hear again')).length, 2);
+    assert.deepEqual(await players(), both);
+    await push('Hear once more', ['two']);
+    await until(async () => (await page.texts('.item > summary')).map((line) => line.includes('Hear once more')), [true]);
+    assert.deepEqual(await players(), both.slice(1));
+  });
+
+  test('a sound pauses at its place when its item folds, by hand or by Submit', async (t) => {
+    const pages = await startPages(t);
+    const { sound } = soundAndVideo(t);
+    const brief = await browser.page(t, await pages.brief('folds', workstream('a', { actions: [{ id: 'hear', text: 'Listen.', images: [sound] }] })));
+    const grill = await browser.page(t, await pages.round('folds', { questions: [{ ...question('one'), context: [sound] }] }));
+    for (const [page, item] of [[brief, '.item'], [grill, '.question']] as const) {
+      const play = async (from: number) => {
+        await page.click('h1');
+        await page.eval(async (from) => {
+          const player = document.querySelector('audio')!;
+          player.currentTime = from;
+          await player.play();
+        }, from);
+      };
+      const state = () => page.eval(() => {
+        const { paused, currentTime } = document.querySelector('audio')!;
+        return { paused, isShown: document.querySelector('audio')!.checkVisibility(), place: Math.floor(currentTime / 5) * 5 };
+      });
+      await play(10);
+      assert.deepEqual(await state(), { paused: false, isShown: true, place: 10 });
+      await page.click(`${item} > summary`);
+      await until(state, { paused: true, isShown: false, place: 10 });
+      await page.click(`${item} > summary`);
+      await until(state, { paused: true, isShown: true, place: 10 });
+
+      await play(20);
+      await page.click(`${item} input`);
+      await page.click('.primary');
+      await until(state, { paused: true, isShown: false, place: 20 });
+      if (page === grill) {
+        await page.click('.fold');
+        await page.click(`${item} > summary`);
+        await until(state, { paused: true, isShown: true, place: 20 });
+        await play(5);
+        await page.click('.fold');
+        await until(state, { paused: true, isShown: false, place: 5 });
+      }
     }
   });
 

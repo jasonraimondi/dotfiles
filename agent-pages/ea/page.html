@@ -787,7 +787,7 @@ const PARTS = {
     title: [rich(q.header || q.question), q.escalated ? html`<span class="tag escalated">Your call</span>` : null],
     body: [
       html`<p>${rich(q.question)}</p>`,
-      html`<${Figures} contexts=${view.contexts[key]} />`,
+      html`<${Figures} item=${key} contexts=${view.contexts[key]} />`,
       q.panel ? html`<${PanelAnswers} panel=${q.panel} />` : null,
       q.draft ? html`<${Message} answer=${answer} />` : null,
     ],
@@ -801,7 +801,7 @@ const PARTS = {
     title: rich(c.title),
     body: [
       c.detail ? html`<p>${rich(c.detail)}</p>` : null,
-      html`<${Figures} contexts=${view.contexts[key]} />`,
+      html`<${Figures} item=${key} contexts=${view.contexts[key]} />`,
       html`<p class="proposal"><span class="label">Proposal</span>${rich(c.proposal)}</p>`,
     ],
     legend: 'Your response',
@@ -813,7 +813,7 @@ const PARTS = {
     title: rich(a.text),
     body: [
       a.detail ? html`<p>${rich(a.detail)}</p>` : null,
-      html`<${Figures} contexts=${view.contexts[key]} />`,
+      html`<${Figures} item=${key} contexts=${view.contexts[key]} />`,
       a.message || answer?.edit ? html`<${Message} answer=${answer} />` : null,
       a.command
         ? html`<div class="command"><pre>${a.command}</pre><${CopyButton} label="Copy" name="Copy the command" text=${a.command} /></div>`
@@ -1565,7 +1565,7 @@ function Workstream({ ws }) {
   const vetoes = settled.filter((answer) => answer.picked.length > 0).length;
   const related = relatedLists(ws);
   const links = ws.sources.filter((s) => s.url);
-  const figures = html`<${Figures} contexts=${view.contexts[ws.id]} />`;
+  const figures = html`<${Figures} item=${ws.id} contexts=${view.contexts[ws.id]} />`;
   // Not whether one is open: the last answer would then move the picture.
   const hasItems = own.length > settled.length;
   const row = (label, text) => html`<dt>${label}</dt><dd>${rich(text)}</dd>`;

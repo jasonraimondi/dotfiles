@@ -7,7 +7,7 @@ import { InputError, isRecord } from '../http.mts';
 import { isTicketNumber } from '../linear.mts';
 import { hasHidden } from '../message.mjs';
 import { finalTicket, ME, NOBODY, peopleOf, readTicket } from '../new-ticket.mjs';
-import { isPicture, type Picture, picture } from '../pictures.mts';
+import { isMedia, type Media, media } from '../pictures.mts';
 import { type Question, strict } from '../question.mts';
 import { absent, checked, ignoredFields, list, object, oneOf, optionalFlag, optionalList, optionalText, parse, picked, text, warningLines } from '../schema.mts';
 
@@ -25,7 +25,7 @@ export type Concern = {
   detail: string;
   proposal: string;
   /** Left out when there are none, as in every item and workstream stored before pictures existed. */
-  images?: Picture[];
+  images?: Media[];
 };
 export type Action = {
   id: string;
@@ -34,7 +34,7 @@ export type Action = {
   command: string;
   /** Left out when there is none, so an action stored before messages existed still compares equal. */
   message?: string;
-  images?: Picture[];
+  images?: Media[];
 };
 /** A decision made without the user, shown so they can veto it. */
 type Settled = { id: string; decision: string; reason: string };
@@ -73,7 +73,7 @@ export type Workstream = {
   name: string;
   status: typeof STATUSES[number];
   headline: string;
-  images?: Picture[];
+  images?: Media[];
   nextStep: { goal: string; doneWhen: string; freeze: string } | null;
   tasks: Task[];
   progress: { done: string[]; inFlight: string[]; waitingOnOthers: Waiting[] };
@@ -125,8 +125,8 @@ export const settledKey = (ws: { id: string }, decision: { id: string }) => `${w
 export const figuresOf = (shown: Workstream | Item['item']): Context[] =>
   'context' in shown ? shown.context : shown.images ?? [];
 
-export const picturesOf = (brief: Brief): Picture[] =>
-  brief.workstreams.flatMap((ws) => [ws, ...itemsOf(ws).map((i) => i.item)].flatMap(figuresOf).filter(isPicture));
+export const picturesOf = (brief: Brief): Media[] =>
+  brief.workstreams.flatMap((ws) => [ws, ...itemsOf(ws).map((i) => i.item)].flatMap(figuresOf).filter(isMedia));
 
 /** Finds the texts of the tasks a task still comes after. A dropped task holds nothing up. */
 export function unfinishedNeeds(brief: Brief): (task: Task) => string[] {
@@ -291,7 +291,7 @@ const draftedQuestion = object({
 }));
 
 const figures = {
-  images: optionalList(picture),
+  images: optionalList(media),
   context: absent('is only a field of a question: put pictures in images here'),
 };
 
