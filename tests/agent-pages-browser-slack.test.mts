@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
@@ -31,7 +31,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
       fetch(`${base}slack/api/on`, { method: 'POST', headers: { origin: new URL(root).origin }, body: JSON.stringify({ on }) });
     if (on) await choose(shop, true);
     const open = (options = {}, base = shop) => browser.page(t, `${base}slack/`, options);
-    return { claude, brief, atlasBrief, root, shop, atlas, choose, open };
+    return { pages, claude, brief, atlasBrief, root, shop, atlas, choose, open };
   }
   const openSettings = (t: TestContext, base: string, options = {}) => browser.page(t, `${base}settings`, { ...options, waitForEventSource: false, before: () => {
     // The harness waits for the content of a page with a stream, which this one is not.
@@ -90,12 +90,37 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     assert.equal(claude.starts().length, 1);
   });
 
+  test('an open tab loses the list when the brief of its tenant is moved away, which tells it nothing', async (t) => {
+    const { pages, atlas, choose, open } = await setUp(t, shopDay(), { on: false });
+    await choose(atlas, true);
+    const page = await open({}, atlas);
+    await until(async () => /Not looked yet/.test(await text(page)), true);
+    await check(page);
+    assert.equal((await rows(page)).length, 3);
+    // The tab asks once more by itself, 10 seconds after the look began.
+    await page.until(() => document.querySelector('.top button')!.getAttribute('aria-disabled'), 'false');
+    renameSync(pages.folder('atlas-desk'), pages.folder('moved-desk'));
+    await until(() => page.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
+    assert.deepEqual(await rows(page), []);
+  });
+
   test('the settings of all tenants send the user to one of them, on a narrow phone too', async (t) => {
     const { root, shop } = await setUp(t);
     const all = await openSettings(t, root, { width: 320, touch: true });
     await until(() => all.texts('#slack-where'), ['Slack is set for each tenant. Open one, then its settings.']);
     const shown = (page: Page) => page.eval(() => ['#slack-where', '#slack', '#slack-about'].map((id) => document.querySelector(id)!.checkVisibility()));
     await until(() => shown(all), [true, false, false]);
+    const slow = all.fault('api/on', 'hold');
+    await all.eval(() => location.reload());
+    await slow.hit();
+    assert.deepEqual(await shown(all), [false, false, false], 'nothing is known yet');
+    slow.end();
+    await until(() => shown(all), [true, false, false]);
+    const silent = all.fault('api/on', 'lost-request');
+    await all.eval(() => location.reload());
+    await silent.hit();
+    await all.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
+    assert.deepEqual(await shown(all), [false, false, false], 'no switch that is not there');
     const one = await openSettings(t, shop, { width: 320, touch: true });
     await one.until(() => document.querySelector<HTMLInputElement>('#slack')!.checked, true);
     assert.deepEqual(await shown(one), [false, true, true]);

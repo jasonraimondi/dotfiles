@@ -507,6 +507,72 @@ test('a tenant that the pages no longer list keeps neither the tab nor the list,
   assert.equal(view(ATLAS).seen, null);
 });
 
+/** The inbox with a clock that `pass` moves by one check for tenants that left the pages. */
+function setUpLeaving(t: TestContext, behaviour?: Behaviour) {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  return { ...setUpInbox(t, behaviour), pass: () => t.mock.timers.tick(10_000) };
+}
+
+test('when the last tenant that is on leaves the pages, its look ends without a request, and nothing is kept', async (t) => {
+  const { tenants, inbox, view, claude, told, pass } = setUpLeaving(t, { ...shopDay(), hangAt: 'threads' });
+  inbox.check(SHOP);
+  await until(() => claude.said().length, 2);
+  pass();
+  assert.equal(view().isLooking, true, 'a tenant that is still there keeps its look');
+  tenants.shift();
+  const before = told();
+  pass();
+  await until(() => isAlive(claude.starts()[0].pid), false);
+  assert.equal(told(), before + 1, 'its open tabs hear of it');
+  tenants.unshift('/projects/shop');
+  const { seen, problem, isLooking, canCheck } = view();
+  assert.deepEqual([seen, problem, isLooking, canCheck], [null, null, false, true]);
+});
+
+test('when the last tenant that is on leaves the pages after a look, the list and the proven id are gone without a request', async (t) => {
+  const { tenants, inbox, view, claude, told, settled, pass } = setUpLeaving(t);
+  inbox.check(SHOP);
+  await settled();
+  tenants.shift();
+  const before = told();
+  pass();
+  assert.equal(told(), before + 1, 'its open tabs hear of it');
+  tenants.unshift('/projects/shop');
+  assert.equal(view().seen, null);
+  claude.set({ messages: [], answers: {} });
+  inbox.check(SHOP);
+  await settled();
+  assert.equal(view().seen!.isProven, false);
+  tenants.shift();
+  pass();
+  tenants.unshift('/projects/shop');
+  assert.equal(view().seen, null, 'a later look is watched too');
+});
+
+test('a tenant that turns Slack on right after the last one left the pages starts empty', async (t) => {
+  const { tenants, inbox, view, settled } = setUpLeaving(t);
+  inbox.check(SHOP);
+  await settled();
+  tenants.shift();
+  inbox.choose(ATLAS, true);
+  assert.equal(view(ATLAS).seen, null);
+});
+
+test('one of several tenants that leaves the pages is told to its tabs, and the others keep the list', async (t) => {
+  const { tenants, inbox, view, told, settled, pass } = setUpLeaving(t);
+  inbox.choose(ATLAS, true);
+  inbox.check(SHOP);
+  await settled();
+  tenants.shift();
+  const before = told();
+  pass();
+  assert.equal(told(), before + 1);
+  assert.deepEqual(inbox.view(SHOP), { on: false });
+  assert.equal(view(ATLAS).seen!.threads.length, 5);
+  pass();
+  assert.equal(told(), before + 1, 'no news, no word');
+});
+
 test('the old switch for all repositories turns none on, and the first choice takes it out of the file', async (t) => {
   const { home } = setUp(t);
   const file = join(home, 'slack.json');

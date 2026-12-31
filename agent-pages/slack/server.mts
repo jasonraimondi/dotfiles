@@ -11,6 +11,7 @@ const CHANNEL = 'slack';
 const CHECK_EVERY_MS = 10_000;
 /** A page hears of the end of a look, unless its connection was lost at that moment. */
 const ASK_AGAIN_MS = 10_000;
+const WATCH_EVERY_MS = 10_000;
 
 type Choice = { on: boolean };
 
@@ -47,6 +48,7 @@ export class Inbox {
   #problem: FaultKind | null = null;
   /** The user id that Slack proved, for a week without a message of his own. */
   #me: string | null = null;
+  #watch: NodeJS.Timeout | undefined;
 
   /** `tenants` gives those that the pages list now. */
   constructor(tell: () => void, tenants: () => string[]) {
@@ -78,8 +80,10 @@ export class Inbox {
 
   /** Turns it on or off for one tenant. The last one that turns it off ends a look and forgets the list. */
   choose(key: string, on: boolean): void {
+    // The last one can have left the pages just now, and its list is not for the one that turns it on next.
+    this.#forgetIfOff();
     writeJson(choicesPath(), { ...readChoices(), [key]: { on } satisfies Choice }, 0o600);
-    if (!this.isOn(null)) this.stop();
+    this.#forgetIfOff();
     this.#tell();
   }
 
@@ -89,8 +93,27 @@ export class Inbox {
     if (view.on && view.canCheck) void this.#look();
   }
 
+  #forgetIfOff(): void {
+    if (!this.isOn(null)) this.stop();
+  }
+
+  /** Nothing tells the server or the open tabs that a tenant left the pages, so this looks for it until there is nothing to forget. */
+  #watchTenants(): void {
+    const tenantsOn = () => Object.keys(readChoices()).filter((key) => this.isOn(key)).join();
+    let before = tenantsOn();
+    clearInterval(this.#watch);
+    this.#watch = setInterval(() => {
+      const now = tenantsOn();
+      if (now === before) return;
+      before = now;
+      this.#forgetIfOff();
+      this.#tell();
+    }, WATCH_EVERY_MS).unref();
+  }
+
   /** Ends a look and forgets everything. */
   stop(): void {
+    clearInterval(this.#watch);
     this.#running?.abort();
     this.#running = null;
     this.#seen = null;
@@ -103,6 +126,7 @@ export class Inbox {
     const running = new AbortController();
     this.#running = running;
     this.#askedAt = Date.now();
+    this.#watchTenants();
     this.#tell();
     const began = performance.now();
     const result = await look(running.signal, undefined, this.#me).catch((err: Fault) => err);

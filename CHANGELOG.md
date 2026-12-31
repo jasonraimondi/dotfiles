@@ -4,7 +4,7 @@
 
 The one switch for Slack in the settings of the agent pages is now one for each repository, off at first. The old switch named no repository, so Slack is off everywhere after the update, also where it was on.
 
-Open a repository on the pages, then its settings, and turn on "Show who waits on me here". Every repository that has it on shows the same list. Replace a bookmark of the Slack tab with its new address in that repository.
+Open a repository on the pages, then its settings, and turn on "Show who waits on me here". Every repository that has it on shows the same list. An old bookmark of the Slack tab still works and shows the list under "All tenants".
 
 ## 2026-12-30: the agent pages need an install
 
