@@ -544,6 +544,17 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     assert.match((await make(IDEA, 'Pots', '--not-in-linear')).stderr, /he asked for this ticket in Linear, so nothing was made/);
   });
 
+  test('the place that he picked for an idea does not hold for the idea that it was folded into', async (t) => {
+    const { root, ask, make, send, pages, save } = await setUp(t);
+    await turnOn(root, SHOP);
+    await ask('short', 'linear');
+    const other = await save('second-idea', 'Ferns');
+    assert.equal((await send({ key: 'ferns-on-this-mac', workstream: other, mode: 'ticket', size: 'short', place: 'local', text: 'Ferns' })).status, 200);
+    await pages.brief('desk', workstream(IDEA, decision));
+    await pages.write('desk', { kind: 'fold', workstream: other, into: IDEA });
+    assert.match((await make(IDEA, 'Pots')).stderr, /he asked for this ticket in Linear, so nothing was made/);
+  });
+
   test('an idea with a ticket on this Mac gets one in Linear only after that is canceled and he approves again', async (t) => {
     const desk = await setUp(t);
     const { make, move, tickets, pages } = desk;

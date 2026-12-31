@@ -1644,7 +1644,7 @@ const writeTicket = async (site: Site, req: Request['req']) => {
     const { folded } = conversationsIn(dir, current.brief);
     const mine = messagesIn(dir).filter(({ message }) => [message.workstream, folded[message.workstream]].includes(String(workstream)));
     if (!mine.length) throw new HttpError(404, `the user wrote no request or idea ${String(workstream)} on this desk`);
-    const asked = mine.findLast(({ message }) => message.size)?.message.place;
+    const asked = mine.findLast(({ message }) => message.size && message.workstream === workstream)?.message.place;
     if ((asked ?? defaultPlace(key)) !== 'local' && body.isHere !== true) {
       throw new HttpError(409, `${asked ? 'he asked for this ticket in Linear' : 'Tickets is not set to On this Mac for this repository'}, so nothing was made. When his own words since then ask for a ticket on this Mac, or name no place while Tickets is set to On this Mac, add --here`);
     }
