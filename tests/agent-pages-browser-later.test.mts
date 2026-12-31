@@ -244,6 +244,7 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
     await rested(page);
     await page.click(UNDO);
     await until(() => places(page), ['update']);
+    await rested(page);
     const text = await page.value('[id="a/update/message"]');
     assert.ok(text.includes(' Mine.') && text.includes('Guests can pay.'), text);
 
@@ -252,6 +253,7 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
     await until(() => page.eval(() => document.querySelector<HTMLElement>('.item')!.dataset.state), 'sent');
     await until(() => page.eval(() => document.querySelector<HTMLDetailsElement>('.item')!.open), false);
     await page.click('[id="a/update/summary"]');
+    await until(() => page.texts('.item .tools button'), ['Change']);
     assert.equal(await page.eval((id) => document.querySelector(id)!.checkVisibility(), LATER('a/update')), false, 'an approval that stands is not put off');
     await page.click('.item .tools button', 'Change');
     await page.click('[aria-label="Clear selection"]');
