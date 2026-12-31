@@ -25,8 +25,8 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const brief = await pages.brief('desk', workstream('a'));
     await pages.round('grill', questions('a'));
     const atlasBrief = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
-    const [shop, atlas] = [brief, atlasBrief].map((url) => url.replace(/ea\/.*/, ''));
-    const root = shop.replace(/t\/.*/, '');
+    const [shop, atlas] = [brief, atlasBrief].map((url) => url.replace(/ea\/[^/]+\/$/, ''));
+    const root = shop.replace(/t\/[^/]+\/$/, '');
     const choose = (base: string, on: boolean) =>
       fetch(`${base}slack/api/on`, { method: 'POST', headers: { origin: new URL(root).origin }, body: JSON.stringify({ on }) });
     if (on) await choose(shop, true);
