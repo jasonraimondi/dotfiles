@@ -381,7 +381,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
   const counts: Record<string, number> = {};
   const file = join(scratch, 'brief.json');
   writeFileSync(file, JSON.stringify(brief(action('One'))));
-  const root = ea('brief', join(scratch, 'first'), file).split('\n')[0].replace(/(t\/[^/]+\/)?ea\/.*/, '');
+  const root = ea('brief', join(scratch, 'first'), file).split('\n')[0].replace(/t\/[^/]+\/ea\/.*/, '');
   for (let seed = 1; seed <= 80; seed++) {
     const pick = generator(seed);
     const dir = join(scratch, `desk-${seed}`);

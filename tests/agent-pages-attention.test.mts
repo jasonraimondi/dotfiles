@@ -392,7 +392,7 @@ test('a late answer of hc get about an earlier turn does not replace the answer 
   const [shop, blog] = ['shop', 'blog'].map((name) => makeRepo(join(folder, name)));
   herdr.snapshot(terminal('t1', shop, done));
   herdr.place('t1', shop);
-  herdr.slowGet('t1');
+  const release = herdr.holdGet('t1');
   attention.tabsOpen(1);
   herdr.status('t1', working);
   await until(() => herdr.gets().length, 1);
@@ -404,6 +404,7 @@ test('a late answer of hc get about an earlier turn does not replace the answer 
   }
   await until(() => workingIn(attention), [[blog, 1]]);
   assert.equal(herdr.lateGet(), false);
+  release();
   await until(() => herdr.lateGet(), true);
   await sleep(300);
   assert.deepEqual(workingIn(attention), [[blog, 1]]);

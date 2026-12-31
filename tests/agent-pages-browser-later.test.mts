@@ -294,7 +294,11 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
     const pages = await startPages(t);
     const url = await pages.brief('devices', workstream('a', questions('p', 'q', 'r')));
     const [page, other] = [await browser.page(t, url), await browser.page(t, url)];
-    await Promise.all([page.click(LATER('a/p')), other.click(LATER('a/p'))]);
+    // Both are pressed before either page hears of the other press, which would fold the button away or turn it into one that takes back.
+    const presses = [page, other].map((shown) => shown.fault('api/later', 'hold'));
+    for (const shown of [page, other]) await shown.click(LATER('a/p'));
+    for (const press of presses) await press.hit();
+    for (const press of presses) press.end();
     for (const shown of [page, other]) await until(() => places(shown), ['line p', 'q', 'r', 'later p']);
     await rested(page);
     await page.click(UNDO);
@@ -533,7 +537,7 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
       assert.equal(res.status, 200);
     };
     const later = (desk: string, key: string, on = true) => post(desk, 'later', { key, on });
-    return { pages, harbour, old, post, later, list: (desk: string) => desk.replace(/ea\/.*$/, 'later/') };
+    return { pages, harbour, old, post, later, list: (desk: string) => desk.replace(/ea\/[^/]+\/$/, 'later/') };
   }
   const rows = (page: Page) => page.texts('.put-off li');
   const tab = (page: Page) => page.eval(() => {
@@ -580,7 +584,8 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
     await until(() => tab(page), ['Later 2', null, false]);
     await page.tap('#pages a:last-child');
     await until(async () => (await rows(page)).length, 2);
-    assert.equal(await page.eval(() => document.querySelector('#tenant')!.textContent), 'harbour', 'he stays in the repository');
+    // The header has its own requests, so it can come after the rows. He stays in the repository.
+    await page.until(() => document.querySelector('#tenant')?.textContent, 'harbour');
 
     await page.tap('.put-off section:last-child li a');
     await until(() => place(page), ['boats/f/summary', true, 'harbour']);
@@ -632,7 +637,7 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
     const later = (id: string, on: boolean) =>
       fetch(`${url}api/later`, { method: 'POST', headers: { origin: new URL(url).origin }, body: JSON.stringify({ brief: 1, key: `boats/${id}`, on }) });
     for (const id of ids) await later(id, true);
-    const page = await browser.page(t, url.replace(/ea\/.*$/, 'later/'), PHONE);
+    const page = await browser.page(t, url.replace(/ea\/[^/]+\/$/, 'later/'), PHONE);
     const top = () => page.eval(() => Math.round(scrollY));
     const goAndReturn = async () => {
       await page.eval(() => scrollTo(0, 1200));
@@ -716,7 +721,7 @@ describe('the list of what the user put off, in a browser', { concurrency: 4, sk
 
   test('has room for every tab with numbers of two digits, and each is wide enough for a finger', async (t) => {
     const { harbour, list } = await setUp(t);
-    await fetch(harbour.replace(/ea\/.*$/, 'slack/api/on'), { method: 'POST', headers: { origin: new URL(harbour).origin }, body: '{"on":true}' });
+    await fetch(harbour.replace(/ea\/[^/]+\/$/, 'slack/api/on'), { method: 'POST', headers: { origin: new URL(harbour).origin }, body: '{"on":true}' });
     for (const url of [harbour, list(harbour)]) {
       for (const size of [{ width: 1280 }, { width: 768 }, { width: 768, touch: true }, PHONE, { ...PHONE, width: 320 }]) {
         const page = await browser.page(t, url, {
