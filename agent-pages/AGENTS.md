@@ -21,9 +21,9 @@ Each suite is named for what it covers, so run the one for your area alone while
 
 ## Pages and the server
 
-`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`.
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
 
-To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session.
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that belongs to no tenant sets `isShared`: its tab leads to one address from everywhere, and no tenant opens on it.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
 
@@ -58,7 +58,7 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Two choices count on every device, so the server keeps them: Linear, for each tenant, and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear, for each tenant, Slack, for all of them (`slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
 
 ## Blocked and working agents
 
@@ -111,6 +111,20 @@ The label `ea.handover` of a terminal tells the EA after handover `h` from the o
 The switch at the top of a brief is `parallel.json` in the desk, which only a page sets. `parallel.told.json` holds what a `wait` told the EA of the desk, so `ea-page wait` prints only a change that lasts, and an EA that starts later learns the choice from `ea-page next`. When `next` says that it is on, it leaves `parallel.said.json`, so that the EA also hears when it goes off. An EA that is asked to hand over hears nothing of it, because it may start nothing more, and the fresh one does.
 
 Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
+
+## Who waits in Slack (`slack/`)
+
+`slack/server.mts` holds the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now". The model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
+
+Five rules hold there:
+
+- "Nothing waits" needs a whole look: each search made with the exact input and answered in the known form, no further page, and each picked thread read to its end. The model answers in good form even when it had no Slack or a call was refused, so its answer proves nothing. A doubt about a search is a `Fault`, and one about a thread makes it `unread`.
+- The process gets the two tools that read, and the server checks that before its first message. When the connector gets a new tool, each look stops with `changed` until you add the tool to `DENIED`.
+- The arguments and the environment of the process hold only values that the server made.
+- Text from Slack stays in memory: the raw answers for one look, the list until the next one. A file, a log line, another route and `/` get none of it.
+- Every way out of a look ends the process with `SIGKILL`, a signal to the server included, because one that hangs ignores the end of its input.
+
+In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), which speaks the lines of Claude Code over an invented workspace. The harness puts a `claude` that does nothing on the `PATH`, so no test reaches the real one. `startPages` ends whatever a server leaves behind, so a test for a leaked process starts its server by itself.
 
 ## Linear tickets (`linear.mts`)
 

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dcdcdd">
+<title>Slack</title>
+<script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<link rel="stylesheet" href="../base.css">
+<style>
+@layer page {
+  h1, h2, p, ul { margin: 0; }
+  :root { scroll-padding-block-start: calc(var(--attention-h) + var(--banners-h) + 0.5rem); }
+  /* Nothing here opens a list on a narrow screen, so its header scrolls away whole. */
+  .sidebar { position: static; }
+  #attention { top: 0; }
+  .app-banners { inset-block-start: var(--attention-h); }
+
+  .inbox { width: 100%; max-width: calc(46rem + 2 * var(--gutter)); padding: 1.25rem var(--gutter) 2rem; }
+  h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .notes, .facts { font-size: var(--small); color: var(--muted); }
+  .problem { margin-block-start: 0.75rem; padding: 0.6rem 0.75rem; border: 1px solid var(--warn); border-radius: 6px; font-size: var(--fs-note); }
+  .problem strong { color: var(--warn); }
+  .problem code { white-space: nowrap; }
+  .none { margin-block-start: 1.4rem; font-size: var(--fs-lead); }
+  .more { margin-block-start: 0.75rem; font-size: var(--fs-note); font-weight: 600; color: var(--warn); }
+  h2 { margin-block: 1.4rem 0.4rem; font-size: var(--fs); font-weight: 600; }
+  .inbox ul { padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 6px; }
+  .inbox li { display: grid; gap: 0.3rem; padding: 0.7rem 0.75rem; }
+  .inbox li + li { border-block-start: 1px solid var(--line-soft); }
+  .facts { display: flex; flex-wrap: wrap; gap: 0 0.6rem; }
+  .facts strong { color: var(--text); font-weight: 600; }
+  .facts .age { margin-inline-start: auto; }
+  .inbox li a { justify-self: start; }
+  details { margin-block-start: 1.4rem; }
+  summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; font-size: var(--fs-note); color: var(--muted); cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+  summary::before { content: '▸'; flex: none; width: 0.7em; }
+  [open] > summary::before { content: '▾'; }
+  .foot { margin-block-start: 1.4rem; }
+
+  #groups { display: none; }
+  @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    .sidebar { position: sticky; }
+    #groups { display: block; }
+    #groups a { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0.75rem; color: inherit; text-decoration: none; border-block-end: 1px solid var(--line-soft); }
+    #groups a:focus-visible { outline-offset: -2px; }
+  }
+  @media (hover: hover) {
+    #groups a:hover { background: var(--hover); }
+    summary:hover { background: var(--hover); }
+  }
+  @media (pointer: coarse) {
+    #groups a, summary { padding-block: 0.7rem; }
+    .inbox li a { padding-block: 0.65rem; margin-block-end: -0.35rem; }
+  }
+}
+</style>
+</head>
+<body class="app-shell">
+<a class="skip-link" href="#main">Skip to main content</a>
+<nav id="tenants" aria-label="Tenants"></nav>
+<div class="sidebar">
+  <header id="page-header"></header>
+  <nav id="groups" aria-label="Threads"></nav>
+</div>
+<section id="attention" aria-label="Blocked agents" hidden></section>
+<main id="main" tabindex="-1"></main>
+<script type="importmap">
+{ "imports": { "preact": "../vendor/preact.mjs", "preact/hooks": "../vendor/hooks.mjs", "htm": "../vendor/htm.mjs" } }
+</script>
+<script type="module">
+import { render } from 'preact';
+import { refreshAttention } from '../attention.js';
+import { clockTime, duration } from '../ea/conversation.js';
+import { refreshPages } from '../pages.js';
+import { ANSWER_MS, askLater, connectEvents, ConnectionBanner, follow, html, request } from '../ui.js';
+
+const TICK_MS = 30_000;
+/** From this age on, the page says of a list when it was true. */
+const OLD_MS = 30 * 60_000;
+
+const $ = (selector) => document.querySelector(selector);
+
+let view = null;
+let gotAt = 0;
+let loadError = '';
+let isPressed = false;
+let pressError = '';
+let isFoldOpen = false;
+let connectionStatus = 'connecting';
+let updateAvailable = false;
+// An answer that comes after a newer one says nothing new.
+let asked = 0;
+let shown = 0;
+
+async function take(ask) {
+  const number = ++asked;
+  const next = await ask;
+  if (number < shown) return;
+  shown = number;
+  view = next;
+  gotAt = Date.now();
+  loadError = pressError = '';
+  draw();
+  loadLater(view.askAgainIn);
+}
+
+const loadLater = askLater(async () => {
+  try {
+    await take(request('api/view'));
+  } catch (err) {
+    loadError = err.message;
+    draw();
+    throw err;
+  }
+});
+
+async function check() {
+  if (isPressed || !view.links.check) return;
+  isPressed = true;
+  pressError = '';
+  draw();
+  try {
+    await take(follow(view.links.check, {}, AbortSignal.timeout(ANSWER_MS)));
+  } catch (err) {
+    pressError = `Slack was not checked: ${err.message}.`;
+  }
+  isPressed = false;
+  draw();
+}
+
+const isBusy = () => isPressed || view.isLooking;
+
+/** The time on the clock of the server. */
+const now = () => view.now + Date.now() - gotAt;
+
+const RETRY = 'Then try again here.';
+const PROBLEMS = {
+  signedOut: () => html`<strong>Claude is signed out of Slack.</strong> On your Mac, open <code>claude</code>, enter <code>/mcp</code>, choose Slack and sign in. ${RETRY}`,
+  claudeSignedOut: () => html`<strong>Claude is signed out on your Mac.</strong> Open <code>claude</code> there and sign in. ${RETRY}`,
+  missing: () => html`<strong>The server does not find <code>claude</code>.</strong> Install Claude Code on your Mac. ${RETRY}`,
+  changed: () => html`<strong>The Slack connector has changed.</strong> The pages need an update before they read Slack again.`,
+  slow: () => html`<strong>The look took too long.</strong> Try again.`,
+  unconnected: () => html`<strong>Slack could not be read.</strong> Claude did not reach it.`,
+  searches: () => html`<strong>Slack could not be read.</strong> The searches were not complete.`,
+  answer: () => html`<strong>Slack could not be read.</strong> Claude did not do what the pages asked.`,
+  refused: () => html`<strong>Slack could not be read.</strong> Claude gave an error. The limit of your plan can be the reason.`,
+  ended: () => html`<strong>Slack could not be read.</strong> Claude stopped before the end.`,
+};
+
+const Thread = ({ thread: { from, where, at, url, state, line } }) => html`
+  <li>
+    <p class="facts"><strong>${from}</strong><span>${where}</span><span class="age">${duration(Math.max(now() - at, 0))} ago</span></p>
+    ${state === 'waits' ? html`<p>${line ?? 'Open it in Slack to read it.'}</p>` : null}
+    <a href=${url} target="_blank" rel="noreferrer">Open in Slack</a>
+  </li>
+`;
+const List = ({ threads }) => html`<ul>${threads.map((thread) => html`<${Thread} key=${thread.id} thread=${thread} />`)}</ul>`;
+
+const count = (n) => `${n} ${n === 1 ? 'thread was' : 'threads were'}`;
+
+/** What the list shows, in the words for its age. */
+function groups() {
+  const { seen, problem } = view;
+  const of = (state) => seen.threads.filter((thread) => thread.state === state);
+  const isOld = problem !== null || now() - seen.at >= OLD_MS;
+  const [waiting, unread, calm] = ['waits', 'unread', 'calm'].map(of);
+  return { waiting, unread, calm, isOld, isWhole: !seen.hasMore && unread.length === 0, time: clockTime(seen.at) };
+}
+
+function Seen() {
+  const { waiting, unread, calm, isOld, isWhole, time } = groups();
+  const more = [view.seen.hasMore && 'Slack had more than one look takes', unread.length > 0 && `${count(unread.length)} not read`].filter(Boolean);
+  const none = !isWhole ? 'No thread that was read waits on you, but the look did not cover all.'
+    : isOld || isBusy() ? `At ${time}, nothing waited on you.`
+    : 'Nothing waits on you.';
+  return html`
+    ${waiting.length ? html`
+      <h2 id="waiting">${isOld ? `Waited on you at ${time}` : 'Waiting on you'} (${waiting.length})</h2>
+      <${List} threads=${waiting} />
+    ` : html`<p id="waiting" class="none">${none}</p>`}
+    ${isWhole ? null : html`<p class="more">There can be more: ${more.join(', and ')}.</p>`}
+    ${unread.length ? html`<h2 id="unread">Not read (${unread.length})</h2><${List} threads=${unread} />` : null}
+    ${calm.length ? html`
+      <details id="calm" open=${isFoldOpen} onToggle=${(e) => { isFoldOpen = e.currentTarget.open; }}>
+        <summary>Read, not waiting on you (${calm.length})</summary>
+        <${List} threads=${calm} />
+      </details>
+    ` : null}
+  `;
+}
+
+function Inbox() {
+  if (!view) return html`<h1>Slack</h1><p class="notes" role="status">${loadError ? `This cannot be shown now: ${loadError}. Trying again…` : 'Loading…'}</p>`;
+  if (!view.on) return html`<h1>Slack</h1><p class="none">Slack is off. <a href=${view.links.settings.href}>Turn it on in Settings</a>.</p>`;
+  const { seen, problem } = view;
+  const age = seen ? now() - seen.at : 0;
+  const line = isBusy() ? `Looking in Slack… ${seen ? `This is from ${clockTime(seen.at)}.` : 'This takes about 20 seconds.'}`
+    : !seen ? (problem ? 'No list yet.' : 'Not looked yet.')
+    : problem !== null || age >= OLD_MS ? `Last looked at ${clockTime(seen.at)}, ${duration(age)} ago.`
+    : `Looked ${duration(age)} ago, at the last 7 days.`;
+  return html`
+    <div class="top">
+      <h1>Slack</h1>
+      <button type="button" aria-disabled=${isBusy() || !view.links.check} onClick=${check}>${problem && !isBusy() ? 'Try again' : 'Check now'}</button>
+    </div>
+    <p class="notes" role="status">${line}</p>
+    <div role="status">${isBusy() ? null : pressError ? html`<p class="problem"><strong>${pressError}</strong></p>`
+      : problem ? html`<p class="problem">${PROBLEMS[problem]()}${seen ? ' The list below is old.' : ''}</p>` : null}</div>
+    ${seen ? html`<${Seen} />` : null}
+    <p class="notes foot">Direct messages, mentions of you, and threads you wrote in. Mentions of a group, @here and @channel are not found.</p>
+  `;
+}
+
+function Groups() {
+  if (!view?.on || !view.seen) return null;
+  const { waiting, unread, calm, isOld } = groups();
+  const row = (id, name, threads) => (threads.length ? html`<a href=${`#${id}`}><span>${name}</span><span class="count">${threads.length}</span></a>` : null);
+  return html`${row('waiting', isOld ? 'Waited on you' : 'Waiting on you', waiting)}${row('unread', 'Not read', unread)}${row('calm', 'Read, not waiting', calm)}`;
+}
+
+function draw() {
+  render(html`
+    <${ConnectionBanner} status=${connectionStatus} hasContent=${false} isUnsaved=${false} updateAvailable=${updateAvailable} />
+    <div class="inbox">${Inbox()}</div>
+  `, $('#main'));
+  render(html`<${Groups} />`, $('#groups'));
+}
+
+$('#groups').addEventListener('click', (e) => {
+  if (!e.target.closest('[href="#calm"]')) return;
+  isFoldOpen = true;
+  draw();
+});
+setInterval(() => { if (!document.hidden && view?.on) draw(); }, TICK_MS);
+
+draw();
+const refresh = () => { loadLater(0); refreshPages(); refreshAttention(); };
+connectEvents({
+  channel: 'slack',
+  onOpen: refresh,
+  onLinks: refresh,
+  onMessage: () => loadLater(0),
+  onWake: refresh,
+  onStatus: (next) => { connectionStatus = next; draw(); },
+  onUpdate: (available) => { updateAvailable = available; draw(); },
+});
+</script>
+</body>
+</html>

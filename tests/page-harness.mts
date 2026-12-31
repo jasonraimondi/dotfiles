@@ -789,7 +789,7 @@ async function openPage(
       onEventSource = () => reconnected.resolve();
       await send('Page.reload');
       await within(reconnected.promise, 'the event stream after reload');
-      await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
+      await page.until(() => document.querySelector('main .round, main .workstream, main .new-request, main .inbox') !== null, true);
     },
     async type(text) {
       for (const key of text) {
@@ -816,7 +816,7 @@ async function openPage(
   };
   // Before this the page would miss what another page or a push changes.
   if (waitForEventSource) await within(connected.promise, 'the event stream of the page');
-  await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
+  await page.until(() => document.querySelector('main .round, main .workstream, main .new-request, main .inbox') !== null, true);
   return page;
 }
 

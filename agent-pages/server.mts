@@ -183,8 +183,12 @@ export type Page = {
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
+  /** Whether it is one page for all tenants. Its tab leads out of a tenant, and no tenant opens on it. */
+  isShared?: boolean;
   /** Runs once, when the server starts. */
   run?(tabs: Tabs): void;
+  /** Runs once, before the server ends because it was asked to. */
+  stop?(): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
   waiting(tenant: string | null): number | null;
   /** How many tasks of a tenant are in progress. */
@@ -250,7 +254,7 @@ export async function serve(pages: Page[]): Promise<void> {
 
   const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
   // A tenant opens on the first page that has something to show: its brief, else its grills.
-  const landing = (key: string | null) => pages.find((p) => p.waiting(key) !== null)?.mount ?? '';
+  const landing = (key: string | null) => pages.find((p) => !p.isShared && p.waiting(key) !== null)?.mount ?? '';
   /**
    * Gives the agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists.
    * It is made for one request, because it keeps what it read of the briefs and grills.
@@ -306,9 +310,9 @@ export async function serve(pages: Page[]): Promise<void> {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
       return sendJson(
         res,
-        pages.flatMap(({ name, mount, waiting, canBegin }) => {
+        pages.flatMap(({ name, mount, isShared, waiting, canBegin }) => {
           const n = waiting(tenant) ?? (owner && canBegin?.(owner) ? 0 : null);
-          return n === null ? [] : [{ name, href: base + mount, waiting: n }];
+          return n === null ? [] : [{ name, href: (isShared ? prefix : base) + mount, waiting: n }];
         }),
       );
     }
@@ -450,6 +454,7 @@ export async function serve(pages: Page[]): Promise<void> {
       if (res.writableFinished) closeIdle();
       tabs.close();
       attention.stop();
+      for (const page of pages) page.stop?.();
       const force = setTimeout(() => process.exit(0), 1_500);
       force.unref();
       server.close(() => process.exit(0));

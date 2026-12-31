@@ -91,6 +91,9 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   return value;
 }
 
+/** Only a page that this server served may start a program, so unlike for other writes a missing origin is refused too. The server has checked that it matches. */
+export const fromPage = ({ headers }: IncomingMessage) => headers.origin !== undefined;
+
 export function sendJson(res: ServerResponse, value: unknown, headers?: Record<string, string>, status = 200): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
   res.end(JSON.stringify(value));
