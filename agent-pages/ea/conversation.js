@@ -3,7 +3,7 @@ import { useRef, useState } from 'preact/hooks';
 import { blocks } from '../message.mjs';
 import { AttachmentChips, elements, failedLine, follow, html, insertMarker, newKey, removeMarker, rich, uploadAttachment } from '../ui.js';
 
-const MODES = {
+export const MODES = {
   auto: { label: 'Auto', hint: 'Your EA does what your words ask, and no more.' },
   brainstorm: { label: 'Brainstorm', hint: 'Talk the idea through. Nothing gets built.' },
   research: { label: 'Research', hint: 'Look into it and report. Nothing gets built.' },
@@ -271,6 +271,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
         <div class="by">
           <strong>${line.from === 'user' ? 'You' : 'Your EA'}</strong>
           ${line.ticket ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : null}
+          ${line.thread ? html`<a class="tag" href=${line.thread.url} target="_blank" rel="noreferrer">Slack thread</a>` : null}
           ${line.isPlan ? html`<span class="tag">${MODES.plan.label}</span>` : null}
           ${line.size ? html`<span class="tag">${MODES.ticket.label}</span>` : null}
           ${line.mode && line.mode !== 'auto' ? html`<span class="tag">${MODES[line.mode].label}</span>` : null}
