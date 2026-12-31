@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,14 @@ const drafting = (changes: object = {}, { question = {}, ...extra }: { question?
   questions: [{ id: 'ticket', header: 'New ticket', question: 'Create this ticket?', draft: { ...TICKET, teams, ...changes }, ...question }],
   ...extra,
 });
+/** What a shell hands to `linear`, in each shell that an agent types its commands in. */
+function argsIn(file: string): string[][] {
+  const shells = [['bash'], ['zsh', '-f'], ['zsh', '-f', '-o', 'rcquotes', '-o', 'shwordsplit']]
+    .filter(([shell]) => !spawnSync(shell, ['-c', ':']).error);
+  assert.ok(shells.length);
+  return shells.map(([shell, ...flags]) => execFileSync(shell,
+    [...flags, '-c', `. "$1" && printf '%s\\0' "\${args[@]}"`, 'sh', file], { encoding: 'utf8' }).split('\0').slice(0, -1));
+}
 const shownOf = (changes: Partial<typeof TICKET> = {}) => writeTicket({ ...TICKET, ...changes });
 
 /** A desk with one saved idea, in a repository that uses Linear unless `isOff`. */
@@ -160,13 +168,52 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
       await pages.brief('desk', drafting());
       await handled(2);
       assert.equal((await send('message', { key: 'about-the-draft', workstream: IDEA, mode: 'auto', text: 'Use the other team' })).status, 200);
+      assert.deepEqual([2, 3].map((n) => pages.submission('desk', n).submission.message.isNew), [false, false]);
       assert.deepEqual(await ideas(), [[IDEA, 'card', 1]]);
       await pages.brief('desk', workstream('api', decision));
+      const words = async () => (await view()).saved[0].words.map(({ text, state }: any) => [text, state]);
+      assert.deepEqual(await words(), [['Use the other team', 'sent']], 'his words stay in sight without the card');
       await handled(3);
-      assert.deepEqual([await ideas(), (await view()).offBrief], [[[IDEA, undefined, 1]], []]);
+      assert.deepEqual([await ideas(), await words(), (await view()).offBrief], [[[IDEA, undefined, 1]], [['Use the other team', 'acted']], []]);
       await send('message', { ...start, workstream: IDEA, text: 'Pot sizes' });
       assert.deepEqual([await ideas(), pages.submission('desk', 4).submission.message.isNew], [[], true]);
     }
+  });
+
+  test('an idea that he had built in his own words is no idea any more, with its card and after it', async (t) => {
+    const { make, ideas, handled, pages, send, view } = await setUp(t);
+    await make();
+    await pages.brief('desk', drafting());
+    await handled(2);
+    await send('message', { key: 'just-build-it', workstream: IDEA, mode: 'auto', text: 'No ticket needed, just build it' });
+    const built = (state: string, status: string) => workstream(IDEA, { status, tasks: [{ id: 'build', text: 'Build it', state }] });
+    await pages.brief('desk', built('doing', 'in-progress'));
+    await handled(3);
+    assert.deepEqual([await ideas(), (await make({ key: `ticket-${IDEA}-1` })).status], [[], 409]);
+    await pages.brief('desk', built('done', 'done'));
+    await pages.brief('desk', workstream('api', decision));
+    assert.deepEqual([await ideas(), (await view()).offBrief.map(({ id }: any) => id)], [[], [IDEA]]);
+  });
+
+  test('a card that an idea was folded into is no idea, and an idea stays one', async (t) => {
+    const { make, ideas, handled, pages, send, view } = await setUp(t);
+    const api = workstream('api', decision);
+    const fold = (from: string, into: string) => pages.write('desk', { kind: 'fold', workstream: from, into });
+    await make();
+    await fold(IDEA, 'api');
+    await handled(2);
+    assert.deepEqual(await ideas(), []);
+    await pages.brief('desk', workstream('other'));
+    assert.deepEqual([(await ideas()).filter(([id]: string[]) => id === 'api')], [[]]);
+
+    await send('message', { key: 'second-idea', mode: 'later', text: 'Pot colors' });
+    await send('message', { key: 'third-idea', mode: 'later', text: 'Pot colours' });
+    await make({ key: 'ticket-of-second', workstream: 'request-3' });
+    await pages.brief('desk', api, workstream('request-3', { name: 'Pot colors' }));
+    await fold('request-4', 'request-3');
+    await pages.brief('desk', api);
+    const [idea] = (await view()).saved;
+    assert.deepEqual([idea.workstream, idea.text, idea.words.map(({ text }: any) => text)], ['request-3', 'Pot colors', ['Pot colours']]);
   });
 
   test('once the ticket exists the idea leaves the list, and a done card holds the ticket and no difference', async (t) => {
@@ -208,17 +255,47 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
   test('the approved files hold his title and text, byte for byte, with the team, state and person he picked', async (t) => {
     const { pages, save, submit, approved, answer, out } = await setUp(t);
     await pages.brief('desk', drafting());
-    const mine = { title: 'Show “pot” sizes $(id) `x`', team: 'WARE', state: 'Icebox', person: 'Nobody', text: '  Mine.  \n\n\ttab' };
+    const mine = { title: '--team=SHOP Kim\'s “pot” "sizes" $(id) `x` \\ !! é e\u0301', team: 'WARE', state: 'Icebox', person: 'Nobody', text: '  Mine.  \n\n\ttab' };
     assert.equal(await save({ picked: [CREATE], edit: { text: writeTicket(mine), newer: false } }), 200);
     assert.equal((await submit(writeTicket(mine))).status, 200);
     assert.deepEqual(answer(2).approved, mine);
     const look = await approved(2);
     assert.equal(look.code, 0, look.stderr);
-    const { file, titleFile, ...rest } = look.found;
+    const { file, argsFile, ...rest } = look.found;
     const { title, team, state, person } = mine;
     assert.deepEqual([rest, readdirSync(out)], [{ title, team, state, person }, []], 'a look takes nothing');
     assert.equal((await approved(2, '--create')).code, 0);
-    assert.deepEqual([readFileSync(titleFile), readFileSync(file)], [Buffer.from(mine.title), Buffer.from(mine.text)]);
+    assert.deepEqual(readFileSync(file), Buffer.from(mine.text));
+    for (const args of argsIn(argsFile)) {
+      assert.deepEqual(args, [`--title=${mine.title}`, `--description-file=${file}`, '--team=WARE', '--state=Icebox', '--no-use-default-template', '--no-input']);
+    }
+  });
+
+  test('a person and a state reach the command whole, and no shell runs a part of them', async (t) => {
+    const { pages, save, submit, approved } = await setUp(t);
+    const states = ["Won't do $(id) `id`", 'In Review'];
+    for (const [i, [person, state, assignee]] of ([['Kim Park', states[0], 'Kim Park'], ["Sam O'Lee; id", states[1], "Sam O'Lee; id"], ['Me', states[1], '@me']] as const).entries()) {
+      const draft = { title: `Pot ${i}`, person, state, teams: [{ key: 'SHOP', name: 'Shop', states, people: ['Kim Park', "Sam O'Lee; id"] }] };
+      await pages.brief('desk', drafting(draft, { question: { question: `Create pot ${i}?` } }));
+      await save({ picked: [CREATE] });
+      assert.equal((await submit(shownOf({ title: draft.title, person, state }))).status, 200);
+      const { found, stderr } = await approved(i + 2, '--create');
+      assert.ok(found, stderr);
+      for (const args of argsIn(found.argsFile)) assert.deepEqual(args.slice(3, 5), [`--state=${state}`, `--assignee=${assignee}`]);
+      await pages.write('desk', { kind: 'progress', workstream: IDEA, text: 'Not created.', handled: [i + 2] });
+      await pages.brief('desk', workstream('api', decision));
+    }
+  });
+
+  test('a folder that is not there leaves the approval as it was', async (t) => {
+    const { pages, save, submit, cli, dir, out } = await setUp(t);
+    await pages.brief('desk', drafting());
+    await save({ picked: [CREATE] });
+    await submit(shownOf());
+    const later = join(out, 'later');
+    for (const flags of [[], ['--create']]) assert.match((await cli('approved', dir, '2', KEY, later, ...flags)).stderr, /no such file or directory/);
+    mkdirSync(later);
+    assert.equal((await cli('approved', dir, '2', KEY, later, '--create')).code, 0);
   });
 
   test('a title or text that differs by one character from the page is refused, and so is what no team offers', async (t) => {
@@ -242,18 +319,20 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
   });
 
   test('an approval gives its files once, so a create whose reply was lost has no second try', async (t) => {
-    const { pages, save, submit, approved, out, view, handled } = await setUp(t);
+    const { pages, save, submit, approved, out, view, handled, send, cli, dir } = await setUp(t);
     await pages.brief('desk', drafting());
     await save({ picked: [CREATE] });
     await submit(shownOf());
     const runs = await Promise.all([approved(2, '--create'), approved(2, '--create')]);
     assert.deepEqual(runs.map(({ code }) => code).sort(), [0, 1]);
-    assert.throws(() => takeApproval(pages.folder('desk'), 2, KEY), /another run has just taken this approval/);
+    assert.throws(() => takeApproval(pages.folder('desk'), 2, KEY, 'x'), /another run has just taken this approval/);
     const refused = async (n: number) => {
       for (const flags of [[], ['--create']]) {
         const { code, stderr } = await approved(n, ...flags);
         assert.deepEqual([code, readdirSync(out).filter((name) => name.startsWith(`${n}+`))], [1, []]);
-        assert.match(stderr, /create began already.*Create nothing/);
+        assert.match(stderr, /create began already[^]*Create nothing/);
+        const [, title] = /--variable 'title=@([^']+)'/.exec(stderr)!;
+        assert.equal(readFileSync(title, 'utf8'), TICKET.title, 'it says how to find the ticket');
       }
     };
     await refused(2);
@@ -261,12 +340,18 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
     await save({ picked: [CREATE], edit: { text: shownOf({ title: 'Other' }), newer: false }, reopened: (await view()).sent[KEY].at });
     assert.equal((await submit(shownOf({ title: 'Other' }))).status, 200);
     await refused(3);
-    await pages.brief('desk', drafting({}, { question: { question: 'The first try failed, and Linear has no such ticket. Create it now?' } }));
-    await save({ picked: [CREATE] });
-    assert.equal((await submit(shownOf())).status, 200);
-    assert.equal((await approved(4, '--create')).code, 0);
+    // Neither other words nor another id lets a second create through while nothing says what came of the first.
+    await pages.brief('desk', drafting({}, { question: { id: 'again', question: 'The first try failed, and Linear has no such ticket. Create it now?' } }));
+    const again = `${IDEA}/again`;
+    await save({ key: again, picked: [CREATE] });
+    assert.equal((await send('submit', { brief: 3, approves: { [again]: shownOf() } })).status, 200);
+    const create = () => cli('approved', dir, '4', again, out, '--create');
+    assert.match((await create()).stderr, /create began already on the approval in submission 2[^]*Create nothing/);
+    await handled(2);
+    await refused(3);
+    assert.equal((await create()).code, 0);
     await handled(4);
-    assert.match((await approved(4)).stderr, /handled\. Whether its new ticket was created/);
+    assert.match((await cli('approved', dir, '4', again, out)).stderr, /create began already on the approval in submission 4/);
   });
 
   test('a changed draft ends the approval of the one before', async (t) => {

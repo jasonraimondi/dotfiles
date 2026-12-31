@@ -152,9 +152,9 @@
   /* A ligature of the code font can draw `!=` as another character, and `pre-wrap` hides a run of spaces at the end of a line. */
   .message .fields { display: flex; flex-wrap: wrap; gap: 0.4rem 1rem; margin: 0; padding: 0.4rem 0.75rem; border-block-end: 1px solid var(--line-soft); }
   .message .fields > * { display: grid; min-width: 0; font-size: var(--fs-note); overflow-wrap: anywhere; }
-  .message .fields select { max-width: 100%; }
-  .message :is(.fields select, .title-line input) { font-size: var(--fs); }
+  .message .fields select { max-width: 100%; font-size: var(--fs); }
   .message .title-line { display: grid; padding: 0.4rem 0.75rem; border-block-end: 1px solid var(--line-soft); }
+  .message .title-line textarea { padding: 0.4rem; border: 1px solid var(--edge); border-radius: var(--radius); }
   .message .title-line .as-written { margin: 0; padding: 0; font-weight: 600; background: none; }
   .message .as-written { font-variant-ligatures: none; white-space: break-spaces; }
   .message pre code { padding: 0; font: inherit; background: none; }
@@ -206,7 +206,7 @@
   .composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.4rem 0.2rem; }
   .composer-tools > :last-child { margin-inline-start: auto; }
   .saved-ideas .composer-tools > .delivery { flex: 1 0 100%; }
-  :is(.composer, .saved-ideas, .fields) select, .title-line input { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--edge); border-radius: var(--radius); }
+  :is(.composer, .saved-ideas, .fields) select { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--edge); border-radius: var(--radius); }
   .composer .problem { font-size: var(--small); font-weight: 600; color: var(--error); }
   .composer .problem:empty { display: none; }
   .requests { display: grid; gap: 0.75rem; margin-block-start: 0.75rem; }
@@ -677,8 +677,9 @@ function NewTicket({ field, teams, ticket, editing, canChange, change, leave }) 
     </div>
     ${editing ? html`
       <label key="title" class="title-line"><span class="label">Title</span>
-        <input type="text" id=${`${field}/title`} value=${ticket.title} onBlur=${leave}
-          onInput=${(e) => put({ title: e.currentTarget.value.replace(/[\n\t]/g, ' ') }, 600)} />
+        <textarea id=${`${field}/title`} rows=${Math.ceil(ticket.title.length / 25) || 1} value=${ticket.title} onBlur=${leave}
+          onKeyDown=${(e) => { if (e.key === 'Enter') e.preventDefault(); }}
+          onInput=${(e) => put({ title: e.currentTarget.value.replace(/[\n\t]/g, ' ') }, 600)}></textarea>
       </label>
     ` : html`<div key="shown" class="title-line"><span class="label">Title</span>${asWritten(ticket.title)}</div>`}
   `;
@@ -2030,7 +2031,7 @@ function show(next, asked) {
   const activeId = document.hasFocus() ? focused?.id : null;
   // The caret is still in the field when the user comes back from another window.
   const inKey = focused?.closest('[data-answer]')?.dataset.answer;
-  const caret = focused?.matches('textarea, input[type="text"]') ? [focused.selectionStart, focused.selectionEnd] : null;
+  const caret = focused?.tagName === 'TEXTAREA' ? [focused.selectionStart, focused.selectionEnd] : null;
   const before = view;
   const newBrief = before !== null && next.n !== before.n;
   talk.follow(next);

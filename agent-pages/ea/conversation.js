@@ -448,6 +448,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
             <li key=${idea.id}>
               <${Text} text=${idea.text} />
               <${AttachmentChips} attachments=${idea.attachments} notes=${idea.text} />
+              ${idea.words?.length ? html`<ol class="lines">${idea.words.map((line) => html`<${Line} key=${line.id} line=${line} />`)}</ol>` : null}
               ${idea.answer ? html`<p class="notes">${rich(idea.answer)}</p>` : null}
               ${own?.refused || own?.failed ? html`<p class="delivery" role="status">${
                 own.refused ? failedLine(`Not ${what}: ${own.refused}`) : failedLine(`Not ${what} yet: ${own.failed}. Trying again…`, true)}</p>` : null}

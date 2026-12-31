@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,7 +37,7 @@ async function setUp(t: TestContext, { env }: { env?: Record<string, string> } =
   });
   /** Fails unless the command refuses for this reason and leaves no file, also not that of an earlier run. */
   const refuses = async (why: RegExp, n = 1) => {
-    writeFileSync(join(out, `${n}+checkout+update.md`), 'An earlier run');
+    for (const end of ['md', 'args.sh']) writeFileSync(join(out, `${n}+checkout+update.${end}`), 'An earlier run');
     const { code, stderr } = await approved(n);
     assert.deepEqual([code, readdirSync(out)], [1, []], stderr);
     assert.match(stderr, why);
@@ -95,7 +95,7 @@ describe('an update of a ticket', { concurrency: 4 }, () => {
     assert.deepEqual(await submit(COMMENT), [200, '{"ok":true}']);
     const first = await approved();
     assert.equal(first.code, 0, first.stderr);
-    const { file, id, ...rest } = first.found;
+    const { file, id, argsFile, ...rest } = first.found;
     assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.deepEqual(rest, { ticket: 'SHOP-88', from: 'In Progress', to: 'Done' });
     assert.deepEqual(readFileSync(file), Buffer.from(COMMENT));
@@ -109,7 +109,7 @@ describe('an update of a ticket', { concurrency: 4 }, () => {
     assert.equal(await save({ picked: [POST], edit: { text: mine, newer: false } }), 200);
     assert.equal((await submit(mine))[0], 200);
     const second = await approved(2);
-    assert.deepEqual([second.found.ticket, second.found.from, 'to' in second.found], ['SHOP-88', 'In Progress', false]);
+    assert.deepEqual([second.found.ticket, second.found.from, 'to' in second.found, 'argsFile' in second.found], ['SHOP-88', 'In Progress', false, false]);
     assert.deepEqual(readFileSync(second.found.file), Buffer.from(mine));
     assert.notEqual(second.found.id, id);
     assert.deepEqual(readFileSync(file), Buffer.from(COMMENT));
@@ -120,6 +120,17 @@ describe('an update of a ticket', { concurrency: 4 }, () => {
     await save({ picked: [POST] });
     await submit(shown);
     assert.deepEqual(readFileSync((await approved(3)).found.file), Buffer.from('One\nTwo\nThree'));
+  });
+
+  test('the new state reaches the command whole, and the shell runs no part of it', async (t) => {
+    const { save, submit, approved, pages } = await setUp(t);
+    const to = "Won't do $(id) `id`";
+    await pages.brief('desk', asking({ to }));
+    await save({ picked: [`Post and set to ${to}`] });
+    await submit(COMMENT);
+    const { found } = await approved();
+    const args = execFileSync('bash', ['-c', `. "$1" && printf '%s\\0' "\${args[@]}"`, 'sh', found.argsFile], { encoding: 'utf8' });
+    assert.equal(args, `--state=${to}\0`);
   });
 
   test('an edit that changes only spaces is an edit of a comment, except at its end, which is cut', async (t) => {
@@ -179,7 +190,7 @@ describe('an update of a ticket', { concurrency: 4 }, () => {
     await submit(COMMENT);
     await refuses(/later answer/, 1);
     assert.equal((await approved(3)).code, 0);
-    assert.equal(readdirSync(out).length, 1);
+    assert.deepEqual(readdirSync(out), ['3+checkout+update.md']);
     await pages.write('desk', { kind: 'progress', workstream: 'checkout', text: 'Posted.', handled: [3] });
     assert.match((await approved(3)).stderr, /submission 3 is handled\. Whether its comment on SHOP-88 was posted is not known here/);
     assert.deepEqual(readdirSync(out), []);

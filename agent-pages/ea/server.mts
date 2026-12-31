@@ -290,8 +290,8 @@ function messagesIn(dir: string): SentMessage[] {
 }
 
 function conversationsIn(dir: string, brief: Brief, all?: string | null): Conversations {
-  const { names, ticketed } = historyOf(dir, numbered(join(dir, 'briefs')));
-  return conversationsOf(dir, { brief, messages: messagesIn(dir), names, ticketed, all });
+  const { names, started } = historyOf(dir, numbered(join(dir, 'briefs')));
+  return conversationsOf(dir, { brief, messages: messagesIn(dir), names, started, all });
 }
 
 /** The number of past answers by workstream, and how many submissions could not be read. It reads no brief, because each view asks for it. */
@@ -377,9 +377,11 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   const isNew = approved !== undefined && 'title' in approved;
   const refuse = (why: string) => new Error(`${why}. ${isNew ? 'Create' : 'Post'} nothing`);
   if (!approved) throw refuse(`submission ${n} does not approve a comment or a new ticket on ${key}`);
-  if (existsSync(join(dir, 'submissions', `${n}.handled`))) {
+  const taken = isNew && takenBefore(dir, n, key);
+  if (taken) throw refuse(taken);
+  if (isHandled(dir, n)) {
     throw refuse(`submission ${n} is handled. ${isNew
-      ? 'Whether its new ticket was created is not known here: look for the title in Linear, and ask again if it is not there'
+      ? 'No create began on it, so ask again'
       : `Whether its comment on ${approved.ticket} was posted is not known here: read the ticket, and ask again if it is not there`}`);
   }
   const desk = readDesk(dir);
@@ -389,8 +391,6 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   const item = answerable(currentBrief(dir)!.brief).get(key);
   const shown = item?.kind === 'question' ? approvalOf(item.item, picked, edit?.text) : undefined;
   if (!isDeepStrictEqual(shown, approved)) throw refuse('the page shows another text as sent than the submission holds');
-  const taken = isNew && takenBefore(dir, n, key, item!);
-  if (taken) throw refuse(`a create began already on the approval in submission ${taken}, so the ticket can be in Linear. Look there for its exact title. When it is not there, ask the user again in a question that says so`);
   return {
     ...approved,
     id: commentId([deskId(dir), submission.submittedAt, n, key].join()),
@@ -399,6 +399,7 @@ export function approvalIn(dir: string, n: number, key: string): Approval & { id
   };
 }
 
+const isHandled = (dir: string, n: number) => existsSync(join(dir, 'submissions', `${n}.handled`));
 const takenPath = (dir: string, n: number, key: string) => join(dir, 'submissions', `${n}.${key.replace('/', '+')}.taken`);
 
 function askedIn(brief: Brief, key: string) {
@@ -406,18 +407,30 @@ function askedIn(brief: Brief, key: string) {
   return item && wordsAsked(item.kind, item.item);
 }
 
+// The exact title and the creator, unlike a search, which reads an index that can be behind.
+const CREATED = 'query($title: String!) { viewer { createdIssues(filter: { title: { eq: $title } }, includeArchived: true) { nodes { identifier url createdAt } } } }';
+
 /**
- * The submission whose approval of a new ticket was taken before, up to `n`. That of an earlier one counts as long as the
- * brief asks the same, because only a question in new words tells the user that the first try can have made the ticket.
+ * Why the approval of a new ticket in submission `n` allows no create, when one began before for the same workstream. An
+ * earlier one counts until its submission is handled, and also after that while the user is asked in the same words,
+ * because only new words tell him that the first try can have made the ticket.
  */
-const takenBefore = (dir: string, n: number, key: string, item: Item | Decision): number | undefined =>
-  numbered(join(dir, 'submissions')).find((m) => m <= n && existsSync(takenPath(dir, m, key)) &&
-    (m === n || isDeepStrictEqual(askedIn(readBrief(dir, readSubmission(dir, m).brief), key), wordsAsked(item.kind, item.item))));
+function takenBefore(dir: string, n: number, key: string): string | undefined {
+  const asked = (m: number, key: string) => askedIn(readBrief(dir, readSubmission(dir, m).brief), key);
+  const taken = readdirSync(join(dir, 'submissions'))
+    .map((name) => /^(\d+)\.(.+)\+(.+)\.taken$/.exec(name))
+    .filter((found) => found !== null && found[2] === key.split('/')[0])
+    .map((found) => ({ m: Number(found![1]), item: `${found![2]}/${found![3]}` }))
+    .find(({ m, item }) => m === n || (m < n && (!isHandled(dir, m) || isDeepStrictEqual(asked(m, item), asked(n, key)))));
+  return taken && `a create began already on the approval in submission ${taken.m}, so the ticket can be in Linear. This lists the tickets with its exact title that the user created, in all teams:
+linear api --variable ${shellQuote(`title=@${takenPath(dir, taken.m, taken.item)}`)} ${shellQuote(CREATED)}
+Only a question in new words, after submission ${taken.m} is handled, allows another create`;
+}
 
 /** Uses up the approval of a new ticket. Linear cannot tell a second create from the first, unlike a comment with an id. */
-export function takeApproval(dir: string, n: number, key: string): void {
+export function takeApproval(dir: string, n: number, key: string, title: string): void {
   try {
-    writeFileSync(takenPath(dir, n, key), `${new Date().toISOString()}\n`, { flag: 'wx' });
+    writeFileSync(takenPath(dir, n, key), title, { flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     throw new Error('another run has just taken this approval. Create nothing');
@@ -1545,7 +1558,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
       };
     }),
     offBrief: offBrief.map((card) => ({ ...card, conversation: shownLines(card.conversation) })),
-    saved: saved.map(shownLine),
+    saved: saved.map((idea) => ({ ...shownLine(idea), words: idea.words.map(shownLine) })),
     folded,
     ticketWork,
     ...(lostLines && { lostLines }),

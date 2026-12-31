@@ -8,8 +8,8 @@ type Track = { state: unknown; words: string; since: number; changed: number };
 export type History = {
   /** The last name of each workstream that any brief had, by id. */
   names: Map<string, string>;
-  /** The ids of the workstreams that a brief had as done with a ticket. */
-  ticketed: Set<string>;
+  /** The ids of the workstreams that a brief had as done with a ticket, or with a task that had begun. */
+  started: Set<string>;
   /** When each task of the newest brief got its state, and when a brief last changed it, in milliseconds. */
   tasks: Map<string, Track>;
 };
@@ -30,7 +30,7 @@ function stampOf(dir: string, n: number): string {
 export function historyOf(dir: string, numbers: number[]): History {
   let known = cache.get(dir);
   if (!known || numbers.filter((n) => n <= known!.last).length !== known.count || stampOf(dir, known.last) !== known.stamp) {
-    known = { names: new Map(), ticketed: new Set(), tasks: new Map(), last: 0, count: 0, stamp: '' };
+    known = { names: new Map(), started: new Set(), tasks: new Map(), last: 0, count: 0, stamp: '' };
     cache.set(dir, known);
   }
   for (const n of numbers) {
@@ -48,7 +48,8 @@ export function historyOf(dir: string, numbers: number[]): History {
       known.tasks = new Map();
       for (const ws of records(workstreams)) {
         known.names.set(String(ws.id), String(ws.name));
-        if (ws.status === 'done' && Array.isArray(ws.tickets) && ws.tickets.length) known.ticketed.add(String(ws.id));
+        const isTicket = ws.status === 'done' && Array.isArray(ws.tickets) && ws.tickets.length > 0;
+        if (isTicket || records(ws.tasks).some(({ state }) => state === 'doing' || state === 'done')) known.started.add(String(ws.id));
         for (const { id, state, ...rest } of records(ws.tasks)) {
           const old = before.get(String(id));
           const words = JSON.stringify([state, rest]);

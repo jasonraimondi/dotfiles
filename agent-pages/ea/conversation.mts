@@ -11,7 +11,7 @@ export type Mode = (typeof MODES)[number];
 const SIZES = ['complete', 'short'] as const;
 /** How much a new ticket says: a text that the agent writes for the team, or the words of the idea. */
 type Size = (typeof SIZES)[number];
-/** `isNew` says that the message starts a request, whose id the server made. `size` is there in the mode `ticket` alone. */
+/** `isNew` says that the message by itself starts a request, whose id the server made. `size` is there in the mode `ticket` alone. */
 export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size };
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
@@ -153,7 +153,8 @@ export function parseMessage(
   if (!isId(workstream) || !known.has(workstream)) throw new InputError('this desk has no such workstream');
   if (mode === 'later') throw new InputError('only a new request can be saved for later');
   const earlier = messages.filter((m) => m.message.workstream === workstream);
-  return { workstream, isNew: isIdea(earlier.map((m) => ({ key: m.key, ...m.message }))), ...message };
+  const sent = earlier.map((m) => ({ key: m.key, ...m.message }));
+  return { workstream, isNew: isIdea(sent) && !isIdea([...sent, { key: String(body.key), mode, size }]), ...message };
 }
 
 /**
@@ -188,8 +189,9 @@ export type Conversations = {
   /**
    * New requests that he saved for later and has not started. `asks` counts how often he asked for a ticket, and `wish`
    * says where the last of them is: with the EA, which has not acted on message `asked`, or on a card of the brief.
+   * `words` is what else he wrote on it, while no card shows that.
    */
-  saved: (Line & { workstream: string; answer: string; asks: number; asked?: number; wish?: 'asked' | 'card' })[];
+  saved: (Line & { workstream: string; answer: string; words: Line[]; asks: number; asked?: number; wish?: 'asked' | 'card' })[];
   folded: Record<string, string>;
   /** The workstream of each ticket that is in work, by its number. */
   ticketWork: Record<string, string>;
@@ -207,8 +209,8 @@ function titleOf({ text, ticket }: Line): string {
 
 export function conversationsOf(
   dir: string,
-  { brief, messages, names, ticketed, all }: {
-    brief: Brief; messages: SentMessage[]; names: Map<string, string>; ticketed: Set<string>; all?: string | null;
+  { brief, messages, names, started, all }: {
+    brief: Brief; messages: SentMessage[]; names: Map<string, string>; started: Set<string>; all?: string | null;
   },
 ): Conversations {
   const { entries, unreadable } = readEntries(dir);
@@ -253,14 +255,17 @@ export function conversationsOf(
   const offBrief: OffBrief[] = [];
   const saved: Conversations['saved'] = [];
   for (const [id, found] of lines) {
-    const mine = found.filter((line) => line.from === 'user');
+    // What was folded into a workstream says nothing of whether that is an idea.
+    const own = new Set(messages.filter(({ message }) => message.workstream === id).map(({ n }) => `m${n}`));
+    const mine = found.filter((line) => own.has(line.id));
     const asked = mine.filter((line) => line.size);
     // A card that an EA made of an idea by itself is work, but the one of a draft leaves the idea where it was.
-    if (isIdea(mine) && !ticketed.has(id) && (asked.length || !names.has(id))) {
+    if (isIdea(mine) && !started.has(id) && (asked.length || !names.has(id))) {
       const last = asked.at(-1);
       const wish = onBrief.has(id) ? 'card' : last && waits(last) ? 'asked' : undefined;
       saved.push({
         ...mine[0], workstream: id, answer: found.findLast((line) => line.from === 'ea')?.text ?? '', asks: asked.length,
+        words: onBrief.has(id) ? [] : found.filter((line) => line.from === 'user' && line !== mine[0] && !line.size),
         ...(wish && last && { wish, asked: Number(last.id.slice(1)) }),
       });
       continue;
