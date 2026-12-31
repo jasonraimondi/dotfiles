@@ -1433,6 +1433,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     pages.herdr.event('created', 't6');
     await pages.briefWith('addresses', { agentPane: { ...agentPane, id: 't6', label: 'Herdr t6' } }, workstream('a', { ...decision, sessions }));
     await phone.until(() => document.querySelector('.top .pane')!.textContent!.includes('Herdr t6'), true);
+    await until(async () => (await phone.texts('.top .address')).length, 1);
     assert.deepEqual(await phone.texts('.top .address'), ['Copy t6']);
   });
 

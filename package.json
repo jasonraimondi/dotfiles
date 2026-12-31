@@ -11,5 +11,8 @@
     "playwright": "1.66.1",
     "preact": "11.3.0",
     "typescript": "7.1.2"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
   }
 }

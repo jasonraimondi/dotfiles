@@ -1781,6 +1781,21 @@ test('a question brings the answers of other agents to the page, and a wrong one
   await assert.rejects(push(dir, workstream({ questions: [question('a/b')] })), /id "a\/b" may hold only/);
 });
 
+test('a brief with mistakes in several questions is refused with all of them', async () => {
+  const options = [{ label: 'Yes' }, { label: 'No' }];
+  const wrong = [question('gate', { options, multiSelect: 'yes' }), question('fine'), question('plain', { options })];
+  const other = workstream({ id: 'web', concerns: [{ id: 'risk', level: 'low', title: 'A risk' }] });
+  await assert.rejects(push(join(scratch, 'several-wrong'), workstream({ questions: wrong }), other), {
+    message: [
+      'ea-page: workstream "api": questions[0] ("gate").options need exactly one recommended option, not 0',
+      'workstream "api": questions[0] ("gate").multiSelect must be true or false',
+      'workstream "api": questions[2] ("plain").options need exactly one recommended option, not 0',
+      'workstream "web": concerns[0] ("risk").proposal must be a non-empty string',
+      '',
+    ].join('\n'),
+  });
+});
+
 test('a stored brief can be pushed again as it is, with the fields that were left out', async () => {
   const dir = join(scratch, 'stored-again');
   const stored = (n: number) => JSON.parse(readFileSync(join(dir, 'briefs', `${n}.json`), 'utf8')).workstreams;
