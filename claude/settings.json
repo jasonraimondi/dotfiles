@@ -17,7 +17,18 @@
       "CronList",
       "Read(~/.pi/agent/auth.json)",
       "Read(~/.pi/agent/mcp.json)",
-      "Read(~/.pi/agent/mcp-auth.json)"
+      "Read(~/.pi/agent/mcp-auth.json)",
+      "Bash(secret SLACK_USER_TOKEN *)",
+      "Bash(bin/secret SLACK_USER_TOKEN *)",
+      "Bash(./bin/secret SLACK_USER_TOKEN *)",
+      "Bash(/*/bin/secret SLACK_USER_TOKEN)",
+      "Bash(/*/bin/secret SLACK_USER_TOKEN *)",
+      "Bash(~/*/bin/secret SLACK_USER_TOKEN)",
+      "Bash(~/*/bin/secret SLACK_USER_TOKEN *)",
+      "Bash($DOTFILES_HOME/bin/secret SLACK_USER_TOKEN *)",
+      "Bash(bash *secret SLACK_USER_TOKEN*)",
+      "Bash(op *SLACK_USER_TOKEN*)",
+      "Bash(op item get dotfiles *)"
     ],
     "ask": [
       "Bash(./node_modules/.bin/igai deploy *)",

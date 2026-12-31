@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -31,7 +30,7 @@ const scratch = (t: TestContext) => {
 /** The app in this process, with a fake Slack and a fake 1Password, and all that it printed. */
 async function setUp(t: TestContext) {
   const slack = await fakeSlack(t, scratch(t));
-  const env = { ...slack.env, OP_SERVICE_ACCOUNT_TOKEN: 'inherited-token', OP_CONNECT_HOST: 'inherited-host', OP_CONNECT_TOKEN: 'inherited' };
+  const { env } = slack;
   const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
   Object.assign(process.env, env);
   const printed: string[] = [];
@@ -48,20 +47,20 @@ async function setUp(t: TestContext) {
   const kind = () => app.view().kind;
   const checked = async () => {
     app.check();
-    await until(() => ['confirming', 'asking'].includes(kind()), false);
+    await until(() => kind() === 'asking', false);
     return app.view();
   };
   return { slack, app, kind, checked, printed };
 }
 
-test('a key that works says whose it is, and one finger is enough for the run of the server', async (t) => {
+test('a key that works says whose it is, and is read once for the run of the server', async (t) => {
   const { slack, app, checked } = await setUp(t);
-  assert.deepEqual([app.view().kind, slack.prompts()], ['unchecked', []], 'nothing asks for a finger by itself');
+  assert.deepEqual([app.view().kind, slack.reads()], ['unchecked', []], 'nothing reads the key by itself');
   const view = await checked();
   assert.deepEqual([view.kind, 'user' in view && view.user, 'team' in view && view.team], ['works', 'robin', 'Lantern and Fern']);
   assert.deepEqual(slack.asked, [{ name: 'auth.test', key: `Bearer ${KEY}`, method: 'POST', body: '' }]);
   assert.equal((await checked()).kind, 'works');
-  assert.deepEqual([slack.prompts().length, slack.asked.length], [1, 2]);
+  assert.deepEqual([slack.reads().length, slack.asked.length], [1, 2]);
   assert.doesNotMatch(JSON.stringify(app.view()), /FAKE/);
 });
 
@@ -71,7 +70,7 @@ test('a key that works says when it was read, and is read anew after a stop', as
   t.mock.timers.enable({ apis: ['Date'], now: readAt });
   const read = async () => {
     const view = await checked();
-    return [view.kind, 'readAt' in view && view.readAt, slack.prompts().length];
+    return [view.kind, 'readAt' in view && view.readAt, slack.reads().length];
   };
   assert.deepEqual(await read(), ['works', readAt, 1]);
   slack.setKey('xoxb-FAKE');
@@ -82,55 +81,55 @@ test('a key that works says when it was read, and is read anew after a stop', as
   assert.equal((await checked()).kind, 'wrongKind');
 });
 
-test('the key comes from the vault of the user, without the token that the agents use', async (t) => {
+test('the key comes from the vault of the agents, with their token, so that nothing has to be confirmed', async (t) => {
   const { slack, checked } = await setUp(t);
   await checked();
-  assert.deepEqual(slack.prompts().map(({ args }) => args), [
-    'read --account raimondi.1password.com op://Private/agent-pages/SLACK_USER_TOKEN token= connect=',
+  assert.deepEqual(slack.reads().map(({ args }) => args), [
+    'read op://Agents/dotfiles/SLACK_USER_TOKEN token=the-token-of-the-agents',
   ]);
 });
 
-test('two presses at once cause one prompt, and the page says that it waits for the finger', async (t) => {
+test('two presses at once read the key once', async (t) => {
   const { slack, app, kind } = await setUp(t);
   slack.lock();
   app.check();
   app.check();
-  await until(() => slack.prompts().length, 1);
-  assert.deepEqual([kind(), app.view().canCheck], ['confirming', false]);
+  await until(() => slack.reads().length, 1);
+  assert.deepEqual([kind(), app.view().canCheck], ['asking', false]);
   app.check();
   await sleep(200);
   slack.unlock();
   await until(kind, 'works');
-  assert.deepEqual([slack.prompts().length, slack.asked.length], [1, 1]);
+  assert.deepEqual([slack.reads().length, slack.asked.length], [1, 1]);
 });
 
-test('a prompt that nobody answers ends after 2 minutes with its process, and can be asked again', async (t) => {
+test('a read that hangs ends after 10 seconds with its process, and can be tried again', async (t) => {
   const { slack, app, kind, checked } = await setUp(t);
   slack.lock();
   t.mock.timers.enable({ apis: ['setTimeout'] });
   app.check();
   // `until` would wait with the clock that stands still.
-  while (!slack.prompts().length) await new Promise(setImmediate);
-  t.mock.timers.tick(119_999);
+  while (!slack.reads().length) await new Promise(setImmediate);
+  t.mock.timers.tick(9_999);
   await new Promise(setImmediate);
-  assert.equal(kind(), 'confirming');
+  assert.equal(kind(), 'asking');
   t.mock.timers.tick(1);
   t.mock.timers.reset();
-  await until(kind, 'unconfirmed');
+  await until(kind, 'unreadable');
   assert.equal(app.view().canCheck, true);
-  const [{ pid }] = slack.prompts();
+  const [{ pid }] = slack.reads();
   await until(() => isAlive(pid), false);
   slack.unlock();
   await sleep(200);
-  assert.deepEqual([kind(), slack.asked], ['unconfirmed', []], 'a late answer changes nothing');
+  assert.deepEqual([kind(), slack.asked], ['unreadable', []], 'a late answer changes nothing');
   assert.equal((await checked()).kind, 'works');
 });
 
-test('a refused prompt, a missing field and a missing program say that there is no key', async (t) => {
+test('a missing field and a missing program say that there is no key, and which field', async (t) => {
   const { slack, app, checked } = await setUp(t);
   slack.setKey(null);
   const view = await checked();
-  assert.deepEqual([view.kind, 'keyAt' in view && view.keyAt, app.view().canCheck], ['unreadable', 'agent-pages/SLACK_USER_TOKEN', true]);
+  assert.deepEqual([view.kind, 'field' in view && view.field, app.view().canCheck], ['unreadable', 'SLACK_USER_TOKEN', true]);
   process.env.AGENT_PAGES_SLACK_SECRET = '/nowhere/secret';
   assert.equal((await checked()).kind, 'unreadable');
   assert.deepEqual(slack.asked, []);
@@ -176,7 +175,7 @@ for (const [error, kind] of [
     assert.deepEqual(printed, [`slack app: ${kind}, status 200`]);
     slack.fault = null;
     assert.equal((await checked()).kind, 'works');
-    assert.equal(slack.prompts().length, kind === 'down' ? 1 : 2);
+    assert.equal(slack.reads().length, kind === 'down' ? 1 : 2);
   });
 }
 
@@ -209,7 +208,7 @@ test('an answer that is not known is never taken for a key that works', async (t
   slack.fault = null;
   slack.scopes = null;
   assert.equal((await checked()).kind, 'silent', 'no word about the scopes');
-  assert.equal(slack.prompts().length, 1);
+  assert.equal(slack.reads().length, 1);
 });
 
 test('a pause that Slack asks for is kept', async (t) => {
@@ -225,17 +224,19 @@ test('a pause that Slack asks for is kept', async (t) => {
   t.mock.timers.setTime(Date.now() + 30_000);
   slack.fault = null;
   assert.equal((await checked()).kind, 'works');
-  assert.deepEqual([slack.asked.length, slack.prompts().length], [2, 2]);
+  assert.deepEqual([slack.asked.length, slack.reads().length], [2, 2]);
 });
 
-test('turned off while it waits, the prompt ends and nothing comes of it', async (t) => {
+test('turned off while it reads the key, the read ends and nothing comes of it', async (t) => {
   const { slack, app, kind } = await setUp(t);
   slack.lock();
   app.check();
-  await until(() => slack.prompts().length, 1);
+  await until(() => slack.reads().length, 1);
+  const start = performance.now();
   app.stop();
-  const [{ pid }] = slack.prompts();
+  const [{ pid }] = slack.reads();
   await until(() => isAlive(pid), false);
+  assert.ok(performance.now() - start < 5_000, 'before the limit of the read ends it');
   assert.equal(kind(), 'unchecked');
   slack.unlock();
   slack.fault = hang;
@@ -295,7 +296,7 @@ test('with the address of a test the real key is never fetched, and without one 
   app.check();
   await until(() => app.view().kind, 'unreadable');
   const [args, path, cache] = readFileSync(calls, 'utf8').trim().split('\n');
-  assert.deepEqual([args, cache], ['--touch-id agent-pages/SLACK_USER_TOKEN', 'false']);
+  assert.deepEqual([args, cache], ['SLACK_USER_TOKEN', 'false']);
   assert.ok(path.split(':').includes('/opt/homebrew/bin'));
 });
 
@@ -320,7 +321,7 @@ async function setUpServer(t: TestContext) {
   return { folder, slack, claude, pages, root, shop, atlas, send, turn, app, press };
 }
 
-test('only the press of the button in a tenant that has Slack on asks for the finger', async (t) => {
+test('only the press of the button in a tenant that has Slack on reads the key', async (t) => {
   const { slack, shop, atlas, root, send, turn, app, press } = await setUpServer(t);
   assert.deepEqual([(await press()).status, (await app()).status], [409, 409], 'off');
   assert.equal((await send(`${shop}slack/api/on`)).body.links.app, undefined);
@@ -333,30 +334,32 @@ test('only the press of the button in a tenant that has Slack on asks for the fi
   assert.equal((await press(atlas)).status, 409, 'off in this tenant');
   assert.equal((await press(root)).status, 404);
   await sleep(200);
-  assert.deepEqual([slack.prompts(), slack.asked], [[], []]);
+  assert.deepEqual([slack.reads(), slack.asked], [[], []]);
 });
 
-test('while the finger is awaited the server answers at once, each tenant sees it, and off everywhere ends it', async (t) => {
+test('while the key is read the server answers at once, each tenant sees it, and off everywhere ends it', async (t) => {
   const { slack, shop, atlas, send, turn, app, press } = await setUpServer(t);
   slack.lock();
   await turn(shop, true);
   await turn(atlas, true);
   const start = performance.now();
   const { body } = await press();
-  assert.deepEqual([body.kind, body.links, body.askAgainIn > 0], ['confirming', {}, true]);
+  assert.deepEqual([body.kind, body.links, body.askAgainIn > 0], ['asking', {}, true]);
   await press(atlas);
-  await until(() => slack.prompts().length, 1);
-  assert.equal((await app(atlas)).body.kind, 'confirming');
+  await until(() => slack.reads().length, 1);
+  assert.equal((await app(atlas)).body.kind, 'asking');
   assert.equal((await send(`${shop}settings`)).status, 200);
   assert.ok(performance.now() - start < 5_000);
   await turn(shop, false);
-  assert.equal((await app(atlas)).body.kind, 'confirming', 'the other tenant still has it on');
+  assert.equal((await app(atlas)).body.kind, 'asking', 'the other tenant still has it on');
+  const offAt = performance.now();
   await turn(atlas, false);
-  const [{ pid }] = slack.prompts();
+  const [{ pid }] = slack.reads();
   await until(() => isAlive(pid), false);
+  assert.ok(performance.now() - offAt < 5_000, 'before the limit of the read ends it');
   await turn(shop, true);
   assert.equal((await app()).body.kind, 'unchecked');
-  assert.equal(slack.prompts().length, 1);
+  assert.equal(slack.reads().length, 1);
 });
 
 test('a key that works stays while one tenant has Slack on, and is forgotten once it is off in all of them', async (t) => {
@@ -372,7 +375,7 @@ test('a key that works stays while one tenant has Slack on, and is forgotten onc
   assert.equal((await app()).body.kind, 'unchecked');
   await press();
   await until(async () => (await app()).body.kind, 'works');
-  assert.equal(slack.prompts().length, 2);
+  assert.equal(slack.reads().length, 2);
 });
 
 test('the key is in no file, no route and nothing that Claude gets, also after a failed call', async (t) => {
@@ -398,37 +401,6 @@ test('the key is in no file, no route and nothing that Claude gets, also after a
     }
   }
 });
-
-const CRASH = 'data:text/javascript,process.on("SIGUSR2",()=>{throw new Error("crash")})';
-
-for (const how of ['asked to stop', 'ended by a signal', 'ended by an uncaught exception'] as const) {
-  test(`a server that is ${how} while it waits for the finger leaves no process`, async (t) => {
-    const folder = scratch(t);
-    const slack = await fakeSlack(t, folder);
-    slack.lock();
-    const home = scratch(t);
-    // Not with `startPages`, which ends whatever the server leaves.
-    const server = spawn(process.execPath, [join(AGENT_PAGES, 'serve.mts')], {
-      env: { ...process.env, ...slack.env, AGENT_PAGES_HOME: home, AGENT_PAGES_PORT: '0', AGENT_PAGES_HOST: '127.0.0.1', PATH: '/usr/bin:/bin', NODE_OPTIONS: `--import=${CRASH.replaceAll('"', "'").replaceAll(' ', '%20')}` }, stdio: 'ignore',
-    });
-    const ended = new Promise((resolve) => server.once('exit', resolve));
-    t.after(() => server.kill('SIGKILL'));
-    await until(() => existsSync(join(home, 'server.json')), true);
-    const { port, token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
-    const origin = `http://127.0.0.1:${port}`;
-    const post = (path: string, body?: object) => fetch(`${origin}/${token}/${path}`, { method: 'POST', headers: { origin }, body: JSON.stringify(body) });
-    await post('api/push', { dir: join(home, 'grill'), topic: 'grill', tenant: '/projects/shop', round: { title: 'grill', ...questions('a') } });
-    await post(`${tenantPath('/projects/shop')}slack/api/on`, { on: true });
-    await post(`${tenantPath('/projects/shop')}slack/api/app/check`);
-    await until(() => slack.prompts().length, 1);
-    const [{ pid }] = slack.prompts();
-    assert.ok(isAlive(pid));
-    if (how === 'asked to stop') await post('api/stop');
-    else server.kill(how === 'ended by a signal' ? 'SIGTERM' : 'SIGUSR2');
-    await ended;
-    await until(() => isAlive(pid), false);
-  });
-}
 
 test('the list of what Slack may be asked holds reading alone', () => {
   assert.deepEqual([...METHODS], ALLOWED);

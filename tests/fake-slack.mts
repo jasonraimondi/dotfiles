@@ -22,7 +22,7 @@ export const hang: Fault = () => {};
 
 /**
  * A Slack and a 1Password for one test. A server with `env` asks this Slack, and gets its key through the real
- * `bin/secret`, which finds only the `op` in `folder`. That one waits for a finger like the real one while `lock()` holds.
+ * `bin/secret`, which finds only the `op` in `folder`. That one hangs while `lock()` holds.
  */
 export async function fakeSlack(t: TestContext, folder: string) {
   mkdirSync(folder, { recursive: true });
@@ -33,7 +33,7 @@ export async function fakeSlack(t: TestContext, folder: string) {
   };
   // The folder of Homebrew is not in this path, so the real `op` cannot run.
   script(program, `PATH='${folder}:/usr/bin:/bin' exec '${join(import.meta.dirname, '..', 'bin', 'secret')}' "$@"`);
-  script(op, `echo "$$ $* token=$OP_SERVICE_ACCOUNT_TOKEN connect=$OP_CONNECT_HOST$OP_CONNECT_TOKEN" >> '${calls}'
+  script(op, `echo "$$ $* token=$OP_SERVICE_ACCOUNT_TOKEN" >> '${calls}'
 while [ -e '${locked}' ]; do /bin/sleep 0.05; done
 exec /bin/cat '${keyFile}'`);
   script(security, 'echo the-token-of-the-agents');
@@ -47,11 +47,11 @@ exec /bin/cat '${keyFile}'`);
     asked,
     fault: null as Fault | null,
     setKey: (key: string | null) => (key === null ? rmSync(keyFile) : writeFileSync(keyFile, key)),
-    /** Lets each `op` from now on wait for a finger, until `unlock()`. */
+    /** Lets each `op` from now on hang, until `unlock()`. */
     lock: () => writeFileSync(locked, ''),
     unlock: () => rmSync(locked, { force: true }),
     /** Each time that `op` ran. The file can be there before its line is, so only whole lines count. */
-    prompts: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').slice(0, -1) : []).map((line) => {
+    reads: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').slice(0, -1) : []).map((line) => {
       const [, pid, args] = line.match(/^(\d+) (.*)$/)!;
       return { pid: Number(pid), args };
     }),

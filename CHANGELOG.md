@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-31: the key of your own Slack app moves to the `Agents` vault
+
+The agent pages now read `SLACK_USER_TOKEN` from `Agents/dotfiles` through the service account, without Touch ID, and no longer from the item `agent-pages` in `Private`. `secret --touch-id` is gone. New rules in `claude/settings.json` refuse this one name to Claude Code, and `op item get dotfiles`, which shows every key of the item. A script gets around them, and Pi and `agy` do not have them.
+
+If you use the key check in the settings of the pages:
+
+1. Pull and install this change first, so that the rules are there before the key is.
+2. In the 1Password app, add the "User OAuth Token" of your Slack app to the item `dotfiles` in the vault `Agents`, as a password field named `SLACK_USER_TOKEN`.
+3. Run `ea-page stop`, and start the pages again from a terminal on the Mac: a server that still runs the old code cannot find the key.
+4. Open the settings of a repository that has Slack on, and press "Check the key".
+5. Once it works, delete the item `agent-pages` from `Private`, if you made it.
+
 ## 2026-12-31: "All tenants" is gone from the agent pages
 
 The circle "All" and the pages that showed the briefs, grills and Slack of all repositories together are gone. The first link in the bar now leads to the page at the bare address (`/`), which lists what is open in every repository. It also counts the blocked agents that work in no repository on that list.
