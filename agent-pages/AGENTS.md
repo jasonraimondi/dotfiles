@@ -78,7 +78,7 @@ It runs one `hc events --json` while a tab is open and for 20 seconds after the 
 
 The same list says which terminals are live. The server adds an `address` to a session only while its terminal is one of them, so an `address` means that the session ran when Herdr last answered, and a phone offers to copy it. The start or end of a terminal goes through `tellLive()` of each page, only to the tabs that show the session and at most every 3 seconds, because each telling loads the brief or grill again.
 
-`attention.js` draws the banner on each page, for the agents that `api/attention` marks with `isHere`, and notifies of all of them. A command can hold a secret, so its text stays behind the token: `/` shows only counts, one for each tenant that it lists and one for all other agents, and a notification leaves it out. A request to focus a pane names only the id of an alert.
+`attention.js` draws the banner on each page, for the agents that `api/attention` marks with `isHere`, and notifies of all of them. A command can hold a secret, so its text stays behind the token: `/` shows only counts, one for each tenant that it lists and one for all other agents, and a notification leaves it out. A block comes without a folder, which `hc get` tells a moment later. The banner and the counts do not wait for it, but the notification does while the alert has `isLocating`: until `hc` answers or fails, and at most 3 seconds. The server ends that wait, so any tab that is open then notifies, also one that opened meanwhile. A request to focus a pane names only the id of an alert.
 
 ## Conversations
 

@@ -281,7 +281,7 @@ fi
 if [ "$1" = kill ]; then rm -f hc."$2".json hc.ea.desk=*; exit; fi
 if [ "$1" = get ]; then
   # The answer is what holds now, however late it comes.
-  if [ -f "hc.$2.slow" ]; then rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep 2; echo "$json"; touch hc.late; exit; fi
+  if [ -f "hc.$2.slow" ]; then late=$(cat "hc.$2.slow"); rm "hc.$2.slow"; json=$(cat "hc.$2.json"); echo "$2" >> hc.gets; sleep "$late"; echo "$json"; touch hc.late; exit; fi
   echo "$2" >> hc.gets
 fi
 if [ ! -f "hc.$2.json" ]; then exit 3; fi
@@ -309,8 +309,8 @@ cat "hc.$2.json"
     focused: () => lines(focused),
     /** The terminal of each `hc get` so far. */
     gets: () => lines(gets),
-    /** Makes the next `hc get` of a terminal answer 2 seconds late, with what holds when it is asked. */
-    slowGet: (address: string) => writeFileSync(join(folder, `hc.${address}.slow`), ''),
+    /** Makes the next `hc get` of a terminal answer late, with what holds when it is asked. */
+    slowGet: (address: string, seconds = 2) => writeFileSync(join(folder, `hc.${address}.slow`), String(seconds)),
     /** Whether a late answer has gone out. */
     lateGet: () => existsSync(join(folder, 'hc.late')),
     /** Makes `hc get` of a terminal fail. */

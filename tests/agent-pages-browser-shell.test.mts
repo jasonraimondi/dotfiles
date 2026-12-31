@@ -697,6 +697,51 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await later.eval(() => (window as any).__sent), []);
   });
 
+  test('a notification of a blocked agent waits a moment for its repository, and the banner does not', async (t) => {
+    const pages = await startPages(t);
+    pages.herdr.snapshot();
+    const grill = await pages.round('named-grill', questions('a'));
+    // The brief lists these agents, so its banner shows them also while their folder is not known.
+    const sessions = ['t1', 't2', 't3', 't4'].map((address) => ({ terminal: address, name: address, state: 'working', detail: 'helps' }));
+    const page = await browser.page(t, await pages.brief('named', workstream('api', { ...decision, sessions })), { before: () => {
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(_: string, { body }: { body: string }) { localStorage.setItem('sent', `${localStorage.getItem('sent') ?? ''}${body}. `); }
+        close() {}
+      };
+    } });
+    const sent = () => page.eval(() => localStorage.getItem('sent'));
+    const named = async () => (await rows(page)).map((row) => row.includes('in shop'));
+
+    pages.herdr.slowGet('t1', 1.5);
+    block(pages, 't1', blocked('one'), 1_000);
+    await until(named, [false]);
+    await until(sent, 't1 agy in shop. ');
+
+    pages.herdr.slowGet('t2', 4.5);
+    block(pages, 't2', blocked('two'), 2_000);
+    await until(sent, 't1 agy in shop. t2 agy. ');
+    await until(named, [true, true]);
+    pages.herdr.status('t3', blocked('three'), 3_000);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. ');
+
+    // Only its folder says that this one belongs here.
+    pages.herdr.slowGet('t5', 1);
+    block(pages, 't5', blocked('five'), 3_500);
+    await until(() => page.eval(() => document.querySelector('#tenants-live')?.textContent), 'Blocked on permission: t5 agy');
+    pages.herdr.status('t5', null);
+    await until(async () => (await rows(page)).length, 3);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. ');
+
+    pages.herdr.slowGet('t4', 1.5);
+    block(pages, 't4', blocked('four'), 4_000);
+    await until(named, [true, true, false, false]);
+    await page.eval((url) => { location.href = url; }, grill);
+    await until(sent, 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. t4 agy in shop. ');
+    await sleep(1_500);
+    assert.equal(await sent(), 't1 agy in shop. t2 agy. t3 agy. t5 agy in shop. t4 agy in shop. ');
+  });
+
   test('a tab of any tenant tells the news of another once, and none tells what one of them shows', async (t) => {
     const pages = await startPages(t);
     pages.herdr.snapshot();

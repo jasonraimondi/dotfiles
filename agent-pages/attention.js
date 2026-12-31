@@ -12,6 +12,7 @@ const nameOf = ({ terminal, agent }) => [terminal, agent].filter(Boolean).join('
 const host = document.querySelector('#attention');
 let alerts = [];
 let known = new Set();
+let told = new Set();
 let asked = 0;
 let drawn = false;
 
@@ -76,11 +77,13 @@ export async function refreshAttention() {
   alerts = shown;
   if (!nothing) holdPlace(draw);
   drawn = true;
-  const fresh = next.filter((a) => !known.has(a.id));
-  known = new Set(next.map((a) => a.id));
-  const news = fresh.filter((a) => a.isHere);
+  const news = shown.filter((a) => !known.has(a.id));
+  known = new Set(shown.map((a) => a.id));
   if (news.length) announce(news.map((a) => `${headline(a)}: ${nameOf(a)}`).join('. '));
-  fresh.forEach(notify);
+  // A notification cannot get the name of the repository later, as the banner does.
+  const ready = next.filter((a) => !a.isLocating);
+  ready.filter((a) => !told.has(a.id)).forEach(notify);
+  told = new Set(ready.map((a) => a.id));
 }
 
 // What sticks to the top of the page has to stop below the banner.
