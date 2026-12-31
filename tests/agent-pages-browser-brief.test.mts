@@ -1938,6 +1938,45 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     assert.deepEqual(await summary(page), ['Your tickets (0)']);
   });
 
+  test('news that comes in the same moment as an older answer is not lost', async (t) => {
+    const { linear, url, root } = await withLinear(t);
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url, { before: () => {
+      const w = window as any;
+      w.__news = [];
+      const add = EventSource.prototype.addEventListener as any;
+      EventSource.prototype.addEventListener = function (this: EventSource, type: string, take: (e: Event) => void) {
+        add.call(this, type, (e: Event) => (type === 'update' && w.__isHeld ? w.__news.push(() => take(e)) : take(e)));
+      } as any;
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const res = await real(...args);
+        if (!w.__isNext || !String(args[0]).endsWith('api/tickets')) return res;
+        w.__isNext = false;
+        w.__isHeld = true;
+        const text = await res.text();
+        await new Promise<void>((resolve) => { w.__answer = resolve; });
+        return { ok: true, text: async () => text } as Response;
+      };
+    } });
+    await page.click('#open-tickets');
+    await until(() => summary(page), ['Your tickets (3)']);
+    await page.eval(() => { (window as any).__isNext = true; });
+    await news(root);
+    await page.until(() => (window as any).__answer !== undefined, true);
+    linear.issues = [];
+    linear.ahead(60_000);
+    await news(root);
+    await page.until(() => (window as any).__news.length > 0, true);
+    await page.eval(() => {
+      const w = window as any;
+      w.__isHeld = false;
+      for (const take of w.__news) take();
+      w.__answer();
+    });
+    await until(() => summary(page), ['Your tickets (0)']);
+  });
+
   test('tickets that arrive late move neither the field that the user types in nor its caret', async (t) => {
     const { linear, pages, url, root } = await withLinear(t);
     await pages.brief('shop-desk', workstream('checkout', questions('a', 'b', 'c')));
