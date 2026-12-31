@@ -2297,9 +2297,20 @@ function show(next, asked) {
   }
   releaseList?.();
   release();
-  if (before === null) returnToPlace();
+  if (before === null) {
+    const key = putOffInAddress();
+    // Before the return, so that a reload finds the place where he was in the open part.
+    if (key) unfold(document.getElementById(`${key}/summary`));
+    if (!returnToPlace() && key) showItem(key);
+  }
   if (before !== null && next.n > before.n) notify(before, fresh, freshCount);
   tellReplies(before !== null);
+}
+
+/** The item that a link of the list "Later" names, unless he has taken it back since or went to another card. */
+function putOffInAddress() {
+  const key = new URLSearchParams(location.search).get('later');
+  return view.later.includes(key) && key.startsWith(`${current}/`) ? key : null;
 }
 
 const RETRY_MS = 3_000;

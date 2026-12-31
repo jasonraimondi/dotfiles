@@ -778,7 +778,12 @@ export function connectEvents({ channel, current, onOpen, onLinks, onMessage, on
     const page = new URL(path, streamUrl);
     notifyOnce(id, title, { body, tag }, {
       isSeen: !document.hidden && page.pathname === location.pathname && parts.includes(current?.()),
-      onClick: () => { location.href = `${page.href}#${encodeURIComponent(parts[0])}`; },
+      onClick: () => {
+        const hash = `#${encodeURIComponent(parts[0])}`;
+        // The address of this page can have a query, and without it the browser would load the page again.
+        if (page.pathname === location.pathname) location.hash = hash;
+        else location.href = page.href + hash;
+      },
     });
   }
 

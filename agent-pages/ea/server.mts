@@ -31,6 +31,7 @@ import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { THREAD_WARNING, type ThreadRef } from '../slack/thread.mts';
 import { dirId as deskId, home, readJson, writeJson } from '../store.mts';
+import { compareTenantOrder, readTenantOrder } from '../tenant-order.mts';
 import { nameOfKey, requireOwner, shows, tenantKey, tenantName, tenantPath } from '../tenant.mts';
 import { shellQuote, type Unread, unreadAnswers } from '../unread.mts';
 import {
@@ -59,7 +60,7 @@ import { Caller, refusalFor } from './handover.mts';
 import { closesOld, type EaState, Launcher, recordFirstWrite, recordPane, setClosesOld, unfit } from './launch.mts';
 import { type Answered, type PastAnswer, pastAnswers } from './log.mts';
 import { ticketsOf } from './ticket-state.mjs';
-import { dropReworded, laterOf, setLater, takeBack } from './later.mts';
+import { dropReworded, hasLater, laterOf, marksOf, setLater, takeBack } from './later.mts';
 import { readMemory } from './memory.mts';
 import type { DeskFacts } from './next.mts';
 import { parallelOf, setParallel } from './parallel.mts';
@@ -159,21 +160,24 @@ function currentBrief(dir: string): { n: number; brief: Brief } | null {
   return n === undefined ? null : { n, brief: readBrief(dir, n) };
 }
 
-const loggedBriefErrors = new Set<string>();
+const loggedDamage = new Set<string>();
 
-function safeCurrentBrief(dir: string): { n: number; brief: Brief } | null {
+/** What `read` makes of the files of a desk, or null when one is damaged, because every page asks about all desks. */
+function unlessDamaged<T>(dir: string, read: () => T): T | null {
   try {
-    return currentBrief(dir);
+    return read();
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const key = `${dir}:${message}`;
-    if (!loggedBriefErrors.has(key)) {
-      loggedBriefErrors.add(key);
-      console.error(`ea: ignoring damaged brief in ${dir}: ${message}`);
+    if (!loggedDamage.has(key)) {
+      loggedDamage.add(key);
+      console.error(`ea: ignoring damaged desk ${dir}: ${message}`);
     }
     return null;
   }
 }
+
+const safeCurrentBrief = (dir: string) => unlessDamaged(dir, () => currentBrief(dir));
 
 function readDesk(dir: string): Desk {
   const saved = readJson(join(dir, 'desk.json')) as Partial<Desk> | null;
@@ -779,29 +783,29 @@ export const listDesks = (tenant: string) =>
 
 function waiting(tenant: string): number | null {
   const newest = shownDesks(tenant).at(-1);
-  return newest ? waitingOn(newest.dir) : null;
+  return newest ? unlessDamaged(newest.dir, () => waitingOn(newest.dir)) ?? 0 : null;
 }
 
 function doing(tenant: string): number {
   const newest = shownDesks(tenant).at(-1);
-  const brief = newest && safeCurrentBrief(newest.dir)?.brief;
-  return (brief?.workstreams ?? []).flatMap((ws) => ws.tasks).filter((t) => t.state === 'doing').length;
+  if (!newest) return 0;
+  return unlessDamaged(newest.dir, () =>
+    currentBrief(newest.dir)!.brief.workstreams.flatMap((ws) => ws.tasks).filter((t) => t.state === 'doing').length) ?? 0;
 }
 
 const tellLive: Page['tellLive'] = (tabs, terminals) => {
   for (const { id, dir, agentPane } of shownDesks(null)) {
-    const sessions = safeCurrentBrief(dir)?.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal)) ?? [];
+    const sessions = unlessDamaged(dir, () => currentBrief(dir)!.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal))) ?? [];
     if ([agentPane?.id, ...sessions].some((terminal) => terminal !== undefined && terminals.has(terminal))) tabs.send(id, { kind: 'live' });
   }
 };
 
 /** The workstreams that list the agent session in a terminal. */
 function related(terminal: string, root: string): Related[] {
-  return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => {
-    const current = safeCurrentBrief(dir);
-    if (!current) return [];
-    const [desk, later] = [readDesk(dir), laterOf(dir, answerable(current.brief))];
-    return current.brief.workstreams
+  return shownDesks(null).reverse().flatMap(({ id, dir, tenant }) => unlessDamaged(dir, () => {
+    const { brief } = currentBrief(dir)!;
+    const [desk, later] = [readDesk(dir), laterOf(dir, answerable(brief))];
+    return brief.workstreams
       .filter((ws) => ws.sessions.some((s) => s.terminal === terminal))
       .map((ws) => {
         const n = waitingIn(ws, desk, later);
@@ -812,24 +816,50 @@ function related(terminal: string, root: string): Related[] {
           open: n > 0,
         };
       });
-  });
+  }) ?? []);
+}
+
+/**
+ * What the user put off on any desk, by tenant in the order of the circles. In each the newest desk comes first, and on a
+ * desk what he put off last. An older desk is there too, because nothing else leads to it.
+ */
+export function putOffItems(root: string) {
+  const order = readTenantOrder();
+  return [...Map.groupBy(shownDesks(null).reverse(), ({ tenant }) => tenant)]
+    .map(([tenant, owned]) => ({
+      key: tenantKey(tenant),
+      name: tenant === undefined ? 'No tenant' : tenantName(tenant),
+      items: owned.flatMap(({ id, dir }, i) => (hasLater(dir) && unlessDamaged(dir, () => {
+        const { brief } = currentBrief(dir)!;
+        const items = answerable(brief);
+        return marksOf(dir, items).reverse().map(([key, { at }]) => {
+          const { kind, item } = items.get(key)!;
+          const ws = brief.workstreams.find((w) => key.startsWith(`${w.id}/`))!;
+          return {
+            kind, ...wordsAsked(kind, item), workstream: ws.name, isOld: i > 0, ...(!Number.isNaN(Date.parse(at)) && { at }),
+            href: `${deskHref(root, id, tenant)}?${new URLSearchParams({ later: key })}#${ws.id}`,
+          };
+        });
+      })) || []),
+    }))
+    .filter(({ items }) => items.length > 0)
+    .sort((a, b) => compareTenantOrder(a.key, b.key, order) || a.name.localeCompare(b.name));
 }
 
 /** The desk with the newest brief of each tenant, which is the one that the tenant's Briefs tab opens. */
 const newestDesks = () => [...new Map(shownDesks(null).map((desk) => [desk.tenant, desk])).values()];
 
 function openItems(root: string): OpenItem[] {
-  return newestDesks().flatMap(({ id, dir, tenant }) => {
-    const current = safeCurrentBrief(dir);
-    if (!current) return [];
+  return newestDesks().flatMap(({ id, dir, tenant }) => unlessDamaged(dir, () => {
+    const { brief } = currentBrief(dir)!;
     return [{
       kind: 'Brief',
-      title: current.brief.title,
+      title: brief.title,
       href: deskHref(root, id, tenant),
       tenant,
-      waiting: waitingOn(dir, current.brief),
+      waiting: waitingOn(dir, brief),
     }];
-  });
+  }) ?? []);
 }
 
 const callerOf = ({ pid, start }: Record<string, unknown>) =>
@@ -1999,6 +2029,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'POST api/submit':
       submit(dir, await readJsonBody(req));
       tabs.send(id, { kind: 'submitted' });
+      tabs.linksChanged();
       startFor(id, req);
       return sendJson(res, { ok: true });
     default:

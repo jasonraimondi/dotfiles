@@ -53,7 +53,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const desk = await browser.page(t, brief);
     const slack = await open();
     await until(() => slack.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
-    await until(() => slack.texts('#pages a'), ['Briefs', 'Grills 1']);
+    await until(() => slack.texts('#pages a'), ['Briefs', 'Grills 1', 'Later']);
     assert.deepEqual(await slack.texts('#pages [aria-current]'), [], 'no other page counts as this one');
     const settings = await openSettings(t, shop);
     await until(() => settings.texts('#slack-heading'), ['Slack for shop']);
@@ -65,14 +65,14 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await settings.until(() => (document.querySelector('#slack') as HTMLInputElement).checked, false);
     await settings.until(() => document.querySelector('#slack')!.getAttribute('aria-disabled'), 'false');
     await settings.click('#slack');
-    await until(() => desk.texts('#pages a'), ['Briefs', 'Slack', 'Grills 1']);
+    await until(() => desk.texts('#pages a'), ['Briefs', 'Slack', 'Grills 1', 'Later']);
     await until(() => slack.texts('#pages [aria-current]'), ['Slack']);
     await check(slack);
-    assert.deepEqual(await other.texts('#pages a'), ['Briefs', 'Grills'], 'the other tenant has no tab');
+    assert.deepEqual(await other.texts('#pages a'), ['Briefs', 'Grills', 'Later'], 'the other tenant has no tab');
     assert.equal((await rows(slack)).length, 3);
     await settings.click('#slack');
     await until(() => slack.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
-    await until(() => desk.texts('#pages a'), ['Briefs', 'Grills 1']);
+    await until(() => desk.texts('#pages a'), ['Briefs', 'Grills 1', 'Later']);
     assert.deepEqual(await rows(slack), []);
     assert.equal(claude.starts().length, 1);
   });
