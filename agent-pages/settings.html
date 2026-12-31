@@ -24,6 +24,7 @@
   h3 { margin-block-end: 0.5rem; }
   h4 { margin-block: 1rem 0.5rem; }
   .setting:empty { display: none; }
+  :root[data-no-repository] :is(#slack-setting, #linear), :root:not([data-no-repository]) #no-repository { display: none; }
   .about { color: var(--muted); font-size: var(--fs-note); }
   .choices { display: grid; gap: 0.25rem; }
   .option { display: flex; align-items: center; gap: 0.6rem; }
@@ -68,7 +69,7 @@
   <h1>Settings</h1>
   <section id="repository" aria-labelledby="repository-heading">
     <h2 id="repository-heading"><span>This repository<span id="repository-name"></span></span> <span class="reach">on every device</span></h2>
-    <p id="no-repository" class="about" hidden>Slack and Tickets can be set only for a repository that has a brief or grill on these pages. Open one from <a href="/">the list of all</a>, then its settings.</p>
+    <p id="no-repository" class="about">Slack and Tickets can be set only for a repository that has a brief or grill on these pages. Open one from <a href="/">the list of all</a>, then its settings.</p>
     <div id="slack-setting" class="setting" role="group" aria-labelledby="slack-heading">
       <h3 id="slack-heading">Slack</h3>
       <label class="option">Show who waits on me here <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
@@ -86,7 +87,7 @@
       <p id="close-old-about" class="about">Once a fresh EA has taken over and the old one is at rest, its tab in Herdr closes, unless you wrote there since or it is the EA of another brief. Text that you typed there and did not send is lost. Turning this on also closes the old ones that are open now. An EA that this page started closes with this off, too.</p>
       <div class="problem"><p id="close-old-problem" role="status"></p></div>
     </div>
-    <div id="slack-app" class="setting"></div>
+    <div id="slack-app" class="setting" role="group" aria-labelledby="slack-app-heading"></div>
   </section>
   <section aria-labelledby="browser-heading">
     <h2 id="browser-heading"><span>This browser</span> <span class="reach">for all repositories, at this address</span></h2>
@@ -191,16 +192,23 @@ function serverSwitch(id, api, onShow = () => {}) {
 }
 // Whether the server ends the old session of an EA by itself.
 const loadCloseOld = serverSwitch('close-old', './ea/api/close-old');
-const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, on, links }) => {
+const loadSlackSwitch = serverSwitch('slack', './slack/api/on', ({ name, on, links }) => {
   showRepository(name);
-  document.querySelector('#slack-setting').hidden = !links.choose;
+  document.querySelector('#slack-app-link').hidden = !on;
   showSlackApp(on ? links.app : null);
 });
+/** Whether the first answer about Slack is in. It moves Tickets, so a tap on one choice there could land on another. */
+let isSlackIn = false;
+async function loadSlack() {
+  await loadSlackSwitch();
+  isSlackIn = true;
+  drawLinear();
+}
 
-/** Shows which repository the first group is about. The server names none where it has none to set. */
+/** Shows which repository the first group is about. The server names none where it has none to set, and says so in the page from the start. */
 function showRepository(name) {
   document.querySelector('#repository-name').textContent = name ? `: ${name}` : '';
-  document.querySelector('#no-repository').hidden = Boolean(name);
+  document.documentElement.toggleAttribute('data-no-repository', !name);
 }
 
 // Whether the key of the user's own Slack app works. Only a press of the button reads it.
@@ -241,6 +249,7 @@ function showSlackApp(link) {
     return drawSlackApp();
   }
   slackLink = link;
+  drawSlackApp();
   if (!isPressed) loadSlackApp(() => request(link.href));
 }
 
@@ -285,7 +294,6 @@ function SlackApp() {
 }
 function drawSlackApp() {
   render(html`<${SlackApp} />`, document.querySelector('#slack-app'));
-  document.querySelector('#slack-app-link').hidden = !slackLink;
 }
 document.querySelector('#slack-app-link a').addEventListener('click', (e) => {
   e.preventDefault();
@@ -353,7 +361,7 @@ async function loadLinear(failure = '') {
     linearError = failure;
   } catch (err) {
     if (linear !== asked || left > 0) return;
-    linearError = failure || `Linear cannot be set now: ${err.message}.`;
+    linearError = failure || `Tickets cannot be set now: ${err.message}.`;
   }
   drawLinear();
   await loadTeams();
@@ -371,7 +379,8 @@ function pick(team, isPicked) {
 function Linear() {
   if (linear && !linear.links.choose) return null;
   // The choices take their room before the server answers, so that the answer moves no other setting.
-  const { on = false, isLocal = false, teams = [], hasTeams = false, problem } = linear ?? {};
+  const known = isSlackIn ? linear : null;
+  const { on = false, isLocal = false, teams = [], hasTeams = false, problem } = known ?? {};
   const needsKey = problem?.kind === 'refused' || problem?.kind === 'unreadable';
   const isStuck = needsKey && !on;
   const wrong = linearError || (problem && (on || needsKey) ? PROBLEMS[problem.kind](problem) : '');
@@ -382,14 +391,14 @@ function Linear() {
   return html`
     <h3 id="linear-heading">Tickets</h3>
     <div class="choices" role="radiogroup" aria-labelledby="linear-heading" aria-describedby="linear-about">
-      ${place('linear-on', 'Linear', on, !linear || isStuck, () => choose(true))}
-      ${place('tickets-local', 'On this Mac', Boolean(isLocal), !linear, () => choose(false, true))}
-      ${place('linear-off', 'None', linear !== null && !on && !isLocal, !linear, () => choose(false))}
+      ${place('linear-on', 'Linear', on, !known || isStuck, () => choose(true))}
+      ${place('tickets-local', 'On this Mac', Boolean(isLocal), !known, () => choose(false, true))}
+      ${place('linear-off', 'None', known !== null && !on && !isLocal, !known, () => choose(false))}
     </div>
     <p id="linear-about" class="about">This is where a new ticket goes, and you can pick another place for each idea that you saved for later. With Linear, Briefs also lists the tickets that are assigned to you and not done. The pages only read Linear, and your EA creates a ticket only after you approve its exact text. A ticket on this Mac is a file in your notebook, with your own words in it, and goes into the git history of the notebook. Your EA makes and closes it without asking you, and Briefs lists it with each choice here.</p>
     <div class="problem">
       <p role="status">${wrong}</p>
-      ${wrong && linear && problem?.kind !== 'paused' ? html`
+      ${wrong && known && problem?.kind !== 'paused' ? html`
         <button type="button" aria-disabled=${left > 0} onClick=${() => { if (left === 0) change(() => follow(linear.links.check, {})); }}>${left > 0 ? 'Checking…' : 'Check again'}</button>
       ` : null}
     </div>

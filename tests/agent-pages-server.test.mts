@@ -146,7 +146,9 @@ test('a page loads the shared scripts and the library below every tenant, and no
     const settings = await fetch(base + 'settings');
     assert.equal(settings.status, 200);
     assert.match(settings.headers.get('content-type')!, /html/);
-    const imported = (await settings.text()).match(/from '([^']*settings\.mjs)'/)![1];
+    const html = await settings.text();
+    assert.equal(/^<html[^>]* data-no-repository/m.test(html), base === noTenant, 'the settings say from the start that no repository is listed');
+    const imported = html.match(/from '([^']*settings\.mjs)'/)![1];
     assert.equal(new URL(imported, settings.url).href, base + 'settings.mjs', 'the settings page keeps the tenant');
     for (const name of ['server.mts', 'store.mts', 'vendor/LICENSE-preact', 'vendor/README.md', 'vendor/preact.mjs.map']) {
       assert.equal((await fetch(base + name)).status, 404, base + name);

@@ -122,8 +122,43 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
       ['This browser for all repositories, at this address', ['Theme', 'Notifications'], ['scheme', 'scheme', 'scheme', 'notifications']],
     ]);
     assert.deepEqual((await page.texts('main p')).filter((text) => /every device|for (all|this) repositor/i.test(text)), []);
+    assert.deepEqual(await page.eval(() => [...new Set([...document.querySelectorAll('main :is(input, button)')].map((e) =>
+      document.getElementById(e.closest('[role=group], [role=radiogroup]')?.getAttribute('aria-labelledby') ?? '')?.textContent))]),
+    ['Slack', 'Tickets', 'Old EA sessions', 'Your Slack app', 'Theme', 'Notifications']);
     const levels = await page.eval(() => [...document.querySelectorAll('h1, h2, h3, h4')].map((e) => Number(e.tagName[1])));
     assert.deepEqual(levels, [1, 2, 3, 3, 2, 3, 3, 2, 3, 3]);
+  });
+
+  test('a late answer about Slack moves no place for tickets that can be pressed, and a press before the answers does nothing', async (t) => {
+    const { shop } = await setUp(t);
+    const page = await openSettings(t, shop, { width: 390, touch: true });
+    await page.until(() => document.querySelector<HTMLInputElement>('#slack')!.checked, true);
+    const [slack, app, tickets] = ['api/on', 'api/app', 'api/linear'].map((path) => page.fault(path, 'hold'));
+    await page.eval(() => location.reload());
+    await Promise.all([slack.hit(), tickets.hit()]);
+    const places = () => page.eval(() => [...document.querySelectorAll<HTMLInputElement>('input[name=tickets]')].map((e) => ({
+      top: e.getBoundingClientRect().top + scrollY, isPicked: e.checked, isOff: e.getAttribute('aria-disabled') === 'true',
+    })));
+    const press = async () => {
+      await page.click('#tickets-local');
+      return (await places()).map(({ isPicked, isOff }) => [isPicked, isOff]);
+    };
+    const untouched = [[false, true], [false, true], [false, true]];
+    assert.deepEqual(await press(), untouched);
+
+    tickets.end();
+    await until(() => page.texts('#repository-name'), [': shop']);
+    const early = await places();
+    slack.end();
+    await app.hit();
+    await page.until(() => document.querySelector('#linear-off')!.getAttribute('aria-disabled'), 'false');
+    const pressable = await places();
+    app.end();
+    await until(() => page.texts('#slack-app button'), ['Check the key']);
+    const tops = (all: typeof early) => all.filter(({ isOff }) => !isOff).map(({ top }) => top);
+    const last = tops(await places());
+    assert.deepEqual([tops(early), tops(pressable)], [[], last]);
+    assert.deepEqual(pressable.map(({ isPicked }) => isPicked), [false, false, true]);
   });
 
   test('turning Slack on leads to the check of the key, and Back still leaves the settings', async (t) => {
@@ -132,7 +167,11 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await page.click('#header-icons a[aria-label=Settings]');
     await page.until(() => document.querySelector('#slack')?.getAttribute('aria-disabled'), 'false');
     assert.deepEqual(await page.texts('#slack-app-link, #slack-app *'), []);
+    const saving = page.fault('api/on', 'hold');
     await page.click('#slack');
+    await saving.hit();
+    assert.equal((await page.texts('#slack-app-link')).length, 1, 'the press itself moves what is below, not the answer');
+    saving.end();
     await until(() => page.texts('#slack-app button'), ['Check the key']);
     await page.click('#slack-app-link a');
     await page.until(focused, 'slack-app-heading');
@@ -171,6 +210,10 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await silent.hit();
     await page.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
     assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
+    const refused = page.fault('api/linear', 500);
+    await page.eval(() => location.reload());
+    await refused.hit();
+    await until(() => page.texts('#linear .problem p'), ['Tickets cannot be set now: refused.']);
   });
 
   test('the settings check the key only after a press, wait for it on each device, and say what came of it', async (t) => {
@@ -268,9 +311,15 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const { root } = await setUp(t);
     for (const key of ['no-tenant', 'gone-123456']) {
       const page = await openSettings(t, `${root}t/${key}/`);
-      await until(() => page.texts('#repository :is(p, h3, label)'), [
-        'Slack and Tickets can be set only for a repository that has a brief or grill on these pages. Open one from the list of all, then its settings.',
-      ]);
+      const only = ['Slack and Tickets can be set only for a repository that has a brief or grill on these pages. Open one from the list of all, then its settings.'];
+      await until(() => page.texts('#repository :is(p, h3, label)'), only);
+      const late = ['api/on', 'api/linear'].map((path) => page.fault(path, 'hold'));
+      await page.eval(() => location.reload());
+      await Promise.all(late.map((fault) => fault.hit()));
+      assert.deepEqual(await page.texts('#repository :is(p, h3, label)'), only, 'nothing shows first and goes away');
+      for (const fault of late) fault.end();
+      await page.until(() => document.querySelector('#linear')!.childElementCount, 0);
+      assert.deepEqual(await page.texts('#repository :is(p, h3, label)'), only);
       assert.deepEqual(await page.eval(() => [...document.querySelectorAll('[role=switch]')].filter((e) => e.checkVisibility()).map((e) => e.id)), ['close-old', 'notifications']);
       assert.deepEqual((await page.texts('.problem p')).filter(Boolean), []);
     }
