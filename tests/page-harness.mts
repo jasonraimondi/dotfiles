@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,6 +56,35 @@ export async function within<T>(promise: Promise<T>, what: string, ms = TIMEOUT_
 /** Lets copies of the pages in `root` run with the packages of this checkout, as after an install there. */
 export function installIn(root: string): void {
   for (const name of ['package-lock.json', 'node_modules']) symlinkSync(join(checkout, name), join(root, name));
+}
+
+/**
+ * Runs in bash the command of the ea-page skill that has `part`, with the paths that a look printed pasted as they stand
+ * there, and gives what reached a `linear` that only writes that down.
+ */
+export function runFromSkill(part: string, { dir, submission, key, folder }: { dir: string; submission: number; key: string; folder: string }) {
+  const skill = readFileSync(join(checkout, 'skills', 'personal', 'ea-page', 'SKILL.md'), 'utf8');
+  const line = skill.match(/ea-page approved [^`\n]*/g)!.find((command) => command.includes(part))!;
+  const bin = mkdtempSync(join(tmpdir(), 'skill-bin-'));
+  const log = join(bin, 'log');
+  const cli = join(checkout, 'agent-pages', 'ea', 'cli.mts');
+  writeFileSync(join(bin, 'ea-page'), `#!/bin/bash\nexec '${process.execPath}' '${cli}' "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'linear'), `#!/bin/bash\nprintf '%s\\0' "$LINEAR_ISSUE_CREATE_ASSIGN_SELF" "$@" > '${log}'\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, AGENT_PAGES_HOME: join(dir, '..', 'home'), EA_HANDOVER: '', LINEAR_ISSUE_CREATE_ASSIGN_SELF: 'always' };
+  try {
+    const look = spawnSync(join(bin, 'ea-page'), ['approved', dir, String(submission), key, folder], { env, encoding: 'utf8' });
+    const printed = (name: string) => new RegExp(`^  "${name}": "(.*)",?$`, 'm').exec(look.stdout)?.[1] ?? 'not-printed';
+    const typed: Record<string, string> = {
+      '<desk>': `'${dir}'`, '<submission>': String(submission), '<workstream>/<question>': key, '<folder>': `'${folder.replaceAll("'", `'"'"'`)}'`,
+      '<ticket>': printed('ticket'), '<id>': printed('id'), '<file>': printed('file'), '<argsFile>': printed('argsFile'),
+    };
+    const command = Object.entries(typed).reduce((text, [name, value]) => text.replaceAll(name, () => value), line);
+    const { stderr } = spawnSync('bash', ['-c', command], { env, cwd: bin, encoding: 'utf8' });
+    const [assignSelf, ...args] = existsSync(log) ? readFileSync(log, 'utf8').split('\0').slice(0, -1) : [];
+    return { stderr, assignSelf, args };
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
 }
 
 const cleanups = new WeakMap<TestContext, (() => Promise<void>)[]>();

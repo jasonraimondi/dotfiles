@@ -280,7 +280,7 @@ export function conversationsOf(
   }
   const folded = Object.fromEntries([...folds.keys()].filter((id) => resolve(id) !== id).map((id) => [id, resolve(id)]));
   const ticketCards = new Set(brief.workstreams
-    .filter(({ id, status, tickets, tasks }) => status === 'done' && tickets?.length && !tasks.length && lines.get(id)?.some((line) => line.size))
+    .filter(({ id, status, tickets, tasks }) => status === 'done' && tickets?.length && !tasks.length && messages.some(({ message }) => message.workstream === id && message.size))
     .map(({ id }) => id));
   const ticketWork = Object.fromEntries([
     ...messages.flatMap(({ message: { ticket, workstream } }) => (ticket ? [[ticket.id, resolve(workstream)]] : [])),

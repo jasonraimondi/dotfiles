@@ -8,7 +8,7 @@ type Track = { state: unknown; words: string; since: number; changed: number };
 export type History = {
   /** The last name of each workstream that any brief had, by id. */
   names: Map<string, string>;
-  /** The ids of the workstreams that a brief had as done with a ticket, or with a task that had begun. */
+  /** The ids of the workstreams that a brief had as done without the draft of a ticket, or with a task that had begun. */
   started: Set<string>;
   /** When each task of the newest brief got its state, and when a brief last changed it, in milliseconds. */
   tasks: Map<string, Track>;
@@ -48,8 +48,8 @@ export function historyOf(dir: string, numbers: number[]): History {
       known.tasks = new Map();
       for (const ws of records(workstreams)) {
         known.names.set(String(ws.id), String(ws.name));
-        const isTicket = ws.status === 'done' && Array.isArray(ws.tickets) && ws.tickets.length > 0;
-        if (isTicket || records(ws.tasks).some(({ state }) => state === 'doing' || state === 'done')) known.started.add(String(ws.id));
+        const isDone = ws.status === 'done' && !records(ws.questions).some(({ draft }) => draft);
+        if (isDone || records(ws.tasks).some(({ state }) => state === 'doing' || state === 'done')) known.started.add(String(ws.id));
         for (const { id, state, ...rest } of records(ws.tasks)) {
           const old = before.get(String(id));
           const words = JSON.stringify([state, rest]);

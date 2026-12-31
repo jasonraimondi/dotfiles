@@ -430,7 +430,8 @@ Only a question in new words, after submission ${taken.m} is handled, allows ano
 /** Uses up the approval of a new ticket. Linear cannot tell a second create from the first, unlike a comment with an id. */
 export function takeApproval(dir: string, n: number, key: string, title: string): void {
   try {
-    writeFileSync(takenPath(dir, n, key), title, { flag: 'wx' });
+    // `linear api` reads a file as JSON when it parses, so a bare title such as "42" would not arrive as this text.
+    writeFileSync(takenPath(dir, n, key), JSON.stringify(title), { flag: 'wx' });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     throw new Error('another run has just taken this approval. Create nothing');

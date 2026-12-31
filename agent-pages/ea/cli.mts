@@ -231,12 +231,16 @@ function approved(args: string[]): number {
   // No id holds a "+", so no two approvals share a file.
   const file = join(resolve(folder), `${Number(number)}+${key.replace('/', '+')}.md`);
   const argsFile = file.replace(/md$/, 'args.sh');
-  const writeArgs = (args: string[]) => writeFileSync(argsFile, `args=(${args.map(shellQuote).join(' ')})\n`, { flag: 'wx' });
+  const writeArgs = (args: string[], setup = '') => writeFileSync(argsFile, `${setup}args=(${args.map(shellQuote).join(' ')})\n`, { flag: 'wx' });
   // Before any check, so that no refusal leaves a text that he took back.
   for (const old of [file, argsFile]) rmSync(old, { force: true });
   const dir = deskDir(dirArg);
   const refusal = refusalFor(dir, caller());
   if (refusal) throw new Error(refusal);
+  // The EA pastes the printed paths between single quotes, and JSON prints these characters in another way.
+  if (/['"\\\p{Cc}]/u.test(file)) {
+    throw new Error('the path of this folder has a quote, a backslash or a control character, which breaks the next command. The approval is as it was: run this again with another folder');
+  }
   // An approval is good for one create, so it is not used up for files that cannot be written.
   accessSync(resolve(folder), constants.W_OK | constants.X_OK);
   const approval = approvalIn(dir, Number(number), key);
@@ -249,7 +253,7 @@ function approved(args: string[]): number {
         `--title=${title}`, `--description-file=${file}`, `--team=${team}`, `--state=${state}`,
         ...(person === NOBODY ? [] : [`--assignee=${person === ME ? '@me' : person}`]),
         '--no-use-default-template', '--no-input',
-      ]);
+      ], 'export LINEAR_ISSUE_CREATE_ASSIGN_SELF=never\n');
     }
     console.log(JSON.stringify({ file, argsFile, title, team, state, person, note, submissionNote }, null, 2));
     return 0;

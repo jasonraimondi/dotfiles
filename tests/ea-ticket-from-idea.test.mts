@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { numbered, takeApproval } from '../agent-pages/ea/server.mts';
 import { readTicket, writeTicket } from '../agent-pages/new-ticket.mjs';
-import { decision, startPages, workstream } from './page-harness.mts';
+import { decision, runFromSkill, startPages, workstream } from './page-harness.mts';
 import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 
 const IDEA = 'request-1';
@@ -29,6 +29,15 @@ function argsIn(file: string): string[][] {
   assert.ok(shells.length);
   return shells.map(([shell, ...flags]) => execFileSync(shell,
     [...flags, '-c', `. "$1" && printf '%s\\0' "\${args[@]}"`, 'sh', file], { encoding: 'utf8' }).split('\0').slice(0, -1));
+}
+/** What `linear api` sends as the title for the printed command: the file as JSON when it parses, and else as a string. */
+function titleAsked(refusal: string): unknown {
+  const text = readFileSync(/--variable 'title=@([^']+)'/.exec(refusal)![1], 'utf8').trim();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 }
 const shownOf = (changes: Partial<typeof TICKET> = {}) => writeTicket({ ...TICKET, ...changes });
 
@@ -195,6 +204,31 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
     assert.deepEqual([await ideas(), (await view()).offBrief.map(({ id }: any) => id)], [[], [IDEA]]);
   });
 
+  test('small work that he asked for in his own words ends the idea without a task, and a card with only a draft does not', async (t) => {
+    for (const [card, left] of [
+      [workstream(IDEA, { status: 'done' }), []],
+      [drafting({}, { status: 'done' }), [[IDEA, undefined, 1]]],
+    ] as const) {
+      const { make, ideas, handled, pages, send } = await setUp(t);
+      await make();
+      await pages.brief('desk', drafting());
+      await send('message', { key: 'just-do-it', workstream: IDEA, mode: 'auto', text: 'No ticket, just do it' });
+      await pages.brief('desk', card);
+      await handled(2, 3);
+      await pages.brief('desk', workstream('api', decision));
+      assert.deepEqual(await ideas(), left);
+    }
+  });
+
+  test('a request for a ticket that was folded into a card makes that card no ticket card', async (t) => {
+    const { make, pages, view } = await setUp(t);
+    await make();
+    await pages.write('desk', { kind: 'fold', workstream: IDEA, into: 'api' });
+    await pages.brief('desk', workstream('api', { status: 'done', tickets: ['SHOP-131'] }));
+    const { workstreams: [card], ticketWork } = await view();
+    assert.deepEqual([Boolean(card.isTicketCard), ticketWork], [false, { 'SHOP-131': 'api' }]);
+  });
+
   test('a card that an idea was folded into is no idea, and an idea stays one', async (t) => {
     const { make, ideas, handled, pages, send, view } = await setUp(t);
     const api = workstream('api', decision);
@@ -298,6 +332,40 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
     assert.equal((await cli('approved', dir, '2', KEY, later, '--create')).code, 0);
   });
 
+  test('the command of the skill creates the ticket from any folder that is not refused before it takes the approval', async (t) => {
+    const { pages, save, submit, dir, out } = await setUp(t);
+    await pages.brief('desk', drafting({ person: 'Nobody' }));
+    await save({ picked: [CREATE] });
+    await submit(shownOf({ person: 'Nobody' }));
+    const run = (name: string) => {
+      const folder = join(out, name);
+      mkdirSync(folder);
+      return { folder, ...runFromSkill('linear issue create', { dir, submission: 2, key: KEY, folder }) };
+    };
+    for (const name of ["O'Lee", "it's Kim's", 'a"b', 'a\\b', 'a\nb']) {
+      const { args, stderr } = run(name);
+      assert.deepEqual(args, []);
+      assert.match(stderr, /another folder/);
+    }
+    const { folder, args, assignSelf, stderr } = run('a $(id) `id` b');
+    assert.deepEqual(args, ['issue', 'create', `--title=${TICKET.title}`, `--description-file=${join(folder, `2+${IDEA}+ticket.md`)}`,
+      '--team=SHOP', '--state=Backlog', '--no-use-default-template', '--no-input'], stderr);
+    assert.equal(assignSelf, 'never', 'no setting of the CLI turns Nobody into him');
+  });
+
+  test('the search after a lost reply asks for the exact title, whatever it looks like', async (t) => {
+    const { pages, save, submit, approved, handled } = await setUp(t);
+    for (const [i, title] of ['"Show the size"', '42', 'true', 'null', '["a"]', 'A \\ and "b"'].entries()) {
+      await pages.brief('desk', drafting({ title }, { question: { question: `Create ticket ${i}?` } }));
+      await save({ picked: [CREATE] });
+      assert.equal((await submit(shownOf({ title }))).status, 200);
+      assert.equal((await approved(i + 2, '--create')).code, 0);
+      assert.equal(titleAsked((await approved(i + 2)).stderr), title);
+      await handled(i + 2);
+      await pages.brief('desk', workstream('api', decision));
+    }
+  });
+
   test('a title or text that differs by one character from the page is refused, and so is what no team offers', async (t) => {
     const { pages, save, submit, sent } = await setUp(t);
     await pages.brief('desk', drafting());
@@ -331,8 +399,7 @@ describe('a ticket from an idea', { concurrency: 4 }, () => {
         const { code, stderr } = await approved(n, ...flags);
         assert.deepEqual([code, readdirSync(out).filter((name) => name.startsWith(`${n}+`))], [1, []]);
         assert.match(stderr, /create began already[^]*Create nothing/);
-        const [, title] = /--variable 'title=@([^']+)'/.exec(stderr)!;
-        assert.equal(readFileSync(title, 'utf8'), TICKET.title, 'it says how to find the ticket');
+        assert.equal(titleAsked(stderr), TICKET.title, 'it says how to find the ticket');
       }
     };
     await refused(2);

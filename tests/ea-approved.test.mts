@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { numbered } from '../agent-pages/ea/server.mts';
 import { hasHidden, mentionsIn, withoutHidden } from '../agent-pages/message.mjs';
-import { startPages, until, workstream } from './page-harness.mts';
+import { runFromSkill, startPages, until, workstream } from './page-harness.mts';
 import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 
 const KEY = 'checkout/update';
@@ -120,6 +120,26 @@ describe('an update of a ticket', { concurrency: 4 }, () => {
     await save({ picked: [POST] });
     await submit(shown);
     assert.deepEqual(readFileSync((await approved(3)).found.file), Buffer.from('One\nTwo\nThree'));
+  });
+
+  test('the commands of the skill post from any folder that is not refused', async (t) => {
+    const { save, submit, dir, out } = await setUp(t);
+    await save({ picked: [SET] });
+    await submit(COMMENT);
+    const run = (part: string, name: string) => {
+      const folder = join(out, name);
+      mkdirSync(folder, { recursive: true });
+      return { file: join(folder, '1+checkout+update.md'), ...runFromSkill(part, { dir, submission: 1, key: KEY, folder }) };
+    };
+    for (const part of ['linear issue comment add', 'linear issue update']) {
+      const { args, stderr } = run(part, "O'Lee");
+      assert.deepEqual(args, []);
+      assert.match(stderr, /another folder/);
+    }
+    const { args: [, , , , , id, ...rest], file } = run('linear issue comment add', 'a $(id) `id` b');
+    assert.match(id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(rest, ['--body-file', file]);
+    assert.deepEqual(run('linear issue update', 'a $(id) `id` b').args, ['issue', 'update', 'SHOP-88', '--state=Done']);
   });
 
   test('the new state reaches the command whole, and the shell runs no part of it', async (t) => {
