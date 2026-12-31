@@ -1,9 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { mayReplace } from '../answer.mjs';
 import { type Attachment, readAttachmentBody, storeAttachment, usedAttachments } from '../attach.mts';
 import { acceptedBlank, isBlank } from '../blank.mjs';
-import { show } from '../excerpt.mts';
+import { show, wrongExcerpts } from '../excerpt.mts';
 import {
   HttpError,
   isRecord,
@@ -16,7 +17,7 @@ import {
 } from '../http.mts';
 import { isPicture, keepPictures, pictureLines, sendPicture } from '../pictures.mts';
 import { lenient, type Peer, type Question as AskedQuestion } from '../question.mts';
-import { list, object, parse } from '../schema.mts';
+import { ignoredFields, list, object, parse, warningLines } from '../schema.mts';
 import { isLate, type Saves, withSave } from '../saves.mts';
 import type { Links, OpenItem, Page, Related, Request, Site, Tabs } from '../server.mts';
 import { dirId as sessionId, home, readJson, writeJson } from '../store.mts';
@@ -69,7 +70,7 @@ export type Session = {
   cwd: string;
   repo: string | null;
   branch: string | null;
-  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it, and shows only where every tenant does. */
+  /** The tenant of the first round. Only a session from an older version whose folder is gone lacks it. */
   tenant?: string;
   agentPane: AgentPane | null;
   updated: number;
@@ -78,13 +79,8 @@ export type Session = {
   /** Where the user moved the session on the page. Unset, it follows `done`. An open round overrides it. */
   group?: Group;
 };
-/** Open grill pages that show every tenant. */
-const PAGE = 'grill';
-/** Open grill pages of the URL a request came to. */
-const channel = (tenant: string | null) => (tenant === null ? PAGE : `${PAGE}:${tenant}`);
 /** The open grill pages that list a session. */
-const channelsOf = ({ tenant }: Pick<Session, 'tenant'>) =>
-  tenant ? [PAGE, channel(tenantKey(tenant))] : [PAGE];
+const channelOf = ({ tenant }: Pick<Session, 'tenant'>) => `grill:${tenantKey(tenant)}`;
 
 const sessionsPath = () => join(home(), 'sessions.json');
 
@@ -134,18 +130,20 @@ function markDelivered(dir: string, round: Round): void {
 }
 
 /**
- * Atomically claims the oldest ended round no `wait` has printed: `submitted`, `aborted` after the last submitted
- * round, or `closed` when it is the newest, because the agent that closed it knows how it ended. Creating
- * `<n>.delivered` with `wx` guarantees only one waiter wins each round.
+ * The ended rounds no `wait` has printed, the oldest first: `submitted`, `aborted` after the last submitted round, or
+ * `closed` when it is the newest, because the agent that closed it knows how it ended.
  */
-export function claimRound(dir: string): Round | null {
+export function claimableRounds(dir: string): Round[] {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
-  for (const round of rounds) {
-    const claimable = round.status === 'submitted' ||
-      (round.status === 'aborted' && round.n > lastSubmitted) ||
-      (round.status === 'closed' && round === rounds.at(-1));
-    if (!claimable || isDelivered(dir, round)) continue;
+  return rounds.filter((round) => (round.status === 'submitted' ||
+    (round.status === 'aborted' && round.n > lastSubmitted) ||
+    (round.status === 'closed' && round === rounds.at(-1))) && !isDelivered(dir, round));
+}
+
+/** Atomically claims the oldest of them. Creating `<n>.delivered` with `wx` guarantees only one waiter wins each round. */
+export function claimRound(dir: string): Round | null {
+  for (const round of claimableRounds(dir)) {
     try {
       writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
     } catch (err) {
@@ -284,7 +282,7 @@ function optionalArray(value: unknown, at: string): unknown[] {
   return value;
 }
 
-function parseSettled(s: unknown, at: string): Settled {
+function parseSettled(s: unknown, at: string): Omit<Settled, 'veto'> {
   if (!isRecord(s)) throw new HttpError(400, `${at} is not an object`);
   if (typeof s.id !== 'string' || s.id === '') {
     throw new HttpError(400, `${at}.id must be a non-empty string`);
@@ -296,9 +294,10 @@ function parseSettled(s: unknown, at: string): Settled {
     id: s.id,
     decision: s.decision,
     reason: typeof s.reason === 'string' ? s.reason : '',
-    veto: { vetoed: false, reason: '' },
   };
 }
+
+const newSettled = (decided: Omit<Settled, 'veto'>): Settled => ({ ...decided, veto: { vetoed: false, reason: '' } });
 
 const newQuestion = (asked: AskedQuestion): Question => ({
   panel: [],
@@ -312,9 +311,9 @@ function firstDuplicate(ids: string[]): string | undefined {
 
 function parseRound(
   input: unknown,
-): { title?: string; questions: Question[]; settled: Settled[] } {
+): { title?: string; questions: AskedQuestion[]; settled: Omit<Settled, 'veto'>[] } {
   if (!isRecord(input)) throw new HttpError(400, 'a round must be an object');
-  const questions = parse(object({ questions: list(lenient) }), input).questions.map(newQuestion);
+  const questions = parse(object({ questions: list(lenient) }), input).questions;
   const settled = optionalArray(input.settled, 'settled').map((s, i) =>
     parseSettled(s, `settled[${i}]`)
   );
@@ -328,6 +327,12 @@ function parseRound(
     questions,
     settled,
   };
+}
+
+/** What a round that can be read says without effect. */
+export function roundWarnings(input: unknown): string[] {
+  const read = parseRound(input);
+  return warningLines(input, ignoredFields(input, read), wrongExcerpts(read.questions, ['questions']));
 }
 
 function groupOf(s: Session, open: boolean): Group {
@@ -379,7 +384,7 @@ function requireRead(dir: string): void {
   }
 }
 
-const waiting = (tenant: string | null): number =>
+const waiting = (tenant: string): number =>
   summaries(tenant).reduce((sum, s) => sum + s.unanswered, 0);
 
 export const sessionHref = (root: string, s: Pick<Session, 'id' | 'tenant'>) =>
@@ -450,9 +455,13 @@ const attachmentView = (session: string, a: Attachment, base: string) => ({
 });
 
 const announce = (tabs: Tabs, session: Session, message: Record<string, unknown>) => {
-  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, ...message });
+  tabs.send(channelOf(session), { session: session.id, ...message });
   tabs.linksChanged();
 };
+
+/** Tells the user of news in a grill, on whatever page he has open. */
+const notify = (tabs: Tabs, { id, tenant, topic }: Session, title: string, body: string) =>
+  tabs.notify({ id: `grill:${id}:${randomUUID()}`, title: `${topic}: ${title}`, body, tag: `grill:${id}`, path: tenantPath(tenant), parts: [id] });
 
 const sessionById = (id: unknown): Session => {
   const session = readSessions().find((s) => s.id === id);
@@ -529,7 +538,8 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
     throw new HttpError(400, '"dir" must be an absolute path');
   }
-  const incoming = parseRound(body.round);
+  const { title, ...sent } = parseRound(body.round);
+  const incoming = { title, questions: sent.questions.map(newQuestion), settled: sent.settled.map(newSettled) };
   const agentPane = parseAgentPane(body.agentPane);
   const str = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
   mkdirSync(body.dir, { recursive: true });
@@ -591,6 +601,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   };
   writeSessions([session, ...sessions.filter((s) => s.id !== id)]);
   announce(tabs, session, { kind: 'round', topic: session.topic });
+  notify(tabs, session, 'your turn', 'New questions are waiting.');
   return { round: round.n, appended };
 };
 
@@ -613,14 +624,13 @@ const requireSeen = ({ base, ...body }: Record<string, unknown>, saved: object) 
 };
 
 /** Tells the open pages that there is input to show. `page` lets the one that saved it skip that. */
-const announceDraft = (tabs: Tabs, session: Session, page: unknown) => {
-  for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'draft', page });
-};
+const announceDraft = (tabs: Tabs, session: Session, page: unknown) =>
+  tabs.send(channelOf(session), { session: session.id, kind: 'draft', page });
 
 const tellLive: Page['tellLive'] = (tabs, terminals) => {
   for (const session of readSessions()) {
     if (!session.agentPane || !terminals.has(session.agentPane.id)) continue;
-    for (const pages of channelsOf(session)) tabs.send(pages, { session: session.id, kind: 'live' });
+    tabs.send(channelOf(session), { session: session.id, kind: 'live' });
   }
 };
 
@@ -741,6 +751,7 @@ const finish = async (tabs: Tabs, req: Request['req']) => {
     ),
   );
   announce(tabs, session, { kind: 'done' });
+  notify(tabs, session, 'grill finished', 'The handoff is ready.');
 };
 
 const move = async (tabs: Tabs, req: Request['req']) => {
@@ -789,7 +800,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET ':
       return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET events':
-      return tabs.open(req, res, channel(tenant));
+      return tabs.open(req, res, `grill:${tenant}`);
     case 'GET api/sessions':
       return sendJson(res, summaries(tenant).map((s) => ({
         ...s,

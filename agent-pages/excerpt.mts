@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { isRecord, readRegularFile } from './http.mts';
 import { isPicture, type Picture, picture } from './pictures.mts';
-import { object, picked } from './schema.mts';
+import { object, picked, type Wrong } from './schema.mts';
 
 /** Shown as evidence: a range of a file, read when the page is, code or a diff the agent sent, or a picture. */
 export type Context =
@@ -19,6 +19,7 @@ export type Shown =
   | { caption: string; rows: []; picture: { href: string; width: number; height: number } };
 
 const MAX_SHOWN_LINES = 400;
+const DEFAULT_LINES: [number, number] = [1, 60];
 const SPAN = /^\d+(-\d+)?$/;
 const SPANS = /^\d+(-\d+)?(,\d+(-\d+)?)*$/;
 
@@ -75,6 +76,30 @@ export const context = picked<Context>((sent) => {
   return z.never('needs an absolute "path", both "label" and "code", both "label" and "diff", or both "label" and "image"');
 });
 
+function missingLines(c: Context): string[] {
+  if (!('path' in c)) return [];
+  let count: number;
+  try {
+    count = readRegularFile(c.path).toString('utf8').replace(/\n$/, '').split('\n').length;
+  } catch (err) {
+    return [`shows no lines: ${(err as Error).message}`];
+  }
+  const end = `the end of ${c.path}, which has ${count} line${count === 1 ? '' : 's'}`;
+  const [from, to] = c.lines ? span(c.lines) : DEFAULT_LINES;
+  const marks = c.highlight ? spansOf(c.highlight) : [];
+  const wrong = from > count ? [`.lines starts past ${end}`] : [];
+  if (marks.some(([first]) => first > count)) return [...wrong, `.highlight goes past ${end}`];
+  if (from <= count && marks.some(([first, last]) => last < from || first > to)) {
+    return [`.highlight has lines that are not shown: the page shows ${from}-${Math.min(to, count)} of ${c.path}`];
+  }
+  return wrong;
+}
+
+/** The excerpts of `questions`, found at `path`, that do not show what they name. */
+export const wrongExcerpts = (questions: { context: Context[] }[], path: PropertyKey[]): Wrong[] =>
+  questions.flatMap(({ context }, q) => context.flatMap((c, i) =>
+    missingLines(c).map((message) => ({ path: [...path, q, 'context', i], message }))));
+
 /** `pictureHref` gives the address of a picture from the name of its copy. */
 export function show(c: Context, pictureHref: (name: string) => string): Shown {
   if (isPicture(c)) {
@@ -91,7 +116,7 @@ export function show(c: Context, pictureHref: (name: string) => string): Shown {
   } catch (err) {
     return { caption, error: (err as Error).message };
   }
-  const [from, to] = c.lines ? span(c.lines) : [1, Math.min(lines.length, 60)];
+  const [from, to] = c.lines ? span(c.lines) : DEFAULT_LINES;
   const hits = c.highlight ? lineSet(c.highlight) : new Set<number>();
   return {
     caption,
