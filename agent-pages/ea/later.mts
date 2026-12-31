@@ -1,4 +1,5 @@
 // The items of one desk that the user put off, to answer when he wants.
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { asksSame, isSameItem } from '../answer.mjs';
 import { isRecord } from '../http.mts';
@@ -25,9 +26,14 @@ function keep(dir: string, holds: (key: string, mark: Mark) => boolean): void {
 const asks = (mark: Mark, item: Item | Decision | undefined) =>
   item !== undefined && isSameItem(mark, item) && asksSame(mark.item, item.item);
 
-/** The keys of the items of a brief that he put off. A mark rests while its item is off the brief. */
-export const laterOf = (dir: string, items: Items): Set<string> =>
-  new Set(marksIn(dir).filter(([key, mark]) => asks(mark, items.get(key))).map(([key]) => key));
+/** Whether he ever put off an item of the desk. */
+export const hasLater = (dir: string): boolean => existsSync(pathIn(dir));
+
+/** The marks of the items of a brief that he put off, by key. A mark rests while its item is off the brief. */
+export const marksOf = (dir: string, items: Items): [string, Mark][] =>
+  marksIn(dir).filter(([key, mark]) => asks(mark, items.get(key)));
+
+export const laterOf = (dir: string, items: Items): Set<string> => new Set(marksOf(dir, items).map(([key]) => key));
 
 export function setLater(dir: string, key: string, { kind, item }: Item): void {
   writeJson(pathIn(dir), { ...Object.fromEntries(marksIn(dir)), [key]: { kind, item, at: new Date().toISOString() } });

@@ -575,7 +575,10 @@
       border-inline-end: 1px solid var(--line);
     }
     .sidebar[data-open]::after { content: none; }
-    #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; }
+    #pages a { flex: 1 1 0; min-width: max-content; max-width: 50%; padding-inline: 0.4rem; }
+    @media (pointer: coarse) {
+      #pages a { gap: 0.2rem; padding-inline: 0.3rem; }
+    }
     #drawer-toggle { display: none; }
     main { grid-column: 3; grid-row: 2; min-height: 100vh; min-height: 100dvh; }
   }

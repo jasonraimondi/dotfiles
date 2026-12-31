@@ -21,9 +21,9 @@ Each suite is named for what it covers, so run the one for your area alone while
 
 ## Pages and the server
 
-`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`, `later/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
 
-To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that a tenant must never open on, although it stands before the grill page, sets `opensNoTenant`.
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that a tenant must never open on, although it stands before the grill page, sets `opensNoTenant`. One that holds things that wait on nobody counts them in `aside()`: its tab comes last and shows a plain number.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
 
@@ -50,7 +50,7 @@ The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new
 
 All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips `t/<tenant>/` after the token before it routes, so a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, and builds each link to an item from `Site.root` and that item's own tenant. What an older version saved without a tenant has the key `no-tenant`.
 
-No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
+No page shows several tenants together but `/` and the tab "Later". An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
@@ -68,7 +68,7 @@ The server tells open tabs of changed page files with the next keepalive or stre
 
 ## Notifications
 
-Each open Briefs, Grills or Slack page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
+Each open Briefs, Grills, Slack or Later page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
 
 ## Blocked and working agents
 
@@ -129,6 +129,8 @@ Off is the same as never pressed: the EA chooses how many tasks run side by side
 It approves nothing. The server puts off only an item without an answer, so an approval that was sent stays in force until the user clears it, and the page saves what he cleared first. Submit deletes the mark of what it sends, except of an action with only a note, and does so before it stores the submission, because a `wait` in another process can claim that at once. The EA hears of it from `next` and beside a submission, and no `wait` ends for it, because it changes nothing that the EA has to do now.
 
 On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret. An answer that he gives while the press is on its way is his newer word: `putOff()` then takes the mark back, and no view moves a pick that he made in its place.
+
+The tab "Later" (`later/`) shows in every tenant and always has the same list, which `putOffItems` reads from all desks: a push to a new desk of a tenant would otherwise leave what he put off on the older one without a way to it. Such a row says "older brief". The tab adds to no count of what waits, so `waiting()` stays 0. A damaged file on one desk must not break the tabs or the circles, which every page asks for: so whatever reads several desks for them does it in `unlessDamaged`. The tab hears of a change only through `linksChanged()`, so whatever sets or ends a mark has to call that. A row names its item in `?later=`, and the brief opens the part "Later" at it.
 
 ## Stars (`ea/stars.mts`)
 

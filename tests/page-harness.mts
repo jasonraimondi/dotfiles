@@ -654,7 +654,7 @@ export async function startBrowser(): Promise<Browser> {
 }
 
 /** Runs in the page. The line about the EA can come later than the rest of a brief, and moves what is below it by a part of a pixel. */
-const isDrawn = () => document.querySelector('main .round, main .workstream, main .new-request, main .inbox') !== null &&
+const isDrawn = () => document.querySelector('main .round, main .workstream, main .new-request, main .inbox, main .put-off li, main .put-off.empty') !== null &&
   document.querySelector('.ea-state .status')?.textContent !== '';
 
 async function openPage(
