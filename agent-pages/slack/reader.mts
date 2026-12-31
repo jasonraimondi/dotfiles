@@ -446,7 +446,8 @@ async function readAll(claude: Claude, known: string | null): Promise<Result> {
 
   const threadOf = ({ id, last }: Conversation, state: Thread['state']): Thread =>
     ({ id, from: last.from, at: msOf(last.ts), where: last.where, url: last.url, state, line: null });
-  const answered = conversations.filter(({ isAnswered }) => isAnswered).map((conversation) => threadOf(conversation, 'calm'));
+  const calm = proven === null ? 'unread' : 'calm';
+  const answered = conversations.filter(({ isAnswered }) => isAnswered).map((conversation) => threadOf(conversation, calm));
   const judged = candidates.map((conversation, i): Thread => {
     const { channel, root, last } = conversation;
     const thread = threadOf(conversation, 'unread');
@@ -456,12 +457,12 @@ async function readAll(claude: Claude, known: string | null): Promise<Result> {
       if (!said) return thread;
       const other = said.findLast(({ user }) => user !== me);
       if (other) Object.assign(thread, { from: other.from, at: msOf(other.ts) });
-      if (said.at(-1)!.user === me) return { ...thread, state: 'calm' };
+      if (said.at(-1)!.user === me) return { ...thread, state: calm };
     }
     const answers = read.answers.filter(({ ref, waits }) => ref === named[i].ref && typeof waits === 'boolean');
     if (!answers.length) return thread;
     const waiting = answers.find(({ waits }) => waits);
-    return waiting ? { ...thread, state: 'waits', line: lineOf(waiting.line, raw) } : { ...thread, state: proven === null ? 'unread' : 'calm' };
+    return waiting ? { ...thread, state: 'waits', line: lineOf(waiting.line, raw) } : { ...thread, state: calm };
   });
   return { at, threads: [...judged, ...answered].sort((a, b) => b.at - a.at), hasMore, isProven: proven !== null, me: proven };
 }

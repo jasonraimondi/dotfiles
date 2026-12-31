@@ -178,6 +178,20 @@ test('a thread that does not wait is not called calm while nothing proved who he
   assert.deepEqual(brief(await look(undefined, ME.id)), ['Mara Quist, #support: calm']);
 });
 
+test('a thread that a colleague answered last is not called calm when the model took that colleague for him', async (t) => {
+  const root = ago(30);
+  const { look } = setUp(t, {
+    messages: [
+      { channel: SUPPORT, from: MARA, ts: root, text: `<@${ME.id}|robin> <@${TOBIAS.id}|tobias> who decides?` },
+      { channel: SUPPORT, from: TOBIAS, ts: ago(20), thread: root, text: 'Not me.' },
+    ],
+    answers: { [`${SUPPORT.id}/${root}`]: { waits: false, line: 'Nothing.' } },
+    me: { id: TOBIAS.id },
+  });
+  const seen = await look();
+  assert.deepEqual([seen.isProven, seen.threads.length, seen.threads.filter(({ state }) => state === 'calm')], [false, 1, []]);
+});
+
 test('a built-in tool that only the start of a turn names stops the look', async (t) => {
   assert.equal((await faultOf(t, { builtIn: ['Bash'] })).kind, 'changed');
 });
