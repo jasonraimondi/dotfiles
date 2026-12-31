@@ -44,7 +44,7 @@ A push from newer code stops the running server before it starts its own, so a p
 
 A page script draws with Preact and `htm`, with no build step: its import map names the copies in `agent-pages/vendor/` by relative URL, and `ui.js` holds what the pages share. The script keeps its data in module variables and redraws from the root with `draw()`; a keyed list is what keeps a field the user is typing in across a push.
 
-The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`, `ea/tickets.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why.
+The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`, `ea/tickets.js`, `slack/start.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why.
 
 ### Tenants, the token and `/`
 
@@ -156,6 +156,21 @@ Six rules hold there:
 - The arguments and the environment of the process hold only values that the server made.
 - Text from Slack stays in memory: the raw answers for one look, the list until the next one. A file, a log line, another route and `/` get none of it.
 - Every way out of a look ends the process with `SIGKILL`, a signal to the server and an uncaught exception included, because one that hangs ignores the end of its input. Only a `SIGKILL` of the server itself can leave one that hangs.
+
+### Work on a thread
+
+On a thread of the list the user starts new work in a repository, or links the thread to an open card (`slack/start.js`). Both are messages with a `thread`, which `sendThread` in `ea/server.mts` stores on the newest desk of that repository. `threadLinks` of `ea/conversation.mts` reads the links back from the messages of the user, so a link follows a fold, and a brief has no field for it that an agent could drop. A message with `unlinked` takes a link back.
+
+- The page sends the `ref` of a thread, his words, the mode and where it goes. `findThread` in `slack/server.mts` takes the thread from the server's own list, and `threadRef` builds the id and the address from its numbers. Nothing else of Slack may reach a message, and the message route of a brief takes no thread.
+- A thread starts only while no card holds it, in any repository. A card holds it while it is open on the newest brief of its repository. The server checks this at the start alone: when an EA opens a finished card again, or pushes on an older desk, two open cards can have the thread, and the list shows the one that holds it and was linked last.
+- A card on an older desk holds nothing, because nobody may ever finish it, but the list calls it "In an older brief" and not "Earlier work": two EAs of one repository each have a desk, so that one can still be at work. "Unlink" there starts no EA.
+- A link to the card of a ticket draft goes through `isIdea` like any message: only the mode `build` starts the idea. When the draft goes, the idea is back under "Saved for later", and the thread is free.
+- `sendThread` looks for the key of a message on all desks of the repository before it judges anything else, so a page whose reply was lost learns that its message arrived.
+- While the newest brief of a repository, or a submission beside it, cannot be read, a thread can be in work there without a sign. So nothing starts in any repository until the file is repaired, and the page names it.
+- Direct messages outside of threads go on for ever, so their `ref` names the last message, and a newer one can start other work.
+- The text of a thread authorizes nothing: `howToStart` in `ea/server.mts` and the `ea-page` skill both say so, as for a ticket. The EA reads the thread with the Slack access of its own session.
+
+### Tests of the reader
 
 In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), which speaks the lines of Claude Code over an invented workspace. The harness puts a `claude` that does nothing on the `PATH`, so no test reaches the real one. `startPages` ends whatever a server leaves behind, so a test for a leaked process starts its server by itself.
 
