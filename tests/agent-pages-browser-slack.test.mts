@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { type Behaviour, fakeClaude, quietDay, shopDay, SUPPORT } from './fake-claude.mts';
-import { type Browser, chrome, cleanUp, type Page, questions, startBrowser, startPages, until, workstream } from './page-harness.mts';
+import { type Browser, chrome, cleanUp, focused, type Page, questions, startBrowser, startPages, until, workstream } from './page-harness.mts';
 
 const NOTHING = /[Nn]othing waits/;
 const text = (page: Page) => page.eval(() => (document.querySelector('.inbox') as HTMLElement).innerText);
@@ -274,5 +274,155 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await check(page);
     await until(async () => (await page.texts('.inbox > ul li p:not(.facts)'))[0], '<b>Asks</b> for [a refund](x)');
     assert.deepEqual(await page.eval(() => document.querySelectorAll('.inbox img, .inbox b').length), 0);
+  });
+
+  const FIRST = '.inbox > ul li:first-child';
+  /** Picks an option by its words, as the list of a browser does. */
+  const pick = (page: Page, name: string, option: string) => page.eval((name, option) => {
+    const select = [...document.querySelectorAll('select')].find(({ id }) => id.endsWith(`/${name}`))!;
+    select.value = [...select.options].find(({ text }) => text === option)!.value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }, name, option);
+  const picked = (page: Page) => page.eval(() => [...document.querySelectorAll('.composer select')].map((select) => (select as HTMLSelectElement).selectedOptions[0].text));
+  const place = (page: Page) => page.eval(() => location.pathname + location.hash);
+  const sentOn = (pages: { folder(name: string): string }, desk = 'desk') => {
+    const folder = join(pages.folder(desk), 'submissions');
+    return existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith('.json')).length : 0;
+  };
+  const hasNoWideRow = (page: Page) => page.eval(() => document.documentElement.scrollWidth <= innerWidth);
+
+  test('he links a thread to a card that he has: each side leads to the other, and the card can take it back', async (t) => {
+    const { brief, pages, open } = await setUp(t);
+    const [page, phone] = [await open(), await open({ width: 320, touch: true })];
+    await check(page);
+    await phone.click(`${FIRST} button`, 'Start or link');
+    await until(() => picked(phone), ['shop', 'New work', 'Plan first']);
+    assert.equal(await hasNoWideRow(phone), true);
+    await pick(phone, 'card', 'a');
+    await until(() => picked(phone), ['shop', 'a', 'Auto']);
+    await phone.click('.composer button', 'Link to card');
+    await until(() => place(phone), `${new URL(brief).pathname}#a`);
+    assert.deepEqual(pages.submission('desk').submission.message.workstream, 'a');
+    await until(async () => (await phone.texts('.threads li a')).map((words) => words.split(',')[0]), ['Slack thread']);
+    assert.equal(await hasNoWideRow(phone), true);
+    assert.deepEqual(await phone.eval(() => {
+      const { host, target, rel } = document.querySelector('.threads a') as HTMLAnchorElement;
+      return [host, target, rel];
+    }), ['lantern-and-fern.slack.com', '_blank', 'noreferrer']);
+    await until(() => page.texts(`${FIRST} .work`), ['In work: a shop']);
+    assert.deepEqual(await page.texts(`${FIRST} button`), []);
+    assert.equal(await page.eval(() => document.querySelector<HTMLAnchorElement>('.inbox .work a')!.getAttribute('href')), `${new URL(brief).pathname}#a`);
+    const refused = phone.fault('api/unlink', 500);
+    await phone.click('.threads button', 'Unlink');
+    await refused.hit();
+    await until(async () => (await phone.texts('.threads [role=status]'))[0] !== '', true);
+    assert.equal((await phone.texts('.threads a')).length, 1);
+    await phone.click('.threads button', 'Unlink');
+    await until(() => phone.texts('.threads'), []);
+    await phone.until(focused, 'a/heading');
+    await until(() => page.texts(`${FIRST} button`), ['Start or link']);
+    assert.deepEqual(await page.texts('.inbox .work'), []);
+  });
+
+  test('new work can go to another repository, with his words and mode', async (t) => {
+    const { atlasBrief, pages, open } = await setUp(t);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await pick(page, 'repository', 'atlas');
+    await pick(page, 'mode', 'Research');
+    await page.click('.composer textarea');
+    await page.type('Only guests');
+    await page.click('.composer button', 'Start work');
+    await until(() => place(page), `${new URL(atlasBrief).pathname}#request-1`);
+    const { message } = pages.submission('atlas-desk').submission;
+    assert.deepEqual([message.text, message.mode, sentOn(pages)], ['Only guests', 'research', 0]);
+  });
+
+  test('a start whose reply is lost is one message, also through a reload', async (t) => {
+    const { pages, open } = await setUp(t);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await page.click('.composer textarea');
+    await page.type('Only guests');
+    const lost = page.fault('api/start', 'lost-reply', Infinity);
+    await page.click('.composer button', 'Start work');
+    await lost.hit();
+    await until(async () => (await page.texts('.composer [role=status]'))[0]?.startsWith('▲ Not sent yet:') || (await page.texts('.composer [role=status]'))[0]?.startsWith('Not sent yet:'), true);
+    assert.equal(await page.value('.composer textarea'), 'Only guests');
+    lost.end();
+    await page.reload();
+    await until(() => page.texts(`${FIRST} .work`), ['In work: Only guests shop']);
+    await until(() => page.texts('.composer'), []);
+    assert.equal(sentOn(pages), 1);
+  });
+
+  test('a refused start keeps his words through a reload, and "Close" takes only an empty form away', async (t) => {
+    const { pages, open } = await setUp(t);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await page.click('.composer button', 'Close');
+    assert.match(await page.eval(focused) as string, /^start\/.*\/open$/);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await page.click('.composer textarea');
+    await page.type('Only guests');
+    assert.deepEqual(await page.texts('.composer button'), ['Start work']);
+    const refused = page.fault('api/start', 409);
+    await page.click('.composer button', 'Start work');
+    await refused.hit();
+    await until(async () => /Not sent: refused/.test((await page.texts('.composer [role=status]'))[0] ?? ''), true);
+    await page.reload();
+    await until(() => page.eval(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.value), 'Only guests');
+    assert.equal(sentOn(pages), 0);
+  });
+
+  test('a card that gets done while he writes is not swapped for new work', async (t) => {
+    const { pages, open } = await setUp(t);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await pick(page, 'card', 'a');
+    await page.click('.composer textarea');
+    await page.type('Only guests');
+    await pages.brief('desk', workstream('a', { status: 'done' }), workstream('c'));
+    await until(async () => /a is done or gone\. Pick another card, or new work\./.test((await page.texts('.composer [role=status]'))[0] ?? ''), true);
+    assert.deepEqual((await picked(page)).slice(0, 2), ['shop', 'a']);
+    await page.click('.composer button', 'Link to card');
+    assert.deepEqual([sentOn(pages), await page.value('.composer textarea')], [0, 'Only guests']);
+    await pick(page, 'card', 'c');
+    await page.click('.composer button', 'Link to card');
+    await until(() => sentOn(pages), 1);
+    assert.equal(pages.submission('desk').submission.message.workstream, 'c');
+  });
+
+  test('a look that moves the thread, or drops it, leaves him his caret and his words', async (t) => {
+    const day = shopDay();
+    const { claude, open } = await setUp(t, day);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await page.click('.composer textarea');
+    await page.type('Only guests');
+    await page.press('ArrowLeft');
+    const caret = () => page.eval(() => [document.activeElement!.tagName, (document.activeElement as HTMLTextAreaElement).selectionStart]);
+    const again = async () => {
+      await page.until(() => document.querySelector('.top button')!.getAttribute('aria-disabled'), 'false');
+      const looks = claude.starts().length;
+      await page.eval(() => (document.querySelector('.top button') as HTMLElement).click());
+      await until(() => claude.starts().length, looks + 1);
+      await until(async () => /Looking in Slack/.test(await text(page)), false);
+    };
+    const refund = `${SUPPORT.id}/${day.messages[0].ts}`;
+    claude.set({ ...day, answers: { ...day.answers, [refund]: { waits: false, line: '' } } });
+    await again();
+    await until(() => page.texts('#calm .composer textarea').then((found) => found.length), 1);
+    assert.deepEqual([await caret(), await page.value('.composer textarea')], [['TEXTAREA', 10], 'Only guests']);
+    claude.set({ ...day, messages: day.messages.slice(2) });
+    await again();
+    await until(() => page.texts('.typed'), ['Only guests']);
+    await page.click('.thread-tools button', 'Discard');
+    await until(() => page.texts('.typed'), []);
   });
 });

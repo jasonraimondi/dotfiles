@@ -728,6 +728,11 @@
   textarea:focus-visible { outline: 0; border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
   textarea.dropping { outline: 2px dashed var(--accent); outline-offset: -2px; }
 
+  .composer .chips { margin-block-end: 0.4rem; }
+  .composer-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-block: 0.4rem 0.2rem; }
+  .composer-tools > :last-child { margin-inline-start: auto; }
+  .composer select { min-height: var(--tap, 1.75rem); padding-inline: 0.4rem; font: inherit; color: inherit; background: var(--editor); border: 1px solid var(--edge); border-radius: var(--radius); }
+
   .chips { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-block-start: 0.4rem; }
   .chip {
     display: inline-flex;

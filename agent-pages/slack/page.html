@@ -32,7 +32,9 @@
   .facts { display: flex; flex-wrap: wrap; gap: 0 0.6rem; }
   .facts strong { color: var(--text); font-weight: 600; }
   .facts .age { margin-inline-start: auto; }
-  .inbox li a { justify-self: start; }
+  .thread-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.25rem 0.75rem; }
+  .choices { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 0.4rem 0.75rem; margin-block: 0.3rem 0.5rem; }
+  .typed { white-space: pre-wrap; overflow-wrap: anywhere; }
   details { margin-block-start: 1.4rem; }
   summary { display: flex; gap: 0.5rem; padding: 0.3rem 0.25rem; font-size: var(--fs-note); color: var(--muted); cursor: pointer; }
   summary::-webkit-details-marker { display: none; }
@@ -53,7 +55,7 @@
   }
   @media (pointer: coarse) {
     #groups a, summary { padding-block: 0.7rem; }
-    .inbox li a { padding-block: 0.65rem; margin-block-end: -0.35rem; }
+    .inbox li a { display: inline-block; padding-block: 0.65rem; }
   }
 }
 </style>
@@ -75,6 +77,7 @@ import { render } from 'preact';
 import { refreshAttention } from '../attention.js';
 import { clockTime, duration } from '../ea/conversation.js';
 import { refreshPages } from '../pages.js';
+import { starts } from './start.js';
 import { ANSWER_MS, askLater, connectEvents, ConnectionBanner, follow, html, request } from '../ui.js';
 
 const TICK_MS = 30_000;
@@ -104,6 +107,7 @@ async function take(ask) {
   gotAt = Date.now();
   loadError = pressError = '';
   draw();
+  if (view.on) work.resume();
   loadLater(view.askAgainIn);
 }
 
@@ -116,6 +120,8 @@ const loadLater = askLater(async () => {
     throw err;
   }
 });
+
+const work = starts({ getView: () => view, draw: () => draw(), load: () => loadLater(0) });
 
 async function check() {
   if (isPressed || !view.links.check) return;
@@ -150,11 +156,11 @@ const PROBLEMS = {
   ended: () => html`<strong>Slack could not be read.</strong> Claude stopped before the end.`,
 };
 
-const Thread = ({ thread: { from, where, at, url, state, line } }) => html`
+const Thread = ({ thread: { id, from, where, at, url, state, line } }) => html`
   <li>
     <p class="facts"><strong>${from}</strong><span>${where}</span><span class="age">${duration(Math.max(now() - at, 0))} ago</span></p>
     ${state === 'waits' ? html`<p>${line ?? 'Open it in Slack to read it.'}</p>` : null}
-    <a href=${url} target="_blank" rel="noreferrer">Open in Slack</a>
+    <${work.ThreadWork} id=${id} from=${from}><a href=${url} target="_blank" rel="noreferrer">Open in Slack</a><//>
   </li>
 `;
 const List = ({ threads }) => html`<ul>${threads.map((thread) => html`<${Thread} key=${thread.id} thread=${thread} />`)}</ul>`;
@@ -188,7 +194,7 @@ function Seen() {
     ${view.seen.isProven ? null : html`<p class="more">${UNPROVEN}</p>`}
     ${unread.length ? html`<h2 id="unread">Not read (${unread.length})</h2><${List} threads=${unread} />` : null}
     ${calm.length ? html`
-      <details id="calm" open=${isFoldOpen} onToggle=${(e) => { isFoldOpen = e.currentTarget.open; }}>
+      <details id="calm" open=${isFoldOpen || calm.some(({ id }) => work.has(id))} onToggle=${(e) => { isFoldOpen = e.currentTarget.open; }}>
         <summary>Read, not waiting on you (${calm.length})</summary>
         <${List} threads=${calm} />
       </details>
@@ -223,6 +229,7 @@ function Inbox() {
     <div role="status">${isBusy() ? null : pressError ? html`<p class="problem"><strong>${pressError}</strong></p>`
       : problem ? html`<p class="problem">${PROBLEMS[problem]()}${seen ? ' The list below is old.' : ''}</p>` : null}</div>
     ${seen ? html`<${Seen} />` : null}
+    <${work.Left} />
     <p class="notes foot">Direct messages, mentions of you, and threads you wrote in. Mentions of a group, @here and @channel are not found.</p>
   `;
 }
@@ -235,11 +242,16 @@ function Groups() {
 }
 
 function draw() {
+  const { id, selectionStart, selectionEnd } = document.activeElement;
   render(html`
     <${ConnectionBanner} status=${connectionStatus} hasContent=${false} isUnsaved=${false} updateAvailable=${updateAvailable} />
     <div class="inbox">${Inbox()}</div>
   `, $('#main'));
   render(html`<${Groups} />`, $('#groups'));
+  // A look can move a thread with the form that he types in.
+  const field = id && document.activeElement === document.body ? document.getElementById(id) : null;
+  field?.focus({ preventScroll: true });
+  if (field?.matches('textarea')) field.setSelectionRange(selectionStart, selectionEnd);
 }
 
 $('#groups').addEventListener('click', (e) => {
@@ -258,6 +270,7 @@ connectEvents({
   onMessage: () => loadLater(0),
   onWake: refresh,
   onStatus: (next) => { connectionStatus = next; draw(); },
+  isDirty: work.isBusy,
   onUpdate: (available) => { updateAvailable = available; draw(); },
 });
 </script>
