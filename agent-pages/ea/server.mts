@@ -1631,7 +1631,7 @@ function deskOf(body: Record<string, unknown>) {
 /** Makes the ticket on this Mac that an idea asks for, or moves one. The server alone writes them, so that the open pages hear of it. */
 const writeTicket = async (site: Site, req: Request['req']) => {
   const body = await readJsonBody(req);
-  const { id, dir } = deskOf(body);
+  const { id, dir, current } = deskOf(body);
   const { tenant } = desks()[id];
   if (!tenant) throw new HttpError(409, 'this desk belongs to no repository, so it has no tickets');
   const agentPane = parseAgentPane(body.agentPane);
@@ -1641,7 +1641,8 @@ const writeTicket = async (site: Site, req: Request['req']) => {
   if (number !== undefined) {
     ticket = moveTicket(key, String(number), body.state, text);
   } else {
-    const mine = messagesIn(dir).filter(({ message }) => message.workstream === workstream);
+    const { folded } = conversationsIn(dir, current.brief);
+    const mine = messagesIn(dir).filter(({ message }) => [message.workstream, folded[message.workstream]].includes(String(workstream)));
     if (!mine.length) throw new HttpError(404, `the user wrote no request or idea ${String(workstream)} on this desk`);
     const asked = mine.findLast(({ message }) => message.size)?.message.place;
     if ((asked ?? defaultPlace(key)) !== 'local' && body.isHere !== true) {
