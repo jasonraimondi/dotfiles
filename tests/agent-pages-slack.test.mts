@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Fault, look } from '../agent-pages/slack/reader.mts';
 import { Inbox } from '../agent-pages/slack/server.mts';
-import { tenantPath } from '../agent-pages/tenant.mts';
+import { tenantKey, tenantPath } from '../agent-pages/tenant.mts';
 import { ago, type Behaviour, fakeClaude, FRONTEND, GROUP_DM, INES, INES_DM, MARA, ME, quietDay, shopDay, SUPPORT, TOBIAS } from './fake-claude.mts';
 import { cleanUp, questions, startPages, until, workstream } from './page-harness.mts';
 
@@ -355,26 +355,31 @@ for (const hangAt of ['start', 'searches', 'threads'] as const) {
   });
 }
 
-/** An inbox in this process that is on. */
+const [SHOP, ATLAS] = ['/projects/shop', '/projects/atlas'].map(tenantKey);
+
+/** An inbox in this process that is on for the shop. `tenants` are those that the pages list. */
 function setUpInbox(t: TestContext, behaviour?: Behaviour) {
   const parts = setUp(t, behaviour);
   let told = 0;
-  const inbox = new Inbox(() => { told += 1; });
+  const tenants = ['/projects/shop', '/projects/atlas'];
+  const inbox = new Inbox(() => { told += 1; }, () => tenants);
   t.after(() => inbox.stop());
-  inbox.choose(true);
-  const view = () => {
-    const now = inbox.view();
+  inbox.choose(SHOP, true);
+  const view = (key: string | null = SHOP) => {
+    const now = inbox.view(key);
     assert.ok(now.on);
     return now;
   };
-  return { ...parts, inbox, view, told: () => told, settled: () => until(() => view().isLooking, false) };
+  return { ...parts, tenants, inbox, view, told: () => told, settled: () => until(() => view().isLooking, false) };
 }
 
 test('nothing starts while the switch is off, and off is the start', async (t) => {
   const { claude } = setUp(t);
-  const inbox = new Inbox(() => {});
-  assert.deepEqual(inbox.view(), { on: false });
-  inbox.check();
+  const inbox = new Inbox(() => {}, () => ['/projects/shop']);
+  for (const key of [SHOP, null]) {
+    assert.deepEqual(inbox.view(key), { on: false });
+    inbox.check(key);
+  }
   await sleep(200);
   assert.deepEqual(claude.starts(), []);
 });
@@ -382,17 +387,17 @@ test('nothing starts while the switch is off, and off is the start', async (t) =
 test('two that ask at once cause one process, and a second look can begin 10 seconds after the first one began', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { inbox, view, claude, told, settled } = setUpInbox(t);
-  inbox.check();
-  inbox.check();
+  inbox.check(SHOP);
+  inbox.check(SHOP);
   assert.equal(view().isLooking, true);
   await settled();
-  inbox.check();
+  inbox.check(SHOP);
   assert.equal(view().canCheck, false);
   assert.equal(claude.starts().length, 1);
   assert.ok(told() >= 2, 'the pages hear of the start and of the end');
   t.mock.timers.setTime(Date.now() + 10_000);
   assert.equal(view().canCheck, true);
-  inbox.check();
+  inbox.check(SHOP);
   await settled();
   assert.equal(claude.starts().length, 2);
 });
@@ -403,11 +408,11 @@ test('a look that fails keeps the last list and its time, and a good one takes t
   const again = async (behaviour: Behaviour) => {
     claude.set(behaviour);
     t.mock.timers.setTime(Date.now() + 60_000);
-    inbox.check();
+    inbox.check(SHOP);
     await settled();
     return view();
   };
-  inbox.check();
+  inbox.check(SHOP);
   await settled();
   const { seen } = view();
   assert.equal(seen!.threads.length, 5);
@@ -416,34 +421,107 @@ test('a look that fails keeps the last list and its time, and a good one takes t
   const good = await again({ messages: [], answers: {} });
   assert.deepEqual([good.problem, good.seen!.threads, good.seen!.isProven], [null, [], true], 'the first look proved who he is');
   assert.doesNotMatch(JSON.stringify(good), new RegExp(ME.id));
-  inbox.choose(false);
-  inbox.choose(true);
+  inbox.choose(SHOP, false);
+  inbox.choose(SHOP, true);
   assert.equal((await again({ messages: [], answers: {} })).seen!.isProven, false, 'off forgets it');
   assert.match(printed.join('\n'), /^slack: searches after \d+ s$/);
 });
 
 test('turned off during a look, the process ends and nothing of it is kept', async (t) => {
   const { inbox, view, claude } = setUpInbox(t, { ...shopDay(), hangAt: 'threads' });
-  inbox.check();
+  inbox.check(SHOP);
   await until(() => claude.said().length, 2);
-  inbox.choose(false);
-  assert.deepEqual(inbox.view(), { on: false });
+  inbox.choose(SHOP, false);
+  assert.deepEqual(inbox.view(SHOP), { on: false });
   await until(() => isAlive(claude.starts()[0].pid), false);
-  inbox.choose(true);
+  inbox.choose(SHOP, true);
   const { seen, problem, isLooking } = view();
   assert.deepEqual([seen, problem, isLooking], [null, null, false]);
 });
 
 test('turned off after a look, the list is gone', async (t) => {
   const { inbox, view, settled } = setUpInbox(t);
-  inbox.check();
+  inbox.check(SHOP);
   await settled();
-  inbox.choose(false);
-  inbox.choose(true);
+  inbox.choose(SHOP, false);
+  inbox.choose(SHOP, true);
   assert.equal(view().seen, null);
 });
 
-/** A server with a brief, a grill and a fake `claude`, and Slack on. */
+test('two tenants share one look and one list, and a press in the second starts no other process', async (t) => {
+  const { inbox, view, claude, settled } = setUpInbox(t);
+  inbox.choose(ATLAS, true);
+  inbox.check(SHOP);
+  inbox.check(ATLAS);
+  inbox.check(null);
+  assert.deepEqual([view(ATLAS).isLooking, view(null).isLooking], [true, true]);
+  await settled();
+  assert.equal(claude.starts().length, 1);
+  assert.equal(view().seen!.threads.length, 5);
+  for (const key of [ATLAS, null]) assert.equal(view(key).seen, view().seen);
+});
+
+test('one tenant that turns it off leaves the look, the list and the proven id to the other, and the last one ends all', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { inbox, view, claude, settled } = setUpInbox(t);
+  inbox.choose(ATLAS, true);
+  inbox.check(SHOP);
+  inbox.choose(SHOP, false);
+  assert.deepEqual(inbox.view(SHOP), { on: false });
+  inbox.check(SHOP);
+  await until(() => view(ATLAS).isLooking, false);
+  assert.equal(view(ATLAS).seen!.threads.length, 5);
+  claude.set({ messages: [], answers: {} });
+  t.mock.timers.setTime(Date.now() + 60_000);
+  inbox.check(ATLAS);
+  await until(() => view(ATLAS).isLooking, false);
+  assert.equal(view(ATLAS).seen!.isProven, true, 'the first look proved who he is');
+  assert.equal(claude.starts().length, 2);
+
+  claude.set({ ...shopDay(), hangAt: 'searches' });
+  t.mock.timers.setTime(Date.now() + 60_000);
+  inbox.check(ATLAS);
+  await until(() => claude.starts().length, 3);
+  inbox.choose(ATLAS, false);
+  assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.view(key)), [{ on: false }, { on: false }, { on: false }]);
+  await until(() => isAlive(claude.starts()[2].pid), false);
+  inbox.choose(SHOP, true);
+  assert.equal(view().seen, null);
+  claude.set({ messages: [], answers: {} });
+  inbox.check(SHOP);
+  await settled();
+  assert.equal(view().seen!.isProven, false);
+});
+
+test('a tenant that the pages no longer list keeps neither the tab nor the list, and has its choice when it is back', async (t) => {
+  const { tenants, inbox, view, claude } = setUpInbox(t, { ...shopDay(), hangAt: 'searches' });
+  inbox.choose(ATLAS, true);
+  inbox.check(SHOP);
+  await until(() => claude.said().length, 1);
+  tenants.pop();
+  assert.deepEqual(inbox.view(ATLAS), { on: false });
+  inbox.choose(SHOP, false);
+  assert.deepEqual(inbox.view(null), { on: false });
+  await until(() => isAlive(claude.starts()[0].pid), false);
+  tenants.push('/projects/atlas');
+  assert.equal(view(ATLAS).seen, null);
+});
+
+test('the old switch for all repositories turns none on, and the first choice takes it out of the file', async (t) => {
+  const { home } = setUp(t);
+  const file = join(home, 'slack.json');
+  const inbox = new Inbox(() => {}, () => ['/projects/shop', '/projects/atlas']);
+  for (const text of ['{"on":true}', '{', '[]', `{"${SHOP}":true}`, `{"${SHOP}":{"on":"yes"}}`]) {
+    writeFileSync(file, text);
+    assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.isOn(key)), [false, false, false], text);
+  }
+  writeFileSync(file, '{"on":true}');
+  inbox.choose(ATLAS, true);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { [ATLAS]: { on: true } });
+  assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.isOn(key)), [false, true, true]);
+});
+
+/** A server with a brief, a grill and a fake `claude`, and Slack off. The paths of `send` start at the shop. */
 async function setUpServer(t: TestContext, behaviour: Behaviour = shopDay()) {
   const bin = realpathSync(mkdtempSync(join(tmpdir(), 'slack-test-bin-')));
   cleanUp(t, async () => rmSync(bin, { recursive: true, force: true }));
@@ -453,14 +531,15 @@ async function setUpServer(t: TestContext, behaviour: Behaviour = shopDay()) {
   const url = await pages.brief('desk', workstream('a'));
   await pages.round('grill', questions('a'));
   const root = url.replace(/t\/[^/]+\/ea\/.*/, '');
+  const shop = root + tenantPath('/projects/shop');
   const { origin } = new URL(root);
   const send = async (path: string, body?: object, headers: Record<string, string> = { origin }) => {
-    const res = await fetch(new URL(path, root), body && { method: 'POST', headers, body: JSON.stringify(body) });
+    const res = await fetch(new URL(path, shop), body && { method: 'POST', headers, body: JSON.stringify(body) });
     return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
   };
   const view = async () => (await send('slack/api/view')).body;
   return {
-    pages, claude, root, send, view, home: pages.folder('home'), shop: root + tenantPath('/projects/shop'),
+    pages, claude, root, send, view, home: pages.folder('home'), shop, atlas: root + tenantPath('/projects/atlas'),
     async lookOnce() {
       await send('slack/api/on', { on: true });
       await send('slack/api/check', {});
@@ -474,22 +553,56 @@ const textsIn = (folder: string) =>
   readdirSync(folder, { recursive: true, encoding: 'utf8' }).map((name) => join(folder, name))
     .filter((path) => statSync(path, { throwIfNoEntry: false })?.isFile()).map((path) => [path, readFileSync(path, 'utf8')] as const);
 
-test('the tab is there only while Slack is on, and leads to the same address from every repository', async (t) => {
-  const { root, shop, send } = await setUpServer(t);
-  const tabs = async (base: string) => (await (await fetch(`${base}api/pages`)).json()).map(({ name, href, waiting }: any) => [name, href, waiting]);
-  assert.deepEqual((await tabs(shop)).map(([name]: string[]) => name), ['Briefs', 'Grills']);
+/** The tabs at an address: name, link and number. */
+const tabsOf = async (base: string) => (await (await fetch(`${base}api/pages`)).json()).map(({ name, href, waiting }: any) => [name, href, waiting]);
+
+test('the tab is there only in a tenant that has Slack on, and stays in that tenant', async (t) => {
+  const { pages, root, shop, atlas, send } = await setUpServer(t);
+  await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
+  const names = async (base: string) => (await tabsOf(base)).map(([name]: string[]) => name);
+  for (const base of [shop, atlas, root]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
   await send('slack/api/on', { on: true });
-  const slack = ['Slack', `${new URL(root).pathname}slack/`, 0];
-  assert.deepEqual((await tabs(shop))[1], slack);
-  assert.deepEqual((await tabs(root))[1], slack);
+  for (const base of [shop, root]) assert.deepEqual((await tabsOf(base))[1], ['Slack', `${new URL(base).pathname}slack/`, 0]);
+  assert.deepEqual(await names(atlas), ['Briefs', 'Grills']);
   const res = await fetch(`${shop}slack/`, { redirect: 'manual' });
-  assert.deepEqual([res.status, res.headers.get('location')], [302, slack[1]]);
+  assert.deepEqual([res.status, res.headers.get('content-type')?.split(';')[0]], [200, 'text/html']);
+  await send('slack/api/on', { on: false });
+  for (const base of [shop, root]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
+});
+
+test('each tenant has its own choice, and only one that has it on gets the list or can look', async (t) => {
+  const { pages, root, shop, atlas, send, view, lookOnce, claude } = await setUpServer(t);
+  await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
+  await lookOnce();
+  const path = (base: string, rest: string) => new URL(base).pathname + rest;
+  assert.deepEqual((await send(`${shop}slack/api/on`)).body, { name: 'shop', on: true, links: { choose: { href: path(shop, 'slack/api/on'), method: 'POST' } } });
+  assert.deepEqual((await send(`${atlas}slack/api/on`)).body, { name: 'atlas', on: false, links: { choose: { href: path(atlas, 'slack/api/on'), method: 'POST' } } });
+  assert.deepEqual((await send(`${atlas}slack/api/view`)).body, { on: false, links: { settings: { href: path(atlas, 'settings'), method: 'GET' } } });
+  assert.equal((await send(`${atlas}slack/api/check`, {})).status, 409);
+  assert.deepEqual((await send(`${root}slack/api/view`)).body.seen, (await view()).seen);
+  assert.deepEqual((await send(`${root}slack/api/on`)).body, { links: {} });
+  for (const base of [root, `${root}t/nobody-000000/`]) assert.equal((await send(`${base}slack/api/on`, { on: true })).status, 404);
+  await send(`${atlas}slack/api/on`, { on: true });
+  assert.deepEqual((await send(`${atlas}slack/api/view`)).body.seen, (await view()).seen, 'the same list, without a look');
+  assert.equal(claude.starts().length, 1);
+});
+
+test('no number counts a thread that waits, however many tenants have Slack on', async (t) => {
+  const { pages, root, shop, atlas, send, view, lookOnce } = await setUpServer(t);
+  await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
+  const numbers = async () => (await send(`${root}api/tenants`)).body.map(({ name, waiting }: any) => [name, waiting]);
+  const before = await numbers();
+  await send(`${atlas}slack/api/on`, { on: true });
+  await lookOnce();
+  assert.equal((await view()).seen.threads.filter(({ state }: { state: string }) => state === 'waits').length, 3);
+  assert.deepEqual(await numbers(), before);
+  for (const base of [root, shop, atlas]) assert.equal((await tabsOf(base)).find(([name]: string[]) => name === 'Slack')[2], 0);
 });
 
 test('a repository without a brief still opens on its grills, not on Slack', async (t) => {
-  const { pages, root, send } = await setUpServer(t);
+  const { pages, root, atlas, send } = await setUpServer(t);
   await pages.round('other', questions('a'), '/projects/atlas');
-  await send('slack/api/on', { on: true });
+  await send(`${atlas}slack/api/on`, { on: true });
   const { body } = await send('api/tenants');
   assert.equal(body.find(({ name }: { name: string }) => name === 'atlas').href, `${new URL(root).pathname}${tenantPath('/projects/atlas')}`);
 });
@@ -506,25 +619,27 @@ test('only a page can turn Slack on or start a look, and off refuses a look', as
 });
 
 test('a look by itself never comes: not when Slack is turned on, not when the page opens', async (t) => {
-  const { send, view, root, claude } = await setUpServer(t);
+  const { send, view, shop, claude } = await setUpServer(t);
   await send('slack/api/on', { on: true });
-  await fetch(`${root}slack/`);
+  await fetch(`${shop}slack/`);
   await view();
   await sleep(300);
   assert.deepEqual(claude.starts(), []);
 });
 
 test('no file, no other route and not the start page hold a name or a line', async (t) => {
-  const { pages, view, root, lookOnce } = await setUpServer(t);
+  const { pages, view, root, shop, lookOnce } = await setUpServer(t);
   await lookOnce();
   assert.match(JSON.stringify(await view()), NAMES);
   for (const [path, text] of textsIn(join(pages.folder('home'), '..'))) assert.doesNotMatch(text, NAMES, path);
-  const opened = await fetch(`${root}slack/`, { headers: { accept: 'text/html' } });
+  const opened = await fetch(`${shop}slack/`, { headers: { accept: 'text/html' } });
   const cookie = opened.headers.getSetCookie()[0].split(';')[0];
   const start = await fetch(new URL('/', root), { headers: { cookie } });
   assert.equal(start.status, 200);
   assert.doesNotMatch(await start.text(), /Slack|Tobias|refund/);
-  for (const path of ['api/tenants', 'api/pages', 'api/attention']) assert.doesNotMatch(await (await fetch(root + path)).text(), NAMES, path);
+  for (const path of ['api/tenants', 'api/pages', 'api/attention']) {
+    for (const base of [root, shop]) assert.doesNotMatch(await (await fetch(base + path)).text(), NAMES, path);
+  }
 });
 
 const CRASH = 'data:text/javascript,process.on("SIGUSR2",()=>{throw new Error("crash")})';
@@ -532,7 +647,7 @@ const CRASH = 'data:text/javascript,process.on("SIGUSR2",()=>{throw new Error("c
 for (const how of ['asked to stop', 'ended by a signal', 'ended by an uncaught exception'] as const) {
   test(`a server that is ${how} during a look leaves no process`, async (t) => {
     const { claude, home } = setUp(t, { ...shopDay(), hangAt: 'searches' });
-    writeFileSync(join(home, 'slack.json'), '{"on":true}');
+    writeFileSync(join(home, 'slack.json'), JSON.stringify({ [SHOP]: { on: true } }));
     // Not with `startPages`, which ends whatever the server leaves.
     const server = spawn(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'serve.mts')], {
       env: { ...process.env, AGENT_PAGES_PORT: '0', AGENT_PAGES_HOST: '127.0.0.1', PATH: '/usr/bin:/bin', NODE_OPTIONS: `--import=${CRASH.replaceAll('"', "'").replaceAll(' ', '%20')}` }, stdio: 'ignore',
@@ -542,8 +657,9 @@ for (const how of ['asked to stop', 'ended by a signal', 'ended by an uncaught e
     await until(() => existsSync(join(home, 'server.json')), true);
     const { port, token } = JSON.parse(readFileSync(join(home, 'server.json'), 'utf8'));
     const origin = `http://127.0.0.1:${port}`;
-    const post = (path: string) => fetch(`${origin}/${token}/${path}`, { method: 'POST', headers: { origin } });
-    await post('slack/api/check');
+    const post = (path: string, body?: object) => fetch(`${origin}/${token}/${path}`, { method: 'POST', headers: { origin }, body: JSON.stringify(body) });
+    await post('api/push', { dir: join(home, 'grill'), topic: 'grill', tenant: '/projects/shop', round: { title: 'grill', ...questions('a') } });
+    await post(`${tenantPath('/projects/shop')}slack/api/check`);
     await until(() => claude.said().length, 1);
     const [{ pid }] = claude.starts();
     assert.ok(isAlive(pid));
@@ -558,6 +674,6 @@ test('the switch is a file that only the user can read, and it holds nothing els
   const { home, lookOnce } = await setUpServer(t);
   assert.ok(!existsSync(join(home, 'slack.json')));
   await lookOnce();
-  assert.deepEqual(JSON.parse(readFileSync(join(home, 'slack.json'), 'utf8')), { on: true });
+  assert.deepEqual(JSON.parse(readFileSync(join(home, 'slack.json'), 'utf8')), { [SHOP]: { on: true } });
   assert.equal(statSync(join(home, 'slack.json')).mode & 0o777, 0o600);
 });

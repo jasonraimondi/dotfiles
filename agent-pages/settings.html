@@ -75,8 +75,9 @@
   </section>
   <section aria-labelledby="slack-heading">
     <h2 id="slack-heading">Slack</h2>
-    <label class="option">Show who waits on me <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
-    <p id="slack-about" class="about">For all repositories, on every device. It adds the tab Slack. When you press “Check now” there, Claude reads your mentions, direct messages and threads of the last 7 days, so their text goes to Anthropic. The pages only read Slack.</p>
+    <p id="slack-where" class="about" hidden>Slack is set for each tenant. Open one, then its settings.</p>
+    <label class="option">Show who waits on me here <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
+    <p id="slack-about" class="about">For this repository, on every device. It adds the tab Slack, with the same list in every repository that has this on. When you press “Check now” there, Claude reads your mentions, direct messages and threads of the last 7 days, so their text goes to Anthropic. The pages only read Slack.</p>
     <div class="problem"><p id="slack-problem" role="status"></p></div>
   </section>
   <section id="linear" aria-labelledby="linear-heading"></section>
@@ -124,15 +125,16 @@ notifications.addEventListener('change', async () => {
   draw();
 });
 
-/** A switch that the server keeps for all repositories, on every device. Returns a function that asks for its state again. */
-function serverSwitch(id, api) {
+/** A switch that the server keeps, on every device. `onShow` gets each choice that it shows. Returns a function that asks for its state again. */
+function serverSwitch(id, api, onShow = () => {}) {
   const input = document.querySelector(`#${id}`);
   let choice = null;
   let isSaving = false;
 
   function show(problem) {
     input.checked = choice?.on ?? false;
-    input.setAttribute('aria-disabled', String(isSaving || !choice));
+    input.setAttribute('aria-disabled', String(isSaving || !choice?.links.choose));
+    if (choice) onShow(choice);
     document.querySelector(`#${id}-problem`).textContent = problem;
   }
   async function load(failure = '') {
@@ -149,14 +151,14 @@ function serverSwitch(id, api) {
     if (input.getAttribute('aria-disabled') === 'true') e.preventDefault();
   });
   input.addEventListener('change', async () => {
-    const { on, links } = choice;
-    choice = { on: !on, links };
+    const before = choice;
+    choice = { ...before, on: !before.on };
     isSaving = true;
     show('');
     let problem = '';
-    choice = await follow(links.choose, { on: !on }).catch((err) => {
+    choice = await follow(before.links.choose, { on: !before.on }).catch((err) => {
       problem = `Not saved: ${err.message}.`;
-      return { on, links };
+      return before;
     });
     isSaving = false;
     show(problem);
@@ -166,7 +168,11 @@ function serverSwitch(id, api) {
 }
 // Whether the server ends the old session of an EA by itself.
 const loadCloseOld = serverSwitch('close-old', './ea/api/close-old');
-const loadSlack = serverSwitch('slack', './slack/api/on');
+const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, links }) => {
+  document.querySelector('#slack-heading').textContent = name ? `Slack for ${name}` : 'Slack';
+  document.querySelector('#slack-where').hidden = Boolean(links.choose);
+  document.querySelector('.option:has(#slack)').hidden = document.querySelector('#slack-about').hidden = !links.choose;
+});
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
 let linear = null;

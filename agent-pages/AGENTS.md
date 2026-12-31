@@ -23,7 +23,7 @@ Each suite is named for what it covers, so run the one for your area alone while
 
 `agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
 
-To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that belongs to no tenant sets `isShared`: its tab leads to one address from everywhere, and no tenant opens on it.
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that a tenant must never open on, although it stands before the grill page, sets `opensNoTenant`.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
 
@@ -62,7 +62,7 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear, for each tenant, Slack, for all of them (`slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
 
 ## Blocked and working agents
 
@@ -124,12 +124,18 @@ The page moves starred cards to the top of the list and `next` puts their tasks 
 
 ## Who waits in Slack (`slack/`)
 
-`slack/server.mts` holds the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now". The model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
+The user turns this on for each tenant in its settings, and it is off at first. The tab shows only in a tenant that has it on, and under "All tenants" while one of them does. They all show the same list: `slack/server.mts` holds one `Inbox` for the server, with the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now", in whichever tenant. So two tenants never cause two looks at once.
+
+When one of several tenants turns it off, only its tab goes. When the last one does, the look ends, and the list and the proven id are forgotten. A tenant that the pages no longer list does not count as on, because nobody could turn it off there. `slack.json` once held one switch for all tenants (`{"on":true}`): it names no tenant, so it turns none on, and the next choice drops it.
+
+The same thread waits in every tenant that has Slack on, so `waiting()` stays 0: the server adds up the numbers of the tenants, and would count it several times.
+
+In a look, the model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
 
 Six rules hold there:
 
 - "Nothing waits" needs a whole look for the right person: each search made with the exact input and answered in the known form, no further page, and each picked thread read to its end. The model answers in good form even when it had no Slack or a call was refused, so its answer proves nothing. A doubt about a search is a `Fault`, and one about a thread makes it `unread`.
-- The user id in the searches comes from the model, so Slack has to prove it. The search `from:me` in his direct messages names nobody, and Slack itself knows who `me` is: the sender of its hits is the user. Another id in the other searches is a `Fault`. The server keeps a proven id in memory until Slack is turned off, for a week without a direct message of his own. While nothing proved the id, `isProven` is false and the page says that somebody can wait who is not listed.
+- The user id in the searches comes from the model, so Slack has to prove it. The search `from:me` in his direct messages names nobody, and Slack itself knows who `me` is: the sender of its hits is the user. Another id in the other searches is a `Fault`. The server keeps a proven id in memory until the last tenant turns Slack off, for a week without a direct message of his own. While nothing proved the id, `isProven` is false and the page says that somebody can wait who is not listed.
 - The process gets the two tools that read, and the server checks that before its first message. When the connector gets a new tool, each look stops with `changed` until you add the tool to `DENIED`.
 - The arguments and the environment of the process hold only values that the server made.
 - Text from Slack stays in memory: the raw answers for one look, the list until the next one. A file, a log line, another route and `/` get none of it.

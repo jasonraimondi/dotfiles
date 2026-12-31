@@ -1,8 +1,9 @@
-// The page that lists who waits on the user in Slack, for all repositories. It keeps the list in memory and only there.
+// The page that lists who waits on the user in Slack, the same in each tenant that has it on. It keeps the list in memory and only there.
 import { join } from 'node:path';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, sendAsset, sendJson, sendText } from '../http.mts';
 import type { Links, Page, Tabs } from '../server.mts';
 import { home, readJson, writeJson } from '../store.mts';
+import { tenantKey, tenantName } from '../tenant.mts';
 import { Fault, type FaultKind, type Look, look } from './reader.mts';
 
 const MOUNT = 'slack/';
@@ -11,11 +12,15 @@ const CHECK_EVERY_MS = 10_000;
 /** A page hears of the end of a look, unless its connection was lost at that moment. */
 const ASK_AGAIN_MS = 10_000;
 
-const choicePath = () => join(home(), 'slack.json');
+type Choice = { on: boolean };
 
-function isOn(): boolean {
-  const saved = readJson(choicePath());
-  return isRecord(saved) && saved.on === true;
+const choicesPath = () => join(home(), 'slack.json');
+
+/** The choice of each tenant. The one for all of them, which an older version saved as `on`, names no tenant, so it turns none on. */
+function readChoices(): Record<string, Choice> {
+  const saved = readJson(choicesPath());
+  if (!isRecord(saved)) return {};
+  return Object.fromEntries(Object.entries(saved).flatMap(([key, choice]) => (isRecord(choice) ? [[key, { on: choice.on === true }]] : [])));
 }
 
 type View = { on: false } | {
@@ -29,9 +34,13 @@ type View = { on: false } | {
   askAgainIn: number | undefined;
 };
 
-/** The threads that wait on the user. It looks only when he asks, once at a time, and `tell` runs when `view()` has news. */
+/**
+ * The threads that wait on the user, one list for every tenant that he turned it on for. It looks only when he asks, once
+ * at a time, and `tell` runs when `view()` has news.
+ */
 export class Inbox {
   #tell: () => void;
+  #tenants: () => string[];
   #running: AbortController | null = null;
   #askedAt = 0;
   #seen: Look | null = null;
@@ -39,12 +48,23 @@ export class Inbox {
   /** The user id that Slack proved, for a week without a message of his own. */
   #me: string | null = null;
 
-  constructor(tell: () => void) {
+  /** `tenants` gives those that the pages list now. */
+  constructor(tell: () => void, tenants: () => string[]) {
     this.#tell = tell;
+    this.#tenants = tenants;
   }
 
-  view(): View {
-    if (!isOn()) return { on: false };
+  /**
+   * Whether it is on for the tenant with this key, or for any of them. One that the pages no longer list does not count,
+   * because the user could not turn it off there.
+   */
+  isOn(key: string | null): boolean {
+    const on = Object.entries(readChoices()).filter(([of, choice]) => choice.on && (key === null || of === key)).map(([of]) => of);
+    return on.length > 0 && this.#tenants().some((tenant) => on.includes(tenantKey(tenant)));
+  }
+
+  view(key: string | null): View {
+    if (!this.isOn(key)) return { on: false };
     const now = Date.now();
     const isLooking = this.#running !== null;
     // The clock can be set back, so that the last look lies ahead.
@@ -56,15 +76,16 @@ export class Inbox {
     };
   }
 
-  choose(on: boolean): void {
-    writeJson(choicePath(), { on }, 0o600);
-    if (!on) this.stop();
+  /** Turns it on or off for one tenant. The last one that turns it off ends a look and forgets the list. */
+  choose(key: string, on: boolean): void {
+    writeJson(choicesPath(), { ...readChoices(), [key]: { on } satisfies Choice }, 0o600);
+    if (!this.isOn(null)) this.stop();
     this.#tell();
   }
 
   /** Begins a look, unless one runs or began just now. */
-  check(): void {
-    const view = this.view();
+  check(key: string | null): void {
+    const view = this.view(key);
     if (view.on && view.canCheck) void this.#look();
   }
 
@@ -101,38 +122,42 @@ export class Inbox {
 }
 
 let tabs: Tabs | null = null;
-const inbox = new Inbox(() => tabs?.send(CHANNEL, { kind: 'look' }));
+let listed: () => string[] = () => [];
+const inbox = new Inbox(() => tabs?.send(CHANNEL, { kind: 'look' }), () => listed());
 
 async function handle({ req, res, path, tenant, site }: Parameters<Page['handle']>[0]): Promise<void> {
-  const at = site.root + MOUNT;
+  const at = site.base + MOUNT;
   if (req.method === 'POST' && !fromPage(req)) throw new HttpError(403, 'only the page may do that');
   const sendView = () => {
-    const view = inbox.view();
-    if (!view.on) return sendJson(res, { on: false, links: { settings: { href: `${site.root}settings`, method: 'GET' } } satisfies Links });
+    const view = inbox.view(tenant);
+    if (!view.on) return sendJson(res, { on: false, links: { settings: { href: `${site.base}settings`, method: 'GET' } } satisfies Links });
     const { canCheck, ...shown } = view;
     return sendJson(res, { ...shown, links: (canCheck ? { check: { href: `${at}api/check`, method: 'POST' } } : {}) satisfies Links });
   };
   switch (`${req.method} ${path}`) {
     case 'GET ':
-      if (tenant === null) return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
-      res.writeHead(302, { location: at, 'cache-control': 'no-store' });
-      res.end();
-      return;
+      return sendAsset(res, 'html', join(import.meta.dirname, 'page.html'));
     case 'GET api/view':
       return sendView();
     case 'POST api/check':
-      if (!isOn()) throw new HttpError(409, 'Slack is off');
-      inbox.check();
+      if (!inbox.isOn(tenant)) throw new HttpError(409, 'Slack is off');
+      inbox.check(tenant);
       return sendView();
-    case 'POST api/on': {
-      const { on } = await readJsonBody(req);
-      if (typeof on !== 'boolean') throw new InputError('on is not true or false');
-      inbox.choose(on);
-      site.tabs.linksChanged();
-    }
-    // falls through
     case 'GET api/on':
-      return sendJson(res, { on: isOn(), links: { choose: { href: `${at}api/on`, method: 'POST' } } satisfies Links });
+    case 'POST api/on': {
+      const owner = site.tenants().find((t) => tenantKey(t) === tenant);
+      // The choice is that of one tenant, so the settings of all of them can only say so.
+      if (!owner && req.method === 'GET') return sendJson(res, { links: {} });
+      if (!owner) throw new HttpError(404, 'no such tenant');
+      const key = tenantKey(owner);
+      if (req.method === 'POST') {
+        const { on } = await readJsonBody(req);
+        if (typeof on !== 'boolean') throw new InputError('on is not true or false');
+        inbox.choose(key, on);
+        site.tabs.linksChanged();
+      }
+      return sendJson(res, { name: tenantName(owner), on: inbox.isOn(key), links: { choose: { href: `${at}api/on`, method: 'POST' } } satisfies Links });
+    }
     default:
       return sendText(res, 404, 'not found');
   }
@@ -141,11 +166,15 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
 export const slackPage: Page = {
   name: 'Slack',
   mount: MOUNT,
-  isShared: true,
+  opensNoTenant: true,
   localOnly: [],
-  run: (open) => { tabs = open; },
+  run: (open, tenants) => {
+    tabs = open;
+    listed = tenants;
+  },
   stop: () => inbox.stop(),
-  waiting: () => (isOn() ? 0 : null),
+  // Always 0: the same thread shows in each tenant that has it on, so a count of its own would be added up several times.
+  waiting: (tenant) => (inbox.isOn(tenant) ? 0 : null),
   tenants: () => [],
   tellLive() {},
   related: () => [],
