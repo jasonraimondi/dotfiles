@@ -1,10 +1,9 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
 import { TICKET_WARNING } from '../linear.mts';
 import { pictureLines } from '../pictures.mts';
-import type { Question } from '../question.mts';
 import { attachmentLines, written } from '../written.mts';
 import {
-  type Action, type Brief, type Concern, type Decision, decisionsOf, figuresOf, itemsOf, settledKey, type Workstream,
+  type Action, type Brief, type BriefQuestion, type Concern, type Decision, decisionsOf, figuresOf, itemsOf, settledKey, type Workstream,
 } from './brief.mts';
 import type { Entry } from './conversation.mts';
 import type { SentWorkstream, Submission } from './server.mts';
@@ -16,7 +15,7 @@ const UNDECIDED = 'none, still undecided';
 /** What the user sent for one item or decision, with the item in the words of the brief he read, under the key of the desk. */
 type Reply = { ws: Workstream; key: string } & (
   | { kind: 'action'; item: Action; answer: SentWorkstream['actions'][number] }
-  | { kind: 'question'; item: Question; answer: SentWorkstream['answers'][number] }
+  | { kind: 'question'; item: BriefQuestion; answer: SentWorkstream['answers'][number] }
   | { kind: 'concern'; item: Concern; answer: SentWorkstream['concerns'][number] }
   | { kind: 'decision'; item: Decision['item']; answer: NonNullable<SentWorkstream['vetoes']>[number] }
 );
@@ -46,6 +45,8 @@ export type PastAnswer = {
   notes: string;
   /** The text of the user, only when he edited the message. */
   message?: string;
+  /** The comment for a ticket: the one that he approved, or his edit of one that he did not. */
+  comment?: { ticket: string; text: string; isApproved: boolean };
   attachments?: (Attachment | AttachmentView)[];
 };
 
@@ -65,12 +66,14 @@ function pastAnswer({ kind, item, answer }: Reply): Omit<PastAnswer, 'key' | 'at
       };
     }
     case 'question': {
-      const { selected, unclear, notes, attachments } = answer;
+      const { selected, unclear, notes, attachments, approved, message } = answer;
       const picked = Array.isArray(selected) ? selected.filter((s): s is string => typeof s === 'string') : [];
       const files = safeAttachments(attachments);
+      const comment = approved?.comment ?? message;
       return {
         title: item.header, text: item.question, answer: unclear ? ['Asked to explain'] : picked,
         notes: typeof notes === 'string' ? notes : '',
+        ...(item.draft && typeof comment === 'string' && { comment: { ticket: item.draft.ticket, text: comment, isApproved: approved !== undefined } }),
         ...(files.length && { attachments: files }),
       };
     }
@@ -133,13 +136,16 @@ export function submissionLog(answered: Answered): string {
         break;
       }
       case 'question': {
-        const { selected, unclear } = answer;
+        const { selected, unclear, approved, message } = answer;
         const rejected = item.options
           .filter((o) => !selected.includes(o.label))
           .map((o) => (o.recommended ? `${o.label} (recommended)` : o.label));
         out.push(`### ${ws.name}: ${item.header || item.id}`, '', item.question, '');
         const choice = unclear ? 'unclear, so ask again' : selected.join(', ') || UNDECIDED;
-        out.push(...pictures, `- Choice: ${choice}`, ...written('Notes', answer.notes), ...attachmentLines(answer.attachments));
+        out.push(...pictures, `- Choice: ${choice}`);
+        if (approved) out.push(...written(`Comment for ${approved.ticket}, approved`, approved.comment));
+        out.push(...written('Comment, edited by the user and not approved', message));
+        out.push(...written('Notes', answer.notes), ...attachmentLines(answer.attachments));
         if (selected.length && rejected.length) out.push(`- Rejected: ${rejected.join(', ')}`);
         out.push('');
         break;

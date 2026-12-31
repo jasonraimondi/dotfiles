@@ -6,8 +6,9 @@ import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action, type Browser, caret, chrome, claude, decision, focused, label, measureColors, type Page, pasteFile, picksOfAll, question, questions, reply, settled,
-  startBrowser, startPages, terminal, threeKinds, threeTenantBriefs, until, vetoBox, vetoes, workstream,
+  startBrowser, startPages, terminal, threeKinds, threeTenantBriefs, until, update, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
+import { numbered } from '../agent-pages/ea/server.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { fakeLinear, hang, issue, SHOP, status, turnOn, WAREHOUSE } from './fake-linear.mts';
 import { png } from './picture-files.mts';
@@ -1988,7 +1989,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root);
     await until(() => states(page), tickets.map((number) => `${number} No team is picked yet`));
     await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ team: SHOP.id, isPicked: true }) });
-    const closed = 'SHOP-7 Shipped The ticket is closed, but work here is open. just now';
+    const closed = 'SHOP-7 Shipped Draft an update The ticket is closed, but work here is open. just now';
     await until(() => states(page), ['SHOP-88 In Progress just now', closed, 'SHOP-9 <b>Odd</b> just now', 'SHOP-404 State not known']);
     assert.deepEqual(await differing(page), [closed]);
     assert.deepEqual(await page.eval(() => [...document.querySelectorAll<HTMLElement>('.ticket-states .status')].map((e) => e.dataset.status ?? '')),
@@ -2001,15 +2002,66 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
 
     const asked = linear.askedFor('Tickets').length;
     await pages.brief('shop-desk', workstream('checkout', { status: 'done', tickets }));
-    const isDone = 'SHOP-88 In Progress The work here is done, but the ticket is still In Progress. just now';
-    await until(() => differing(page), [isDone, 'SHOP-9 <b>Odd</b> The work here is done, but the ticket is still <b>Odd</b>. just now']);
+    const isDone = 'SHOP-88 In Progress Draft an update The work here is done, but the ticket is still In Progress. just now';
+    await until(() => differing(page), [isDone, 'SHOP-9 <b>Odd</b> Draft an update The work here is done, but the ticket is still <b>Odd</b>. just now']);
     assert.equal(linear.askedFor('Tickets').length, asked, 'a brief with the same tickets asks for nothing');
     linear.ahead(10_000);
     const doing = { status: 'in-progress', tasks: [{ id: 'show', text: 'Show the balance', state: 'doing' }], tickets: ['SHOP-131'] };
     await pages.brief('shop-desk', workstream('checkout', doing));
-    await until(() => differing(page), ['SHOP-131 Todo Work has begun, but the ticket is still Todo. just now']);
+    await until(() => differing(page), ['SHOP-131 Todo Draft an update Work has begun, but the ticket is still Todo. just now']);
     await fetch(`${root}api/linear`, { method: 'POST', body: JSON.stringify({ on: false }) });
     await until(() => states(page), []);
+  });
+
+  test('"Draft an update" asks the EA once, from two devices too, and again only once it acted without a draft', async (t) => {
+    const { pages, url, root } = await withLinear(t);
+    const done = (extra = {}) => workstream('checkout', { status: 'done', tickets: ['SHOP-88'], ...extra });
+    await pages.brief('shop-desk', workstream('checkout', { ...decision, tickets: ['SHOP-88'] }));
+    await turnOn(root, SHOP);
+    const [page, phone] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390, touch: true })]);
+    const buttons = (on: Page) => on.texts('.ticket-states button');
+    await until(async () => (await states(page))[0], 'SHOP-88 In Progress just now');
+    assert.deepEqual(await buttons(page), [], 'nothing disagrees');
+    await pages.brief('shop-desk', done());
+    for (const on of [page, phone]) await until(() => buttons(on), ['Draft an update']);
+    const held = page.fault('api/message', 'hold');
+    await page.click('.ticket-states button');
+    await held.hit();
+    await until(() => buttons(page), ['Draft asked for']);
+    await phone.tap('.ticket-states button');
+    await until(() => buttons(phone), ['Draft asked for']);
+    held.end();
+    const TEXT = 'Draft an update for SHOP-88 and show it to me here. Post nothing yet.';
+    for (const on of [page, phone]) await until(() => on.texts('.lines .mine:not(.pending) .formatted'), [TEXT]);
+    const sent = () => numbered(join(pages.folder('shop-desk'), 'submissions')).map((n) => pages.submission('shop-desk', n).submission.message);
+    assert.deepEqual(sent(), [{ workstream: 'checkout', isNew: false, mode: 'auto', text: TEXT }]);
+
+    await pages.write('shop-desk', { kind: 'message', workstream: 'checkout', text: 'Not yet.', handled: [1] });
+    await until(() => buttons(page), ['Draft an update']);
+    await page.click('.ticket-states button');
+    await until(() => sent().length, 2);
+    await pages.briefWith('shop-desk', { handled: [2] }, done(update('Guests can pay.')));
+    for (const on of [page, phone]) await until(() => buttons(on), []);
+  });
+
+  test('a draft shows the title of its ticket and says when the state is another one, in a row of one height', async (t) => {
+    const { linear, pages, url, root } = await withLinear(t);
+    linear.issues = [issue('SHOP-88', `<b>Pay</b> ${'without an account '.repeat(20)}`, { state: ['Todo', 'unstarted'] })];
+    await turnOn(root, SHOP);
+    const page = await browser.page(t, url, { width: 390 });
+    const late = page.fault('api/tickets', 'hold', Infinity);
+    await pages.brief('shop-desk', workstream('checkout', update('Guests can pay.')));
+    await until(() => page.texts('.message .ticket'), ['SHOP-88']);
+    const height = () => page.eval(() => document.querySelector('.message')!.getBoundingClientRect().height);
+    const before = await height();
+    late.end();
+    await until(() => page.texts('.message .ticket .now'), ['Now Todo in Linear']);
+    assert.match((await page.texts('.message .ticket .title'))[0], /^<b>Pay<\/b> without an account/);
+    assert.equal(await height(), before);
+    linear.issues = [issue('SHOP-88', 'Pay', { state: ['In Progress', 'started'] })];
+    linear.ahead(9 * 60_000);
+    await news(root);
+    await until(() => page.texts('.message .ticket'), ['SHOP-88 Pay']);
   });
 
   test('a state of 10 minutes ago is shown as old and says nothing of the work', async (t) => {
@@ -2022,7 +2074,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     linear.ahead(9 * 60_000);
     await news(root);
     const old = 'The work here is done, but the ticket is still In Progress.';
-    await until(() => states(page), [`SHOP-88 In Progress ${old} 9 min ago`]);
+    await until(() => states(page), [`SHOP-88 In Progress Draft an update ${old} 9 min ago`]);
     linear.ahead(10 * 60_000);
     await news(root);
     await until(async () => /^SHOP-88 was In Progress at (\w+ \d+, )?\d+:\d\d [AP]M$/.test((await states(page))[0]), true);
@@ -2078,8 +2130,8 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
       late.end();
       await until(async () => (await differing(page)).length, 2);
       const after = await places();
-      // The count of the tickets comes too, in its button.
-      const same = (list: any[]) => list.filter((place) => !String(place[0]).startsWith('Your tickets'));
+      // The count of the tickets comes too, in its button, and so does the button of a ticket that disagrees.
+      const same = (list: any[]) => list.filter((place) => !/^(Your tickets|Draft an update)/.test(String(place[0])));
       assert.deepEqual(same(after), same(before), `at ${width}px`);
       assert.deepEqual([await page.eval(() => (document.activeElement as HTMLTextAreaElement).value), await page.eval(caret)], ['Half a sent', 10]);
     }

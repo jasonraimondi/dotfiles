@@ -828,6 +828,10 @@ export const NOTES = '#q-1-a-notes';
 export const conflict = (page: Page) => page.texts('.conflict .newer');
 export const workstream = (id: string, extra = {}) => ({ id, name: id, status: 'waiting-on-you', headline: 'It waits.', ...extra });
 export const action = (message: string) => ({ actions: [{ id: 'send', text: 'Send it.', message }] });
+/** A question that asks for the approval of an update to a ticket. */
+export const update = (comment: string, changes: object = {}) => ({
+  questions: [{ id: 'update', header: 'Update SHOP-88', question: 'Post it?', draft: { ticket: 'SHOP-88', comment, from: 'In Progress', to: 'Done', ...changes } }],
+});
 export const decision = { questions: [{ id: 'gate', question: 'Gate?', options: [{ label: 'Yes', recommended: true }, { label: 'No' }] }] };
 
 // These two run in the page.

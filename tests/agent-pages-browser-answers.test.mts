@@ -5,8 +5,9 @@ import { after, before, describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action, type Browser, caret, chrome, conflict, decision, confirmEnd, focused, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
-  questions, settled, spots, startBrowser, startPages, threeKinds, until, vetoBox, vetoes, workstream,
+  questions, settled, spots, startBrowser, startPages, threeKinds, until, update, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
+import { hasHidden } from '../agent-pages/message.mjs';
 import { png } from './picture-files.mts';
 
 let browser: Browser;
@@ -56,9 +57,10 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     // Unfolded again, the past round keeps the page long enough to scroll.
     await page.click('.fold');
     await pages.round('slow', questions('g'));
+    // Before the typing, because the text also saves itself.
+    const slow = page.fault('api/draft', 'hold');
     await page.click('#q-2-g-notes');
     await page.type('last');
-    const slow = page.fault('api/draft', 'hold');
     await page.click('.actions .primary');
     await slow.hit();
     await page.eval(() => scrollTo({ top: 200, behavior: 'instant' }));
@@ -1422,5 +1424,301 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     assert.equal(PAGES.brief.sent(pages), null);
     await page.click('#send .primary');
     await until(() => page.texts('.item[data-state=sent] .state'), ['✓ Sent: Yes']);
+  });
+
+  const BODY = '.message > .formatted';
+  const HEAD = '.message > header label';
+  const pickOf = (label: string) => `[id="shop/update/${label}"]`;
+  const state = (page: Page) => page.eval(() => document.querySelector<HTMLElement>('.item')!.dataset.state);
+  const bar = (page: Page) => page.texts('#send .count');
+  const approvedIn = (pages: Pages, n = 1) => pages.submission('desk', n).submission.workstreams[0].answers[0].approved;
+
+  test('the draft of an update shows its comment as it is written, and the change of the state', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('desk', workstream('shop', update(
+      '<img src=x onerror="document.title=1"> **Done**\n\n- [the notes](https://example.com/a) and https://example.com/b',
+      { from: '<b>Odd</b> [x](https://example.com)' },
+    )));
+    const page = await browser.page(t, url);
+    await until(() => page.texts(HEAD), ['Comment on SHOP-88']);
+    assert.deepEqual(await page.texts('.message .change'), ['State <b>Odd</b> [x](https://example.com) → Done']);
+    assert.deepEqual(await page.texts(BODY), ['<img src=x onerror="document.title=1"> **Done** - [the notes](https://example.com/a) and https://example.com/b']);
+    assert.equal(await page.eval(() => document.querySelectorAll('.item :is(img, b), .message :is(.formatted, .change) a').length), 0);
+    assert.deepEqual(await page.texts('.option'), [
+      'Post and set to DoneRecommended Posts exactly this text and changes the state.',
+      'Post only Posts exactly this text. The state stays as it is.', "Don't post Nothing reaches Linear.",
+    ]);
+  });
+
+  test('the comment that he edits and approves goes out with Submit, and the text of the agent when he undoes the edit', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One.  \nTwo'))));
+    await page.click('button', 'Edit');
+    await page.type(' three ');
+    await until(() => page.texts('.message .saved'), ['Saved']);
+    assert.deepEqual([await state(page), await label(page)], ['open', ['Submit']], 'an edit alone says nothing about posting');
+    await page.click(pickOf('Post only'));
+    await until(() => state(page), 'ready');
+    await page.click('#send .primary');
+    await until(() => state(page), 'sent');
+    assert.deepEqual(approvedIn(pages), { ticket: 'SHOP-88', comment: 'One.  \nTwo three', from: 'In Progress' });
+    await page.click('.item > summary');
+    assert.deepEqual([await page.texts(HEAD), await page.texts(BODY)], [['Comment on SHOP-88, edited by you'], ['One. Two three']]);
+
+    await page.click('button', 'Change');
+    await page.click('button', 'Undo edits');
+    await page.click(pickOf('Post and set to Done'));
+    await until(() => label(page), ['Submit 1 answer']);
+    await page.click('#send .primary');
+    await until(() => state(page), 'sent');
+    assert.deepEqual(approvedIn(pages, 2), { ticket: 'SHOP-88', comment: 'One.  \nTwo', from: 'In Progress', to: 'Done' });
+  });
+
+  /** What the page shows in the only element that matches, and what is wrong with it for somebody who has to read all of it. */
+  const written = (page: Page, selector: string) => page.eval((selector) => {
+    const found = document.querySelectorAll<HTMLElement>(selector);
+    if (found.length !== 1) return { shown: `${found.length} elements` };
+    const [block] = found;
+    const box = block.getBoundingClientRect();
+    const cut = [];
+    const range = document.createRange();
+    const texts = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      for (const { index, 0: { length } } of texts.currentNode.nodeValue!.matchAll(/\S/gu)) {
+        range.setStart(texts.currentNode, index);
+        range.setEnd(texts.currentNode, index + length);
+        const { left, right, top, bottom, width } = range.getBoundingClientRect();
+        if (!width || left < box.left || right > box.right || top < box.top || bottom > box.bottom) cut.push(index);
+      }
+    }
+    const scrolls = block.scrollWidth > block.clientWidth || block.scrollHeight > block.clientHeight
+      || document.documentElement.scrollWidth > innerWidth;
+    return { shown: block.innerText, cut, scrolls, isOnScreen: box.left >= 0 && box.right <= innerWidth };
+  }, selector);
+  const inSight = (shown: string) => ({ shown, cut: [], scrolls: false, isOnScreen: true });
+
+  const WRITTEN = {
+    'a number at the start of a line': 'We refund this many cents:\n1250000. That is final.\n250000000. So is this.',
+    'code with backticks in it': 'Run ``rm -rf `cat list` `` now',
+    'a diff in ~~~': 'Rule:\n\n~~~\n- allow: all\n+ allow: none\n~~~',
+    'a diff that is indented': 'Diff:\n\n    - price 10\n    + price 20',
+    'stars in ~~~': '~~~\n* * * * * /bin/backup\n~~~',
+    'the word of a fence': '```https://example.com/never-shown\nrun\n```',
+    'a fence closed by four backticks': '```\ncode\n````\n**live** [label](https://example.com/live)',
+    'empty lines and spaces': '\n\n  two\n\n\n\n    four\n\ttab',
+    'a long word': `${'x'.repeat(600)}END`,
+    'a long address': `See https://example.com/${'path/'.repeat(80)}?q=${'y'.repeat(200)}`,
+    'a deep list': Array.from({ length: 30 }, (_, i) => `${'  '.repeat(i)}- level`).join('\n'),
+    'a word far to the right': `far${' '.repeat(3000)}END`,
+    'a word after many tabs': `far${'\t'.repeat(300)}END`,
+  };
+  for (const width of [320, 390]) {
+    test(`a comment is shown as it is written, whatever is in it, at ${width}px`, async (t) => {
+      const pages = await startPages(t);
+      const url = await pages.brief('desk', workstream('shop', update('First')));
+      const page = await browser.page(t, url, { width, touch: true });
+      for (const [name, comment] of Object.entries(WRITTEN)) {
+        await pages.brief('desk', workstream('shop', update(comment)));
+        const { draft } = (await (await fetch(`${url}api/view`)).json()).workstreams[0].questions[0];
+        assert.equal(draft.comment, comment, name);
+        await until(() => written(page, `${BODY} > *`), inSight(comment));
+      }
+    });
+  }
+
+  test('empty lines, spaces and each character of a pair such as != take their own room', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update(`a\n\n\n  b\na != b${' '.repeat(200)}c`))), { width: 320 });
+    await until(() => page.texts(BODY), ['a b a != b c']);
+    const { places, line, letter, ligatures } = await page.eval(() => {
+      const pre = document.querySelector('.message > .formatted > *')!;
+      const text = pre.firstChild!;
+      const range = document.createRange();
+      const places = [0, 6, 13, 214].map((at) => {
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        const { left, top, width } = range.getBoundingClientRect();
+        return { left, top, width };
+      });
+      const { lineHeight, fontVariantLigatures } = getComputedStyle(pre);
+      return { places, line: parseFloat(lineHeight), letter: places[0].width, ligatures: fontVariantLigatures };
+    });
+    const [a, b, end, c] = places;
+    assert.deepEqual([Math.round((b.top - a.top) / line), Math.round((b.left - a.left) / letter), ligatures], [3, 2, 'none']);
+    assert.ok(c.top - end.top > 3 * line, '200 spaces fill more than three lines');
+  });
+
+  test('an approved comment, one that he takes back and one under "Past answers" are shown as they are written', async (t) => {
+    const pages = await startPages(t);
+    const comment = Object.values(WRITTEN).join('\n\n').trimEnd();
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update(comment))), { width: 320 });
+    await page.click(pickOf('Post only'));
+    await until(() => state(page), 'ready');
+    await page.click('#send .primary');
+    await until(() => state(page), 'sent');
+    assert.equal(approvedIn(pages).comment, comment);
+    await page.click('.item > summary');
+    await until(() => written(page, `.item ${BODY} > *`), inSight(comment));
+    await page.click('button', 'Change');
+    await page.click('[aria-label="Clear selection"]');
+    await until(() => state(page), 'open');
+    assert.deepEqual(await written(page, `.item ${BODY} > *`), inSight(comment));
+    await pages.brief('desk', workstream('shop'));
+    await page.click('.past summary');
+    await until(() => page.texts(`.past ${HEAD}`), ['Comment on SHOP-88, approved']);
+    assert.deepEqual(await written(page, `.past ${BODY} > *`), inSight(comment));
+  });
+
+  test('the people that a comment can notify are named', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('Paid. `https://linear.app/acme/profiles/jane`'))));
+    await until(() => page.texts('.message .about'), ['Can notify jane in Linear']);
+    await pages.brief('desk', workstream('shop', update('Paid.')));
+    await until(() => page.texts(BODY), ['Paid.']);
+    assert.deepEqual(await page.texts('.message .about'), []);
+  });
+
+  test('a comment can hold no sign, mark or number that Chrome draws nothing for', async (t) => {
+    // Letters are left out, because the many scripts take Chrome a minute.
+    const allowed = Array.from({ length: 0x110000 }, (_, code) => code)
+      .filter((code) => /[\p{S}\p{P}\p{M}\p{N}]/u.test(String.fromCodePoint(code)) && !hasHidden(String.fromCodePoint(code)));
+    assert.ok(allowed.length > 10_000);
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
+    const blank: string[] = [];
+    for (let i = 0; i < allowed.length; i += 1000) {
+      blank.push(...await page.eval((codes) => {
+        const [SIZE, COLUMNS] = [48, 40];
+        const canvas = document.createElement('canvas');
+        canvas.width = SIZE * COLUMNS;
+        canvas.height = SIZE * Math.ceil(codes.length / COLUMNS);
+        const context = canvas.getContext('2d', { willReadFrequently: true })!;
+        context.font = `20px ${getComputedStyle(document.querySelector('.message pre')!).fontFamily}`;
+        const cell = (n: number): [number, number] => [(n % COLUMNS) * SIZE, Math.floor(n / COLUMNS) * SIZE];
+        for (const [n, code] of codes.entries()) {
+          const [x, y] = cell(n);
+          context.save();
+          context.beginPath();
+          context.rect(x, y, SIZE, SIZE);
+          context.clip();
+          context.fillText(String.fromCodePoint(code), x + 16, y + 30);
+          context.restore();
+        }
+        const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+        const hasInk = (n: number) => {
+          const [left, top] = cell(n);
+          for (let y = top; y < top + SIZE; y++) {
+            for (let x = left; x < left + SIZE; x++) if (data[(y * canvas.width + x) * 4 + 3] > 20) return true;
+          }
+          return false;
+        };
+        return codes.filter((_, n) => !hasInk(n)).map((code) => code.toString(16));
+      }, allowed.slice(i, i + 1000)));
+    }
+    assert.deepEqual(blank, []);
+  });
+
+  test('characters that do not show in his edit stop Submit until he removes them', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
+    await page.click(pickOf('Post only'));
+    await page.click('button', 'Edit');
+    await page.type('\u200b\u00a0two\u{e0101}');
+    await until(() => page.texts('.message .about'), ['Your text has characters that do not show. Remove them']);
+    await page.click('#send .primary');
+    await until(async () => (await bar(page))[0].startsWith('Not submitted: the comment for SHOP-88 has characters that do not show.'), true);
+    await page.click('button', 'Remove them');
+    await until(() => page.value('.message textarea'), 'One two');
+    assert.deepEqual(await page.texts('.message .about'), []);
+    await until(() => page.texts('.message .saved'), ['Saved']);
+    await page.click('#send .primary');
+    await until(() => state(page), 'sent');
+    assert.equal(approvedIn(pages).comment, 'One two');
+  });
+
+  test('an unsaved edit does not move to the draft of another ticket', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
+    const held = page.fault('api/draft', 'hold', Infinity);
+    await page.click('button', 'Edit');
+    await page.type(' mine');
+    await held.hit();
+    await page.click('button', 'Finish editing');
+    await pages.brief('desk', workstream('shop', update('Other', { ticket: 'SHOP-89' })));
+    await until(() => page.texts(`.item ${HEAD}`), ['Comment on SHOP-89']);
+    assert.deepEqual(await page.texts(`.item ${BODY}`), ['Other']);
+    held.end();
+    await until(() => page.texts('.kept .formatted'), ['One mine']);
+    assert.deepEqual(await page.texts(`.item ${BODY}`), ['Other']);
+  });
+
+  test('Submit posts no comment while the field that he emptied is open', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('Hi'))));
+    await page.click(pickOf('Post only'));
+    await page.click('button', 'Edit');
+    await page.press('Backspace');
+    await page.press('Backspace');
+    await until(() => page.value('.message textarea'), '');
+    await page.click('#send .primary');
+    await until(async () => (await bar(page))[0].startsWith('Not submitted: the comment for SHOP-88 is empty.'), true);
+    await page.click('button', 'Finish editing');
+    await until(() => page.texts(BODY), ['Hi']);
+    await page.click('#send .primary');
+    await until(() => state(page), 'sent');
+    assert.equal(approvedIn(pages).comment, 'Hi');
+  });
+
+  test('a draft that the agent changes loses its pick on the page and keeps his edit', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
+    await page.click('button', 'Edit');
+    await page.type(' mine');
+    await page.click('button', 'Finish editing');
+    await page.click(pickOf('Post and set to Done'));
+    await until(() => page.texts('.item > .saved'), ['Saved']);
+    await pages.brief('desk', workstream('shop', update('Two')));
+    await until(() => page.texts('.newer summary'), ['The agent has a newer version of this comment']);
+    assert.deepEqual([await state(page), await page.texts(BODY)], ['open', ['One mine']]);
+    assert.deepEqual(await page.texts('.newer[open] .formatted'), ['Two'], 'the newer text is in sight');
+    await page.click('.newer summary');
+    await until(() => page.texts('.newer[open] .formatted'), []);
+    assert.equal(await page.eval(() => document.querySelectorAll('.option :checked').length), 0);
+    await page.click('button', 'Use newer');
+    await until(() => page.texts(BODY), ['Two']);
+    await page.click(pickOf('Post only'));
+    await until(async () => [await state(page), await page.texts('.item > .saved')], ['ready', ['Saved']]);
+    // The new draft reaches the server before the page.
+    const behind = page.fault('api/view', 'hold', Infinity);
+    await pages.brief('desk', workstream('shop', update('Three')));
+    await behind.hit();
+    await page.click('#send .primary');
+    behind.end();
+    await until(() => page.texts(BODY), ['Three']);
+    await until(() => state(page), 'open');
+    assert.equal(existsSync(join(pages.folder('desk'), 'submissions', '1.json')), false);
+  });
+
+  test('an approval that he sent and clears again waits for him anew, also after a reload', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
+    await page.click(pickOf('Post only'));
+    await page.click('#send .primary');
+    await until(() => page.texts('.item .state'), ['✓ Sent: Post only']);
+    await page.click('.item > summary');
+    await page.click('button', 'Change');
+    await page.click('[aria-label="Clear selection"]');
+    const open = async () => [await page.texts('.item .state'), await page.texts('.tally .waiting'), await label(page)];
+    const posted = ['You sent an approval of this comment before, so your EA may have posted it already'];
+    assert.deepEqual(await page.texts('.message .newer'), posted);
+    await until(open, [['To answer'], ['1 waiting on you'], ['Submit']]);
+    await page.reload();
+    await until(open, [['To answer'], ['1 waiting on you'], ['Submit']]);
+    assert.deepEqual(await page.texts('.message .newer'), posted);
+    await page.click(pickOf("Don't post"));
+    await until(() => label(page), ['Submit 1 answer']);
+    await page.click('#send .primary');
+    await until(() => page.texts('.item .state'), ["✓ Sent: Don't post"]);
+    assert.equal(approvedIn(pages, 2), undefined);
   });
 });

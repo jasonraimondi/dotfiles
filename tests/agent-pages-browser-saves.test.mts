@@ -3,10 +3,11 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { numbered } from '../agent-pages/ea/server.mts';
 import { claimRound } from '../agent-pages/grill/server.mts';
 import {
   action, type Browser, caret, chrome, conflict, decision, focused, NOTES, type Page, type Pages, questions, settled,
-  startBrowser, startPages, until, vetoBox, vetoes, workstream,
+  startBrowser, startPages, until, update, vetoBox, vetoes, workstream,
   confirmEnd,
 } from './page-harness.mts';
 import { png } from './picture-files.mts';
@@ -125,6 +126,38 @@ describe('saves and conflicts in a browser', { concurrency: 4, skip: !chrome && 
     await until(() => page.texts('.message .saved'), ['Saved']);
     assert.equal(await page.value(MESSAGE), 'Mine and more');
     assert.equal(await itemState(page), 'ready');
+  });
+
+  test('a comment that two devices edit is a conflict, and Submit approves only the text that the page shows', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('drafts', workstream('shop', update('One')));
+    const [mine, other] = await Promise.all([browser.page(t, url), browser.page(t, url, { width: 390 })]);
+    const stateOf = (page: Page) => page.eval(() => document.querySelector<HTMLElement>('.item')!.dataset.state);
+    const field = '[id="shop/update/message"]';
+    await mine.click('[id="shop/update/Post only"]');
+    await until(() => stateOf(mine), 'ready');
+    await mine.click('button', 'Edit');
+    await other.click('button', 'Edit');
+    const behind = other.fault('api/view', 'hold', Infinity);
+    await mine.type(' mine');
+    await until(() => mine.texts('.message .saved'), ['Saved']);
+    await behind.hit();
+    await other.type(' theirs');
+    behind.end();
+    await until(() => conflict(other), ['Newer: One mine']);
+    await other.click('.primary');
+    await until(async () => (await other.texts('#send .count'))[0].startsWith('Not submitted: '), true);
+    assert.equal(numbered(join(pages.folder('drafts'), 'submissions')).length, 0);
+    await other.click('.conflict button', 'Keep mine');
+    await until(() => mine.texts('.message .saved'), ['Changed on another page. Leave this field to see the change.']);
+    assert.equal(await mine.value(field), 'One mine');
+    await mine.click('.primary');
+    await until(async () => (await mine.texts('#send .count'))[0].startsWith('Not submitted: '), true);
+    assert.equal(numbered(join(pages.folder('drafts'), 'submissions')).length, 0);
+    await until(() => mine.value(field), 'One theirs');
+    await mine.click('.primary');
+    await until(() => stateOf(mine), 'sent');
+    assert.equal(pages.submission('drafts').submission.workstreams[0].answers[0].approved.comment, 'One theirs');
   });
 
   test('Submit refuses to send a message that another page changed since', async (t) => {

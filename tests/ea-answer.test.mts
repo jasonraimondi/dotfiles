@@ -1187,3 +1187,23 @@ test('an answer that another device clears stays whole while the user is in one 
     );
   }
 });
+
+const update = (comment: string): any => ({ id: 'update', question: 'Post it?', draft: { ticket: 'SHOP-88', comment, from: 'In Progress', to: 'Done' } });
+
+test('a sent approval that he clears is not taken for the saved answer', () => {
+  const answer = shown({ item: update('One'), sent: { picked: ['Post only'], notes: '', at: '10:00' } });
+  enter(answer, { picked: ['Post only'], notes: '', edit: null, unclear: false });
+  save(answer, 2);
+  enter(answer, { picked: [] });
+  save(answer, 3);
+  assert.deepEqual([answer.known.picked, answer.hasServerDraft, keepsSent(answer), unsaved(answer)], [[], true, false, false]);
+});
+
+test('an unsaved edit is no conflict when the agent takes over the text saved before it', () => {
+  const answer = shown({ item: update('One') });
+  enter(answer, { edit: edit('Two') });
+  save(answer, 2);
+  enter(answer, { edit: edit('Two!') });
+  arrive(answer, { item: update('Two') }, 3);
+  assert.deepEqual([conflicts(answer), messageText(answer)], [[], 'Two!']);
+});

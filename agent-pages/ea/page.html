@@ -123,6 +123,12 @@
   .message > header :is(label, .whose) { margin-inline-end: auto; }
   .message .formatted { display: grid; gap: 0.6rem; padding: 0.6rem 0.75rem; }
   .message .formatted > * { min-width: 0; margin: 0; }
+  .message .change { margin: 0; padding: 0.3rem 0.75rem; border-block-end: 1px solid var(--line-soft); }
+  .message .change span { color: var(--muted); }
+  .message .ticket { display: flex; align-items: baseline; gap: 0.5rem; margin: 0; padding: 0.3rem 0.75rem 0; white-space: nowrap; }
+  .message .ticket .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .message .ticket .now { max-width: 60%; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--warn); }
+  .message .about { margin: 0; padding: 0.3rem 0.75rem; font-size: var(--fs-note); border-block-start: 1px solid var(--line-soft); }
   .message .newer { border-block-end: 1px solid var(--line-soft); font-size: var(--fs-note); background: var(--hit); }
   .message .newer > :is(summary, span) { display: flex; gap: 0.5rem; padding: 0.3rem 0.75rem; }
   .message .newer summary { cursor: pointer; }
@@ -135,6 +141,8 @@
   .message ul { list-style: disc; }
   .message ul ul { list-style: circle; }
   .message pre { padding: 0.4rem 0.6rem; background: var(--line-soft); border-radius: 3px; }
+  /* A ligature of the code font can draw `!=` as another character, and `pre-wrap` hides a run of spaces at the end of a line. */
+  .message .as-written { font-variant-ligatures: none; white-space: break-spaces; }
   .message pre code { padding: 0; font: inherit; background: none; }
 
   fieldset.across { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); }
@@ -218,9 +226,10 @@
   .tickets .facts { display: flex; flex-wrap: wrap; gap: 0 0.75rem; margin-block-start: 0.15rem; font-size: var(--small); color: var(--muted); }
 
   .workstream > .ticket-states { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.5rem; margin-block-start: 0.75rem; }
-  .ticket-states li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; padding: 0.35rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; }
+  .ticket-states li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.6rem; padding: 0.35rem 0.75rem; border: 1px solid var(--line); border-radius: 6px; }
   .ticket-states .differs { border-color: var(--warn); }
-  .ticket-states .status { flex: 1; min-width: 0; }
+  /* As high as the button that comes when the ticket disagrees. */
+  .ticket-states .status { flex: 1; min-width: 0; min-height: max(var(--tap, 0px), calc(1.5 * var(--small) + 0.3rem + 2px)); }
   .ticket-states .status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* The words come later than the brief. They have their two rows from the start, so that nothing below them moves. */
   .ticket-states p { flex: 1 1 100%; min-width: 0; min-height: 2lh; font-size: var(--small); }
@@ -302,9 +311,10 @@
     .ticket-states p { min-height: 3lh; }
   }
   @container content (width >= 52rem) {
-    .ticket-states .status { flex: 0 1 auto; max-width: 14rem; }
+    .ticket-states .status { flex: 0 1 auto; max-width: 10rem; }
     .ticket-states p { flex: 1; display: flex; gap: 0.6rem; min-height: 0; }
     .ticket-states .age { margin-inline-start: auto; }
+    .ticket-states button { order: 1; }
   }
   @container card (width >= 32rem) {
     .item > summary { flex-wrap: nowrap; gap: 0.6rem; }
@@ -355,7 +365,7 @@
     #drawer :is(a, .tickets-row) { padding-block: 0.7rem; }
     .item > summary { padding-block: 0.65rem; }
     :is(.reference, .tasks, .past, .saved-ideas, .tickets) summary { padding-block: 0.7rem; }
-    .related a, .links a, .tasks li a, .tickets a, .ticket-states :is(a, .number) { padding-block: 0.65rem; }
+    .related a, .links a, .tasks li a, .tickets a, .ticket-states :is(a, .number), .message .ticket :is(a, .number) { padding-block: 0.65rem; }
     .reference li > a:only-child { display: inline-block; padding-block: 0.7rem; }
   }
 }
@@ -386,16 +396,17 @@ import { render } from 'preact';
 import { useRef, useState } from 'preact/hooks';
 import { refreshAttention } from '../../attention.js';
 import { announce, drawer, drawHeader, refreshPages } from '../../pages.js';
-import { blocks, clipboardTypes } from '../../message.mjs';
+import { blocks, clipboardTypes, hasHidden, mentionsIn, withoutHidden } from '../../message.mjs';
 import {
-  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, edited, emptyAnswer, enter,
-  enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, shownWorkstream, showsSent, statusBesideCount, takeNewer,
+  agentHasOther, answered, asksSame, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, editable, edited, emptyAnswer, enter,
+  enterInput, followInput, inputCard, inputToSave, isSameItem, keepMine, keepsSent, locked, lostConnection, mayReplace, merge, messageText, newerAnswer,
+  nextWaiting, ready, releaseAnswer, releaseInput, sameWords, sends, shownWorkstream, showsSent, statusBesideCount, takeNewer,
   takeTheirs, toSave, unsaved, waiting, wordsAsked,
 } from '../../answer.mjs';
 import { submitLabel } from '../../blank.mjs';
 import { clockTime, conversations, duration, NEW } from '../../ea/conversation.js';
 import { tickets } from '../../ea/tickets.js';
+import { ticketsOf } from '../../ea/ticket-state.mjs';
 import {
   AddressButton, ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
   failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
@@ -441,6 +452,7 @@ const GROUPS = [
   { kind: 'question', title: 'Decisions', one: 'decision', many: 'decisions', items: (ws) => ws.questions },
   { kind: 'concern', title: 'Concerns', one: 'concern', many: 'concerns', items: (ws) => ws.concerns },
 ];
+const DONT_POST = "Don't post";
 const RESPONSES = [
   { label: 'Agree', description: 'The plan is right. This does not approve sending, merging or changing anything.' },
   { label: 'Leave it', description: 'Do nothing about this concern.' },
@@ -536,7 +548,7 @@ if (talk.openTickets().length) openFolds.add('tickets');
 const linear = tickets({
   getLink: () => view?.links.tickets,
   workOf: (number) => view.workstreams.find((ws) => ws.id === view.ticketWork?.[number]),
-  getNamed: () => view.workstreams.flatMap((ws) => ws.tickets ?? []),
+  getNamed: () => view.workstreams.flatMap(ticketsOf),
   talk,
   draw: () => keepPlace(draw),
 });
@@ -610,16 +622,29 @@ const entriesOf = (ws) => [
 ];
 const answersOf = (ws) => entriesOf(ws).map(({ key }) => answers.get(key));
 
+/** A comment for a ticket. It is never drawn as Markdown, because a drawing can hide a part of what he approves. */
+const asWritten = (text) => html`<pre class="as-written">${text}</pre>`;
+
+/** The text of an item that he can edit: the message of an action, or the comment that a question drafts for a ticket. */
 function Message({ answer }) {
   const { key, item, edit, editing } = answer;
+  const { draft } = item;
+  const offered = editable(item);
+  const [noun, name] = draft ? ['comment', `Comment on ${draft.ticket}`] : ['message', 'Message'];
+  const ifEmpty = draft ? 'Empty. Write a comment, or finish editing to get the drafted one back' : 'Empty, so the agent’s text stays';
+  const show = (text) => (draft ? asWritten(text) : elements(blocks(text)));
   const isEdited = edited(answer);
   const text = messageText(answer);
   const newer = isEdited && edit.newer && !locked(answer);
   const field = `${key}/message`;
   const toggle = `${key}/edit`;
-  const newerFold = `${key}/newer`;
+  // The newer comment of a draft is in sight until he folds it, because his edit is what a pick would post.
+  const newerFold = draft ? `${key}/newer/${offered}` : `${key}/newer`;
+  const isNewerOpen = openFolds.has(newerFold) !== Boolean(draft);
   const agentHas = agentHasOther(answer) ? `${key}/agent-has` : null;
   const empty = editing && edit?.text.trim() === '';
+  const mayBePosted = draft && !locked(answer) && !answer.sent?.unclear && answer.sent?.picked.some((label) => label !== DONT_POST);
+  const mentions = draft ? mentionsIn(text) : [];
 
   function change(next, delay) {
     changed(answer, { edit: next }, delay, 'edit');
@@ -630,6 +655,10 @@ function Message({ answer }) {
     draw();
     if (answer.editing) document.getElementById(field).focus();
   }
+  function toggleNewer() {
+    if (!openFolds.delete(newerFold)) openFolds.add(newerFold);
+    draw();
+  }
   function undo() {
     change(null, 0);
     document.getElementById(toggle)?.focus();
@@ -638,36 +667,45 @@ function Message({ answer }) {
   return html`
     <div class="message">
       <header>
-        <label for=${editing ? field : null}>${isEdited ? 'Message, edited by you' : empty ? 'Empty, so the agent’s text stays' : 'Message'}</label>
-        ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && item.message ? 'Use newer' : 'Undo edits'}</button>` : null}
-        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the message`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
-        <${CopyButton} key="copy" label="Copy" name="Copy the message" getTypes=${() => clipboardTypes(messageText(answer))} />
+        <label for=${editing ? field : null}>${isEdited ? `${name}, edited by you` : empty ? ifEmpty : name}</label>
+        ${isEdited && !locked(answer) ? html`<button type="button" onClick=${undo}>${newer && offered ? 'Use newer' : 'Undo edits'}</button>` : null}
+        ${view.links.edit && !locked(answer) ? html`<button key="edit" type="button" id=${toggle} aria-describedby=${agentHas} aria-label=${`${editing ? 'Finish editing' : 'Edit'} the ${noun}`} onClick=${toggleField}>${editing ? 'Finish editing' : 'Edit'}</button>` : null}
+        <${CopyButton} key="copy" label="Copy" name=${`Copy the ${noun}`} getTypes=${() => clipboardTypes(messageText(answer))} />
       </header>
+      ${draft ? html`<${linear.DraftTicket} draft=${draft} />` : null}
+      ${draft ? html`<p class="change"><span>State</span> ${draft.from} → <strong>${draft.to}</strong></p>` : null}
       ${agentHas ? html`<div class="newer" id=${agentHas}><span>The agent already has the edited text you sent</span></div>` : null}
-      ${newer && item.message ? html`
-        <details class="newer" open=${openFolds.has(newerFold)} onToggle=${toggleFold(newerFold)}>
-          <summary>The agent has a newer version of this message</summary>
-          <div class="formatted">${elements(blocks(item.message))}</div>
+      ${mayBePosted ? html`<div class="newer"><span>You sent an approval of this comment before, so your EA may have posted it already</span></div>` : null}
+      ${newer && offered ? html`
+        <details class="newer" open=${isNewerOpen} onToggle=${(e) => { if (e.currentTarget.open !== isNewerOpen) toggleNewer(); }}>
+          <summary>${`The agent has a newer version of this ${noun}`}</summary>
+          <div class="formatted">${show(offered)}</div>
         </details>
       ` : null}
-      ${newer && !item.message ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
+      ${newer && !offered ? html`<div class="newer"><span>The agent has removed this message</span></div>` : null}
       ${editing ? html`
         <textarea key="field" id=${field} rows=${Math.max(3, text.split('\n').length)} value=${edit?.text ?? text}
           onInput=${(e) => change({ text: e.currentTarget.value, newer: edit?.newer ?? false }, 600)} onBlur=${leaveField(answer)}></textarea>
         <div class=${savedClass(answer.draft)} aria-live="polite">${savedLine(answer, 'edit')}</div>
-      ` : html`<div key="text" class="formatted">${elements(blocks(text))}</div>`}
+      ` : html`<div key="text" class="formatted">${show(text)}</div>`}
+      ${mentions.length ? html`<p class="about">${`Can notify ${mentions.join(', ')} in Linear`}</p>` : null}
+      ${draft && !locked(answer) && hasHidden(text) ? html`
+        <p class="about">Your text has characters that do not show. <button type="button"
+          onClick=${() => change({ text: withoutHidden(text), newer: edit.newer }, 0)}>Remove them</button></p>
+      ` : null}
     </div>
   `;
 }
 
 /** What differs between the three kinds of item: the summary line, the text, and what can be picked. */
 const PARTS = {
-  question: (q, key) => ({
+  question: (q, key, answer) => ({
     title: [rich(q.header || q.question), q.escalated ? html`<span class="tag escalated">Your call</span>` : null],
     body: [
       html`<p>${rich(q.question)}</p>`,
       html`<${Figures} contexts=${view.contexts[key]} />`,
       q.panel ? html`<${PanelAnswers} panel=${q.panel} />` : null,
+      q.draft ? html`<${Message} answer=${answer} />` : null,
     ],
     legend: q.multiSelect ? 'Pick any' : 'Pick one',
     choices: q.options,
@@ -935,7 +973,7 @@ function Item({ answer }) {
   const conflictName = kind === 'question' ? (item.header || item.question) : kind === 'concern' ? item.title : item.text;
   const { picked, notes, unclear } = kept ? answer.sent : answer;
   const sent = (kept ? 'Blank, so your sent answer stays: ' : '✓ Sent: ') +
-    [...picked, edited(answer) ? 'Edited message' : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
+    [...picked, edited(answer) ? `Edited ${item.draft ? 'comment' : 'message'}` : '', unclear ? 'Asked to explain' : '', notes.trim()].filter(Boolean).join(' · ');
   const notesId = `${key}/notes`;
   const focusFirst = () => document.getElementById(`${key}/${parts.choices[0].label}`).focus();
   const [dropping, setDropping] = useState(false);
@@ -1314,6 +1352,12 @@ function PastAnswers({ ws }) {
               <div class="formatted">${elements(blocks(a.message))}</div>
             </div>
           `}
+          ${a.comment ? html`
+            <div class="message">
+              <header><label>${`Comment on ${a.comment.ticket}, ${a.comment.isApproved ? 'approved' : 'edited by you and not approved'}`}</label></header>
+              <div class="formatted">${asWritten(a.comment.text)}</div>
+            </div>
+          ` : null}
         </li>
       `)}</ul>
     </details>
@@ -1912,7 +1956,7 @@ function show(next, asked) {
       const old = answers.get(key);
       // A brief that this page has not seen can have dropped the item, and this is then another question.
       const mayBeOther = old && next.n > before.n + 1 && unsaved(old) && !asksSame(old.item, item);
-      if (old && (old.kind !== kind || mayBeOther)) letGo(key);
+      if (old && (!isSameItem(old, { kind, item }) || mayBeOther)) letGo(key);
       const existing = answers.get(key);
       const canHold = !existing || !locked(existing);
       const busy = !canHold ? [] : activeId === `${key}/notes` ? ['notes'] : activeId === `${key}/message` ? ['edit'] : [];
@@ -2096,11 +2140,11 @@ function goToChoice(choice) {
 function seenSnapshot() {
   const drafts = {};
   for (const ws of view.workstreams) {
-    for (const { key, kind } of entriesOf(ws)) {
+    for (const { key } of entriesOf(ws)) {
       const a = answers.get(key);
       if (!a || locked(a) || !a.hasServerDraft) continue;
       const { picked, notes, edit, unclear } = a.known;
-      if (kind === 'decision' && picked.length === 0) continue;
+      if (!sends(a, a.known)) continue;
       drafts[key] = { picked, notes, edit, unclear };
     }
   }
@@ -2181,6 +2225,11 @@ async function submit(e) {
   const button = e.currentTarget;
   // Taken before the saves, because a save can load a text from another tab that he has not seen.
   const edits = Object.fromEntries([...answers].filter(([, a]) => edited(a)).map(([key, a]) => [key, a.edit.text]));
+  // The comment that he sees of each draft, because the server posts nothing that this page does not show.
+  const drafts = [...answers.values()].filter((a) => a.item.draft && !locked(a));
+  const shownComment = (a) => (a.editing && a.edit ? a.edit.text : messageText(a)).trimEnd();
+  const approves = Object.fromEntries(drafts.map((a) => [a.key, shownComment(a)]));
+  const emptied = drafts.find((a) => a.picked.length > 0 && !a.picked.includes(DONT_POST) && !shownComment(a).trim());
   const told = refused?.failures;
   let mine = null;
   sending = true;
@@ -2191,17 +2240,18 @@ async function submit(e) {
   waitsFor = WAITS_FOR_SAVE;
   let slow = setTimeout(() => { isSlow = true; draw(); }, SLOW_MS);
   draw();
-  const drafts = [
+  const unsent = [
     ...(conflicts(overall).length ? [] : [overallDraft]),
     ...[...answers.values()].filter((a) => conflicts(a).length === 0).map((a) => a.draft),
   ];
   try {
     requireUploaded(uploadTargets(), told);
+    if (emptied) throw new Error(`the comment for ${emptied.item.draft.ticket} is empty.`);
     if (anyConflict()) {
       const choice = findConflict();
       throw new Error(choice ? `choose an answer for ${choice.dataset.name}` : 'resolve conflicts first');
     }
-    await Promise.all(drafts.map((d) => d.save()));
+    await Promise.all(unsent.map((d) => d.save()));
     if (overallDraft.pending() || [...answers.values()].some((a) => a.draft.pending()) || anyConflict()) {
       await load({ resend: false });
       const choice = findConflict();
@@ -2220,7 +2270,7 @@ async function submit(e) {
     for (const target of uploadTargets()) target.uploadError = '';
     // On a phone the focus stays in the field when he taps Submit.
     for (const key of keys) answers.get(key).isSubmitted = true;
-    const body = { brief: view.n, edits, seen: seenSnapshot() };
+    const body = { brief: view.n, edits, approves, seen: seenSnapshot() };
     // The same answers without a save since are the same Submit, which the server must not take twice.
     const content = JSON.stringify([body, uploadTargets().map((a) => a.savedAt ?? a.confirmedAt)]);
     const key = submitted?.content === content ? submitted.key : newKey();
