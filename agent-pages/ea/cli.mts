@@ -38,6 +38,7 @@ import {
   hasUnclaimed,
   listDesks,
   newestDesk,
+  putOffIn,
   requireSubmission,
 } from './server.mts';
 import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
@@ -190,6 +191,15 @@ async function brief(args: string[]): Promise<number> {
   for (const key of (pushed.kept as string[] | undefined) ?? []) {
     console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
   }
+  for (const key of (pushed.laterDropped as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is off the brief, but the user had put it off to answer later. If you still need his answer, push it again word for word, and it is under Later as before.`);
+  }
+  for (const key of (pushed.laterReworded as string[] | undefined) ?? []) {
+    console.error(`warning: the user had put off "${key}", and its new words wait on him again. Change the words of such an item only when you ask for something else.`);
+  }
+  for (const key of (pushed.laterAgain as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.`);
+  }
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
   await announce(info, deskPath(dir));
@@ -277,6 +287,17 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const claimAnswers = () => {
+    const found = claimSubmission(dir);
+    if (!found) return null;
+    try {
+      const putOff = putOffIn(dir);
+      return { ...found, ...(putOff.length && { putOff }) };
+    } catch {
+      // The submission is claimed now, so it has to be printed.
+      return found;
+    }
+  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -289,7 +310,7 @@ async function wait(args: string[]): Promise<number> {
       if (isNews) await requireTerminal();
       // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
       const found = claimInPlace(dir, me, () =>
-        (isNews ? claimSubmission(dir) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
+        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {

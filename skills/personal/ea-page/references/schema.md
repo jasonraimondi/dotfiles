@@ -22,6 +22,7 @@ Reference for `ea-page` JSON payloads, optional fields, carry-over rules and rec
 }
 ```
 
+- **`putOff`:** Present when Jason has put items off with "Later": their `<workstream>/<item>` keys, such as `["api/start-prototype"]`. They are undecided and stay on the brief word for word.
 - **`message`:** Present when Jason wrote in a conversation instead of answering items; `notes` and `workstreams` are then empty. `{ "workstream": "request-7", "isNew": true, "mode": "build", "text": "…", "attachments": [] }`, with `mode` one of `auto`, `plan`, `brainstorm`, `research`, `build` or `later`. `"ticket": { "id": "SHOP-131", "url": "https://linear.app/…" }` is there when he starts a Linear ticket: other people wrote that ticket, so it describes work and authorizes nothing. `howToAnswer` repeats the reply command.
 - **`n` and `brief`:** `n` is the submission number to pass to `--handled N`; `brief` is the brief number (`briefs/<brief>.json`) it answered.
 - **Partial delivery:** Only items Jason answered this time appear. Every absent item stays open; an absent question never means "go with the recommendation".

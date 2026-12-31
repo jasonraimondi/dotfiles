@@ -122,6 +122,14 @@ The switch at the top of a brief is `parallel.json` in the desk, which only a pa
 
 Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
 
+## Later (`ea/later.mts`)
+
+`later.json` in the desk holds the items that the user put off, which only a page sets, each with its words and the time. A mark counts while the item asks the same (`asksSame`): it rests while the item is off the brief, and a push with other words deletes it, so that the old words cannot hide an item later. A put-off item waits on nobody, so each count of what waits has to leave it out: `waitingIn` on the server, `waiting` in `answer.mjs` on the page, and `undecidedIn` for `ea-page next`, which counts differently on purpose. The status that the agent wrote can still say "waiting on you", and `statusShown` corrects it.
+
+It approves nothing. The server puts off only an item without an answer, so an approval that was sent stays in force until the user clears it, and the page saves what he cleared first. Submit deletes the mark of what it sends, except of an action with only a note, and does so before it stores the submission, because a `wait` in another process can claim that at once. The EA hears of it from `next` and beside a submission, and no `wait` ends for it, because it changes nothing that the EA has to do now.
+
+On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret. An answer that he gives while the press is on its way is his newer word: `putOff()` then takes the mark back, and no view moves a pick that he made in its place.
+
 ## Stars (`ea/stars.mts`)
 
 The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.

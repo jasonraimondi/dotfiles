@@ -1262,12 +1262,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
         window.fetch = async (...args) => {
           const res = await real(...args);
           if (!String(args[0]).endsWith('api/view') || !(window as any).__isOlder) return res;
-          const { links: { explain, veto, star, ...links }, starred, ...view } = await res.json();
+          const { links: { explain, veto, star, later, ...links }, starred, later: putOff, ...view } = await res.json();
           return Response.json({ ...view, links });
         };
       },
     });
-    assert.equal((await page.texts('[aria-pressed]')).length, 2);
+    assert.equal((await page.texts('[aria-pressed]')).length, 3);
     await page.eval(() => { (window as any).__isOlder = true; });
     await brief('later');
     await until(() => page.texts('.workstream h2'), ['later']);

@@ -631,8 +631,9 @@
   /* It keeps its place, so that showing it moves nothing. */
   button.reserved { visibility: hidden; }
   /* Hidden words hold the width of the longest state and of the pressed button in any font, so that a pick moves nothing. The wide space, 1em, is as wide as the padding of a badge. */
-  :is(.explain, .state)::after { display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
+  :is(.explain, .put-off, .state)::after { display: block; height: 0; overflow: hidden; visibility: hidden; white-space: pre; }
   .explain::after { content: '✓ Explain this'; font-weight: 600; }
+  .put-off::after { content: '✓ Later'; font-weight: 600; }
   .state::after { content: 'To explain\A To answer\A Not saved\A \2003Updated'; }
   :is([data-state="sent"], [data-state="past"]) .state::after { content: none; }
   .address { display: none; }
