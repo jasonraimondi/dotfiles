@@ -70,7 +70,7 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. Three choices count on every device, so the server keeps them: Tickets and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. The page has one group for each reach: this repository, all repositories, this browser. Only the heading of a group says how far its settings reach, so a new setting goes into the group that is true for it and does not repeat that. Three choices count on every device, so the server keeps them: Tickets and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
 
 ## Notifications
 
@@ -182,7 +182,7 @@ In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), whi
 
 ### The user's own Slack app (`slack/api.mts`)
 
-`slack/api.mts` holds the key of the user's own Slack app and checks it, and the settings show the result beside the switch. The list does not use it yet. The key can do whatever the app was ever approved for, so these rules hold it to reading:
+`slack/api.mts` holds the key of the user's own Slack app and checks it, and the settings show the result under all repositories, because one key serves them all, but only while Slack is on for the repository that they were opened from. The list does not use it yet. The key can do whatever the app was ever approved for, so these rules hold it to reading:
 
 - `slack/api.mts` is the only file that knows the address of Slack and the name of the key. `call()` refuses each method that is not in `METHODS` before it opens a connection, and follows no redirect. A method that writes or marks as read never goes in there. `ALLOWED` in `tests/fake-slack.mts` names them a second time on purpose.
 - `bin/secret SLACK_USER_TOKEN` reads the key from `Agents/dotfiles` through the service account, with no prompt. Only a press of the button in the settings reads it, never a start, a page that loads or a timer.

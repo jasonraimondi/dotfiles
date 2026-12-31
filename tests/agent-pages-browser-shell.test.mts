@@ -1014,16 +1014,18 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(shown, system);
   });
 
-  test('the Linear section that comes late moves no other setting', async (t) => {
+  test('a late answer about Tickets moves no other setting', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('late-settings', workstream('a', decision)));
     const late = page.fault('api/linear', 'hold');
     await page.click('#header-icons a[aria-label=Settings]');
     await late.hit();
     const places = () => page.eval(() => [...document.querySelectorAll('input[name=scheme], #notifications')].map((e) => e.getBoundingClientRect().top));
+    await page.until(() => document.querySelector('#slack')?.getAttribute('aria-disabled'), 'false');
     const before = await places();
+    assert.equal(await page.eval(() => document.querySelector('#linear-on')!.getAttribute('aria-disabled')), 'true');
     late.end();
-    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    await page.until(() => document.querySelector('#linear-on')!.getAttribute('aria-disabled'), 'false');
     assert.deepEqual(await places(), before);
   });
 
@@ -1037,7 +1039,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const page = await browser.page(t, url, { width: 390, touch: true });
     const toSettings = async (page: Page) => {
       await page.click('#header-icons a[aria-label=Settings]');
-      await page.until(() => document.querySelector('#linear-on, #linear .about') !== null, true);
+      await page.until(() => document.querySelector('#linear-on:not([aria-disabled=true])') !== null, true);
     };
     const state = (page: Page) => page.eval(() => {
       const input = document.querySelector<HTMLInputElement>('#linear-on');
@@ -1046,7 +1048,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const teams = (page: Page) => page.eval(() =>
       [...document.querySelectorAll('#linear li')].map((li) => `${li.textContent} ${li.querySelector('input')!.checked}`));
     await toSettings(page);
-    await until(() => page.texts('#linear h2'), ['Tickets for shop']);
+    await until(() => page.texts('#repository-name'), [': shop']);
     assert.deepEqual([await state(page), linear.keyCalls()], [[false, 'false'], []], 'a look at the settings reads no key');
 
     await page.click('#linear-on');
@@ -1110,7 +1112,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const pages = await startPages(t, (await fakeLinear(t, folder)).env);
     const page = await browser.page(t, await pages.brief('linear-desk', workstream('a', decision)));
     await page.click('#header-icons a[aria-label=Settings]');
-    await page.until(() => document.querySelector('#linear-on') !== null, true);
+    await page.until(() => document.querySelector('#linear-on:not([aria-disabled=true])') !== null, true);
     const old = page.fault('api/linear', outcome);
     return {
       page, old,
