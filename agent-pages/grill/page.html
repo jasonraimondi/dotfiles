@@ -731,7 +731,7 @@ function Question({ round, q, number }) {
         <span class="state" title=${open ? '' : label}>${state === 'new' ? html`<span class="fresh">${label}</span>` : label}</span>
       </summary>
       <p class="text">${rich(q.question)}</p>
-      <${Figures} contexts=${card.context} />
+      <${Figures} item=${id} contexts=${card.context} />
       ${q.panel.length ? html`<${PanelAnswers} panel=${q.panel} />` : null}
       <fieldset>
         <legend>${q.multiSelect ? 'Pick any' : 'Pick one'}</legend>

@@ -411,10 +411,59 @@ function Diff({ rows }) {
   })}</pre>`;
 }
 
+/** The players that the drawing now in progress took off the page, by item and address. */
+const taken = new Map();
+
+function pauseHidden() {
+  for (const player of document.querySelectorAll('audio, video')) {
+    if (!player.paused && !player.checkVisibility()) player.pause();
+  }
+}
+// A fold that the user or a script closes draws nothing by itself. The event does not bubble.
+globalThis.document?.addEventListener('toggle', pauseHidden, true);
+
+/**
+ * A sound or video with the controls of the browser. A drawing can give an item new elements, and one player would then
+ * stop and another start over. A browser stops a player only when it is still off the page after the drawing, so the new
+ * elements take the old player. Two items can show the same file, so each takes back its own.
+ */
+function Player({ item, kind, file, label }) {
+  const place = useRef(null);
+  const player = useRef(null);
+  useLayoutEffect(() => {
+    const key = `${item} ${file.href}`;
+    const own = taken.get(key) ?? Object.assign(document.createElement(kind), {
+      controls: true, preload: 'metadata', playsInline: true, src: file.href, ...(file.width && { width: file.width, height: file.height }),
+    });
+    taken.delete(key);
+    player.current = own;
+    place.current.append(own);
+    return () => {
+      taken.set(key, own);
+      queueMicrotask(() => taken.delete(key));
+    };
+  }, []);
+  useLayoutEffect(() => {
+    player.current.ariaLabel = label;
+    pauseHidden();
+  });
+  return html`<div ref=${place}></div>`;
+}
+
+const isPlaying = () => [...document.querySelectorAll('audio, video')].some((player) => !player.paused);
+
 const isTall = ({ picture }) => Boolean(picture) && picture.height > picture.width;
 
-function Figure({ context }) {
-  const { caption, picture } = context;
+function Figure({ item, context }) {
+  const { caption, picture, audio, video } = context;
+  if (audio || video) {
+    return html`
+      <figure class="player">
+        <figcaption>${caption}</figcaption>
+        <${Player} key=${(audio ?? video).href} item=${item} kind=${audio ? 'audio' : 'video'} file=${audio ?? video} label=${caption} />
+      </figure>
+    `;
+  }
   if (picture) {
     // An image that gets a new address keeps the proportions of the old picture until the new one loads, so the key
     // gives it a new element.
@@ -448,12 +497,12 @@ function Figure({ context }) {
   `;
 }
 
-/** The code and pictures that go with a text. A server from before pictures sends none for most texts. */
-export function Figures({ contexts }) {
+/** The code, pictures, sounds and videos that go with a text. A server from before pictures sends none for most texts. `item` names what they belong to. */
+export function Figures({ item, contexts }) {
   if (!contexts?.length) return null;
   const tall = contexts.filter(isTall);
   const isPair = tall.length === 2 && contexts.indexOf(tall[1]) === contexts.indexOf(tall[0]) + 1;
-  return html`<div class=${isPair ? 'figures pair' : 'figures'}>${contexts.map((c) => html`<${Figure} context=${c} />`)}</div>`;
+  return html`<div class=${isPair ? 'figures pair' : 'figures'}>${contexts.map((c) => html`<${Figure} item=${item} context=${c} />`)}</div>`;
 }
 
 /** The answers of other agents to a question. */
@@ -796,7 +845,7 @@ export function connectEvents({ channel, current, onOpen, onLinks, onMessage, on
     }
     // Once the page offers the update, the reload is the user's: it would come while he reads, or while the server is away.
     if (assets === initialAssets || updateShown) return;
-    if (!isDirty?.() && !isTyping() && !isPicking) {
+    if (!isDirty?.() && !isTyping() && !isPicking && !isPlaying()) {
       location.reload();
     } else {
       updateShown = true;

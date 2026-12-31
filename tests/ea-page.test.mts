@@ -22,6 +22,7 @@ import { pastAnswers } from '../agent-pages/ea/log.mts';
 import { clipboardTypes } from '../agent-pages/message.mjs';
 import { lanHost } from '../agent-pages/store.mts';
 import { guardScratch } from './page-harness.mts';
+import { MP4, wav } from './media-files.mts';
 import { png } from './picture-files.mts';
 import { addWorktree, makeRepo, setOrigin } from './scratch-repo.mts';
 
@@ -2073,6 +2074,94 @@ test('a picture is served only with the token, and only from the folder of its d
   const token = new URL(url).pathname.split('/')[1];
   assert.equal((await fetch(`${url.replace(token, 'wrong')}api/picture?name=${mine}`)).status, 404);
   assert.equal((await fetch(`${new URL(url).origin}/ea/api/picture?name=${mine}`)).status, 404);
+});
+
+test('a brief sends its sounds and videos whole or in the parts that a player asks for', async () => {
+  const dir = join(scratch, 'media');
+  const [audio, video] = [join(scratch, 'mix.wav'), join(scratch, 'motion.mp4')];
+  const mix = wav(1);
+  writeFileSync(audio, mix);
+  writeFileSync(video, MP4);
+  const url = await push(dir, workstream({
+    images: [{ video, label: 'The page' }],
+    actions: [{ id: 'hear', text: 'Listen.', images: [{ audio, label: 'The mix' }] }],
+    questions: [question('gate', { context: [{ audio, label: 'The mix' }, { video, label: 'The motion' }] })],
+  }));
+  rmSync(audio);
+  rmSync(video);
+  const { contexts } = await view(url);
+  const [heard, seen] = contexts['api/gate'];
+  assert.deepEqual([heard.caption, heard.rows, seen.caption, seen.rows], ['The mix', [], 'The motion', []]);
+  assert.deepEqual([seen.video.width, seen.video.height], [320, 180]);
+  assert.deepEqual([contexts.api[0].video, contexts['api/hear'][0].audio], [seen.video, heard.audio]);
+  assert.equal(readdirSync(join(dir, 'pictures')).length, 2);
+
+  const ask = async (range?: string, more = {}, href = heard.audio.href) => {
+    const res = await fetch(new URL(href, url), { headers: { ...(range && { range }), ...more } });
+    const { headers } = res;
+    return {
+      status: res.status, type: headers.get('content-type'), range: headers.get('content-range'), length: headers.get('content-length'),
+      accepts: headers.get('accept-ranges'), sniff: headers.get('x-content-type-options'), cache: headers.get('cache-control'),
+      body: Buffer.from(await res.arrayBuffer()),
+    };
+  };
+  const shared = { type: 'audio/wav', accepts: 'bytes', sniff: 'nosniff', cache: 'no-store' };
+  const whole = { ...shared, status: 200, range: null, length: '16044', body: mix };
+  const part = (range: string, from: number, to: number) => ({ ...shared, status: 206, range, length: String(to - from), body: mix.subarray(from, to) });
+  assert.deepEqual(await ask(), whole);
+  // What Safari asks first, and what Chrome does.
+  assert.deepEqual(await ask('bytes=0-1'), part('bytes 0-1/16044', 0, 2));
+  assert.deepEqual(await ask('bytes=0-'), part('bytes 0-16043/16044', 0, 16044));
+  assert.deepEqual(await ask('bytes=16000-'), part('bytes 16000-16043/16044', 16000, 16044));
+  assert.deepEqual(await ask('bytes=16000-99999'), part('bytes 16000-16043/16044', 16000, 16044));
+  assert.deepEqual(await ask('bytes=-44'), part('bytes 16000-16043/16044', 16000, 16044));
+  assert.deepEqual(await ask('bytes=-99999'), part('bytes 0-16043/16044', 0, 16044));
+  for (const range of ['bytes=16044-', 'bytes=99999-100000', 'bytes=-0']) {
+    const { status, range: told, body } = await ask(range);
+    assert.deepEqual([status, told, body.length], [416, 'bytes */16044', 0], range);
+  }
+  for (const range of ['bytes=5-2', 'bytes=-', 'bytes=a-b', 'bytes=0-1,5-6', 'lines=0-1']) assert.deepEqual(await ask(range), whole, range);
+  assert.deepEqual(await ask('bytes=0-1', { 'if-range': '"old"' }), whole);
+  const film = await ask('bytes=4-7', {}, seen.video.href);
+  assert.deepEqual([film.status, film.type, film.body.toString()], [206, 'video/mp4', 'ftyp']);
+});
+
+test('a sound is served only from the folder of its desk, and a file that the user attached stays a download', async () => {
+  const dir = join(scratch, 'media-route');
+  const url = await push(dir, workstream());
+  const other = join(scratch, 'secret.wav');
+  writeFileSync(other, wav(1));
+  mkdirSync(join(dir, 'pictures', 'folder.wav'), { recursive: true });
+  symlinkSync(other, join(dir, 'pictures', 'link.wav'));
+  execFileSync('mkfifo', [join(dir, 'pictures', 'pipe.mp4')]);
+  for (const name of ['link.wav', 'folder.wav', 'pipe.mp4', other, '../../secret.wav', 'none.mp3', 'a\0.wav']) {
+    const res = await fetch(`${url}api/picture?${new URLSearchParams({ name })}`, { headers: { range: 'bytes=0-1' }, signal: AbortSignal.timeout(3000) });
+    assert.equal(res.status, 404, name);
+  }
+  mkdirSync(join(dir, 'attachments'), { recursive: true });
+  const attached = join(dir, 'attachments', 'song.wav');
+  writeFileSync(attached, wav(1));
+  const { headers } = await fetch(`${url}api/file?${new URLSearchParams({ path: attached })}`);
+  assert.deepEqual([headers.get('content-type'), headers.get('content-disposition')], ['application/octet-stream', 'attachment']);
+});
+
+test('a new take of a sound keeps the answer, and log names what he could hear and watch', async () => {
+  const dir = join(scratch, 'media-log');
+  const [audio, video] = [join(scratch, 'take.wav'), join(scratch, 'take.mp4')];
+  writeFileSync(video, MP4);
+  const pushed = async (hertz: number) => {
+    writeFileSync(audio, wav(1, hertz));
+    return push(dir, workstream({ actions: [{ id: 'hear', text: 'Listen.', images: [{ audio, label: 'The mix' }, { video, label: 'The motion' }] }] }));
+  };
+  const url = await pushed(440);
+  const first = (await view(url)).contexts['api/hear'][0].audio.href;
+  await post(url, 'draft', { brief: 1, key: 'api/hear', picked: ['Done'], notes: '' });
+  await post(url, 'submit', { brief: 1 });
+  await pushed(660);
+  const { contexts, sent } = await view(url);
+  assert.notEqual(contexts['api/hear'][0].audio.href, first);
+  assert.deepEqual(Object.keys(sent), ['api/hear']);
+  assert.ok((await run('log', dir)).stdout.includes('\n\n- Sound: The mix\n- Video: The motion\n- Done: yes\n'));
 });
 
 test('a folder or a named pipe among the pictures is not served, and does not stop the server', async () => {

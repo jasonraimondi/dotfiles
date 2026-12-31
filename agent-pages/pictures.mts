@@ -1,17 +1,19 @@
-// How a picture that an agent names gets from its file to a page: checked, copied into the folder of the desk or
-// session, and served from there.
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import type { ServerResponse } from 'node:http';
+// How a picture, sound or video that an agent names gets from its file to a page: checked, copied into the folder of the
+// desk or session, and served from there.
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { extname, isAbsolute, join } from 'node:path';
 import type { z } from 'zod';
-import { IMAGE_TYPES, InputError, sendFileIn } from './http.mts';
-import { object, readBy, text } from './schema.mts';
+import { IMAGE_TYPES, InputError, isRecord, MEDIA_TYPES, sendFileIn, sendMediaIn } from './http.mts';
+import { lookAtSound, lookAtVideo, type Sound, sound, type Video, video } from './media.mts';
+import { object, picked, readBy, text } from './schema.mts';
 import { oneLine } from './written.mts';
 
 type Size = { width: number; height: number };
 /** `image` is the file the agent names, and after `keepPictures` the name of its copy. The label is also the alt text. */
 export type Picture = { image: string; label: string } & Size;
+export type Media = Picture | Sound | Video;
 
 const MAX_MEGABYTES = 10;
 
@@ -111,14 +113,58 @@ export const picture: z.ZodType<Picture> = object({
   label: text,
 }).transform(({ image: { image, ...size }, label }) => ({ image, label, ...size }));
 
+/** Finds the schema of a picture, sound or video by the field that names its file. */
+export const mediaFor = (sent: unknown): z.ZodType<Media> => {
+  if (!isRecord(sent) || sent.image !== undefined) return picture;
+  if (sent.audio !== undefined) return sound;
+  return sent.video === undefined ? picture : video;
+};
+export const media = picked<Media>(mediaFor);
+
 export const isPicture = (entry: object): entry is Picture => 'image' in entry;
+const isSound = (entry: object): entry is Sound => 'audio' in entry;
+export const isMedia = (entry: object): entry is Media => isPicture(entry) || isSound(entry) || 'video' in entry;
+
+/** The hash of a file, read in parts because a video is large. */
+function hashOf(path: string): string {
+  const hash = createHash('sha256');
+  const part = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(path, 'r');
+  try {
+    for (let n = readSync(fd, part); n > 0; n = readSync(fd, part)) hash.update(part.subarray(0, n));
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex').slice(0, 32);
+}
+
+/** Copies a sound or video first and looks at the copy, because the agent can still be writing the file. */
+function keepLarge(dir: string, entry: Sound | Video): void {
+  const [field, path] = isSound(entry) ? ['audio', entry.audio] : ['video', entry.video];
+  mkdirSync(folderOf(dir), { recursive: true });
+  const tmp = join(folderOf(dir), `${randomUUID()}.tmp`);
+  try {
+    reading(field, () => copyFileSync(path, tmp, constants.COPYFILE_FICLONE));
+    const { type, ...found } = isSound(entry) ? lookAtSound(tmp, path) : lookAtVideo(tmp, path);
+    const name = `${hashOf(tmp)}.${type}`;
+    const copy = join(folderOf(dir), name);
+    if (!existsSync(copy)) renameSync(tmp, copy);
+    Object.assign(entry, { [field]: name }, 'size' in found ? found.size : {});
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
 
 /**
- * Copies pictures that were just parsed into the folder of a desk or session, and makes each one name its copy.
+ * Copies what was just parsed into the folder of a desk or session, and makes each entry name its copy.
  * A copy is named after its content, so the same picture is there once and a new version gets a new address.
  */
-export function keepPictures(dir: string, pictures: Picture[]): void {
-  for (const picture of pictures) {
+export function keepPictures(dir: string, entries: Media[]): void {
+  for (const picture of entries) {
+    if (!isPicture(picture)) {
+      keepLarge(dir, picture);
+      continue;
+    }
     const { bytes, type, size } = readPicture(picture.image, 'image');
     const name = `${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}.${type}`;
     const copy = join(folderOf(dir), name);
@@ -132,8 +178,13 @@ export function keepPictures(dir: string, pictures: Picture[]): void {
   }
 }
 
-export const sendPicture = (res: ServerResponse, dir: string, name: string | null) =>
-  sendFileIn(res, folderOf(dir), join(folderOf(dir), name ?? ''));
+export function sendPicture(req: IncomingMessage, res: ServerResponse, dir: string, name: string | null): void {
+  const path = join(folderOf(dir), name ?? '');
+  if (Object.hasOwn(MEDIA_TYPES, extname(path))) return sendMediaIn(req, res, folderOf(dir), path);
+  sendFileIn(res, folderOf(dir), path);
+}
 
-/** The lines of a log that name the pictures the user saw. */
-export const pictureLines = (entries: object[]) => entries.filter(isPicture).map((p) => `- Picture: ${oneLine(p.label)}`);
+const nameOf = (entry: Media) => isPicture(entry) ? 'Picture' : isSound(entry) ? 'Sound' : 'Video';
+
+/** The lines of a log that name the pictures, sounds and videos the user got. */
+export const pictureLines = (entries: object[]) => entries.filter(isMedia).map((m) => `- ${nameOf(m)}: ${oneLine(m.label)}`);

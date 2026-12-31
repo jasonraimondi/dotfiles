@@ -1944,7 +1944,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     case 'GET api/file':
       return sendFileIn(res, join(dir, 'attachments'), query.get('path') ?? '');
     case 'GET api/picture':
-      return sendPicture(res, dir, query.get('name'));
+      return sendPicture(req, res, dir, query.get('name'));
     case 'POST api/attach':
       return sendJson(res, await attach(dir, req, query, `${base}${MOUNT}${id}/api/`));
     case 'POST api/draft': {

@@ -1,6 +1,7 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname } from 'node:path';
+import { pipeline } from 'node:stream';
 
 const MAX_JSON_BYTES = 1024 * 1024;
 export const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
@@ -37,6 +38,14 @@ export const IMAGE_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
+};
+
+/** The sounds and videos that an agent can show. */
+export const MEDIA_TYPES: Record<string, string> = {
+  '.wav': 'audio/wav',
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'video/mp4',
 };
 
 export class HttpError extends Error {
@@ -142,19 +151,65 @@ export function sendAsset(res: ServerResponse, type: 'html' | 'javascript' | 'cs
   res.end(readFileSync(file));
 }
 
-/** Sends a file only when it is right in `folder` once every link is followed. */
-export function sendFileIn(res: ServerResponse, folder: string, path: string): void {
-  let real: string;
-  let bytes: Buffer;
+/** Opens a file only when it is right in `folder` once every link is followed. */
+function openIn<T>(folder: string, path: string, open: (real: string) => T): { real: string; opened: T } {
   try {
-    real = realpathSync(path);
+    const real = realpathSync(path);
     if (dirname(real) !== realpathSync(folder)) throw new Error('outside the folder');
     // Reading a named pipe would stop the server.
     if (!statSync(real).isFile()) throw new Error('not a file');
-    bytes = readFileSync(real);
+    return { real, opened: open(real) };
   } catch {
     throw new HttpError(404, 'no such file');
   }
+}
+
+/** The first and last byte that a request asks for, or null for the whole file. A header that is not understood counts as none. */
+function rangeOf({ headers }: IncomingMessage, size: number): { start: number; end: number } | null {
+  const [, from, to] = /^bytes=(\d*)-(\d*)$/i.exec(headers.range ?? '') ?? [];
+  // The answers have no validator that `If-Range` could match.
+  if (headers['if-range'] !== undefined || (!from && !to) || (from && to && Number(from) > Number(to))) return null;
+  if (!from) return { start: to === undefined || Number(to) === 0 ? size : Math.max(0, size - Number(to)), end: size - 1 };
+  return { start: Number(from), end: to ? Math.min(Number(to), size - 1) : size - 1 };
+}
+
+/** Sends a sound or video, or the part of it that was asked for: Safari plays a video only from a server that sends parts. */
+export function sendMediaIn(req: IncomingMessage, res: ServerResponse, folder: string, path: string): void {
+  const { real, opened: { fd, size } } = openIn(folder, path, (file) => {
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    return { fd, size: fstatSync(fd).size };
+  });
+  const range = rangeOf(req, size);
+  const headers = {
+    'content-type': MEDIA_TYPES[extname(real).toLowerCase()] ?? 'application/octet-stream',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    'accept-ranges': 'bytes',
+  };
+  if (range && range.start >= size) {
+    closeSync(fd);
+    res.writeHead(416, { ...headers, 'content-range': `bytes */${size}` });
+    res.end();
+    return;
+  }
+  const { start, end } = range ?? { start: 0, end: size - 1 };
+  res.writeHead(range ? 206 : 200, {
+    ...headers,
+    'content-length': end - start + 1,
+    ...(range && { 'content-range': `bytes ${start}-${end}/${size}` }),
+  });
+  if (size === 0) {
+    closeSync(fd);
+    res.end();
+    return;
+  }
+  // A player drops a request whenever it has enough, which is no fault.
+  pipeline(createReadStream('', { fd, start, end }), res, () => {});
+}
+
+/** Sends a picture to show, and any other file to download. */
+export function sendFileIn(res: ServerResponse, folder: string, path: string): void {
+  const { real, opened: bytes } = openIn(folder, path, (file) => readFileSync(file));
   const type = IMAGE_TYPES[extname(real).toLowerCase()];
   res.writeHead(200, {
     'content-type': type ?? 'application/octet-stream',
