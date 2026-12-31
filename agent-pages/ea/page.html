@@ -479,10 +479,11 @@ let isClosing = false;
 // The last press of "Work in parallel" and of each star, until a view shows what it asked for or the user had time to read that it failed.
 const presses = new Map();
 const READ_MS = 5_000;
-// The last press on a star. The second tap of a double tap can land on the card that took its place.
-let starTap = { at: -Infinity, x: 0, y: 0 };
-const DOUBLE_TAP_MS = 500;
-const DOUBLE_TAP_PX = 24;
+// The last press on a star, so that a double tap does not take it back.
+let starTap = { at: -Infinity, id: '' };
+/** When the cards of the list last changed their order. */
+let movedAt = -Infinity;
+const STAR_REST_MS = 500;
 let askedEa = false;
 // The place of the start button that the user pressed, which stays there with the focus while the EA starts.
 let startedAt = null;
@@ -1442,12 +1443,12 @@ function Workstream({ ws }) {
 
 function Star({ ws }) {
   const { isOn, isSaving, problem } = pressOf(`star/${ws.id}`, isStarred(ws));
-  function toggle({ clientX: x, clientY: y, detail }) {
+  function toggle({ detail }) {
     const at = performance.now();
-    // A key goes with the focus to the right card, so only a finger or a mouse can hit another one.
-    const isDouble = detail > 0 && at - starTap.at < DOUBLE_TAP_MS && Math.hypot(x - starTap.x, y - starTap.y) < DOUBLE_TAP_PX;
-    if (isSaving || isDouble) return;
-    starTap = { at, x, y };
+    const isDouble = starTap.id === ws.id && at - starTap.at < STAR_REST_MS;
+    // A key goes with the focus to the right card, so only a finger or a mouse can hit one that just moved there.
+    if (isSaving || (detail > 0 && (isDouble || at - movedAt < STAR_REST_MS))) return;
+    starTap = { at, id: ws.id };
     press(`star/${ws.id}`, !isOn, {
       link: view.links.star,
       body: { workstream: ws.id },
@@ -1828,6 +1829,11 @@ function holdComposer() {
     if (before && now && before.bottom > 0 && before.top < innerHeight) scrollBy({ top: now.top - before.top, behavior: 'instant' });
   };
 }
+/** Returns a function that scrolls the list of cards back, because Chrome goes along with a focused card that moves. */
+function holdList() {
+  const places = ['#drawer', '.sidebar'].map((box) => [$(box), $(box).scrollTop]);
+  return () => { for (const [box, top] of places) box.scrollTop = top; };
+}
 function keepPlace(change) {
   const release = holdComposer();
   holdStill(change);
@@ -1987,6 +1993,9 @@ function show(next, asked) {
   const open = cards.filter((ws) => !isDone(ws));
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
   view.workstreams = [...open.filter(isStarred), ...open.filter((ws) => !isStarred(ws)), ...cards.filter(isDone)];
+  const order = ({ workstreams }) => workstreams.map((ws) => ws.id).join(' ');
+  const hasMoved = before !== null && order(before) !== order(view);
+  if (hasMoved) movedAt = performance.now();
   settlePresses();
   for (const [name, { dropped: { keptAt } }] of dropped) if (keptAt < asked) dropped.delete(name);
   const keys = new Set();
@@ -2041,6 +2050,8 @@ function show(next, asked) {
   else if (refused && refused.failedAt < asked && isSettled()) refused = null;
   loaded = true;
   select();
+  // A list follows a focus that he can see, so only a finger or a mouse leaves it where it is.
+  const releaseList = hasMoved && focused.matches('.star:not(:focus-visible)') ? holdList() : null;
   (isFolding ? holdCard : holdStill)(draw);
   refreshPast();
   if (
@@ -2071,6 +2082,7 @@ function show(next, asked) {
     // Another page changed the text, which moves the caret to its end.
     focused.setSelectionRange(...caret);
   }
+  releaseList?.();
   release();
   if (before === null) returnToPlace();
   if (before !== null && next.n > before.n) notify(fresh, freshCount);

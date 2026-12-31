@@ -63,10 +63,10 @@ Each brief has a switch "Work in parallel", off at first. When Jason turns it on
 
 ## Starred cards
 
-Jason can star a card (a workstream or a new request) to have it done first. When he changes a star, `ea-page wait` returns `{ stars: { added, removed }, howToAnswer }`: follow `howToAnswer`. `ea-page next` marks what is starred and names it first, so start tasks in its order, and keep your own order in the brief.
+Jason can star a card (a workstream or a new request) to have it done first. When he changes a star, `ea-page wait` returns `{ stars: { added, removed }, howToAnswer }`: follow `howToAnswer`. `ea-page next` marks what is starred and names it first, then what a starred card needs, so start tasks in its order, and keep your own order in the brief.
 
 - **A star authorizes nothing and stops nothing.** Running work goes on, and a starred task that waits or is not authorized is passed over for the next one.
-- **A star belongs to the id of its card.** It rests while the workstream is `done`, and a fold does not carry it over. When you fold a starred request, start its work first all the same.
+- **A star belongs to the id of its card.** It rests while the workstream is `done`, and a fold does not carry it over. When you fold a starred request, put its tasks before the others all the same, but only those that he authorized: the star is no leave to start.
 
 ## Closing
 

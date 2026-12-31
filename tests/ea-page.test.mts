@@ -1135,12 +1135,12 @@ test('next names the tasks of starred cards first, and a star makes no task read
   await setStar(url, 'docs', true);
   await setStar(url, 'web', true);
   assert.deepEqual(await lines(), [
-    ...starts('d', 'g').map((line) => `${line} (starred)`), ...starts('b', 'c'), ...waits, 'note task a is in work: Task a', note('web, docs'),
+    ...starts('d', 'g').map((line) => `${line} (starred)`), ...starts('b', 'c'), ...waits, 'note task a is in work: Task a (a starred card needs it)', note('web, docs'),
   ]);
 
   await setParallel(url, true);
   assert.deepEqual((await lines()).slice(0, 3), [
-    'do start up to 2 of the tasks below now, starred ones first, side by side, each in its own checkout, and only what he approved: nobody works on them',
+    'do start up to 2 of the tasks below now, in this order, side by side, each in its own checkout, and only what he approved: nobody works on them',
     ...starts('d', 'g').map((line) => `${line} (starred)`),
   ]);
   await push(dir, ...cards(3));
@@ -1153,6 +1153,61 @@ test('next names the tasks of starred cards first, and a star makes no task read
   await setStar(url, 'web', false);
   await setStar(url, 'docs', false);
   assert.deepEqual(await lines(), before);
+});
+
+test('next names what a starred card needs right after the starred tasks, also through other tasks, and makes none of it ready', async () => {
+  const dir = join(scratch, 'stars-needs');
+  const url = await push(dir,
+    quiet({ tasks: [task('a'), task('b'), task('base'), task('c', { needs: ['base'] }), task('held', { waitsOn: 'the review from Sam' })] }),
+    quiet({ id: 'web', tasks: [task('page', { needs: ['c', 'held'] })] }),
+    quiet({ id: 'docs', tasks: [task('d')] }),
+  );
+  await setStar(url, 'web', true);
+  const lines = async () => (await next(dir)).split('\n').filter((line) => /^(do start|wait) .*task/i.test(line));
+  const start = (id: string) => `do start task ${id}: Task ${id}`;
+  const waits = [
+    'wait task page: Task page (starred; after "Task c", "Task held")', 'wait task c: Task c (a starred card needs it; after "Task base")',
+    'wait task held: Task held (a starred card needs it; waits on the review from Sam)',
+  ];
+  assert.deepEqual(await lines(), [`${start('base')} (a starred card needs it)`, start('a'), start('b'), start('d'), ...waits]);
+  await setStar(url, 'docs', true);
+  assert.deepEqual((await lines()).slice(0, 3), [`${start('d')} (starred)`, `${start('base')} (a starred card needs it)`, start('a')]);
+  await setStar(url, 'docs', false);
+  await setParallel(url, true);
+  assert.match((await lines())[0], /^do start up to 3 of the tasks below now, in this order, side by side/);
+});
+
+test('a wait names no starred card that is folded or done, and tells of its star when a brief brings it back', async () => {
+  const dir = join(scratch, 'stars-resting');
+  const cards = (extra = {}) => [workstream(), quiet({ id: 'web', ...extra }), quiet({ id: 'docs' })];
+  const url = await push(dir, ...cards());
+  const request = (await deskPages(url).send({ text: 'Dark icons' })).workstream;
+  assert.equal(JSON.parse((await wait(dir)).stdout).n, 1);
+  for (const id of ['web', request]) assert.equal(await setStar(url, id, true), 200);
+  await ok('fold', dir, request, 'api');
+  await push(dir, ...cards({ status: 'done' }));
+  restStars(dir);
+  assert.equal((await wait(dir)).code, 2);
+  await setStar(url, 'docs', true);
+  restStars(dir);
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).stars, { added: ['docs'], removed: [] });
+
+  const waiting = run('wait', dir, '--timeout', '30');
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await push(dir, ...cards());
+  assert.deepEqual(JSON.parse((await waiting).stdout).stars, { added: ['web'], removed: [] });
+  await push(dir, ...cards(), quiet({ id: request }));
+  assert.deepEqual(JSON.parse((await wait(dir)).stdout).stars, { added: [request], removed: [] });
+  assert.equal((await wait(dir)).code, 2);
+});
+
+test('a brief that cannot be read does not end a wait that has a star to tell', async () => {
+  const dir = join(scratch, 'stars-damaged');
+  await setStar(await push(dir, workstream()), 'api', true);
+  restStars(dir);
+  writeFileSync(join(dir, 'briefs', '2.json'), '{');
+  const { code, stderr } = await wait(dir);
+  assert.deepEqual([code, stderr], [2, 'nothing submitted yet\n']);
 });
 
 test('a star stays with a request that becomes a workstream, and a fold moves it to no other card', async () => {

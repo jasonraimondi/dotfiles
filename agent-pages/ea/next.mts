@@ -30,9 +30,9 @@ type DeskTask = DeskFacts['tasks'][number];
 
 const blocked = (task: DeskTask) => task.after.length > 0 || task.waitsOn !== '';
 
-function reason({ after, waitsOn }: DeskTask, isStarred: boolean): string {
+function reason({ after, waitsOn }: DeskTask, star: string): string {
   const parts = [
-    isStarred ? 'starred' : '',
+    star,
     after.length ? `after ${after.map((text) => `"${text}"`).join(', ')}` : '',
     waitsOn ? `waits on ${waitsOn}` : '',
   ].filter(Boolean);
@@ -53,10 +53,13 @@ export function nextLines(
 ): string[] {
   if (handover.alone) return handover.lines;
   const isStarred = (id: string) => starred.includes(id);
-  const starredFirst = <T,>(all: T[], idOf: (one: T) => string) =>
-    [...all.filter((one) => isStarred(idOf(one))), ...all.filter((one) => !isStarred(idOf(one)))];
-  const about = (t: DeskTask) => `${t.text}${reason(t, isStarred(t.workstream))}`;
-  const todo = starredFirst(tasks.filter((t) => t.state === 'todo'), (t) => t.workstream);
+  const unfinished = tasks.filter((t) => t.state === 'todo' || t.state === 'doing');
+  const needed = new Set(unfinished.filter((t) => isStarred(t.workstream)).flatMap((t) => t.needs));
+  // The loop also reaches what it adds.
+  for (const id of needed) unfinished.find((t) => t.id === id)?.needs.forEach((need) => needed.add(need));
+  const rank = (t: DeskTask) => (isStarred(t.workstream) ? 0 : needed.has(t.id) ? 1 : 2);
+  const about = (t: DeskTask) => `${t.text}${reason(t, ['starred', 'a starred card needs it', ''][rank(t)])}`;
+  const todo = tasks.filter((t) => t.state === 'todo').sort((a, b) => rank(a) - rank(b));
   const doing = tasks.filter((t) => t.state === 'doing');
   const ready = todo.filter((t) => !blocked(t));
   // A task that waits for somebody has no helper.
@@ -71,11 +74,11 @@ export function nextLines(
     ...unhandled.map((s) =>
       `do act on ${what(s)} claimed but not marked handled: ${s.path}`
     ),
-    ...starredFirst(requests, (id) => id).map((id) =>
+    ...[...requests.filter(isStarred), ...requests.filter((id) => !isStarred(id))].map((id) =>
       `do put request ${id} on the brief as a workstream with that id, or continue it in another one with ea-page fold`
     ),
     ...(parallel && room && ready.length
-      ? [`do start up to ${Math.min(room, ready.length)} of the tasks below now, ${ready.some((t) => isStarred(t.workstream)) ? 'starred ones first, ' : ''}side by side, each in its own checkout, and only what he approved: nobody works on them`]
+      ? [`do start up to ${Math.min(room, ready.length)} of the tasks below now, ${ready.some((t) => rank(t) < 2) ? 'in this order, ' : ''}side by side, each in its own checkout, and only what he approved: nobody works on them`]
       : []),
     ...(room ? ready.map((t) => `do start task ${t.id}: ${about(t)}`) : []),
   ];

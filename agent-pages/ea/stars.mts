@@ -40,14 +40,25 @@ export function noteStarsSaid(dir: string, ids: string[]): void {
 const howToFollow = (desk: string) =>
   `The user changed the stars on the cards of this brief: "added" and "removed" name the workstreams. ${waitFirst(desk)} Then run ea-page next ${desk}. It names the tasks of starred cards first, so start them before the others. Stop nothing that runs. A star approves nothing: a task that he did not approve, a merge, an install and anything that is sent still need his own answer.`;
 
-/** Takes the changes that the EA has not heard of. An EA that is to hand the desk over starts nothing more, so the next one hears them. */
-export function claimStars(dir: string, caller: Caller): Record<string, unknown> | null {
+/** The stars and the briefs at the last look at the cards, which reads too much of the desk for every turn of a `wait`. */
+let looked = '';
+
+/**
+ * Takes the changes that the EA has not heard of. An EA that is to hand the desk over starts nothing more, so the next one hears them.
+ * A star that is not in `starredNow` rests, and stays untold until a brief brings its card back.
+ */
+export function claimStars(dir: string, caller: Caller, starredNow: () => string[]): Record<string, unknown> | null {
   const [stars, told] = [starsOf(dir), idsIn(toldPath(dir))];
-  const added = without(stars, told);
+  const untold = without(stars, told);
   const removed = without([...new Set([...told, ...idsIn(saidPath(dir))])], stars);
-  if (!added.length && !removed.length) return null;
+  if (!untold.length && !removed.length) return null;
   if (Date.now() - statSync(chosenPath(dir)).mtimeMs < REST_MS || placeOf(dir, caller) === 'asked') return null;
-  writeJson(toldPath(dir), { ids: stars });
+  const look = `${statSync(join(dir, 'briefs')).mtimeMs} ${stars}`;
+  const resting = untold.length && look !== looked ? without(untold, starredNow()) : untold;
+  looked = look;
+  const added = without(untold, resting);
+  if (!added.length && !removed.length) return null;
+  writeJson(toldPath(dir), { ids: without(stars, resting) });
   rmSync(saidPath(dir), { force: true });
   return { stars: { added, removed }, howToAnswer: howToFollow(shellQuote(dir)) };
 }

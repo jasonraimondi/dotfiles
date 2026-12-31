@@ -263,6 +263,14 @@ async function wait(args: string[]): Promise<number> {
   const refusal = refusalFor(dir, me);
   if (refusal && placeOf(dir, me) !== 'watching') throw new Error(refusal);
   await acquireWaiter(dir, { replace: await isOldWaitLeft(dir) || replace, target: 'desk' });
+  const starredNow = () => {
+    try {
+      return deskFacts(dir).starred;
+    } catch {
+      // A brief that cannot be read must not end the wait.
+      return [];
+    }
+  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -271,7 +279,7 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me) ?? claimClose(dir));
+      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
