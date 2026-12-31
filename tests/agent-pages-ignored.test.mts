@@ -47,21 +47,72 @@ test('a mistake that is made many times is one warning, and many mistakes end in
   const many = roundWarnings({ questions: [question(unknown)] });
   assert.equal(many.length, 11);
   assert.match(many[9], /\.x9 is no field/);
-  assert.equal(many[10], 'and 2 more like these');
+  assert.equal(many[10], 'and 2 more like these, in "gate"');
+});
+
+test('the same field at another kind of place is a warning of its own', () => {
+  const tasks = [{ id: 'ship', text: 'Work', state: 'todo', title: 'Ship' }];
+  assert.deepEqual(briefWarnings(brief(workstream({ title: 'Api', tasks }), workstream({ id: 'web', title: 'Web' }))), [
+    'workstream "api": title is no field here, so the page ignores it (the same in 1 more place, also in "web")',
+    'workstream "api": tasks[0] ("ship").title is no field here, so the page ignores it',
+  ]);
+});
+
+test('a warning about several questions names each of them', () => {
+  const wrong = { multiselect: true };
+  const twice = { options: options.map((option) => ({ ...option, note: 'x' })) };
+  assert.deepEqual(roundWarnings({
+    questions: [question({ ...wrong, ...twice }), question({ id: 'b', ...wrong }), question({ id: 'c' }), question({ id: 'd', ...wrong })],
+  }), [
+    'questions[0] ("gate").options[0].note is no field here, so the page ignores it (the same in 1 more place)',
+    'questions[0] ("gate").multiselect is no field here, so the page ignores it (the same in 2 more places, also in "b", "d")',
+  ]);
+  const unknown = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`x${i}`, 1]));
+  assert.equal(roundWarnings({ questions: [question(unknown), question({ id: 'b', y: 1 }), question({ id: 'c', z: 1 })] }).at(-1),
+    'and 2 more like these, in "b", "c"');
+});
+
+test('a missing file is told after any number of other mistakes', () => {
+  const unknown = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`x${i}`, 1]));
+  const three = file('hides.ts', 'a\nb\nc\n');
+  const short = Array.from({ length: 12 }, (_, i) => ({ path: three, lines: '1', highlight: '2', [`y${i}`]: 1 }));
+  const context = [...short, { path: join(scratch, 'gone.ts') }];
+  for (const warnings of [roundWarnings({ questions: [question({ ...unknown, context })] }), briefWarnings(brief(workstream({ questions: [question({ ...unknown, context })] })))]) {
+    assert.equal(warnings.length, 13);
+    assert.match(warnings[12], /context\[12\] shows no lines: ENOENT/);
+  }
 });
 
 test('an excerpt is told when its file cannot be read or ends before its lines', () => {
   const three = file('three.ts', 'a\nb\nc\n');
   assert.deepEqual(inRound({ path: three }, { path: three, lines: '3' }, { path: three, lines: '1-3', highlight: '2,3' }, { label: 'x', code: 'y' }), []);
   assert.deepEqual(inRound({ path: file('open-end.ts', 'a\nb'), lines: '2' }), []);
-  assert.deepEqual(inRound({ path: three, lines: '3-4' }, { path: three, lines: '1-2', highlight: '1,9' }), [
-    `questions[0] ("gate").context[0].lines goes past the end of ${three}, which has 3 lines`,
+  assert.deepEqual(inRound({ path: three, lines: '4-5' }, { path: three, lines: '1-2', highlight: '1,9' }), [
+    `questions[0] ("gate").context[0].lines starts past the end of ${three}, which has 3 lines`,
     `questions[0] ("gate").context[1].highlight goes past the end of ${three}, which has 3 lines`,
   ]);
   assert.deepEqual(inRound({ path: scratch }).map((line) => line.split(':')[0]), ['questions[0] ("gate").context[0] shows no lines']);
   assert.deepEqual(inRound({ path: three, line: '2', label: 'Three' }), [
     'questions[0] ("gate").context[0].line is no field here, so the page ignores it',
     'questions[0] ("gate").context[0].label is no field here, so the page ignores it',
+  ]);
+});
+
+test('lines that only end past the file give no warning, and lines and highlight past it are both told', () => {
+  const forty = file('forty.ts', 'line\n'.repeat(40));
+  assert.deepEqual(inRound({ path: forty, lines: '1-60' }, { path: forty, lines: '40-60', highlight: '40-41' }), []);
+  assert.deepEqual(inRound({ path: forty, lines: '50-60', highlight: '55' }, { path: forty, lines: '50-60', highlight: '12' }), [
+    `questions[0] ("gate").context[0].lines starts past the end of ${forty}, which has 40 lines (the same in 1 more place)`,
+    `questions[0] ("gate").context[0].highlight goes past the end of ${forty}, which has 40 lines`,
+  ]);
+});
+
+test('a highlight that marks no line on the page is told', () => {
+  const long = file('long.ts', 'line\n'.repeat(200));
+  assert.deepEqual(inRound({ path: long, highlight: '60' }, { path: long, lines: '90-110', highlight: '100' }, { path: long, highlight: '55-70' }), []);
+  assert.deepEqual(inRound({ path: long, highlight: '100' }, { path: long, lines: '90-110', highlight: '12,100' }), [
+    `questions[0] ("gate").context[0].highlight has lines that are not shown: the page shows 1-60 of ${long}`,
+    `questions[0] ("gate").context[1].highlight has lines that are not shown: the page shows 90-110 of ${long}`,
   ]);
 });
 

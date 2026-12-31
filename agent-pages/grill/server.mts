@@ -336,7 +336,7 @@ function parseRound(
 /** What a round that can be read says without effect. */
 export function roundWarnings(input: unknown): string[] {
   const read = parseRound(input);
-  return warningLines(input, [...ignoredFields(input, read), ...wrongExcerpts(read.questions, ['questions'])]);
+  return warningLines(input, ignoredFields(input, read), wrongExcerpts(read.questions, ['questions']));
 }
 
 function groupOf(s: Session, open: boolean): Group {

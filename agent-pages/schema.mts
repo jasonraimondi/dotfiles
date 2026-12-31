@@ -93,11 +93,35 @@ export function ignoredFields(sent: unknown, read: unknown, path: PropertyKey[] 
 
 const MAX_WARNINGS = 10;
 
-/** A line for each kind of mistake, at its first place. */
-export function warningLines(sent: unknown, all: Wrong[]): string[] {
-  const kinds = Map.groupBy(all, ({ path, message }) => `${String(path.findLast((key) => typeof key !== 'number'))} ${message}`);
-  const lines = [...kinds.values()].map(([first, ...more]) =>
-    `${worded(sent, first)}${more.length ? ` (the same in ${more.length} more place${more.length === 1 ? '' : 's'})` : ''}`);
-  const rest = lines.length - MAX_WARNINGS;
-  return rest > 0 ? [...lines.slice(0, MAX_WARNINGS), `and ${rest} more like these`] : lines;
+/** The ids of the questions, settled decisions or workstreams that hold the mistakes. */
+function holders(sent: unknown, wrong: Wrong[]): string[] {
+  const ids = wrong.flatMap(({ path: [list, i] }) => {
+    const entries = isRecord(sent) ? sent[String(list)] : undefined;
+    const entry: unknown = Array.isArray(entries) ? entries[Number(i)] : undefined;
+    return isRecord(entry) ? [String(entry.id)] : [];
+  });
+  return [...new Set(ids)];
+}
+
+const named = (before: string, ids: string[]) => ids.length ? `${before} ${ids.map((id) => `"${id}"`).join(', ')}` : '';
+
+function lineOf(sent: unknown, same: Wrong[]): string {
+  const [first, ...more] = same;
+  if (more.length === 0) return worded(sent, first);
+  const [, ...others] = holders(sent, same);
+  return `${worded(sent, first)} (the same in ${more.length} more place${more.length === 1 ? '' : 's'}${named(', also in', others)})`;
+}
+
+const byKind = (all: Wrong[]) =>
+  [...Map.groupBy(all, ({ path, message }) => `${path.filter((key) => typeof key !== 'number').join('.')} ${message}`).values()];
+
+/** A line for each kind of mistake, at its first place. Only the ignored fields end in a count, so that no missing file is hidden. */
+export function warningLines(sent: unknown, ignored: Wrong[], excerpts: Wrong[]): string[] {
+  const kinds = byKind(ignored);
+  const rest = kinds.slice(MAX_WARNINGS);
+  return [
+    ...kinds.slice(0, MAX_WARNINGS).map((same) => lineOf(sent, same)),
+    ...rest.length ? [`and ${rest.length} more like these${named(', in', holders(sent, rest.flat()))}`] : [],
+    ...byKind(excerpts).map((same) => lineOf(sent, same)),
+  ];
 }

@@ -1825,13 +1825,13 @@ test('a pushed brief is shown, and warns about each field and each line of a fil
   assert.deepEqual(await warningsOf(dir, workstream({
     question: [question('lost')],
     tasks: [{ id: 'ship', text: 'Ship it', state: 'todo', waitOn: 'Sam' }],
-    questions: [question('gate', { multiselect: true, context: [{ path: gone }, { path: short, lines: '2-3' }] })],
+    questions: [question('gate', { multiselect: true, context: [{ path: gone }, { path: short, lines: '3-4' }] })],
   })), [
     'warning: workstream "api": questions[0] ("gate").multiselect is no field here, so the page ignores it',
     'warning: workstream "api": question is no field here, so the page ignores it',
     'warning: workstream "api": tasks[0] ("ship").waitOn is no field here, so the page ignores it',
     `warning: workstream "api": questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
-    `warning: workstream "api": questions[0] ("gate").context[1].lines goes past the end of ${short}, which has 2 lines`,
+    `warning: workstream "api": questions[0] ("gate").context[1].lines starts past the end of ${short}, which has 2 lines`,
   ]);
 });
 

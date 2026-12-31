@@ -361,10 +361,11 @@ export function parseBrief(input: unknown): Brief {
 export function briefWarnings(input: unknown): string[] {
   const read = parseBrief(input);
   return [
-    ...warningLines(input, [
-      ...ignoredFields(input, read).filter(({ path }) => path[0] !== 'pushedAt'),
-      ...read.workstreams.flatMap(({ questions }, w) => wrongExcerpts(questions, ['workstreams', w, 'questions'])),
-    ]),
+    ...warningLines(
+      input,
+      ignoredFields(input, read).filter(({ path }) => path[0] !== 'pushedAt'),
+      read.workstreams.flatMap(({ questions }, w) => wrongExcerpts(questions, ['workstreams', w, 'questions'])),
+    ),
     ...unaskedWaits(read),
   ];
 }
