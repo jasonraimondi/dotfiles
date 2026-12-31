@@ -184,6 +184,12 @@ const draftsIn = (brief: Brief, desk: Desk) =>
 
 const writeDesk = (dir: string, desk: Desk) => writeJson(join(dir, 'desk.json'), desk);
 
+/** Whether there is a submission that no `wait` has printed. */
+export function hasUnclaimed(dir: string): boolean {
+  const folder = join(dir, 'submissions');
+  return numbered(folder).some((n) => !existsSync(join(folder, `${n}.delivered`)));
+}
+
 /**
  * Takes the oldest submission no `wait` has printed. Creating the marker file lets only one `wait` win.
  * Older versions left the marker empty, and `deskFacts` tells their claims apart by that.

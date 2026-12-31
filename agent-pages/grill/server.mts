@@ -134,18 +134,20 @@ function markDelivered(dir: string, round: Round): void {
 }
 
 /**
- * Atomically claims the oldest ended round no `wait` has printed: `submitted`, `aborted` after the last submitted
- * round, or `closed` when it is the newest, because the agent that closed it knows how it ended. Creating
- * `<n>.delivered` with `wx` guarantees only one waiter wins each round.
+ * The ended rounds no `wait` has printed, the oldest first: `submitted`, `aborted` after the last submitted round, or
+ * `closed` when it is the newest, because the agent that closed it knows how it ended.
  */
-export function claimRound(dir: string): Round | null {
+export function claimableRounds(dir: string): Round[] {
   const rounds = allRounds(dir);
   const lastSubmitted = rounds.findLast((r) => r.status === 'submitted')?.n ?? 0;
-  for (const round of rounds) {
-    const claimable = round.status === 'submitted' ||
-      (round.status === 'aborted' && round.n > lastSubmitted) ||
-      (round.status === 'closed' && round === rounds.at(-1));
-    if (!claimable || isDelivered(dir, round)) continue;
+  return rounds.filter((round) => (round.status === 'submitted' ||
+    (round.status === 'aborted' && round.n > lastSubmitted) ||
+    (round.status === 'closed' && round === rounds.at(-1))) && !isDelivered(dir, round));
+}
+
+/** Atomically claims the oldest of them. Creating `<n>.delivered` with `wx` guarantees only one waiter wins each round. */
+export function claimRound(dir: string): Round | null {
+  for (const round of claimableRounds(dir)) {
     try {
       writeFileSync(deliveredPath(dir, round.n), `${new Date().toISOString()}\n`, { flag: 'wx' });
     } catch (err) {

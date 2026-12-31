@@ -22,7 +22,8 @@ const HANDOVER = join(import.meta.dirname, '..', 'agent-pages', 'ea', 'handover.
 
 const herdrBin = mkdtempSync(join(tmpdir(), 'ea-handover-bin-'));
 after(() => rmSync(herdrBin, { recursive: true, force: true }));
-fakeHerdr(herdrBin);
+// The terminals of these tests are in the memory of `setUp`, so a command gets no answer about them.
+fakeHerdr(herdrBin).down();
 
 test('taking the desk and calling the handover off at the same moment have one outcome, which both sides read', async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ea-handover-')));
