@@ -25,6 +25,9 @@ export type Alert = {
   pane: AgentPane | null;
 };
 
+/** `isLocating` says that the tenant is null only because `hc` has not answered yet. It ends soon, with or without a tenant. */
+type ShownAlert = Alert & { isLocating: boolean };
+
 /** A terminal that Herdr says is blocked. */
 type Block = Alert & { terminal: string };
 /** What the hook of an agent said about one request for permission. */
@@ -71,6 +74,8 @@ type Options = {
   graceMs?: number;
   retryMs?: number;
   ttlMs?: number;
+  /** How long an alert says that its tenant is still looked for. */
+  locateMs?: number;
   /** How long an agent that ends a turn still counts as working, and how far apart changes of work are told. */
   pauseMs?: number;
   /** How long a Herdr that sent a heartbeat may say nothing. It sends one every 15 seconds. */
@@ -85,6 +90,7 @@ export class Attention {
   #graceMs: number;
   #retryMs: number;
   #ttlMs: number;
+  #locateMs: number;
   #lists: (tenant: string) => boolean;
   #pauseMs: number;
   #silentMs: number;
@@ -99,8 +105,8 @@ export class Attention {
   #workers = new Map<string, number>();
   /** The folder of each terminal that has an agent. */
   #folders = new Map<string, string>();
-  /** The last question to `hc` about each terminal. An answer to an earlier one can come after it, and is old. */
-  #asked = new Map<string, symbol>();
+  /** The last question to `hc` about each terminal, until its answer. An answer to an earlier one can come after it, and is old. */
+  #asked = new Map<string, { isLate: boolean }>();
   #shownWork = new Map<string, number>();
   /** The live terminals of the last list. They stay while nobody follows Herdr, so that a page does not lose them for a moment at each start. */
   #live = new Set<string>();
@@ -121,7 +127,7 @@ export class Attention {
 
   constructor({
     onChange, onLive = () => {}, lists = () => true, hc = () => which('hc'),
-    graceMs = 20_000, retryMs = 1_000, ttlMs = 10 * 60_000, pauseMs = 3_000, silentMs = 45_000,
+    graceMs = 20_000, retryMs = 1_000, ttlMs = 10 * 60_000, locateMs = 3_000, pauseMs = 3_000, silentMs = 45_000,
   }: Options) {
     this.#onChange = onChange;
     this.#onLive = onLive;
@@ -130,6 +136,7 @@ export class Attention {
     this.#retryMs = retryMs;
     this.#delay = retryMs;
     this.#ttlMs = ttlMs;
+    this.#locateMs = locateMs;
     this.#lists = lists;
     this.#pauseMs = pauseMs;
     this.#silentMs = silentMs;
@@ -162,7 +169,7 @@ export class Attention {
   }
 
   /** The longest wait comes first. A terminal shows once, with the words of its hook where it has one. */
-  alerts(): Alert[] {
+  alerts(): ShownAlert[] {
     const reports = [...this.#reports.values()].sort((a, b) => b.since - a.since);
     const blocks = [...this.#blocks.values()].map((block) => {
       const report = block.kind === 'question' ? undefined : reports.find((r) => describes(r, block));
@@ -175,7 +182,10 @@ export class Attention {
       if (key) taken.add(key);
       return true;
     }).map(({ expires, ...alert }) => alert);
-    return [...blocks, ...alone].sort((a, b) => a.since - b.since);
+    return [...blocks, ...alone].sort((a, b) => a.since - b.since).map((alert) => ({
+      ...alert,
+      isLocating: alert.tenant === null && alert.terminal !== null && this.#asked.get(alert.terminal)?.isLate === false,
+    }));
   }
 
   /** Follows Herdr while a page is open, and for a moment after, so that a reload does not start it again. */
@@ -437,15 +447,19 @@ export class Attention {
   #locate(terminal: string): void {
     const bin = this.#hc();
     if (!bin) return;
-    const question = Symbol();
+    const question = { isLate: false };
     this.#asked.set(terminal, question);
+    const late = setTimeout(() => {
+      question.isLate = true;
+      this.#changed();
+    }, this.#locateMs).unref();
     execFile(bin, ['get', terminal, '--json'], { timeout: 5_000 }, (err, stdout) => {
-      if (err || this.#asked.get(terminal) !== question) return;
+      clearTimeout(late);
+      if (this.#asked.get(terminal) !== question) return;
+      this.#asked.delete(terminal);
       try {
-        this.#place(JSON.parse(stdout));
-      } catch {
-        return;
-      }
+        if (!err) this.#place(JSON.parse(stdout));
+      } catch {}
       this.#changed();
     });
   }

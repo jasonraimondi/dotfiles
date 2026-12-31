@@ -13,7 +13,7 @@ import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { Linear } from './linear.mts';
 import { ticketFolder } from './local-tickets.mts';
-import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
+import { isKnownDevice, rememberDevice, sendStartPage, sendToStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
@@ -106,6 +106,11 @@ export class Tabs {
     }
   }
 
+  /** Lets one tab of each browser tell the user, whichever page and tenant it shows. */
+  notify(notice: Notice): void {
+    this.send('notice', notice);
+  }
+
   /** Tells every tab that what a page links to, or how much waits on the user, changed. */
   linksChanged(): void {
     for (const res of [...this.#channels.keys()]) this.#write(res, 'event: links\ndata: {}\n\n');
@@ -134,6 +139,19 @@ export class Tabs {
   }
 }
 
+/** News for the user, which a browser shows as a notification unless he sees it on a page already. */
+export type Notice = {
+  /** The same for one event, however a tab hears of it. */
+  id: string;
+  title: string;
+  body: string;
+  /** A notification replaces an earlier one with the same tag. */
+  tag: string;
+  /** The address of the page below the token, and the parts of it that the news is about, as its hash names them. */
+  path: string;
+  parts: string[];
+};
+
 /** Something the client may do next. The server leaves out a link that is not allowed now. */
 export type Link = { href: string; method: 'GET' | 'POST' };
 export type Links = Record<string, Link>;
@@ -156,7 +174,7 @@ export type Site = {
   tabs: Tabs;
   /** The path every page is under, which holds the token. */
   root: string;
-  /** The path the pages of the request are under: `root`, then the tenant if the URL names one. */
+  /** The path the pages of the request are under: `root`, then the tenant. The commands of an agent name none. */
   base: string;
   /** What the other pages hold about the agent in a terminal. */
   related(terminal: string | undefined): ({ page: string } & Related)[];
@@ -173,7 +191,7 @@ export type Request = {
   /** The path below the page's own mount. */
   path: string;
   query: URLSearchParams;
-  /** The key of the tenant the URL names, or null for a URL that shows every tenant. */
+  /** The key of the tenant the URL names. The commands of an agent name none, and no page is served without one. */
   tenant: string | null;
   site: Site;
 };
@@ -184,14 +202,14 @@ export type Page = {
   mount: string;
   /** Paths that name files the page may read, so a LAN device must not reach them. */
   localOnly: string[];
-  /** Whether it is one page for all tenants. Its tab leads out of a tenant, and no tenant opens on it. */
-  isShared?: boolean;
-  /** Runs once, when the server starts. */
-  run?(tabs: Tabs): void;
+  /** Whether a tenant never opens on it, although its tab comes before that of another page. */
+  opensNoTenant?: boolean;
+  /** Runs once, when the server starts. `tenants` gives those that own something on any page. */
+  run?(tabs: Tabs, tenants: () => string[]): void;
   /** Runs once, before the server ends because it was asked to. */
   stop?(): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
-  waiting(tenant: string | null): number | null;
+  waiting(tenant: string): number | null;
   /** How many tasks of a tenant are in progress. */
   doing?(tenant: string): number;
   /** Whether the user can begin something here for a tenant that the page holds nothing of. */
@@ -255,7 +273,7 @@ export async function serve(pages: Page[]): Promise<void> {
 
   const allTenants = () => [...new Set(pages.flatMap((p) => p.tenants()))];
   // A tenant opens on the first page that has something to show: its brief, else its grills.
-  const landing = (key: string | null) => pages.find((p) => !p.isShared && p.waiting(key) !== null)?.mount ?? '';
+  const landing = (key: string) => pages.find((p) => !p.opensNoTenant && p.waiting(key) !== null)?.mount ?? '';
   /**
    * Gives the agents that a tenant shows as blocked: those in its folder, and those that a brief or grill of it lists.
    * It is made for one request, because it keeps what it read of the briefs and grills.
@@ -280,7 +298,7 @@ export async function serve(pages: Page[]): Promise<void> {
       if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
         await attention.look();
         const blockedIn = readBlocked();
-        return sendStartPage(res, pages, prefix, (key) => blockedIn(key).length);
+        return sendStartPage(res, pages, prefix, (key) => blockedIn(key).map(({ id }) => id));
       }
       return sendText(res, 404, 'not found');
     }
@@ -296,6 +314,11 @@ export async function serve(pages: Page[]): Promise<void> {
     const tenant = scoped ? scoped[1] : null;
     const rest = scoped ? scoped[2] : below;
     const base = tenant ? prefix + keyPath(tenant) : prefix;
+    // Such an address is an old link to the pages that showed every tenant.
+    if (tenant === null && req.method === 'GET' && (rest === 'settings' || /(^|\/)$/.test(rest))) {
+      rememberDevice(req, res, token);
+      return sendToStartPage(res);
+    }
     // A proxy on this machine connects from loopback for every device it serves.
     const proxied =
       req.headers['x-forwarded-for'] !== undefined ||
@@ -307,13 +330,13 @@ export async function serve(pages: Page[]): Promise<void> {
 
     if (rest === 'api/ping') return sendJson(res, { version: ownVersion, pid: process.pid });
     if (rest === 'api/tabs') return sendJson(res, { open: await tabs.anyOpen() });
-    if (rest === 'api/pages') {
+    if (rest === 'api/pages' && tenant !== null) {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
       return sendJson(
         res,
-        pages.flatMap(({ name, mount, isShared, waiting, canBegin }) => {
+        pages.flatMap(({ name, mount, waiting, canBegin }) => {
           const n = waiting(tenant) ?? (owner && canBegin?.(owner) ? 0 : null);
-          return n === null ? [] : [{ name, href: (isShared ? prefix : base) + mount, waiting: n }];
+          return n === null ? [] : [{ name, href: base + mount, waiting: n }];
         }),
       );
     }
@@ -342,25 +365,10 @@ export async function serve(pages: Page[]): Promise<void> {
       }
       const order = readTenantOrder();
       items.sort((a, b) => compareTenantOrder(a.key, b.key, order) || a.shown.name.localeCompare(b.shown.name));
-      const owners = items.map((o) => o.shown);
       return sendJson(
         res,
-        [
-          {
-            name: 'All tenants',
-            href: prefix + landing(null),
-            // The sum of the entries below. The Briefs tab it opens can show less, because it
-            // counts only the newest brief of all tenants, and an entry counts the newest of its own.
-            waiting: owners.reduce((sum, o) => sum + o.waiting, 0),
-            // Not a sum: a blocked agent can work outside every tenant, or show in two of them.
-            blocked: blockedIn(null).length,
-            working: owners.reduce((sum, o) => sum + o.working, 0),
-            doing: owners.reduce((sum, o) => sum + o.doing, 0),
-            current: tenant === null,
-          },
-          ...owners,
-        ],
-        owners.length > 1 ? { link: `<${prefix}api/tenants/order>; rel="reorder"` } : undefined,
+        items.map((o) => o.shown),
+        items.length > 1 ? { link: `<${prefix}api/tenants/order>; rel="reorder"` } : undefined,
       );
     }
     if (rest === 'api/tenants/order') {
@@ -372,7 +380,9 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (rest === 'api/attention' && req.method === 'GET') {
       const known = new Set(allTenants());
-      return sendJson(res, readBlocked()(tenant).map(({ pane, tenant: owner, ...alert }) => ({
+      const blockedIn = readBlocked();
+      const here = new Set(blockedIn(tenant));
+      return sendJson(res, blockedIn(null).map((blocked) => ({ ...blocked, isHere: here.has(blocked) })).map(({ pane, tenant: owner, ...alert }) => ({
         ...alert,
         ...addressOf(alert.terminal ?? undefined),
         tenantName: owner && tenantName(owner),
@@ -393,8 +403,8 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (rest === 'api/linear' || rest.startsWith('api/linear/')) {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
-      // The choice is that of one tenant, so the settings of all of them can only say so.
-      if (!owner && req.method === 'GET' && rest === 'api/linear') return sendJson(res, { links: {} });
+      // Without a link the settings say where the user can choose.
+      if (!owner && tenant !== null && req.method === 'GET' && rest === 'api/linear') return sendJson(res, { links: {} });
       if (!owner) throw new HttpError(404, 'no such tenant');
       const key = tenantKey(owner);
       switch (`${req.method} ${rest}`) {
@@ -494,7 +504,7 @@ export async function serve(pages: Page[]): Promise<void> {
     });
   });
   const port = await listen(server, serverPort());
-  for (const page of pages) page.run?.(tabs);
+  for (const page of pages) page.run?.(tabs, allTenants);
   setInterval(() => tabs.keepAlive(), 25_000).unref();
   writeJson(serverInfoPath(), {
     port,

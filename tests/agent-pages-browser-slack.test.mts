@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
@@ -16,7 +16,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
   before(async () => { browser = await startBrowser(); });
   after(() => browser?.stop());
 
-  /** A server with a brief, a grill and a fake `claude`. */
+  /** A server with a brief and a grill of the shop, a brief of the atlas, and a fake `claude`. Slack is on for the shop. */
   async function setUp(t: TestContext, behaviour: Behaviour = shopDay(), { on = true } = {}) {
     const bin = realpathSync(mkdtempSync(join(tmpdir(), 'slack-page-')));
     cleanUp(t, async () => rmSync(bin, { recursive: true, force: true }));
@@ -24,12 +24,19 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const pages = await startPages(t, { AGENT_PAGES_CLAUDE: claude.program });
     const brief = await pages.brief('desk', workstream('a'));
     await pages.round('grill', questions('a'));
-    const root = brief.replace(/t\/[^/]+\/ea\/.*/, '');
-    const choose = (on: boolean) =>
-      fetch(`${root}slack/api/on`, { method: 'POST', headers: { origin: new URL(root).origin }, body: JSON.stringify({ on }) });
-    if (on) await choose(true);
-    return { claude, brief, root, choose, open: (options = {}) => browser.page(t, `${root}slack/`, options) };
+    const atlasBrief = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
+    const [shop, atlas] = [brief, atlasBrief].map((url) => url.replace(/ea\/[^/]+\/$/, ''));
+    const root = shop.replace(/t\/[^/]+\/$/, '');
+    const choose = (base: string, on: boolean) =>
+      fetch(`${base}slack/api/on`, { method: 'POST', headers: { origin: new URL(root).origin }, body: JSON.stringify({ on }) });
+    if (on) await choose(shop, true);
+    const open = (options = {}, base = shop) => browser.page(t, `${base}slack/`, options);
+    return { pages, claude, brief, atlasBrief, root, shop, atlas, choose, open };
   }
+  const openSettings = (t: TestContext, base: string, options = {}) => browser.page(t, `${base}settings`, { ...options, waitForEventSource: false, before: () => {
+    // The harness waits for the content of a page with a stream, which this one is not.
+    addEventListener('DOMContentLoaded', () => document.querySelector('main')!.append(Object.assign(document.createElement('i'), { className: 'inbox' })));
+  } });
   /** Presses the button and waits until the page has what came of it. */
   async function check(page: Page, name = 'Check now') {
     await page.click('.top button', name);
@@ -37,17 +44,16 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await until(async () => /Not looked yet/.test(await text(page)), false);
   }
 
-  test('the switch in Settings brings the tab to an open brief, and off takes it and the list away', async (t) => {
-    const { brief, root, open, claude } = await setUp(t, shopDay(), { on: false });
+  test('the switch in the settings of a tenant brings the tab to its open brief, and off takes it and the list away', async (t) => {
+    const { brief, atlasBrief, shop, open, claude } = await setUp(t, shopDay(), { on: false });
+    const other = await browser.page(t, atlasBrief);
     const desk = await browser.page(t, brief);
     const slack = await open();
     await until(() => slack.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
     await until(() => slack.texts('#pages a'), ['Briefs', 'Grills 1']);
     assert.deepEqual(await slack.texts('#pages [aria-current]'), [], 'no other page counts as this one');
-    const settings = await browser.page(t, `${root}settings`, { waitForEventSource: false, before: () => {
-      // The harness waits for the content of a page with a stream, which this one is not.
-      addEventListener('DOMContentLoaded', () => document.querySelector('main')!.append(Object.assign(document.createElement('i'), { className: 'inbox' })));
-    } });
+    const settings = await openSettings(t, shop);
+    await until(() => settings.texts('#slack-heading'), ['Slack for shop']);
     await settings.until(() => document.querySelector('#slack')!.getAttribute('aria-disabled'), 'false');
     const refused = settings.fault('api/on', 500);
     await settings.click('#slack');
@@ -59,12 +65,67 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await until(() => desk.texts('#pages a'), ['Briefs', 'Slack', 'Grills 1']);
     await until(() => slack.texts('#pages [aria-current]'), ['Slack']);
     await check(slack);
+    assert.deepEqual(await other.texts('#pages a'), ['Briefs', 'Grills'], 'the other tenant has no tab');
     assert.equal((await rows(slack)).length, 3);
     await settings.click('#slack');
     await until(() => slack.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
     await until(() => desk.texts('#pages a'), ['Briefs', 'Grills 1']);
     assert.deepEqual(await rows(slack), []);
     assert.equal(claude.starts().length, 1);
+  });
+
+  test('a press in one tenant brings the list to the other that has Slack on, which keeps it when the first turns it off', async (t) => {
+    const { claude, shop, atlas, choose, open } = await setUp(t);
+    await choose(atlas, true);
+    const [page, other] = [await open(), await open({}, atlas)];
+    for (const tab of [page, other]) await until(async () => /Not looked yet/.test(await text(tab)), true);
+    await other.until(() => document.querySelector<HTMLAnchorElement>('#pages [aria-current]')?.pathname === location.pathname, true);
+    await check(page);
+    for (const tab of [page, other]) await until(() => tab.texts('.inbox h2'), ['Waiting on you (3)']);
+    await choose(shop, false);
+    await until(() => page.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
+    assert.equal((await rows(other)).length, 3);
+    await page.click('.inbox .none a');
+    await page.until(() => document.querySelector('#slack-heading')?.textContent, 'Slack for shop');
+    assert.equal(claude.starts().length, 1);
+  });
+
+  test('an open tab loses the list when the brief of its tenant is moved away, which tells it nothing', async (t) => {
+    const { pages, atlas, choose, open } = await setUp(t, shopDay(), { on: false });
+    await choose(atlas, true);
+    const page = await open({}, atlas);
+    await until(async () => /Not looked yet/.test(await text(page)), true);
+    await check(page);
+    assert.equal((await rows(page)).length, 3);
+    // The tab asks once more by itself, 10 seconds after the look began.
+    await page.until(() => document.querySelector('.top button')!.getAttribute('aria-disabled'), 'false');
+    renameSync(pages.folder('atlas-desk'), pages.folder('moved-desk'));
+    await until(() => page.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
+    assert.deepEqual(await rows(page), []);
+  });
+
+  test('the settings say when the switch cannot be read, and fit a narrow phone', async (t) => {
+    const { shop } = await setUp(t);
+    const page = await openSettings(t, shop, { width: 320, touch: true });
+    await page.until(() => document.querySelector<HTMLInputElement>('#slack')!.checked, true);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
+    const silent = page.fault('api/on', 'lost-request');
+    await page.eval(() => location.reload());
+    await silent.hit();
+    await page.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
+    assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
+  });
+
+  test('the settings where no repository is listed say where Slack and Linear can be set, and show no switch for them', async (t) => {
+    const { root } = await setUp(t);
+    for (const key of ['no-tenant', 'gone-123456']) {
+      const page = await openSettings(t, `${root}t/${key}/`);
+      await until(async () => (await page.texts('#slack-where, #linear .about')).map((text) => text.replace(/^\w+/, '')), Array(2).fill(
+        ' can be set only for a repository that has a brief or grill on these pages. Open one from the list of all, then its settings.',
+      ));
+      assert.deepEqual(await page.eval(() => [...document.querySelectorAll('[role=switch]')].filter((e) => e.checkVisibility()).map((e) => e.id)), ['notifications', 'close-old']);
+      assert.deepEqual(await page.texts('.problem p'), ['', '']);
+    }
   });
 
   test('"Check now" shows who waits on every open device, with one process', async (t) => {

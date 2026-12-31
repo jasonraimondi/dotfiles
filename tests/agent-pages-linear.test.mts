@@ -636,7 +636,7 @@ describe('Linear on the server', { concurrency: 4 }, () => {
     assert.ok(performance.now() - start < 5_000);
   });
 
-  test('a change needs a page of this server, the choice of a tenant is its own, and all tenants together have none', async (t) => {
+  test('a change needs a page of this server, the choice of a tenant is its own, and an address without a tenant has none', async (t) => {
     const { pages, root, get, post } = await serve(t);
     const atlas = new URL('../..', await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('map'))).href;
     const evil = await post(`${root}api/linear`, { on: true }, { origin: 'http://evil.example' });
@@ -645,9 +645,10 @@ describe('Linear on the server', { concurrency: 4 }, () => {
     assert.equal((await post(`${root}api/linear`, { on: true }, { origin: new URL(root).origin })).body.on, true);
     assert.equal((await get(`${atlas}api/linear`)).body.on, false);
     const all = root.replace(tenantPath(tenant), '');
-    assert.deepEqual((await get(`${all}api/linear`)).body, { links: {} });
+    assert.equal((await get(`${all}api/linear`)).status, 404);
     assert.equal((await post(`${all}api/linear`, { on: true })).status, 404);
     assert.equal((await post(`${all}t/gone-123456/api/linear`, { on: true })).status, 404);
+    assert.deepEqual((await get(`${all}t/gone-123456/api/linear`)).body, { links: {} });
   });
 
   test('a tenant without a brief has the tickets too, and no list of tenants or start page tells of them', async (t) => {

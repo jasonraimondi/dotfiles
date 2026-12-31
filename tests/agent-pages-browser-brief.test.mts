@@ -1262,12 +1262,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
         window.fetch = async (...args) => {
           const res = await real(...args);
           if (!String(args[0]).endsWith('api/view') || !(window as any).__isOlder) return res;
-          const { links: { explain, veto, star, ...links }, starred, ...view } = await res.json();
+          const { links: { explain, veto, star, later, ...links }, starred, later: putOff, ...view } = await res.json();
           return Response.json({ ...view, links });
         };
       },
     });
-    assert.equal((await page.texts('[aria-pressed]')).length, 2);
+    assert.equal((await page.texts('[aria-pressed]')).length, 3);
     await page.eval(() => { (window as any).__isOlder = true; });
     await brief('later');
     await until(() => page.texts('.workstream h2'), ['later']);
@@ -1644,7 +1644,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const [first] = await notifs();
     assert.equal(first.title, 'notify-brief: waiting on you');
     assert.equal(first.body, '1 item in b.');
-    assert.equal(first.tag, new URL(url).pathname);
+    assert.equal(first.tag, `brief:${new URL(url).pathname.split('/').at(-2)}`);
     assert.equal(first.closed, false);
 
     // Clicking the notification focuses the window, switches to #b, and closes it.
@@ -1676,11 +1676,36 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.eval(() => { (window as any).__setHidden(true); (window as any).Notification.permission = 'denied'; });
     await pages.brief('notify-brief', a({ headline: 'Denied.' }), b({ actions: [{ id: 'ship2', text: 'Ship again.' }] }));
     await until(() => page.texts('.headline'), ['Denied.']);
+    await sleep(1_500);
     assert.equal((await notifs()).length, 3);
 
     await page.eval(() => { delete (window as any).Notification; });
     await pages.brief('notify-brief', a({ headline: 'Absent.' }), b({ actions: [{ id: 'ship3', text: 'Ship third.' }] }));
     await until(() => page.texts('.headline'), ['Absent.']);
+  });
+
+  test('a new item notifies once when a push without news comes before the page has loaded it', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string, ...ids: string[]) =>
+      pages.brief('twice', workstream('a', { headline, actions: ids.map((id) => ({ id, text: `Do ${id}.` })) }));
+    const page = await browser.page(t, await push('One.'), { before: () => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      (window as any).__sent = [];
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(_title: string, { body }: { body: string }) { (window as any).__sent.push(body); }
+        close() {}
+      };
+    } });
+    await page.idle();
+    const view = page.fault('api/view', 'hold');
+    await push('Two.', 'new');
+    await view.hit();
+    await push('Three.', 'new');
+    view.end();
+    await until(() => page.texts('.headline'), ['Three.']);
+    await sleep(1_500);
+    assert.deepEqual(await page.eval(() => (window as any).__sent), ['1 item in a.']);
   });
 
   test('a push that comes between a move to another workstream and its hashchange does not undo the move', async (t) => {

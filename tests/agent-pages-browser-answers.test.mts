@@ -237,7 +237,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       ],
     );
     const pressed = (page: Page) => page.eval(() =>
-      [...document.querySelectorAll('main [aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
+      [...document.querySelectorAll('main .explain')].map((e) => e.getAttribute('aria-pressed')));
     assert.deepEqual(await pressed(mine), ['false']);
     await mine.click('[id="a/gate/notes"]');
     await mine.type('what gate?');
@@ -326,8 +326,8 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       const page = await browser.page(t, url, { width });
       await page.click('[id="a/gate/notes"]');
       await page.type('a');
-      await page.click('.item:has([id="a/next/notes"]) [aria-pressed]');
-      assert.equal(await page.eval(() => document.querySelectorAll('[aria-pressed=true]').length), 1, `Explain this at ${width}px`);
+      await page.click('.item:has([id="a/next/notes"]) .explain');
+      assert.equal(await page.eval(() => document.querySelectorAll('.explain[aria-pressed=true]').length), 1, `Explain this at ${width}px`);
       await page.click('[id="a/next/notes"]');
       await page.type('b');
       await page.click(vetoBox);
@@ -499,12 +499,12 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('input[value=Yes]')) e.click(); });
       await until(() => page.texts('.state'), waiting.map(() => '✓ Ready'));
       await measure();
-      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('main [aria-pressed]')) e.click(); });
+      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('main .explain')) e.click(); });
       await until(() => page.texts('.state'), waiting.map(() => 'To explain'));
       await measure();
       for (const [font, all] of Object.entries(widths)) assert.ok(Math.max(...all) - Math.min(...all) < 0.1, `${font}: ${all}`);
       // Hidden like this, the words that hold the width are not there for a screen reader.
-      assert.deepEqual(await page.eval(() => ['.state', 'main [aria-pressed]'].map((s) =>
+      assert.deepEqual(await page.eval(() => ['.state', 'main .explain'].map((s) =>
         getComputedStyle(document.querySelector(s)!, '::after').visibility)), ['hidden', 'hidden']);
     }
   });
@@ -520,10 +520,13 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
         const from = start ?? e.getBoundingClientRect().top;
         return [...e.querySelectorAll('summary > *, .option, [aria-pressed], .attach, textarea')].flatMap((part) => {
           const { top, right } = part.getBoundingClientRect();
-          return part.matches('.state') ? [top - from] : [top - from, right];
+          return part.matches('.state, .put-off') ? [top - from] : [top - from, right];
         });
       });
     };
+    const laterEdges = (page: Page) => page.eval(() => [...document.querySelectorAll('.put-off')].map((e) => e.getBoundingClientRect().right));
+    // Chrome rounds the width of each run of text up to 1/64px, and a pressed button has the tick as a second run.
+    const ROUNDING_PX = 1 / 64;
     for (const [width, touch, font] of [
       [320, true, NARROW], [320, true, WIDE], [360, true, WIDE], [390, true, WIDE], [390, false, NARROW], [800, true, NARROW], [1280, false, NARROW],
     ] as const) {
@@ -534,14 +537,17 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       ]);
       for (const [page, item, own] of [[grill, '.question', false], [brief, '.item', true]] as const) {
         await setFont(page, font);
-        const [before, inItem] = [await page.eval(places, item, own), await page.eval(places, item, true)];
+        const [before, inItem, edges] = [await page.eval(places, item, own), await page.eval(places, item, true), await laterEdges(page)];
         await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} input[value=Yes]`)) e.click(); }, item);
         await until(() => page.texts(`${item} .state`), asked.map(() => '✓ Ready'));
         assert.deepEqual(await page.eval(places, item, own), before, `${item} after a pick ${where}`);
-        await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} [aria-pressed]`)) e.click(); }, item);
+        assert.deepEqual(await laterEdges(page), edges, `Later after a pick ${where}`);
+        await page.eval((s) => { for (const e of document.querySelectorAll<HTMLElement>(`${s} .explain`)) e.click(); }, item);
         await until(() => page.texts(`${item} .state`), asked.map(() => 'To explain'));
         // The line that says what "Explain this" does stands below the parts of an item, and so moves only the next ones.
         assert.deepEqual(await page.eval(places, item, true), inItem, `${item} after "Explain this" ${where}`);
+        const moved = (await laterEdges(page)).map((edge, i) => Math.abs(edge - edges[i]));
+        assert.ok(moved.every((px) => px <= ROUNDING_PX), `Later after "Explain this" ${where}: ${moved}`);
       }
     }
   });
@@ -890,9 +896,9 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       document.querySelector('.veto-reason')?.getAttribute('aria-label'),
       Boolean(document.querySelector('.veto-reason')?.getAttribute('aria-describedby')),
     ]), ['#main', null, null, 'H3', 'Why veto it?', true]);
-    await until(() => page.eval(() => document.querySelector('#tenants a') !== null), true);
+    await until(() => page.eval(() => document.querySelector('#tenants a[data-tenant]') !== null), true);
     const grillTenantStyle = await page.eval(() => {
-      const a = document.querySelector('#tenants a')!;
+      const a = document.querySelector('#tenants a[data-tenant]')!;
       const probe = document.createElement('span');
       probe.style.color = 'var(--editor)';
       document.body.append(probe);

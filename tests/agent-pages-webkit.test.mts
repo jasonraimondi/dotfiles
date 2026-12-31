@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Browser } from 'playwright';
 import { fakeLinear, issue, SHOP, turnOn } from './fake-linear.mts';
 import {
-  action, caret, decision, focused, NOTES, picksOfAll, questions, spots, startPages, terminal, threeKinds, until, workstream,
+  action, caret, decision, focused, linkOnOtherSite, NOTES, picksOfAll, questions, spots, startPages, terminal, threeKinds, until, workstream,
 } from './page-harness.mts';
 import { button, fault, openPage, skip, startWebKit, texts } from './webkit-harness.mts';
 
@@ -19,6 +19,16 @@ const draft = async (url: string, key: string) => (await (await fetch(`${url}api
 describe('the pages in WebKit', { concurrency: 3, skip }, () => {
   before(async () => { browser = await startWebKit(); });
   after(() => browser?.close());
+
+  test('an old link on another website leads to the page at the bare address', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('home', workstream('api', decision));
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    await page.goto(await linkOnOtherSite(t, new URL('../../../../', url).href));
+    await page.click('a');
+    await until(() => page.evaluate(() => [location.pathname, document.querySelector('h1')?.textContent]).catch(() => null), ['/', 'Open briefs and grills']);
+  });
 
   test('text typed on a phone after a save whose reply was lost is no conflict, however often the user pauses', async (t) => {
     const pages = await startPages(t);

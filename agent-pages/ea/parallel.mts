@@ -34,11 +34,16 @@ const howToTurnOn = (desk: string) =>
 const howToTurnOff = (desk: string) =>
   `The user turned "Work in parallel" off for this brief. ${waitFirst(desk)} Stop nothing that runs, and make no new worktree on the approval of the switch. From now on you choose again how many tasks run side by side, as on a brief where he never turned it on.`;
 
-/** Takes a change that the EA has not heard of. An EA that is to hand the desk over starts nothing more, so the next one hears it. */
-export function claimParallel(dir: string, caller: Caller): Record<string, unknown> | null {
+/** Whether there is a change that the EA has not heard of. An EA that is to hand the desk over starts nothing more, so the next one hears it. */
+export function hasParallelNews(dir: string, caller: Caller): boolean {
   const on = parallelOf(dir);
   const heard = isOn(toldPath(dir)) || (!on && isOn(saidPath(dir)));
-  if (on === heard || placeOf(dir, caller) === 'asked') return null;
+  return on !== heard && placeOf(dir, caller) !== 'asked';
+}
+
+export function claimParallel(dir: string, caller: Caller): Record<string, unknown> | null {
+  if (!hasParallelNews(dir, caller)) return null;
+  const on = parallelOf(dir);
   writeJson(toldPath(dir), { on });
   if (!on) rmSync(saidPath(dir), { force: true });
   return { parallel: { on }, howToAnswer: (on ? howToTurnOn : howToTurnOff)(shellQuote(dir)) };

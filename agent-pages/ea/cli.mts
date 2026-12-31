@@ -10,6 +10,7 @@ import {
   parseTimeout,
   poll,
   positional,
+  printWarnings,
   pushFolder,
   readJsonFile,
   runCli,
@@ -22,14 +23,14 @@ import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { hasNotebook, readTickets, STATES } from '../local-tickets.mts';
 import { defaultPlace, type Place } from '../linear.mts';
-import { parseBrief, unaskedWaits, unbegunTickets } from './brief.mts';
+import { briefWarnings, parseBrief, unbegunTickets } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
 import { claimClose, recordPane } from './launch.mts';
 import { entryLog, submissionLog } from './log.mts';
 import { claudePid, recordEa, terminalId } from './memory.mts';
 import { nextLines } from './next.mts';
-import { claimParallel, noteSaid } from './parallel.mts';
+import { claimParallel, hasParallelNews, noteSaid } from './parallel.mts';
 import {
   allSubmissions,
   approvalIn,
@@ -37,15 +38,17 @@ import {
   deskFacts,
   deskPath,
   hasBrief,
+  hasUnclaimed,
   listDesks,
   newestDesk,
+  putOffIn,
   requireSubmission,
   takeApproval,
   tenantOfDesk,
 } from './server.mts';
-import { claimStars, noteStarsSaid } from './stars.mts';
+import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
-import { acquireWaiter, liveWaiters, stopWaiters } from '../waiter.mts';
+import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
   ea-page next [<dir>]
@@ -61,6 +64,8 @@ const USAGE = `usage:
       It prints each address of the page, the one to give the user first,
       followed by "Brief N".
       AGENT_PAGES_URL adds the base address of a reverse proxy.
+      It warns about each field that the page ignores, and each file or line of
+      a "context" that is not there.
       It warns when a workstream waits on the user but has no item for him, when
       one is done but nobody began its ticket on this Mac, and once for each
       dropped item on which he had typed text and not sent it. The page keeps
@@ -109,7 +114,9 @@ const USAGE = `usage:
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
       in a conversation. Exit 2 if the timeout passes first. Refuses to
-      start if another wait already runs on <dir>, unless --replace is given.
+      start if another wait already runs on <dir>, unless --replace is given,
+      which ends that wait with exit 143. Exit 1, with nothing taken, once
+      Herdr no longer has the terminal of this wait.
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
       "Work in parallel" on or off, and "stars" when he starred cards or took
@@ -231,10 +238,18 @@ async function brief(args: string[]): Promise<number> {
     ...(handled.length && { handled }),
     brief: content,
   });
-  const shown = parseBrief(content);
-  for (const warning of [...unaskedWaits(shown), ...unbegunTickets(shown, ticketStates(dir))]) console.error(`warning: ${warning}`);
+  printWarnings(() => [...briefWarnings(content), ...unbegunTickets(parseBrief(content), ticketStates(dir))]);
   for (const key of (pushed.kept as string[] | undefined) ?? []) {
     console.error(`warning: "${key}" is off the brief, but the user had typed text there and not sent it. The page keeps that text for him. It is no answer: if you still need one, ask again.`);
+  }
+  for (const key of (pushed.laterDropped as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is off the brief, but the user had put it off to answer later. If you still need his answer, push it again word for word, and it is under Later as before.`);
+  }
+  for (const key of (pushed.laterReworded as string[] | undefined) ?? []) {
+    console.error(`warning: the user had put off "${key}", and its new words wait on him again. Change the words of such an item only when you ask for something else.`);
+  }
+  for (const key of (pushed.laterAgain as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.`);
   }
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
@@ -380,6 +395,17 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const claimAnswers = () => {
+    const found = claimSubmission(dir);
+    if (!found) return null;
+    try {
+      const putOff = putOffIn(dir);
+      return { ...found, ...(putOff.length && { putOff }) };
+    } catch {
+      // The submission is claimed now, so it has to be printed.
+      return found;
+    }
+  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -387,8 +413,12 @@ async function wait(args: string[]): Promise<number> {
     recordEa(dir);
   }
   try {
-    return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
+    return await poll(timeout, 'nothing submitted yet', async () => {
+      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow));
+      if (isNews) await requireTerminal();
+      // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
+      const found = claimInPlace(dir, me, () =>
+        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
@@ -408,7 +438,7 @@ async function handover(args: string[]): Promise<number> {
   if (place !== 'asked' && place !== 'watching') throw new Error('the page did not ask this session to hand the desk over, so nothing changed');
   const info = await ensureServer();
   const { terminal } = readHandover(dir)!.from;
-  if (place === 'asked') await stopWaiters(dir, terminal);
+  if (place === 'asked') await stopWaiters(dir, liveWaiters(dir).filter(({ agentPane }) => agentPane?.id === terminal));
   const desk = shellQuote(dir);
   try {
     await call(info, 'ea/api/handover', { dir, note: resolve(note), pid: claudePid(), terminal });

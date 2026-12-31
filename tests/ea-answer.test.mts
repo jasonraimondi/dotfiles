@@ -9,7 +9,7 @@ import { guardScratch } from './page-harness.mts';
 import {
   actualInput, agentHasOther, answered, changedInput, confirmInput, confirmSaved, confirmSubmitted, conflicts, edited, emptyAnswer, enter,
   enterInput, followInput, inputCard, inputToSave, keepMine, keepsSent, locked, lostConnection, merge, messageText, newerAnswer,
-  nextWaiting, ready, releaseAnswer, releaseInput, shownWorkstream, statusBesideCount, takeNewer, takeTheirs, toSave, unsaved, waiting,
+  nextWaiting, ready, releaseAnswer, releaseInput, shownWorkstream, statusBesideCount, statusShown, takeNewer, takeTheirs, toSave, unanswered, unsaved, waiting,
 } from '../agent-pages/answer.mjs';
 
 const action = (message: string, detail = '') => ({ id: 'send', text: 'Send it.', detail, message });
@@ -391,7 +391,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       assert.equal(res.status, 200);
     };
     await push();
-    const { url } = await fetch(`${root}ea/`);
+    const { url } = await fetch(`${root}t/no-tenant/ea/`);
     const open = async () => {
       const tab = new Tab(url, tick);
       await tab.load();
@@ -638,6 +638,17 @@ test('a workstream does not say twice that it waits on the user', () => {
   assert.equal(statusBesideCount('waiting-on-you', 0), 'waiting-on-you');
   assert.equal(statusBesideCount('blocked', 2), 'blocked');
   assert.equal(statusBesideCount('on-track', 0), 'on-track');
+});
+
+test('an item that he put off waits on nobody, and a card that waits for nothing else says Later', () => {
+  const item = { ...emptyAnswer(), kind: 'question', item: { question: 'Ship it?' } };
+  const [open, later] = [item, { ...item, later: true }];
+  assert.deepEqual([waiting(open), waiting(later), unanswered(later)], [true, false, true]);
+  assert.equal(nextWaiting([[later], [later, open]], 0), open);
+  assert.equal(statusShown('waiting-on-you', [later, later]), 'later');
+  assert.equal(statusShown('waiting-on-you', [later, open]), 'waiting-on-you');
+  assert.equal(statusShown('waiting-on-you', []), 'waiting-on-you');
+  assert.equal(statusShown('blocked', [later]), 'blocked');
 });
 
 test('text typed over a change that the page showed replaces it', () => {

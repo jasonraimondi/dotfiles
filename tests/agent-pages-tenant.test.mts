@@ -63,7 +63,10 @@ test('a server start gives a session from an older version its tenant, unless it
   const topicsAt = async (page: string) =>
     (await (await fetch(`${page}api/sessions`)).json()).map((s: { topic: string }) => s.topic).sort();
   assert.deepEqual(await topicsAt(tenantPage), ['kept']);
-  assert.deepEqual(await topicsAt(new URL('../..', tenantPage).href), ['gone', 'kept']);
+  assert.deepEqual(await topicsAt(new URL('../no-tenant/', tenantPage).href), ['gone']);
+  const reached = grill(scratch, 'open', join(scratch, 'sessions', 'gone')).split('\n')[0];
+  assert.match(new URL(reached).pathname, /\/t\/no-tenant\/$/);
+  assert.equal((await fetch(reached)).status, 200);
   assert.equal(stored().find((s) => s.topic === 'gone')!.tenant, undefined);
 });
 
