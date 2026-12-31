@@ -521,11 +521,11 @@ test('no agent counts as working once hc ends', async (t) => {
 });
 
 test('an hc that says nothing for long is started again, and one that only beats is not', async (t) => {
-  const { herdr, attention } = follow(t, { silentMs: 1_500, retryMs: 60_000 });
+  const { herdr, attention } = follow(t, { silentMs: 4_000, retryMs: 60_000 });
   herdr.snapshot(terminal('t1', tmpdir(), working));
   attention.tabsOpen(1);
   await until(() => workingIn(attention), [[tmpdir(), 1]]);
-  for (let beat = 0; beat < 20; beat += 1) {
+  for (let beat = 0; beat < 50; beat += 1) {
     herdr.say({ method: 'heartbeat', params: { seq: 1 } });
     await sleep(100);
   }
