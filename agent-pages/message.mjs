@@ -116,6 +116,19 @@ function blocksOf(lines) {
   return found;
 }
 
+// An emoji needs some of these characters, so whole emoji are matched first.
+const EMOJI_OR_HIDDEN = /(\p{RGI_Emoji})|(\p{Zs})|[[\p{C}\p{Default_Ignorable_Code_Point}\p{Z}\u2800\ufffc\u{1d159}]--[\n\t]]/gv;
+
+/** The text without what nobody can see in it. A space of another kind becomes an ordinary one. */
+export const withoutHidden = (text) => text.replace(EMOJI_OR_HIDDEN, (_, emoji, space) => emoji ?? (space ? ' ' : ''));
+
+/** Whether a text holds characters that do not show, or that look like an ordinary space. */
+export const hasHidden = (text) => withoutHidden(text) !== text;
+
+/** The people that a comment can notify: Linear turns the plain address of a profile into a mention. */
+export const mentionsIn = (text) =>
+  [...new Set([...text.matchAll(/linear\.app(?::\d+)?\/+[^\s\/]+\/+profiles\/+([^\s\/?#()[\]<>"'`]+)/gi)].map(([, name]) => name.replace(/[.,;:!*_]+$/, '')))];
+
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' };
 const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ESCAPES[c]);
 

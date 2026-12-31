@@ -183,6 +183,7 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
             ${ticket?.url ? html`<a href=${ticket.url} target="_blank" rel="noreferrer">${number}</a>` : html`<span class="number">${number}</span>`}
             <span class="status" data-status=${isNew ? MARKS[ticket?.type] : undefined}><span>${
               ticket ? `${isNew ? '' : 'was '}${ticket.state}` : !list ? 'Asking Linear…' : !list.teams.length ? 'No team is picked yet' : list.isAsking ? 'Asking Linear…' : 'State not known'}</span></span>
+            ${differs ? html`<${talk.DraftUpdate} ws=${ws} number=${number} />` : null}
             <p>${differs ? html`<span>${differs}</span> ` : null}${
               ticket ? html`<span class="age">${!isNew ? `at ${clockTime(list.readAt)}` : age < 60_000 ? 'just now' : `${duration(age)} ago`}</span>` : null}</p>
           </li>
@@ -191,8 +192,22 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
     `;
   }
 
+  /** What Linear says of the ticket that a draft is for. Its height is the same before the answer comes. */
+  function DraftTicket({ draft: { ticket: number, from } }) {
+    if (!getLink()) return null;
+    const ticket = [...list?.tickets ?? [], ...list?.linked ?? []].find((ticket) => ticket.number === number);
+    const isMoved = ticket && isFresh(ageOfList()) && ticket.state !== from;
+    return html`
+      <p class="ticket">
+        ${ticket?.url ? html`<a href=${ticket.url} target="_blank" rel="noreferrer">${number}</a>` : html`<span class="number">${number}</span>`}
+        <span class="title" title=${ticket?.title}>${ticket?.title}</span>
+        ${isMoved ? html`<span class="now">${`Now ${ticket.state} in Linear`}</span>` : null}
+      </p>
+    `;
+  }
+
   return {
-    Tickets, TicketsButton, TicketStates,
+    Tickets, TicketsButton, TicketStates, DraftTicket,
     /** Follows a new view, which has the link only while Linear is on. */
     follow() {
       // A list that waits for a change elsewhere plans no request, and the page can have missed the news of that change.

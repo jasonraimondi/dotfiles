@@ -18,6 +18,25 @@ const wordsOf = (item) =>
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
+/** The words of an item that the user can edit: the message of an action, or the comment that a question drafts for a ticket. */
+export const editable = (item) => item?.draft?.comment ?? item?.message;
+
+/** Whether `text` is an edit of an item. A comment goes out as it stands but for its end, so there each other space counts. */
+export const isEditOf = (item, text) =>
+  (item?.draft ? text.trim() !== '' && text.trimEnd() !== item.draft.comment : isEdit(item?.message, text));
+
+/** Whether two items with one key are still one. A draft for another ticket is another item, which gets nothing of the old answer. */
+export const isSameItem = (a, b) => a?.kind === b?.kind && a?.item.draft?.ticket === b?.item.draft?.ticket;
+
+/**
+ * Whether Submit sends what is saved for an item. The reason for a veto that the user took back is no answer, and neither
+ * is a comment that he edited and did not say whether to post.
+ * @param {{ kind: string; item: any }} asked
+ * @param {{ picked: string[]; notes: string; unclear?: boolean }} saved
+ */
+export const sends = ({ kind, item }, { picked, notes, unclear }) =>
+  picked.length > 0 || (kind !== 'decision' && (!item.draft || notes.trim() !== '' || Boolean(unclear)));
+
 const withoutLines = (item) =>
   ({ ...item, context: item?.context?.map((e) => (e.path ? { path: e.path } : e)) });
 
@@ -92,14 +111,14 @@ export const emptyAnswer = () =>
   });
 
 export const locked = (answer) => answer.mode !== 'open';
-export const edited = ({ item, edit }) => edit !== null && isEdit(item.message, edit.text);
-export const messageText = (answer) => (edited(answer) ? answer.edit.text : answer.item.message ?? '');
+export const edited = ({ item, edit }) => edit !== null && isEditOf(item, edit.text);
+export const messageText = (answer) => (edited(answer) ? answer.edit.text : editable(answer.item) ?? '');
 /** Whether the agent holds an edited message that is not the text shown here. */
 export const agentHasOther = (answer) => answer.agentText !== null && answer.agentText !== messageText(answer);
-/** The reason for a veto that the user took back is no answer. */
+/** Whether there is something to submit. See `sends` for what is none. */
 export const answered = (answer) =>
   answer.picked.length > 0 ||
-  (answer.kind !== 'decision' && (answer.notes.trim() !== '' || edited(answer) || answer.unclear));
+  (answer.kind !== 'decision' && (answer.notes.trim() !== '' || (edited(answer) && !answer.item.draft) || answer.unclear));
 export const unsaved = (answer) => FIELDS.some((field) => field in answer.base);
 
 const isCleared = (answer) => FIELDS.every((field) => isBlank(fieldValue(answer, field)));
@@ -115,9 +134,12 @@ export const showsSent = (answer) => {
 export const ready = (answer) =>
   !locked(answer) && answered(answer) && (answer.hasServerDraft || unsaved(answer)) && conflicts(answer).length === 0;
 
+/** Whether clearing a sent answer takes it back at once. For any other item the agent goes on with what it holds. */
+const isTakenBack = ({ item, sent }) => Boolean(item?.draft && sent);
+
 /** Whether the user cleared a sent answer, which a submit does not tell the agent. */
 export const keepsSent = (answer) =>
-  !locked(answer) && !answered(answer) && answer.sent !== null &&
+  !locked(answer) && !isTakenBack(answer) && !answered(answer) && answer.sent !== null &&
   (answer.sent.picked.length > 0 || answer.sent.notes.trim() !== '' || answer.sent.unclear === true);
 
 /**
@@ -200,7 +222,7 @@ export function confirmSaved(answer, sent, now) {
   }
   // A push that came before this reply may have put the sent answer in `known`.
   const savedBlank = answer.triedBlank && [sent.picked, sent.notes, sent.edit, sent.unclear].every(isBlank);
-  const emptyDraft = (!answer.hasServerDraft && savedBlank) || FIELDS.every((field) => isBlank(nextKnown[field]));
+  const isBlankNow = (!answer.hasServerDraft && savedBlank) || FIELDS.every((field) => isBlank(nextKnown[field]));
   let remainingSent = answer.sent;
   if (fields.includes('edit') && sent.edit === null && remainingSent?.edit && remainingSent.at === sent.reopened) {
     remainingSent = remainingSent.picked.length === 0 && remainingSent.notes.trim() === ''
@@ -208,6 +230,7 @@ export function confirmSaved(answer, sent, now) {
       : { ...remainingSent, edit: undefined };
     answer.sent = remainingSent;
   }
+  const emptyDraft = isBlankNow && !isTakenBack(answer);
   // Saving an all-blank draft deletes desk.drafts[key] on the server, so server state falls back to desk.sent[key].
   const fellBack = emptyDraft && remainingSent !== null;
   const server = fellBack ? serverValues(null, remainingSent) : nextKnown;
@@ -268,7 +291,7 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
   const asksOther = reworded && !asksSame(old.item, item);
   let unsure = false;
 
-  if (reworded && 'edit' in base && item?.message !== undefined && mayReplace(base.edit, item.message) && !mayReplace(base.edit, null)) {
+  if (reworded && 'edit' in base && editable(item) !== undefined && mayReplace(base.edit, editable(item)) && !mayReplace(base.edit, null)) {
     base.edit = [...base.edit, null];
   }
   if (reworded && !draft && !sent && old.sent) {
@@ -324,10 +347,10 @@ export function merge(old, { item, draft = null, sent = null, undone = undefined
     notes = old.notes;
   }
 
-  let edit = mergeEdit(old, item.message, remote?.edit ?? null, isUnsaved('edit') || (holdsAll && !busy.includes('edit')));
+  let edit = mergeEdit(old, item, remote?.edit ?? null, isUnsaved('edit') || (holdsAll && !busy.includes('edit')));
   if (!isUnsaved('edit') && !locked(old) && busy.includes('edit') && old.item !== null) {
     const oldText = edited(old) ? old.edit.text : null;
-    const nextText = edit && isEdit(item.message, edit.text) ? edit.text : null;
+    const nextText = edit && isEditOf(item, edit.text) ? edit.text : null;
     if (holdsAll || !same(nextText, oldText)) {
       held.edit = edit;
       edit = old.edit;
@@ -387,11 +410,11 @@ export function releaseAnswer(answer) {
   }
 }
 
-function mergeEdit(old, message, saved, isUnsaved) {
-  const own = old.edit && { text: old.edit.text, newer: old.edit.newer || old.item.message !== message };
+function mergeEdit(old, item, saved, isUnsaved) {
+  const own = old.edit && { text: old.edit.text, newer: old.edit.newer || editable(old.item) !== editable(item) };
   const next = isUnsaved ? (edited(old) ? own : null) : saved;
   // Space at a line end, or an emptied field, is no edit, but the user may be in the middle of typing it.
-  const harmless = old.editing && own && !isEdit(message, own.text);
+  const harmless = old.editing && own && !isEditOf(item, own.text);
   return next ?? (harmless ? own : null);
 }
 
