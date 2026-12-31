@@ -1817,6 +1817,24 @@ test('a brief warns about a wait on the user that nothing on the page asks him a
   }), '', 'he cannot approve what is not built yet');
 });
 
+test('a pushed brief is shown, and warns about each field and each line of a file that the page ignores', async () => {
+  const dir = join(scratch, 'ignored');
+  const short = join(scratch, 'ignored-short.ts');
+  writeFileSync(short, 'one\ntwo\n');
+  const gone = join(scratch, 'ignored-gone.ts');
+  assert.deepEqual(await warningsOf(dir, workstream({
+    question: [question('lost')],
+    tasks: [{ id: 'ship', text: 'Ship it', state: 'todo', waitOn: 'Sam' }],
+    questions: [question('gate', { multiselect: true, context: [{ path: gone }, { path: short, lines: '2-3' }] })],
+  })), [
+    'warning: workstream "api": questions[0] ("gate").multiselect is no field here, so the page ignores it',
+    'warning: workstream "api": question is no field here, so the page ignores it',
+    'warning: workstream "api": tasks[0] ("ship").waitOn is no field here, so the page ignores it',
+    `warning: workstream "api": questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
+    `warning: workstream "api": questions[0] ("gate").context[1].lines goes past the end of ${short}, which has 2 lines`,
+  ]);
+});
+
 test('a question brings the answers of other agents to the page, and a wrong one is refused', async () => {
   const dir = join(scratch, 'panel');
   const panel = [

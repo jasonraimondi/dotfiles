@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { isRecord, readRegularFile } from './http.mts';
 import { isPicture, type Picture, picture } from './pictures.mts';
-import { object, picked } from './schema.mts';
+import { object, picked, type Wrong } from './schema.mts';
 
 /** Shown as evidence: a range of a file, read when the page is, code or a diff the agent sent, or a picture. */
 export type Context =
@@ -74,6 +74,25 @@ export const context = picked<Context>((sent) => {
   if (sent.image !== undefined) return picture;
   return z.never('needs an absolute "path", both "label" and "code", both "label" and "diff", or both "label" and "image"');
 });
+
+function missingLines(c: Context): string | undefined {
+  if (!('path' in c)) return undefined;
+  let lines: string[];
+  try {
+    lines = readRegularFile(c.path).toString('utf8').replace(/\n$/, '').split('\n');
+  } catch (err) {
+    return `shows no lines: ${(err as Error).message}`;
+  }
+  const field = (['lines', 'highlight'] as const).find((key) => spansOf(c[key] ?? '1').some(([, to]) => to > lines.length));
+  return field && `.${field} goes past the end of ${c.path}, which has ${lines.length} line${lines.length === 1 ? '' : 's'}`;
+}
+
+/** The excerpts of `questions`, found at `path`, that do not show what they name. */
+export const wrongExcerpts = (questions: { context: Context[] }[], path: PropertyKey[]): Wrong[] =>
+  questions.flatMap(({ context }, q) => context.flatMap((c, i) => {
+    const message = missingLines(c);
+    return message ? [{ path: [...path, q, 'context', i], message }] : [];
+  }));
 
 /** `pictureHref` gives the address of a picture from the name of its copy. */
 export function show(c: Context, pictureHref: (name: string) => string): Shown {
