@@ -21,18 +21,23 @@ const MIN_PAUSE_MS = 1_000;
 const DEFAULT_PAUSE_MS = 60_000;
 const MAX_PAUSE_MS = 24 * 60 * 60_000;
 const MAX_NAME = 80;
+const PLAIN_ERROR = /^[a-z_]{1,80}$/;
 
+type NamedKind = 'expires' | 'wrongKind' | 'refused' | 'denied' | 'twoFactor' | 'moving' | 'down';
 /**
  * Why the key does not work. `unconfirmed` is a prompt without an answer in time, `unreadable` one that was refused or gave
  * no key, `wrongKind` no user token, `refused` a key that Slack does not take, `denied` an app that the workspace does not
- * let in, and `silent` no answer in a known form.
+ * let in, `twoFactor` an account that has to set that up first, `moving` a workspace on its way into an organization, `down`
+ * a fault of Slack itself, `unknown` any other error, with its name if that is a plain one, and `silent` no answer in a
+ * known form.
  */
 type Problem =
-  | { kind: 'unconfirmed' | 'expires' | 'wrongKind' | 'refused' | 'denied' | 'silent' }
+  | { kind: 'unconfirmed' | 'silent' | NamedKind }
+  | { kind: 'unknown'; error: string | null }
   | { kind: 'unreadable'; keyAt: string }
   | { kind: 'scopes'; missing: string[] }
   | { kind: 'paused'; until: number };
-type State = Problem | { kind: 'unchecked' | 'confirming' | 'asking' } | { kind: 'works'; user: string; team: string };
+type State = Problem | { kind: 'unchecked' | 'confirming' | 'asking' } | { kind: 'works'; user: string; team: string; readAt: number };
 
 class Fault extends Error {
   problem: Problem;
@@ -42,11 +47,15 @@ class Fault extends Error {
   }
 }
 
-const KINDS: Record<string, 'expires' | 'wrongKind' | 'refused' | 'denied'> = {
+const KINDS: Record<string, NamedKind> = {
   token_expired: 'expires',
   not_allowed_token_type: 'wrongKind',
-  invalid_auth: 'refused', token_revoked: 'refused', account_inactive: 'refused',
+  invalid_auth: 'refused', not_authed: 'refused', token_revoked: 'refused', account_inactive: 'refused',
   access_denied: 'denied', team_access_not_granted: 'denied', enterprise_is_restricted: 'denied', accesslimited: 'denied',
+  no_permission: 'denied', ekm_access_denied: 'denied',
+  two_factor_setup_required: 'twoFactor',
+  org_login_required: 'moving', team_added_to_org: 'moving',
+  internal_error: 'down', fatal_error: 'down', service_unavailable: 'down',
 };
 
 const Answer = z.discriminatedUnion('ok', [z.looseObject({ ok: z.literal(true) }), z.object({ ok: z.literal(false), error: z.string() })]);
@@ -65,7 +74,7 @@ function endpoint(): { url: string; program: string | undefined } {
 }
 
 /** Asks for the finger of the user and gives what the program printed. Every way out ends the program. */
-async function readSecret(program: string, signal: AbortSignal, limitMs: number): Promise<string> {
+async function readSecret(program: string, signal: AbortSignal): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>();
   const child = spawn(program, ['--touch-id', KEY_AT], {
     // The agent whose command started the server can lack the folder of Homebrew, where `op` is. With its cache on, `op` leaves a process behind.
@@ -85,7 +94,7 @@ async function readSecret(program: string, signal: AbortSignal, limitMs: number)
   child.stdout.setEncoding('utf8').on('data', (text: string) => { printed += text; });
   child.on('error', unreadable);
   child.on('close', (code) => (code === 0 ? resolve(printed.trim()) : unreadable()));
-  const limit = setTimeout(() => reject(new Fault({ kind: 'unconfirmed' })), limitMs);
+  const limit = setTimeout(() => reject(new Fault({ kind: 'unconfirmed' })), CONFIRM_MS);
   signal.addEventListener('abort', stopped);
   for (const signalName of signals) process.once(signalName, onSignal);
   process.once('exit', end);
@@ -100,9 +109,9 @@ async function readSecret(program: string, signal: AbortSignal, limitMs: number)
   }
 }
 
-async function readKey(signal: AbortSignal, limitMs: number): Promise<string> {
+async function readKey(signal: AbortSignal): Promise<string> {
   const { program } = endpoint();
-  const key = program ? await readSecret(program, signal, limitMs) : '';
+  const key = program ? await readSecret(program, signal) : '';
   if (!key) throw new Fault({ kind: 'unreadable', keyAt: KEY_AT });
   if (/^xoxe[.-]/.test(key)) throw new Fault({ kind: 'expires' });
   if (!/^xoxp-[\x21-\x7e]+$/.test(key)) throw new Fault({ kind: 'wrongKind' });
@@ -122,17 +131,13 @@ function missingIn(res: Response): string[] | null {
 
 /**
  * The key of the user's own Slack app, and what came of its last check. Only `check()` can ask for a finger. The key stays
- * in memory while it works, so one finger is enough until the server ends.
+ * in memory while it works, so one finger is enough until `stop()`.
  */
 export class SlackApp {
-  #limitMs: number;
   #key: string | null = null;
+  #readAt = 0;
   #state: State = { kind: 'unchecked' };
   #running: AbortController | null = null;
-
-  constructor(limitMs = CONFIRM_MS) {
-    this.#limitMs = limitMs;
-  }
 
   view() {
     const now = Date.now();
@@ -149,12 +154,12 @@ export class SlackApp {
     if (this.view().canCheck) void this.#check();
   }
 
-  /** Ends a check and its prompt. */
+  /** Ends a check and its prompt, and forgets the key. A pause that Slack asked for stays. */
   stop(): void {
-    if (!this.#running) return;
-    this.#running.abort();
+    this.#running?.abort();
     this.#running = null;
-    this.#state = { kind: 'unchecked' };
+    this.#key = null;
+    if (this.#state.kind !== 'paused') this.#state = { kind: 'unchecked' };
   }
 
   async #check(): Promise<void> {
@@ -164,13 +169,14 @@ export class SlackApp {
     let result: State;
     try {
       if (!this.#key) {
-        const key = await readKey(running.signal, this.#limitMs);
+        const key = await readKey(running.signal);
         if (this.#running !== running) return;
         this.#key = key;
+        this.#readAt = Date.now();
         this.#state = { kind: 'asking' };
       }
       const { user, team } = await this.call('auth.test', running.signal);
-      result = { kind: 'works', user, team };
+      result = { kind: 'works', user, team, readAt: this.#readAt };
     } catch (err) {
       result = err instanceof Fault ? err.problem : { kind: 'silent' };
     }
@@ -178,7 +184,7 @@ export class SlackApp {
     this.#running = null;
     this.#state = result;
     // The user can put another key in the place of one that does not work, and it is read only while none is in memory.
-    if (!['works', 'silent', 'paused'].includes(result.kind)) this.#key = null;
+    if (!['works', 'silent', 'down', 'paused'].includes(result.kind)) this.#key = null;
   }
 
   /** Asks Slack with the key in memory. It throws no error of `fetch`, which can quote the key. */
@@ -208,10 +214,12 @@ export class SlackApp {
     const error = answer?.ok === false ? answer.error : null;
     if (res.status === 429 || error === 'ratelimited') throw fail({ kind: 'paused', until: Date.now() + pauseOf(res) });
     if (error !== null && Object.hasOwn(KINDS, error)) throw fail({ kind: KINDS[error] });
+    const isOk = res.ok && answer?.ok;
     const missing = missingIn(res);
-    if (missing?.length && (answer?.ok || error === 'missing_scope')) throw fail({ kind: 'scopes', missing });
+    if (missing?.length && (isOk || error === 'missing_scope')) throw fail({ kind: 'scopes', missing });
+    if (error !== null) throw fail({ kind: 'unknown', error: PLAIN_ERROR.test(error) ? error : null });
     const { data: owner } = Owner.safeParse(body);
-    if (!answer?.ok || !missing || !owner) throw fail({ kind: 'silent' });
+    if (!isOk || !missing || !owner) throw fail({ kind: 'silent' });
     return owner;
   }
 }

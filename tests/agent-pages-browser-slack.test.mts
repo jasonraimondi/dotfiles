@@ -7,6 +7,7 @@ import { type Behaviour, fakeClaude, quietDay, shopDay, SUPPORT } from './fake-c
 import { answer, fakeSlack, SCOPES } from './fake-slack.mts';
 import { type Browser, chrome, cleanUp, focused, type Page, questions, startBrowser, startPages, until, workstream } from './page-harness.mts';
 
+const WORKS = /^Works, as robin in Lantern and Fern\. This is the key that was in 1Password on [A-Z][a-z]+ \d+(,| at) \d+:\d\d [AP]M\. If you changed it since, turn Slack off in every repository and on again/;
 const NOTHING = /[Nn]othing waits/;
 const text = (page: Page) => page.eval(() => (document.querySelector('.inbox') as HTMLElement).innerText);
 const button = (page: Page) => page.texts('.top button');
@@ -124,7 +125,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const status = (tab: Page) => tab.texts('#slack-app [role=status]');
     const press = (tab: Page) => tab.texts('#slack-app button');
     await until(() => press(page), ['Check the key']);
-    assert.match((await status(page))[0], /^Not checked since the pages started/);
+    assert.match((await status(page))[0], /^The pages hold no key now/);
     await page.eval(() => { dispatchEvent(new Event('focus')); });
     await page.idle();
     assert.deepEqual(slackApp.prompts(), []);
@@ -140,7 +141,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const lost = page.fault('api/app', 'lost-request');
     await lost.hit();
     slackApp.unlock();
-    for (const tab of [page, other]) await until(() => status(tab), ['Works, as robin in Lantern and Fern.']);
+    for (const tab of [page, other]) await until(async () => WORKS.test((await status(tab))[0]), true);
     assert.equal(slackApp.prompts().length, 1);
     assert.equal(await page.eval(() => document.activeElement?.textContent), 'Check again', 'the focus stays on the button');
 
@@ -177,7 +178,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await unheard.hit();
     await until(async () => /^Confirm with Touch ID/.test((await page.texts('#slack-app [role=status]'))[0]), true);
     slackApp.unlock();
-    await until(() => page.texts('#slack-app [role=status]'), ['Works, as robin in Lantern and Fern.']);
+    await until(async () => WORKS.test((await page.texts('#slack-app [role=status]'))[0]), true);
     slackApp.fault = answer({ ok: false, error: 'ratelimited' }, { 'retry-after': '3' }, 429);
     await page.click('#slack-app button');
     await until(async () => /^Slack asked for a pause until/.test((await page.texts('#slack-app [role=status]'))[0]), true);
@@ -185,7 +186,28 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await page.until(() => document.querySelector('#slack-app button')!.getAttribute('aria-disabled'), 'false');
     slackApp.fault = null;
     await page.click('#slack-app button');
-    await until(() => page.texts('#slack-app [role=status]'), ['Works, as robin in Lantern and Fern.']);
+    await until(async () => WORKS.test((await page.texts('#slack-app [role=status]'))[0]), true);
+  });
+
+  test('the settings say each refusal of Slack in plain words, and name an error only when its name is plain', async (t) => {
+    const { shop, slackApp } = await setUp(t);
+    const page = await openSettings(t, shop, { width: 320, touch: true });
+    await until(() => page.texts('#slack-app button'), ['Check the key']);
+    for (const [error, text] of [
+      ['not_authed', 'Slack does not take this key.'],
+      ['no_permission', 'Your Slack workspace does not let this app in.'],
+      ['two_factor_setup_required', 'Slack wants you to set up two-factor authentication for your account first.'],
+      ['org_login_required', 'Your Slack workspace is being moved into an organization. Check again when that is done.'],
+      ['internal_error', 'Slack has a fault of its own now. Check again later.'],
+      ['some_new_error', 'Slack refused with an error that the pages do not know: some_new_error.'],
+      ['<b>No</b>', 'Slack refused with an error that the pages do not know.'],
+      ['a'.repeat(80), `Slack refused with an error that the pages do not know: ${'a'.repeat(80)}.`],
+    ]) {
+      slackApp.fault = answer({ ok: false, error });
+      await page.click('#slack-app button');
+      await until(() => page.texts('#slack-app [role=status]'), [text]);
+    }
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
   });
 
   test('the settings where no repository is listed say where Slack and Linear can be set, and show no switch for them', async (t) => {

@@ -50,8 +50,8 @@ exec /bin/cat '${keyFile}'`);
     /** Lets each `op` from now on wait for a finger, until `unlock()`. */
     lock: () => writeFileSync(locked, ''),
     unlock: () => rmSync(locked, { force: true }),
-    /** Each time that `op` ran. */
-    prompts: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : []).map((line) => {
+    /** Each time that `op` ran. The file can be there before its line is, so only whole lines count. */
+    prompts: () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').slice(0, -1) : []).map((line) => {
       const [, pid, args] = line.match(/^(\d+) (.*)$/)!;
       return { pid: Number(pid), args };
     }),

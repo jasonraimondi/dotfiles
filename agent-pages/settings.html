@@ -188,18 +188,22 @@ let slackAppTurn = 0;
 let isPressed = false;
 
 const SLACK_APP = {
-  unchecked: () => 'Not checked since the pages started. The check asks for your finger on the Mac.',
+  unchecked: () => 'The pages hold no key now. The check asks for your finger on the Mac.',
   confirming: () => 'Confirm with Touch ID on the Mac. 1Password asks there now, and the check ends by itself after 2 minutes.',
   asking: () => 'Asking Slack about the key…',
-  works: ({ user, team }) => `Works, as ${user} in ${team}.`,
+  works: ({ user, team, readAt }) => `Works, as ${user} in ${team}. This is the key that was in 1Password on ${dayAndTime(readAt)}. If you changed it since, turn Slack off in every repository and on again, so that the next check reads the new one.`,
 };
 const SLACK_APP_PROBLEMS = {
   unconfirmed: () => 'Nobody confirmed on the Mac in time, so there is no key.',
   unreadable: ({ keyAt }) => `1Password gave no key: it was not confirmed on the Mac, or 1Password is not running there with its CLI integration on, or the vault Private has no ${keyAt}.`,
   expires: () => 'This key runs out after a few hours, so it is not used. A key that lasts begins with xoxp-.',
   wrongKind: () => 'This is not the key that the pages need. Copy the “User OAuth Token” of your Slack app, which begins with xoxp-.',
-  refused: () => 'Slack no longer takes this key.',
+  refused: () => 'Slack does not take this key.',
   denied: () => 'Your Slack workspace does not let this app in.',
+  twoFactor: () => 'Slack wants you to set up two-factor authentication for your account first.',
+  moving: () => 'Your Slack workspace is being moved into an organization. Check again when that is done.',
+  down: () => 'Slack has a fault of its own now. Check again later.',
+  unknown: ({ error }) => (error ? `Slack refused with an error that the pages do not know: ${error}.` : 'Slack refused with an error that the pages do not know.'),
   scopes: () => 'The key works, but your Slack app lacks these User Token Scopes. Add them and reinstall the app:',
   paused: ({ until }) => `Slack asked for a pause until ${time(until)}.`,
   silent: () => 'Slack gave no answer that can be read.',
@@ -267,6 +271,7 @@ let changes = Promise.resolve();
 let left = 0;
 
 const time = (at) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const dayAndTime = (at) => new Date(at).toLocaleString(undefined, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const PROBLEMS = {
   silent: () => 'Linear does not answer.',
   paused: ({ until }) => `Linear asked for a pause until ${time(until)}.`,

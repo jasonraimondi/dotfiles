@@ -29,14 +29,14 @@ const scratch = (t: TestContext) => {
 };
 
 /** The app in this process, with a fake Slack and a fake 1Password, and all that it printed. */
-async function setUp(t: TestContext, limitMs?: number) {
+async function setUp(t: TestContext) {
   const slack = await fakeSlack(t, scratch(t));
   const env = { ...slack.env, OP_SERVICE_ACCOUNT_TOKEN: 'inherited-token', OP_CONNECT_HOST: 'inherited-host', OP_CONNECT_TOKEN: 'inherited' };
   const before = Object.keys(env).map((name) => [name, process.env[name]] as const);
   Object.assign(process.env, env);
   const printed: string[] = [];
   for (const name of ['log', 'error', 'warn'] as const) t.mock.method(console, name, (...args: unknown[]) => { printed.push(args.map(String).join(' ')); });
-  const app = new SlackApp(limitMs);
+  const app = new SlackApp();
   t.after(() => {
     app.stop();
     for (const [name, value] of before) {
@@ -65,6 +65,23 @@ test('a key that works says whose it is, and one finger is enough for the run of
   assert.doesNotMatch(JSON.stringify(app.view()), /FAKE/);
 });
 
+test('a key that works says when it was read, and is read anew after a stop', async (t) => {
+  const { slack, app, checked } = await setUp(t);
+  const readAt = Date.parse('2026-03-04T10:40:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: readAt });
+  const read = async () => {
+    const view = await checked();
+    return [view.kind, 'readAt' in view && view.readAt, slack.prompts().length];
+  };
+  assert.deepEqual(await read(), ['works', readAt, 1]);
+  slack.setKey('xoxb-FAKE');
+  t.mock.timers.setTime(readAt + 60_000);
+  assert.deepEqual(await read(), ['works', readAt, 1], 'the key in memory, not the one in 1Password');
+  app.stop();
+  assert.equal(app.view().kind, 'unchecked');
+  assert.equal((await checked()).kind, 'wrongKind');
+});
+
 test('the key comes from the vault of the user, without the token that the agents use', async (t) => {
   const { slack, checked } = await setUp(t);
   await checked();
@@ -87,10 +104,19 @@ test('two presses at once cause one prompt, and the page says that it waits for 
   assert.deepEqual([slack.prompts().length, slack.asked.length], [1, 1]);
 });
 
-test('a prompt that nobody answers ends after the limit with its process, and can be asked again', async (t) => {
-  const { slack, app, kind, checked } = await setUp(t, 400);
+test('a prompt that nobody answers ends after 2 minutes with its process, and can be asked again', async (t) => {
+  const { slack, app, kind, checked } = await setUp(t);
   slack.lock();
-  assert.equal((await checked()).kind, 'unconfirmed');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  app.check();
+  // `until` would wait with the clock that stands still.
+  while (!slack.prompts().length) await new Promise(setImmediate);
+  t.mock.timers.tick(119_999);
+  await new Promise(setImmediate);
+  assert.equal(kind(), 'confirming');
+  t.mock.timers.tick(1);
+  t.mock.timers.reset();
+  await until(kind, 'unconfirmed');
   assert.equal(app.view().canCheck, true);
   const [{ pid }] = slack.prompts();
   await until(() => isAlive(pid), false);
@@ -139,7 +165,9 @@ test('the scopes that are missing are named', async (t) => {
 
 for (const [error, kind] of [
   ['invalid_auth', 'refused'], ['token_revoked', 'refused'], ['account_inactive', 'refused'], ['token_expired', 'expires'],
-  ['access_denied', 'denied'], ['team_access_not_granted', 'denied'], ['not_allowed_token_type', 'wrongKind'], ['internal_error', 'silent'],
+  ['not_authed', 'refused'], ['access_denied', 'denied'], ['team_access_not_granted', 'denied'], ['no_permission', 'denied'], ['ekm_access_denied', 'denied'],
+  ['two_factor_setup_required', 'twoFactor'], ['org_login_required', 'moving'], ['team_added_to_org', 'moving'],
+  ['not_allowed_token_type', 'wrongKind'], ['invalid_arguments', 'unknown'], ['internal_error', 'down'], ['service_unavailable', 'down'],
 ] as const) {
   test(`${error} of Slack shows as ${kind}, and a key that Slack does not take is read again`, async (t) => {
     const { slack, checked, printed } = await setUp(t);
@@ -148,9 +176,29 @@ for (const [error, kind] of [
     assert.deepEqual(printed, [`slack app: ${kind}, status 200`]);
     slack.fault = null;
     assert.equal((await checked()).kind, 'works');
-    assert.equal(slack.prompts().length, kind === 'silent' ? 1 : 2);
+    assert.equal(slack.prompts().length, kind === 'down' ? 1 : 2);
   });
 }
+
+test('an error that nobody knows shows its name only when it is a plain one', async (t) => {
+  const { slack, checked } = await setUp(t);
+  for (const [error, shown] of [['some_new_error', 'some_new_error'], [`no ${KEY}`, null], ['<b>no</b>', null], ['', null], ['a'.repeat(81), null], ['toString', null]] as const) {
+    slack.fault = answer({ ok: false, error });
+    const view = await checked();
+    assert.deepEqual([view.kind, 'error' in view && view.error], ['unknown', shown]);
+  }
+});
+
+test('a refusal by name counts with any status, and a yes only with a good one', async (t) => {
+  const { slack, checked } = await setUp(t);
+  const yes = { ok: true, user: 'robin', team: 'Shop' };
+  slack.fault = answer(yes, { 'x-oauth-scopes': SCOPES.join(',') }, 500);
+  assert.equal((await checked()).kind, 'silent');
+  slack.fault = answer(yes, { 'x-oauth-scopes': 'identify' }, 500);
+  assert.equal((await checked()).kind, 'silent');
+  slack.fault = answer({ ok: false, error: 'invalid_auth' }, {}, 401);
+  assert.equal((await checked()).kind, 'refused');
+});
 
 test('an answer that is not known is never taken for a key that works', async (t) => {
   const { slack, checked } = await setUp(t);
@@ -172,10 +220,12 @@ test('a pause that Slack asks for is kept', async (t) => {
   assert.deepEqual([view.kind, 'until' in view && view.until, view.canCheck, view.askAgainIn], ['paused', Date.now() + 30_000, false, 30_000]);
   app.check();
   assert.equal(app.view().kind, 'paused');
+  app.stop();
+  assert.equal(app.view().canCheck, false, 'also when Slack was off meanwhile');
   t.mock.timers.setTime(Date.now() + 30_000);
   slack.fault = null;
   assert.equal((await checked()).kind, 'works');
-  assert.deepEqual([slack.asked.length, slack.prompts().length], [2, 1]);
+  assert.deepEqual([slack.asked.length, slack.prompts().length], [2, 2]);
 });
 
 test('turned off while it waits, the prompt ends and nothing comes of it', async (t) => {
@@ -309,12 +359,28 @@ test('while the finger is awaited the server answers at once, each tenant sees i
   assert.equal(slack.prompts().length, 1);
 });
 
+test('a key that works stays while one tenant has Slack on, and is forgotten once it is off in all of them', async (t) => {
+  const { slack, shop, atlas, turn, app, press } = await setUpServer(t);
+  await turn(shop, true);
+  await turn(atlas, true);
+  await press();
+  await until(async () => (await app()).body.kind, 'works');
+  await turn(shop, false);
+  assert.equal((await app(atlas)).body.kind, 'works');
+  await turn(atlas, false);
+  await turn(shop, true);
+  assert.equal((await app()).body.kind, 'unchecked');
+  await press();
+  await until(async () => (await app()).body.kind, 'works');
+  assert.equal(slack.prompts().length, 2);
+});
+
 test('the key is in no file, no route and nothing that Claude gets, also after a failed call', async (t) => {
   const { folder, slack, claude, pages, root, shop, send, turn, app, press } = await setUpServer(t);
   await turn(shop, true);
   slack.fault = answer({ ok: false, error: 'internal_error' });
   await press();
-  await until(async () => (await app()).body.kind, 'silent');
+  await until(async () => (await app()).body.kind, 'down');
   slack.fault = null;
   await press();
   await until(async () => (await app()).body.kind, 'works');
