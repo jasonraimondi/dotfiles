@@ -1,6 +1,6 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
 import { draftText } from '../answer.mjs';
-import { TICKET_WARNING } from '../linear.mts';
+import { ticketWarning } from '../linear.mts';
 import { pictureLines } from '../pictures.mts';
 import { attachmentLines, written } from '../written.mts';
 import {
@@ -118,7 +118,7 @@ export function submissionLog(answered: Answered): string {
     const { ticket } = message;
     out.push(
       `### Message on ${name}`, '', `- Mode: ${message.mode}${message.size ? `, ${message.size}` : ''}`,
-      ...(ticket ? [`- Ticket: ${ticket.id}, ${ticket.url}. ${TICKET_WARNING}`] : []),
+      ...(ticket ? [`- Ticket: ${ticket.id}, ${'url' in ticket ? ticket.url : ticket.file}. ${ticketWarning(ticket)}`] : []),
       ...written('Text', message.text), ...attachmentLines(message.attachments), '',
     );
   }

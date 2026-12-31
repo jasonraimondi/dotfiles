@@ -12,6 +12,7 @@ import { repositoryLinks } from './github.mts';
 import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { Linear } from './linear.mts';
+import { ticketFolder } from './local-tickets.mts';
 import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
@@ -399,10 +400,14 @@ export async function serve(pages: Page[]): Promise<void> {
       switch (`${req.method} ${rest}`) {
         case 'GET api/linear':
           break;
-        case 'POST api/linear':
-          await linear.choose(key, await readJsonBody(req));
+        case 'POST api/linear': {
+          const body = await readJsonBody(req);
+          // It throws while the notebook, where these tickets live, is not known.
+          if (body.isLocal === true) ticketFolder(key);
+          await linear.choose(key, body);
           tabs.linksChanged();
           break;
+        }
         case 'POST api/linear/check':
           await linear.check();
           break;

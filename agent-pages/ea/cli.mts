@@ -20,6 +20,8 @@ import { HttpError } from '../http.mts';
 import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
+import { readTickets, STATES } from '../local-tickets.mts';
+import { isLocal } from '../linear.mts';
 import { parseBrief, unaskedWaits } from './brief.mts';
 import { readEntries } from './conversation.mts';
 import { Caller, claimHandover, claimInPlace, claimOutcome, nextOfHandover, placeOf, readHandover, refusalFor, takeDesk, takenOf, takerFrom } from './handover.mts';
@@ -39,6 +41,7 @@ import {
   newestDesk,
   requireSubmission,
   takeApproval,
+  tenantOfDesk,
 } from './server.mts';
 import { claimStars, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
@@ -87,6 +90,17 @@ const USAGE = `usage:
       "argsFile" with all arguments of linear issue create, and only once for
       each approval, because a create whose reply was lost can have made the
       ticket. After that it says how to look for it.
+  ea-page tickets [<dir>]
+      Print one line per open ticket on this Mac for the repository of the desk
+      <dir>, or of the working directory: number, state, title as JSON, file.
+  ea-page make-ticket <dir> <workstream> <file>
+      Make a ticket on this Mac from the idea with that id, and print its number
+      and its file. The first line of <file> is the title and the rest, which
+      can be empty, your text. The words of the user go in by themselves. An idea
+      that has a ticket gets that one again, so a second try is safe.
+  ea-page move-ticket <dir> <number> <state> ["<line>"]
+      Set the state of a ticket on this Mac: ${STATES.map((state) => `"${state}"`).join(', ')}.
+      <line> goes into its history, also when the state stays.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -150,6 +164,18 @@ function currentTenantDesk(): string {
 const whoAmI = () => ({ pid: claudePid(), start: process.env.EA_HANDOVER });
 const caller = () => new Caller(claudePid(), process.env.EA_HANDOVER);
 
+/** The numbers of the open tickets on this Mac, for a repository that keeps them there. */
+function openTickets(dir: string): string[] {
+  const tenant = tenantOfDesk(dir);
+  if (!tenant || !isLocal(tenantKey(tenant))) return [];
+  try {
+    return readTickets(tenantKey(tenant)).open.map(({ number }) => number);
+  } catch (err) {
+    console.error(`warning: ${(err as Error).message}`);
+    return [];
+  }
+}
+
 function next(args: string[]): number {
   if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
   const dir = args.length === 1 ? deskDir(args[0]) : currentTenantDesk();
@@ -160,7 +186,7 @@ function next(args: string[]): number {
   if (placeOf(dir, me) === 'asked') Object.assign(facts, { parallel: false, starred: [] });
   if (facts.parallel && !handover.alone) noteSaid(dir);
   if (!handover.alone) noteStarsSaid(dir, facts.starred);
-  console.log(nextLines(facts, liveWaiters(dir), handover).join('\n'));
+  console.log(nextLines({ ...facts, tickets: openTickets(dir) }, liveWaiters(dir), handover).join('\n'));
   return 0;
 }
 
@@ -221,6 +247,34 @@ async function progress(args: string[]): Promise<number> {
 async function fold(args: string[]): Promise<number> {
   const [dir, workstream, into] = positional(args, 3);
   return write(dir, { kind: 'fold', workstream, into });
+}
+
+function tickets(args: string[]): number {
+  if (args.length > 1) throw new UsageError('expected 0 or 1 argument(s)');
+  const tenant = args.length ? tenantOfDesk(deskDir(args[0])) : tenantOf(process.cwd());
+  if (!tenant) throw new Error('this desk belongs to no repository, so it has no tickets');
+  const { open, damaged } = readTickets(tenantKey(tenant));
+  for (const { number, state, title, file } of open) console.log([number, state, JSON.stringify(title), file].join('\t'));
+  for (const { name, why } of damaged) console.error(`warning: cannot read the ticket ${name}: ${why}`);
+  return 0;
+}
+
+async function sendTicket(dir: string, ticket: Record<string, unknown>): Promise<number> {
+  const { number, state, title, file } = await call(await ensureServer(), 'ea/api/ticket', { dir: deskDir(dir), agentPane: detectPane(process.env), ...whoAmI(), ...ticket });
+  console.log([number, state, JSON.stringify(title), file].join('\t'));
+  return 0;
+}
+
+async function makeTicket(args: string[]): Promise<number> {
+  const [dir, workstream, file] = positional(args, 3);
+  const [title, ...text] = readFileSync(file, 'utf8').trim().split('\n');
+  return sendTicket(dir, { workstream, title, text: text.join('\n').trim() });
+}
+
+async function moveTicket(args: string[]): Promise<number> {
+  if (args.length !== 3 && args.length !== 4) throw new UsageError('expected 3 or 4 argument(s)');
+  const [dir, number, state, text] = args;
+  return sendTicket(dir, { number, state, text });
 }
 
 function approved(args: string[]): number {
@@ -405,4 +459,7 @@ async function open(args: string[]): Promise<number> {
   return 0;
 }
 
-await runCli('ea-page', USAGE, { next, brief, reply, progress, fold, approved, wait, handover, close, log, list, open });
+await runCli('ea-page', USAGE, {
+  next, brief, reply, progress, fold, approved, tickets, 'make-ticket': makeTicket, 'move-ticket': moveTicket,
+  wait, handover, close, log, list, open,
+});

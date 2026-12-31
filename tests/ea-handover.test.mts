@@ -403,6 +403,7 @@ async function served(t: TestContext, more: Partial<Handover> = {}) {
     ['entry', { kind: 'message', workstream: 'api', text: 'Hello.' }],
     ['entry', { kind: 'progress', workstream: 'api', text: 'Reading' }],
     ['entry', { kind: 'fold', workstream: 'request-1', into: 'api' }],
+    ['ticket', { number: 'MAC-1', state: 'Done' }],
   ].map(([path, body]) => () => post(path as string, { ...body as object, pid: agent.pid, start: agent.start, agentPane: pane(agent.terminal) }));
   return { pages, url, dir, tenant, old, hand, post, writes };
 }

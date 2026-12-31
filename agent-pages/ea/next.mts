@@ -20,6 +20,8 @@ export type DeskFacts = {
   parallel: boolean;
   /** The ids of the workstreams and new requests that he starred. A star rests while its workstream is done. */
   starred: string[];
+  /** The numbers of the open tickets on this Mac. */
+  tickets?: string[];
   /** Path to the latest brief JSON file when a brief exists on the desk. */
   latestBrief?: string;
   /** In the order of the brief, each with its workstream and the texts of the unfinished tasks it comes after. */
@@ -47,7 +49,7 @@ const what = ({ n, message }: Submission) =>
  * before the work, because another session may already be doing it.
  */
 export function nextLines(
-  { unread, unhandled, open, vetoable, drafts, requests, saved, parallel, starred, latestBrief, tasks }: DeskFacts,
+  { unread, unhandled, open, vetoable, drafts, requests, saved, tickets, parallel, starred, latestBrief, tasks }: DeskFacts,
   waiters: LiveWaiter[],
   handover: { alone: boolean; lines: string[] } = { alone: false, lines: [] },
 ): string[] {
@@ -93,6 +95,7 @@ export function nextLines(
   );
   if (saved) lines.push(`note ${saved} ${saved === 1 ? 'idea' : 'ideas'} the user saved for later on this desk`);
   if (lines.length === 0 && !drafts) lines.push('note nothing to do');
+  if (tickets?.length) lines.push(`note ${tickets.length} open ${tickets.length === 1 ? 'ticket' : 'tickets'} on this Mac, ${tickets.join(', ')}: ea-page tickets <desk> prints ${tickets.length === 1 ? 'it' : 'them'}`);
   if (parallel) lines.push(`note "Work in parallel" is on: at most ${MOST_AT_ONCE} tasks in work at once. It approves no task, merge, install or message`);
   if (starred.length) lines.push(`note he starred ${starred.join(', ')}: start the tasks there first. A star approves nothing and stops nothing that runs`);
   if (vetoable) lines.push(`note ${vetoable} ${vetoable === 1 ? 'decision' : 'decisions'} the user can still veto`);

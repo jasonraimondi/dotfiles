@@ -23,7 +23,8 @@ import {
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
-import { isTicketNumber, TICKET_WARNING, ticketRef, type TicketRef } from '../linear.mts';
+import { isLocal, isTicketNumber, ticketRef, type TicketRef, ticketWarning } from '../linear.mts';
+import { hasTicket, kindOf, type LocalTicket, makeTicket, moveTicket, readTickets, ticketText } from '../local-tickets.mts';
 import { hasHidden, isEdit } from '../message.mjs';
 import { offers, readTicket } from '../new-ticket.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -739,6 +740,8 @@ function waitingOn(dir: string, brief = safeCurrentBrief(dir)?.brief): number {
 export const newestDesk = (tenant: string): string | null =>
   shownDesks(tenant).at(-1)?.dir ?? null;
 
+export const tenantOfDesk = (dir: string): string | undefined => desks()[deskId(dir)]?.tenant;
+
 /** What `list` prints for each desk of a tenant, the one with the newest brief last. */
 export const listDesks = (tenant: string) =>
   shownDesks(tenant).map(({ dir }) => {
@@ -1057,7 +1060,7 @@ const parseTicket = ({ ticket }: Record<string, unknown>): string | undefined =>
  * Stores one message as a submission. A page that did not get the answer sends the same `key` again, and two devices
  * that start the same ticket with the same words make one message. Other words are refused, so that they are not lost.
  */
-const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket, canMakeTicket = false) => {
+const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: FindTicket, kind?: TicketKind) => {
   const key = parseKey(body);
   const messages = messagesIn(dir);
   const known = messages.find((m) => m.key === key);
@@ -1077,17 +1080,20 @@ const sendMessage = (dir: string, body: Record<string, unknown>, findTicket: Fin
   const workstream = typeof body.workstream === 'string' ? folded[body.workstream] ?? body.workstream : body.workstream;
   const message = parseMessage(dir, { ...body, workstream }, { n, known: ids, messages, ticket });
   if (message.size) {
-    if (!canMakeTicket) throw new HttpError(409, 'this repository makes no tickets in Linear');
+    if (!kind) throw new HttpError(409, 'this repository makes no tickets in Linear');
     const idea = saved.find((idea) => idea.workstream === message.workstream);
     if (!idea) throw new HttpError(409, 'this idea is no longer under Saved for later');
     if (idea.asked) return { n: idea.asked, workstream: message.workstream };
   }
+  const wish = kind === 'local'
+    ? `He asks for a new ticket on this Mac from this idea, and for nothing else: a ${message.size} one. It needs no approval. Make it with ea-page make-ticket. `
+    : `He asks for the draft of a new Linear ticket from this idea, and for nothing else: a ${message.size} one. Create nothing before he approves the draft. `;
   const submission: Submission = {
     submittedAt: new Date().toISOString(),
     notes: '',
     workstreams: [],
     message,
-    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. ${ticket ? `With it he starts work on the Linear ticket ${ticket.id}. ${TICKET_WARNING} ` : ''}${message.size ? `He asks for the draft of a new Linear ticket from this idea, and for nothing else: a ${message.size} one. Create nothing before he approves the draft. ` : ''}To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not have the mode ${message.mode}, read the skill again before you change anything.`,
+    howToAnswer: `The user wrote this message on the brief page. It answers no item of the brief. ${ticket ? `With it he starts work on the ${'url' in ticket ? `Linear ticket ${ticket.id}` : `ticket ${ticket.id} on this Mac, ${ticket.file}`}. ${ticketWarning(ticket)} ` : ''}${message.size ? wish : ''}To answer it there, write Markdown to a file and run ea-page reply ${shellQuote(dir)} ${message.workstream} <file> --handled ${n}. The ea-page skill says what each mode allows. If your copy of the skill does not have the mode ${message.mode}, read the skill again before you change anything.`,
   };
   writeJson(join(folder, `${n}.json`), { brief: current.n, key, submission });
   return { n, workstream: message.workstream };
@@ -1158,7 +1164,7 @@ function makeDesk(tenant: string): string {
 }
 
 /** Answers for the page of a tenant that has no brief yet. Its first message makes the desk. */
-async function handleNewDesk({ req, res, site }: Request, id: string, path: string): Promise<void> {
+async function handleNewDesk({ req, res, query, site }: Request, id: string, path: string): Promise<void> {
   const key = id.slice(NEW_DESK.length);
   const tenant = site.tenants().find((t) => tenantKey(t) === key);
   if (!tenant || !canBegin(tenant)) return sendText(res, 404, 'no such desk');
@@ -1178,12 +1184,15 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
         n: 0, title: nameOfKey(key), summary: 'There is no brief for this repository yet. Your first message makes one.',
         workstreams: [], notes: '', drafts: {}, sent: {}, undone: {}, contexts: {}, offBrief: [], saved: [], folded: {},
         maxMessage: MAX_TEXT, now: Date.now(), unread: null, related: {},
+        ...(ticketKind(site, tenant) === 'local' && { isLocal: true }),
         links: { message: { href: `${at}api/message`, method: 'POST' }, ...ticketsLink(site, tenant, `${at}api/`) } satisfies Links,
       });
     case 'GET api/tickets':
       return sendTickets(res, site, tenant, id, `${at}api/`);
     case 'POST api/tickets/refresh':
       return sendTickets(res, site, tenant, id, `${at}api/`, { refresh: true });
+    case 'GET api/ticket':
+      return sendTicket(res, tenant, query.get('number'));
     case 'POST api/message': {
       const body = await readJsonBody(req);
       parseKey(body);
@@ -1208,17 +1217,57 @@ async function handleNewDesk({ req, res, site }: Request, id: string, path: stri
   }
 }
 
-/** The link to the tickets of a tenant, which only a tenant with Linear on has. `at` is where the API of its page is. */
-const ticketsLink = ({ linear }: Site, tenant: string | undefined, at: string): Links =>
-  tenant && linear.isOn(tenantKey(tenant)) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
+/** Where the tickets of a tenant are, or nothing for one that uses none. */
+type TicketKind = 'linear' | 'local';
+function ticketKind({ linear }: Site, tenant: string | undefined): TicketKind | undefined {
+  if (!tenant) return;
+  const key = tenantKey(tenant);
+  return linear.isOn(key) ? 'linear' : isLocal(key) ? 'local' : undefined;
+}
+
+/** The link to the tickets of a tenant, which only a tenant that uses tickets has. `at` is where the API of its page is. */
+const ticketsLink = (site: Site, tenant: string | undefined, at: string): Links =>
+  ticketKind(site, tenant) ? { tickets: { href: `${at}tickets`, method: 'GET' } } : {};
+
+/** The numbers without those of tickets on this Mac, which a brief can still name after he changed the setting. */
+const ofLinear = (key: string, numbers?: string[]) => numbers?.filter((number) => !hasTicket(key, number));
 
 const ticketsIn = (dir: string): string[] => currentBrief(dir)?.brief.workstreams.flatMap(ticketsOf) ?? [];
 
+/** Sends the tickets on this Mac as they are now, in the form of those of Linear. Nothing in them is as old as an answer of Linear can be. */
+function sendLocalTickets(res: ServerResponse, root: string, tenant: string, at: string, linked: string[] = []): void {
+  const start = { href: `${at}message`, method: 'POST' as const };
+  const shown = (ticket: LocalTicket) => ({ number: ticket.number, state: ticket.state, url: `${at}ticket?${new URLSearchParams({ number: ticket.number })}` });
+  let found: ReturnType<typeof readTickets> | null = null;
+  let trouble = '';
+  try {
+    found = readTickets(tenantKey(tenant));
+  } catch (err) {
+    trouble = `The tickets cannot be read: ${(err as Error).message}.`;
+  }
+  sendJson(res, {
+    isLocal: true, teams: [], readAt: null, now: Date.now(), trouble,
+    damaged: found?.damaged.map(({ name }) => name) ?? [],
+    tickets: found?.open.map((ticket) => ({ ...shown(ticket), title: ticket.title, isStarted: ticket.state === 'In Progress', links: { start } satisfies Links })) ?? null,
+    linked: found?.all.filter(({ number }) => linked.includes(number)).map((ticket) => ({ ...shown(ticket), type: kindOf(ticket) })) ?? [],
+    links: { settings: { href: `${root}${tenantPath(tenant)}settings`, method: 'GET' } } satisfies Links,
+  });
+}
+
+/** Sends one ticket on this Mac to read, also a closed one. */
+function sendTicket(res: ServerResponse, tenant: string | undefined, number: string | null): void {
+  const ticket = tenant && readTickets(tenantKey(tenant)).all.find((ticket) => ticket.number === number);
+  if (!ticket) throw new HttpError(404, 'no such ticket, or its file cannot be read');
+  sendText(res, 200, ticketText(ticket), { 'cache-control': 'no-store' });
+}
+
 /** Sends what the server knows now of the tickets of a tenant. The page `id` hears when there is more. */
-function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string | undefined, id: string, at: string, asks: { refresh?: boolean; linked?: string[] } = {}): void {
+function sendTickets(res: ServerResponse, site: Site, tenant: string | undefined, id: string, at: string, asks: { refresh?: boolean; linked?: string[] } = {}): void {
+  const { linear, root } = site;
   const key = tenant && tenantKey(tenant);
+  if (key && ticketKind(site, tenant) === 'local') return sendLocalTickets(res, root, tenant, at, asks.linked);
   if (!key || !linear.isOn(key)) throw new HttpError(404, 'Linear is off here');
-  const { canRefresh, tickets, ...list } = linear.tickets(key, id, asks);
+  const { canRefresh, tickets, ...list } = linear.tickets(key, id, { ...asks, linked: ofLinear(key, asks.linked) });
   const start = { href: `${at}message`, method: 'POST' as const };
   sendJson(res, {
     ...list,
@@ -1230,8 +1279,14 @@ function sendTickets(res: ServerResponse, { linear, root }: Site, tenant: string
   });
 }
 
-function findTicket({ linear }: Site, tenant: string | undefined, id: string, number: string): TicketRef {
+function findTicket(site: Site, tenant: string | undefined, id: string, number: string): TicketRef {
+  const { linear } = site;
   const key = tenant && tenantKey(tenant);
+  if (key && ticketKind(site, tenant) === 'local') {
+    const local = readTickets(key).open.find((ticket) => ticket.number === number);
+    if (!local) throw new HttpError(409, `${number} is not in your list of tickets now`);
+    return { id: number, file: local.file };
+  }
   if (!key || !linear.isOn(key)) throw new HttpError(409, 'Linear is off here');
   const { tickets, isReading } = linear.tickets(key, id);
   const listed = tickets?.find((ticket) => ticket.number === number);
@@ -1246,12 +1301,11 @@ function followPosted({ linear }: Site, id: string, dir: string, handled: number
   const { tenant } = desks()[id];
   const key = tenant && tenantKey(tenant);
   const isPosted = () => handled.some((n) => readSubmission(dir, n).submission.workstreams.some((ws) => ws.answers.some((a) => a.approved)));
-  if (key && linear.isOn(key) && isPosted()) linear.tickets(key, id, { refresh: true, linked: ticketsIn(dir) });
+  if (key && linear.isOn(key) && isPosted()) linear.tickets(key, id, { refresh: true, linked: ofLinear(key, ticketsIn(dir)) });
 }
 
-/** Stores what the EA writes in a conversation. */
-const writeEntry = async (site: Site, req: Request['req']) => {
-  const body = await readJsonBody(req);
+/** The desk on which an agent writes, or throws. */
+function deskOf(body: Record<string, unknown>) {
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir) || !existsSync(body.dir)) {
     throw new HttpError(400, '"dir" must be the absolute path of a desk');
   }
@@ -1259,8 +1313,39 @@ const writeEntry = async (site: Site, req: Request['req']) => {
   const dir = desks()[id]?.dir;
   const current = dir && currentBrief(dir);
   if (!dir || !current) throw new HttpError(404, 'no such desk: push a brief first');
-  const agentPane = parseAgentPane(body.agentPane);
   requirePlace(dir, body);
+  return { id, dir, current };
+}
+
+/** Makes the ticket on this Mac that an idea asks for, or moves one. The server alone writes them, so that the open pages hear of it. */
+const writeTicket = async (site: Site, req: Request['req']) => {
+  const body = await readJsonBody(req);
+  const { id, dir } = deskOf(body);
+  const { tenant } = desks()[id];
+  if (!tenant) throw new HttpError(409, 'this desk belongs to no repository, so it has no tickets');
+  const agentPane = parseAgentPane(body.agentPane);
+  const key = tenantKey(tenant);
+  const { workstream, number, title, text } = body;
+  let ticket: LocalTicket;
+  if (number !== undefined) {
+    ticket = moveTicket(key, String(number), body.state, text);
+  } else {
+    if (ticketKind(site, tenant) !== 'local') throw new HttpError(409, 'Tickets is not set to On this Mac for this repository, so nothing was made');
+    const idea = messagesIn(dir).find(({ message }) => message.workstream === workstream)?.message;
+    if (!idea) throw new HttpError(404, `the user wrote no request or idea ${String(workstream)} on this desk`);
+    ticket = makeTicket(key, { title, text, words: idea.text, attachments: idea.attachments, from: `${id}/${idea.workstream}` });
+  }
+  recordPane(dir, agentPane);
+  recordFirstWrite(dir, agentPane?.id, callerOf(body));
+  for (const desk of shownDesks(key)) site.tabs.send(desk.id, { kind: 'tickets' });
+  return { number: ticket.number, state: ticket.state, title: ticket.title, file: ticket.file };
+};
+
+/** Stores what the EA writes in a conversation. */
+const writeEntry = async (site: Site, req: Request['req']) => {
+  const body = await readJsonBody(req);
+  const { id, dir, current } = deskOf(body);
+  const agentPane = parseAgentPane(body.agentPane);
   const handled = parseHandled(dir, body.handled);
   const { ids } = conversationsIn(dir, current.brief);
   appendEntry(dir, parseEntry(body, {
@@ -1506,7 +1591,8 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const agentPane = desks()[id]?.agentPane;
   const ofWorkstream = (path: string, ws: { id: string }) => `${at}${path}?${new URLSearchParams({ workstream: ws.id })}`;
   const post = (path: string) => ({ href: at + path, method: 'POST' as const });
-  const linearLinks = ticketsLink(site, desks()[id]?.tenant, at);
+  const { tenant } = desks()[id] ?? {};
+  const ticketLinks = ticketsLink(site, tenant, at);
   // An older server drops the kinds of answer it does not know, so the page offers each only when it finds its link.
   const links: Links = {
     draft: post('draft'), edit: post('draft'), explain: post('draft'), veto: post('draft'),
@@ -1514,8 +1600,8 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     dismiss: post('dismiss'), parallel: post('parallel'), star: post('star'),
     ea: { href: `${at}ea`, method: 'GET' }, start: post('start'),
     ...(agentPane && { focus: post('focus') }),
-    ...linearLinks,
-    ...(linearLinks.tickets && { makeTicket: post('message') }),
+    ...ticketLinks,
+    ...(ticketLinks.tickets && { makeTicket: post('message') }),
   };
   const after = unfinishedNeeds(current.brief);
   const terminals = current.brief.workstreams.flatMap((ws) => ws.sessions.map((s) => s.terminal));
@@ -1562,6 +1648,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
     saved: saved.map((idea) => ({ ...shownLine(idea), words: idea.words.map(shownLine) })),
     folded,
     ticketWork,
+    ...(ticketKind(site, tenant) === 'local' && { isLocal: true }),
     ...(lostLines && { lostLines }),
     maxMessage: MAX_TEXT,
     now: Date.now(),
@@ -1599,6 +1686,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     await writeEntry(site, req);
     return sendJson(res, { ok: true });
   }
+  if (req.method === 'POST' && path === 'api/ticket') return sendJson(res, await writeTicket(site, req));
   if (req.method === 'POST' && path === 'api/close') {
     const { dir, terminal } = await readJsonBody(req);
     const known = typeof dir === 'string' && existsSync(dir) ? deskId(dir) : '';
@@ -1645,6 +1733,8 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, { linked: ticketsIn(dir) });
     case 'POST api/tickets/refresh':
       return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, { refresh: true, linked: ticketsIn(dir) });
+    case 'GET api/ticket':
+      return sendTicket(res, desks()[id].tenant, query.get('number'));
     case 'GET api/unread':
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':
@@ -1693,7 +1783,8 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
     }
     case 'POST api/message': {
       const body = await readJsonBody(req);
-      const sent = sendMessage(dir, body, (number) => findTicket(site, desks()[id].tenant, id, number), 'tickets' in ticketsLink(site, desks()[id].tenant, at));
+      const { tenant: owner } = desks()[id];
+      const sent = sendMessage(dir, body, (number) => findTicket(site, owner, id, number), ticketKind(site, owner));
       tabs.send(id, { kind: 'conversation' });
       startFor(id, req, body);
       return sendJson(res, sent);
@@ -1725,7 +1816,7 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
 export const eaPage: Page = {
   name: 'Briefs',
   mount: MOUNT,
-  localOnly: ['api/push', 'api/entry', 'api/close', 'api/handover'],
+  localOnly: ['api/push', 'api/entry', 'api/ticket', 'api/close', 'api/handover'],
   run(tabs) {
     openTabs = tabs;
     setInterval(() => void launcher.askQuietOnes(), quietSeconds > 0 ? Math.min(QUIET_CHECK_MS, quietSeconds * 250) : QUIET_CHECK_MS).unref();

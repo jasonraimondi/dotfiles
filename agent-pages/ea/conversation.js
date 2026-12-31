@@ -10,7 +10,7 @@ const MODES = {
   build: { label: 'Build', hint: 'Starts the work, up to a draft PR. It asks before a merge.' },
   later: { label: 'Save for later', hint: 'Your EA puts it in the backlog. Start it when you want.' },
   ticket: { label: 'Make a ticket' },
-  plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.' },
+  plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.', localHint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built.' },
 };
 const TICKET_MODES = ['plan', 'build', 'brainstorm'];
 const WORK_MODES = ['auto', 'brainstorm', 'research', 'build'];
@@ -247,7 +247,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
           ${closable && !own.text ? html`<button type="button" onClick=${() => close(id)}>Close</button>` : null}
           <button type="submit" class="primary" aria-disabled=${cannot && !ws ? 'true' : undefined}>${ws ? 'Go on there' : ticket ? `Start ${ticket}` : 'Send'}</button>
         </div>
-        <p id=${`${field}/hint`} class="notes">${ws ? null : MODES[own.mode].hint}</p>
+        <p id=${`${field}/hint`} class="notes">${ws ? null : (getView().isLocal && MODES[own.mode].localHint) || MODES[own.mode].hint}</p>
         <p id=${`${field}/error`} class="problem" role="status">${own.error || (own.uploading ? 'Uploading…' : cannot)}</p>
       </form>
     `;
@@ -270,7 +270,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       <li class=${line.from === 'user' ? 'mine' : 'theirs'}>
         <div class="by">
           <strong>${line.from === 'user' ? 'You' : 'Your EA'}</strong>
-          ${line.ticket ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : null}
+          ${line.ticket?.url ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : line.ticket ? html`<span class="tag">${line.ticket.id}</span>` : null}
           ${line.isPlan ? html`<span class="tag">${MODES.plan.label}</span>` : null}
           ${line.size ? html`<span class="tag">${MODES.ticket.label}</span>` : null}
           ${line.mode && line.mode !== 'auto' ? html`<span class="tag">${MODES[line.mode].label}</span>` : null}
@@ -413,7 +413,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     const key = `ticket-${workstream}-${asks}`;
     const own = outbox.find((m) => m.key === key);
     const isAsking = own && !own.refused;
-    const size = sizes.get(workstream) ?? 'complete';
+    const size = sizes.get(workstream) ?? (getView().isLocal ? 'short' : 'complete');
     function press() {
       if (wish === 'card') location.hash = encodeURIComponent(workstream);
       else if (!wish && !isAsking) post({ key, workstream, mode: 'ticket', size, text: idea.text, attachments: idea.attachments ?? [] });
@@ -463,7 +463,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
             </li>
           `;
         })}</ul>
-        ${getView().links.makeTicket ? html`<p class="notes">A ticket starts as a draft on this page. Nothing reaches Linear before you approve it.</p>` : null}
+        ${getView().links.makeTicket ? html`<p class="notes">${getView().isLocal ? 'Your EA makes a ticket on this Mac by itself, and you can change it later.' : 'A ticket starts as a draft on this page. Nothing reaches Linear before you approve it.'}</p>` : null}
       </details>
     `;
   }

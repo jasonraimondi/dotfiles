@@ -233,9 +233,9 @@ async function loadLinear(failure = '') {
   await loadTeams();
 }
 
-function choose(on) {
-  linear = { ...linear, on };
-  change(() => follow(linear.links.choose, { on }));
+function choose(on, isLocal = false) {
+  linear = { ...linear, on, isLocal };
+  change(() => follow(linear.links.choose, { on, isLocal }));
 }
 function pick(team, isPicked) {
   linear = { ...linear, teams: linear.teams.map((t) => (t.id === team ? { ...t, isPicked } : t)) };
@@ -247,7 +247,7 @@ function Linear() {
   if (!linear.links.choose) {
     return html`<h2 id="linear-heading">Linear</h2><p class="about">Linear is set for each tenant. Open one, then its settings.</p>`;
   }
-  const { name, on, teams, hasTeams, problem } = linear;
+  const { name, on, isLocal, teams, hasTeams, problem } = linear;
   const needsKey = problem?.kind === 'refused' || problem?.kind === 'unreadable';
   const isStuck = needsKey && !on;
   const wrong = linearError || (problem && (on || needsKey) ? PROBLEMS[problem.kind](problem) : '');
@@ -256,9 +256,10 @@ function Linear() {
     <div class="choices" role="radiogroup" aria-labelledby="linear-heading" aria-describedby="linear-about">
       <label class="option"><input id="linear-on" type="radio" name="tickets" checked=${on} aria-disabled=${isStuck}
         onClick=${(e) => { if (isStuck) e.preventDefault(); }} onChange=${() => choose(true)} />Linear</label>
-      <label class="option"><input id="linear-off" type="radio" name="tickets" checked=${!on} onChange=${() => choose(false)} />None</label>
+      <label class="option"><input id="tickets-local" type="radio" name="tickets" checked=${Boolean(isLocal)} onChange=${() => choose(false, true)} />On this Mac</label>
+      <label class="option"><input id="linear-off" type="radio" name="tickets" checked=${!on && !isLocal} onChange=${() => choose(false)} />None</label>
     </div>
-    <p id="linear-about" class="about">For this repository, on every device. With Linear, Briefs lists the tickets that are assigned to you and not done, and you can make a ticket from an idea that you saved for later. The pages only read Linear, and your EA creates a ticket only after you approve its exact text.</p>
+    <p id="linear-about" class="about">For this repository, on every device. With Linear, Briefs lists the tickets that are assigned to you and not done, and you can make a ticket from an idea that you saved for later. The pages only read Linear, and your EA creates a ticket only after you approve its exact text. With On this Mac, the tickets are files in your notebook, which your EA makes and closes without asking you.</p>
     <div class="problem">
       <p role="status">${wrong}</p>
       ${wrong && linear.problem?.kind !== 'paused' ? html`

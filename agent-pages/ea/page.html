@@ -568,6 +568,7 @@ if (talk.openTickets().length) openFolds.add('tickets');
 
 const linear = tickets({
   getLink: () => view?.links.tickets,
+  isLocal: () => view?.isLocal,
   workOf: (number) => view.workstreams.find((ws) => ws.id === view.ticketWork?.[number]),
   getNamed: () => view.workstreams.flatMap(ticketsOf),
   talk,

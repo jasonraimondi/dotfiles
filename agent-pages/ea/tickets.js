@@ -1,4 +1,4 @@
-// The tickets of the user in Linear, which a brief lists while its tenant has Linear on.
+// The tickets of the user, in Linear or on this Mac, which a brief lists while its tenant uses one of them.
 import { ANSWER_MS, askLater, follow, html, request } from '../ui.js';
 import { clockTime, duration } from './conversation.js';
 import { difference, isFresh } from './ticket-state.mjs';
@@ -15,11 +15,12 @@ function dueDay(day) {
 }
 
 /**
- * `getLink` gives the link to the tickets from the last view, or nothing while Linear is off, `workOf` the workstream
- * that a ticket is in, `getNamed` the numbers of the tickets that the brief names, `talk` the conversations, and `draw` draws the page.
+ * `getLink` gives the link to the tickets from the last view, or nothing while the tenant uses no tickets, `workOf` the workstream
+ * that a ticket is in, `isLocal` whether they are on this Mac, `getNamed` the numbers of the tickets that the brief names, `talk` the conversations, and `draw` draws the page.
  */
-export function tickets({ getLink, workOf, getNamed, talk, draw }) {
+export function tickets({ getLink, isLocal, workOf, getNamed, talk, draw }) {
   let list = null;
+  let wasLocal = false;
   let rows = [];
   let drawn = null;
   let gotAt = 0;
@@ -39,6 +40,7 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
     if (number < shown || !getLink()) return;
     shown = number;
     list = next;
+    wasLocal = Boolean(next.isLocal);
     if (number > failedAt) failed = '';
     // The clock of the page can stand still while the computer sleeps, and an old state would then count as new.
     gotAt = Date.now();
@@ -84,7 +86,8 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
   const ageOfList = () => (list?.readAt == null ? 0 : list.now - list.readAt + Date.now() - gotAt);
 
   /** What is wrong, in words. */
-  function trouble({ problem, readAt }, age) {
+  function trouble({ problem, readAt, isLocal, trouble: why, damaged }, age) {
+    if (isLocal) return why || (damaged.length ? `Cannot be read: ${names.format(damaged)}.` : failed);
     if (!problem) return failed;
     const from = readAt === null ? '' : ` This is from ${clockTime(readAt)}, ${duration(age)} ago.`;
     return {
@@ -118,9 +121,9 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
     if (!getLink()) list = null;
     const shown = arrange();
     if (!getLink() && !shown.length) return null;
-    const { teams = [], tickets: all = null, hasMore } = list ?? {};
-    const hasTeams = list === null || teams.length > 0;
-    const isStale = Boolean(hasTeams && list?.problem);
+    const { teams = [], tickets: all = null, hasMore, isLocal } = list ?? {};
+    const hasTeams = list === null || isLocal || teams.length > 0;
+    const isStale = Boolean(hasTeams && (list?.problem || list?.trouble));
     return {
       shown, all, hasTeams, isStale,
       count: hasTeams && all ? `${all.length}${hasMore ? '+' : ''}` : '',
@@ -144,10 +147,11 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
     const { teams = [], links = {}, readAt = null, hasMore } = list ?? {};
     const age = ageOfList();
     const wrong = list && hasTeams ? trouble(list, age) : '';
-    const line = !getLink() ? 'Linear is off here.'
+    const line = !getLink() ? (wasLocal ? 'This repository uses no tickets on this Mac now.' : 'Linear is off here.')
       : !hasTeams ? 'No team is picked yet.'
       : wrong ? ''
-      : all === null ? 'Loading your tickets from Linear…'
+      : list?.isLocal ? 'On this Mac and not done. Your EA keeps their state.'
+      : all === null ? isLocal() ? 'Loading your tickets…' : 'Loading your tickets from Linear…'
       : `Assigned to you and not done, in ${names.format(teams)}. Updated ${duration(age)} ago.`;
     const needsSettings = !hasTeams || ['refused', 'unreadable'].includes(list?.problem?.kind);
     return html`
@@ -182,10 +186,10 @@ export function tickets({ getLink, workOf, getNamed, talk, draw }) {
           <li key=${number} class=${differs ? 'differs' : undefined}>
             ${ticket?.url ? html`<a href=${ticket.url} target="_blank" rel="noreferrer">${number}</a>` : html`<span class="number">${number}</span>`}
             <span class="status" data-status=${isNew ? MARKS[ticket?.type] : undefined}><span>${
-              ticket ? `${isNew ? '' : 'was '}${ticket.state}` : !list ? 'Asking Linear…' : !list.teams.length ? 'No team is picked yet' : list.isAsking ? 'Asking Linear…' : 'State not known'}</span></span>
-            ${differs ? html`<${talk.DraftUpdate} ws=${ws} number=${number} />` : null}
+              ticket ? `${isNew ? '' : 'was '}${ticket.state}` : !list ? (isLocal() ? 'Reading…' : 'Asking Linear…') : !list.isLocal && !list.teams.length ? 'No team is picked yet' : list.isAsking ? 'Asking Linear…' : 'State not known'}</span></span>
+            ${differs && !list.isLocal ? html`<${talk.DraftUpdate} ws=${ws} number=${number} />` : null}
             <p>${differs ? html`<span>${differs}</span> ` : null}${
-              ticket ? html`<span class="age">${!isNew ? `at ${clockTime(list.readAt)}` : age < 60_000 ? 'just now' : `${duration(age)} ago`}</span>` : null}</p>
+              ticket && !list.isLocal ? html`<span class="age">${!isNew ? `at ${clockTime(list.readAt)}` : age < 60_000 ? 'just now' : `${duration(age)} ago`}</span>` : null}</p>
           </li>
         `;
       })}</ul>

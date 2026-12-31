@@ -26,6 +26,7 @@ Durable project docs belong in the repo and follow their own convention: `GLOSSA
 | Path | Holds |
 |---|---|
 | `topics/<slug>/` | One folder per ticket or standalone topic: its page `<slug>.md`, its notes, and `artifacts/` |
+| `topics/ea/artifacts/2026-12-31-0323-tickets/` | The tickets on this Mac of each repository. The commands of the `ea-page` skill write them; leave them there when `ea` is archived |
 | `inbox/` | One-off notes with no ticket and no clear topic, flat |
 | `archive/topics/<slug>/` | Finished topic folders, moved whole |
 | `archive/legacy/` | Frozen notes from before the topic layout |
