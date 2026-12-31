@@ -237,7 +237,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       ],
     );
     const pressed = (page: Page) => page.eval(() =>
-      [...document.querySelectorAll('[aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
+      [...document.querySelectorAll('main [aria-pressed]')].map((e) => e.getAttribute('aria-pressed')));
     assert.deepEqual(await pressed(mine), ['false']);
     await mine.click('[id="a/gate/notes"]');
     await mine.type('what gate?');
@@ -499,12 +499,12 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('input[value=Yes]')) e.click(); });
       await until(() => page.texts('.state'), waiting.map(() => '✓ Ready'));
       await measure();
-      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('[aria-pressed]')) e.click(); });
+      await page.eval(() => { for (const e of document.querySelectorAll<HTMLElement>('main [aria-pressed]')) e.click(); });
       await until(() => page.texts('.state'), waiting.map(() => 'To explain'));
       await measure();
       for (const [font, all] of Object.entries(widths)) assert.ok(Math.max(...all) - Math.min(...all) < 0.1, `${font}: ${all}`);
       // Hidden like this, the words that hold the width are not there for a screen reader.
-      assert.deepEqual(await page.eval(() => ['.state', '[aria-pressed]'].map((s) =>
+      assert.deepEqual(await page.eval(() => ['.state', 'main [aria-pressed]'].map((s) =>
         getComputedStyle(document.querySelector(s)!, '::after').visibility)), ['hidden', 'hidden']);
     }
   });

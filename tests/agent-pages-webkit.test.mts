@@ -199,6 +199,23 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     assert.deepEqual(await box(), before);
   });
 
+  test('a tap on the star of a card on a phone moves it to the top of the list, which stays open, and the focus goes with a card', async (t) => {
+    const pages = await startPages(t);
+    const page = await openPage(t, browser, await pages.brief('stars', ...['a', 'b', 'c'].map((id) => workstream(id, decision))), 'phone');
+    const cards = () => page.locator('#tabs a').evaluateAll((links) => links.map((link) => (link as HTMLElement).dataset.id));
+    await page.tap('#drawer-toggle');
+    await page.tap('[id="c/star"]');
+    await until(cards, ['c', 'a', 'b']);
+    assert.equal(await page.locator('[id="c/star"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('#drawer').isVisible(), true);
+    await page.focus('[id="b/star"]');
+    await page.keyboard.press(' ');
+    await until(cards, ['b', 'c', 'a']);
+    await until(() => page.evaluate(focused), 'b/star');
+    await page.reload();
+    await until(cards, ['b', 'c', 'a']);
+  });
+
   test('a tap on "Work in parallel" on a phone turns it on, and off again after a reload', async (t) => {
     const pages = await startPages(t);
     const page = await openPage(t, browser, await pages.brief('switch', workstream('a', decision)), 'phone');

@@ -27,7 +27,7 @@ export function noteSaid(dir: string): void {
   if (!isOn(saidPath(dir))) writeJson(saidPath(dir), { on: true });
 }
 
-const waitFirst = (desk: string) =>
+export const waitFirst = (desk: string) =>
   `First run ea-page wait ${desk} in the background again, so that you hear him while tasks run (on Pi run it last, in the foreground).`;
 const howToTurnOn = (desk: string) =>
   `The user turned "Work in parallel" on for this brief. ${waitFirst(desk)} Then: (1) Go through needs in the tasks of the brief, and keep an entry only where a task builds on the result of the other one. Push the brief when that changes it. (2) Run ea-page next ${desk}, and start what it names, by "Working in parallel" in the skill ea-page. While it is on, the switch approves a worktree of its own for each task on this brief that he already approved. Remove each one after its merge if it is clean. It approves nothing else: a task that he did not approve, a merge, an install and anything that is sent still need his own answer.`;

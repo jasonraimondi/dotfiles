@@ -26,6 +26,14 @@
   #drawer a[aria-current="page"]::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0; border-inline-start: 3px solid var(--text); }
   #drawer a[aria-current="page"] .status { color: inherit; }
   #drawer :is(a, .tickets-row):focus-visible { outline-offset: -2px; }
+  #drawer .card { position: relative; }
+  #drawer .card:has(.star) a { padding-inline-end: calc(var(--tap, 1.75rem) + 0.5rem); }
+  #drawer .star { position: absolute; inset-block-start: 0.25rem; inset-inline-end: 0.25rem; width: var(--tap, 1.75rem); min-width: 0; height: var(--tap, 1.75rem); padding: 0; font-size: var(--fs-lead); line-height: 1; color: var(--muted); background-color: transparent; border-color: transparent; }
+  #drawer .star[aria-pressed="true"] { color: var(--text); }
+  #drawer .star::before { content: none; }
+  #drawer .star:focus-visible { outline-offset: -2px; }
+  #drawer .card [role="status"] { display: block; padding-inline: 0.75rem; font-size: var(--small); }
+  #drawer .card [role="status"]:not(:empty) { padding-block-end: 0.5rem; }
   #drawer .tickets-row { display: block; width: 100%; padding: 0.5rem 0.75rem; font-size: var(--fs); font-weight: 400; text-align: start; background: none; border: 0; border-radius: 0; }
   .ready { flex: none; font-size: var(--small); font-weight: 600; white-space: nowrap; }
   #drawer .ready { margin-inline-start: auto; }
@@ -468,9 +476,14 @@ let ea = null;
 let startError = '';
 let closeError = '';
 let isClosing = false;
-// The last press of "Work in parallel", until a view shows what it asked for or the user had time to read that it failed.
-let parallel = null;
+// The last press of "Work in parallel" and of each star, until a view shows what it asked for or the user had time to read that it failed.
+const presses = new Map();
 const READ_MS = 5_000;
+// The last press on a star, so that a double tap does not take it back.
+let starTap = { at: -Infinity, id: '' };
+/** When the cards of the list last changed their order. */
+let movedAt = -Infinity;
+const STAR_REST_MS = 500;
 let askedEa = false;
 // The place of the start button that the user pressed, which stays there with the focus while the EA starts.
 let startedAt = null;
@@ -1428,13 +1441,35 @@ function Workstream({ ws }) {
   `;
 }
 
+function Star({ ws }) {
+  const { isOn, isSaving, problem } = pressOf(`star/${ws.id}`, isStarred(ws));
+  function toggle({ detail }) {
+    const at = performance.now();
+    const isDouble = starTap.id === ws.id && at - starTap.at < STAR_REST_MS;
+    // A key goes with the focus to the right card, so only a finger or a mouse can hit one that just moved there.
+    if (isSaving || (detail > 0 && (isDouble || at - movedAt < STAR_REST_MS))) return;
+    starTap = { at, id: ws.id };
+    press(`star/${ws.id}`, !isOn, {
+      link: view.links.star,
+      body: { workstream: ws.id },
+      isOn: () => isStarred(ws),
+      take: () => { view.starred = [...view.starred.filter((id) => id !== ws.id), ...(isOn ? [] : [ws.id])]; },
+    });
+  }
+  return html`
+    <button type="button" class="star" id=${`${ws.id}/star`} aria-label=${`Star ${ws.name}`} aria-pressed=${isOn} aria-disabled=${isSaving}
+      title="Your EA does starred cards first. A star approves nothing." onClick=${toggle}>${isOn ? '★' : '☆'}</button>
+    <span role="status">${problem ? failedLine(problem) : null}</span>
+  `;
+}
+
 function Tab({ ws }) {
   const own = answersOf(ws);
   const open = own.filter(waiting).length;
   const done = own.filter(ready).length;
   const late = talk.late(ws);
   return html`
-    <li>
+    <li class="card">
       <a href=${'#' + ws.id} id=${`${ws.id}/tab`} data-id=${ws.id} aria-current=${ws.id === current ? 'page' : null}>
         <span class="waiting" hidden=${open === 0}>${open}</span>
         ${ws.name}
@@ -1444,11 +1479,13 @@ function Tab({ ws }) {
         ${late ? html`<span class="status" data-status="unread">${`Message: ${talk.stateText(late)}`}</span>` : null}
         ${view.unread?.workstreams.includes(ws.id) ? html`<span class="status" data-status="unread">Answer not read</span>` : null}
       </a>
+      ${view.links.star && !isDone(ws) && ws.status !== 'off' ? html`<${Star} ws=${ws} />` : null}
     </li>
   `;
 }
 
 const isDone = (ws) => ws.status === 'done' || ws.status === 'left';
+const isStarred = (ws) => view.starred.includes(ws.id);
 
 function Tabs() {
   const done = view.workstreams.filter(isDone);
@@ -1704,35 +1741,47 @@ function Brief() {
   `;
 }
 
-async function setParallel(on) {
-  parallel = { on, isSaving: true, hasFailed: false, failedAt: 0 };
+/** Saves what a press asks for. `take` puts it in the view that the page has, in case the next one does not come. */
+async function press(name, on, { link, body, isOn, take }) {
+  const mine = { on, isOn, isSaving: true, hasFailed: false, failedAt: 0 };
+  presses.set(name, mine);
   draw();
   try {
-    await follow(view.links.parallel, { on }, AbortSignal.timeout(ANSWER_MS));
-    view.parallel = on;
+    await follow(link, { ...body, on }, AbortSignal.timeout(ANSWER_MS));
+    take();
   } catch (err) {
-    parallel.hasFailed = true;
-    if (lostConnection(err)) parallel.failedAt = ++clock;
+    mine.hasFailed = true;
+    if (lostConnection(err)) mine.failedAt = ++clock;
   }
   await load({ resend: false });
-  parallel.isSaving = false;
-  settleParallel();
+  mine.isSaving = false;
+  settlePresses();
   draw();
 }
 
-function settleParallel() {
-  if (!parallel || parallel.isSaving) return;
-  if (parallel.on === view.parallel || viewAt - parallel.toldAt > READ_MS) parallel = null;
-  else if (viewAsked > parallel.failedAt) parallel.toldAt ??= viewAt;
+function settlePresses() {
+  for (const [name, mine] of presses) {
+    if (mine.isSaving) continue;
+    if (mine.on === mine.isOn() || viewAt - mine.toldAt > READ_MS) presses.delete(name);
+    else if (viewAsked > mine.failedAt) mine.toldAt ??= viewAt;
+  }
+}
+
+/** What to show of a switch or star that is `isOn` in the view. */
+function pressOf(name, isOn) {
+  const last = presses.get(name);
+  if (last?.isSaving) return { isOn: last.on, isSaving: true, problem: '' };
+  // Short enough for two lines beside the switch on a small phone, so that a failure moves nothing.
+  const problem = !last?.hasFailed ? '' : viewAsked < last.failedAt ? 'Perhaps not saved.' : 'Not saved. Try again.';
+  return { isOn, isSaving: false, problem };
 }
 
 function Parallel() {
-  const isSaving = parallel?.isSaving ?? false;
-  // Short enough for two lines beside the switch on a small phone, so that a failure moves nothing.
-  const problem = isSaving || !parallel?.hasFailed ? '' : viewAsked < parallel.failedAt ? 'Perhaps not saved.' : 'Not saved. Try again.';
+  const { isOn, isSaving, problem } = pressOf('parallel', view.parallel);
+  const setParallel = (on) => press('parallel', on, { link: view.links.parallel, isOn: () => view.parallel, take: () => { view.parallel = on; } });
   return html`
     <div class="parallel">
-      <label><input type="checkbox" role="switch" checked=${isSaving ? parallel.on : view.parallel} aria-disabled=${isSaving}
+      <label><input type="checkbox" role="switch" checked=${isOn} aria-disabled=${isSaving}
         onClick=${(e) => { if (isSaving) e.preventDefault(); }} onChange=${(e) => setParallel(e.currentTarget.checked)} />Work in parallel</label>
       <span role="status">${problem ? failedLine(problem) : null}</span>
     </div>
@@ -1779,6 +1828,11 @@ function holdComposer() {
     const now = composerBox();
     if (before && now && before.bottom > 0 && before.top < innerHeight) scrollBy({ top: now.top - before.top, behavior: 'instant' });
   };
+}
+/** Returns a function that scrolls the list of cards back, because Chrome goes along with a focused card that moves. */
+function holdList() {
+  const places = ['#drawer', '.sidebar'].map((box) => [$(box), $(box).scrollTop]);
+  return () => { for (const [box, top] of places) box.scrollTop = top; };
 }
 function keepPlace(change) {
   const release = holdComposer();
@@ -1934,9 +1988,15 @@ function show(next, asked) {
   cards.push(...talk.orphans(new Set(cards.map((ws) => ws.id))).map((ws) => offBriefCard({ ...ws, status: 'off' })));
   viewAt = performance.now();
   viewAsked = asked;
+  // An older server knows no stars.
+  view = { ...next, starred: next.starred ?? [] };
+  const open = cards.filter((ws) => !isDone(ws));
   // In the order of the list, so the page opens on what is not done and "waiting on you" steps down the list.
-  view = { ...next, workstreams: [...cards.filter((ws) => !isDone(ws)), ...cards.filter(isDone)] };
-  settleParallel();
+  view.workstreams = [...open.filter(isStarred), ...open.filter((ws) => !isStarred(ws)), ...cards.filter(isDone)];
+  const order = ({ workstreams }) => workstreams.map((ws) => ws.id).join(' ');
+  const hasMoved = before !== null && order(before) !== order(view);
+  if (hasMoved) movedAt = performance.now();
+  settlePresses();
   for (const [name, { dropped: { keptAt } }] of dropped) if (keptAt < asked) dropped.delete(name);
   const keys = new Set();
   const gone = new Set();
@@ -1990,6 +2050,8 @@ function show(next, asked) {
   else if (refused && refused.failedAt < asked && isSettled()) refused = null;
   loaded = true;
   select();
+  // A list follows a focus that he can see, so only a finger or a mouse leaves it where it is.
+  const releaseList = hasMoved && focused.matches('.star:not(:focus-visible)') ? holdList() : null;
   (isFolding ? holdCard : holdStill)(draw);
   refreshPast();
   if (
@@ -2003,7 +2065,8 @@ function show(next, asked) {
   if (focused.id && document.activeElement !== focused) {
     // The fold goes when nothing is done any more.
     const goesOn = Object.entries(view.folded ?? {}).find(([id]) => talk.fieldId(id) === focused.id);
-    const same = document.getElementById(focused.id === 'done-name' ? `${current}/tab` : goesOn ? talk.fieldId(goesOn[1]) : focused.id);
+    const isLostStar = focused.matches('.star') && !document.getElementById(focused.id);
+    const same = document.getElementById(isLostStar ? focused.id.replace(/star$/, 'tab') : focused.id === 'done-name' ? `${current}/tab` : goesOn ? talk.fieldId(goesOn[1]) : focused.id);
     // A workstream that is done now can have taken its link into the closed fold.
     const lost = [...gone].find((key) => focused.id.startsWith(`${key}/`));
     const again = lost ? null : same?.closest('#done:not([open])') ? $('#done-name') : same;
@@ -2019,6 +2082,7 @@ function show(next, asked) {
     // Another page changed the text, which moves the caret to its end.
     focused.setSelectionRange(...caret);
   }
+  releaseList?.();
   release();
   if (before === null) returnToPlace();
   if (before !== null && next.n > before.n) notify(fresh, freshCount);

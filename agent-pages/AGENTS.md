@@ -116,6 +116,12 @@ The switch at the top of a brief is `parallel.json` in the desk, which only a pa
 
 Off is the same as never pressed: the EA chooses how many tasks run side by side, and `next` lists every ready one. On, `next` fills up to three places. A task in work that has `waitsOn` has no helper and takes no place. The server cannot see what a task needs an approval for, so each text for the EA says that the switch approves no task. It approves only a worktree for each task that is approved already.
 
+## Stars (`ea/stars.mts`)
+
+The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.
+
+The page moves starred cards to the top of the list and `next` puts their tasks and requests first, followed by the tasks that those need, and both keep the order of the agent inside each group. A star never changes which tasks are ready. It belongs to one id: it rests while the card is done or off the brief, and a fold leaves it behind, because otherwise an agent could star a card with `ea-page fold`.
+
 ## Linear tickets (`linear.mts`)
 
 `linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads. The same read brings the state of the tickets that the briefs name (`tickets` of a workstream), whoever they belong to. `ea/ticket-state.mjs` says when work and ticket disagree, and the page asks it, so a new brief needs no new read. When Linear refuses the query with the named tickets, the server asks once more without them, so that the list goes on.
