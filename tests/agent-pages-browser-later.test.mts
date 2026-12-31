@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { after, before, describe, test } from 'node:test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { after, before, describe, test, type TestContext } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   action, type Browser, caret, chrome, decision, focused, type Page, question, questions, startBrowser, startPages, threeKinds, until, update, workstream,
 } from './page-harness.mts';
@@ -513,5 +514,251 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
       await page.click('[data-answer="a/b"] [aria-label="Clear selection"]');
       await until(() => page.texts('[data-answer="a/b"] .saved'), ['Saved']);
     }
+  });
+});
+
+describe('the list of what the user put off, in a browser', { concurrency: 4, skip: !chrome && !process.env.CI && 'no Chrome' }, () => {
+  before(async () => { browser = await startBrowser(); });
+  after(() => browser?.stop());
+
+  /** A harbour with a brief of two cards, and a garden with an older and a newer brief. */
+  async function setUp(t: TestContext) {
+    const pages = await startPages(t);
+    const many = questions('a', 'b', 'c', 'd', 'e', 'f').questions;
+    const harbour = await pages.briefIn('/projects/harbour', 'harbour', workstream('first', decision), workstream('boats', { questions: many }));
+    const old = await pages.briefIn('/projects/garden', 'old', workstream('beds', { questions: [{ ...many[0], header: '', question: 'Is [the plan](https://example.com/plan) in `beds.md` right?' }] }));
+    await pages.briefIn('/projects/garden', 'garden', workstream('pond', decision));
+    const post = async (desk: string, path: string, body: object) => {
+      const res = await fetch(`${desk}api/${path}`, { method: 'POST', headers: { origin: new URL(desk).origin }, body: JSON.stringify({ brief: 1, ...body }) });
+      assert.equal(res.status, 200);
+    };
+    const later = (desk: string, key: string, on = true) => post(desk, 'later', { key, on });
+    return { pages, harbour, old, post, later, list: (desk: string) => desk.replace(/ea\/.*$/, 'later/') };
+  }
+  const rows = (page: Page) => page.texts('.put-off li');
+  const tab = (page: Page) => page.eval(() => {
+    const link = [...document.querySelectorAll('#pages a')].at(-1)!;
+    return [link.textContent!.trim().replace(/\s+/g, ' '), link.getAttribute('aria-current'), link.querySelector('.n') !== null];
+  });
+  /** The item with the focus, whether it shows in the open part "Later", and the repository of the page. */
+  const place = (page: Page) => page.eval(() => {
+    const item = document.activeElement!.closest('.later[open] .item');
+    const { top = -1, bottom = 1e6 } = item?.querySelector('summary')!.getBoundingClientRect() ?? {};
+    return [document.activeElement!.id, top >= 0 && bottom <= innerHeight, document.querySelector('#tenant')?.textContent];
+  });
+
+  test('follows what another device puts off, takes back and answers, and what an agent rewords, and its tab has a plain number', async (t) => {
+    const { pages, harbour, old, post, later, list } = await setUp(t);
+    const page = await browser.page(t, list(harbour), PHONE);
+    assert.deepEqual(await page.texts('.about'), ['Nothing is put off. Press “Later” on an item of a brief to put it here.']);
+    await until(() => tab(page), ['Later', 'true', false]);
+
+    await later(old, 'beds/a');
+    await later(harbour, 'boats/f');
+    await until(() => page.texts('.put-off h2'), ['garden', 'harbour']);
+    await until(() => tab(page), ['Later 2', 'true', false]);
+    assert.deepEqual((await rows(page)).map((row) => row.replace(/ put off \w+ \d+/, '')), ['Is the plan in beds.md right? beds To answer older brief', 'f Question f? boats To answer']);
+    assert.equal(await page.eval(() => document.querySelectorAll('.put-off li a').length), 2, 'a link in the text of an item leads nowhere else');
+
+    await later(old, 'beds/a', false);
+    await until(() => page.texts('.put-off h2'), ['harbour']);
+    await later(harbour, 'first/gate');
+    await until(async () => (await rows(page)).length, 2);
+    await post(harbour, 'draft', { key: 'first/gate', picked: ['Yes'], notes: '' });
+    await post(harbour, 'submit', {});
+    await until(async () => (await rows(page)).length, 1);
+    await pages.briefIn('/projects/harbour', 'harbour', workstream('boats', { questions: [{ ...questions('f').questions[0], question: 'Other words?' }] }));
+    await until(async () => (await rows(page)).length, 0);
+    await until(() => tab(page), ['Later', 'true', false]);
+  });
+
+  test('leads from a row to the item in the open part of its card, also in another repository, and Back returns', async (t) => {
+    const { harbour, old, later, list } = await setUp(t);
+    await later(harbour, 'boats/f');
+    await later(old, 'beds/a');
+    const page = await browser.page(t, `${harbour}#first`, PHONE);
+    await until(() => tab(page), ['Later 2', null, false]);
+    await page.tap('#pages a:last-child');
+    await until(async () => (await rows(page)).length, 2);
+    assert.equal(await page.eval(() => document.querySelector('#tenant')!.textContent), 'harbour', 'he stays in the repository');
+
+    await page.tap('.put-off section:last-child li a');
+    await until(() => place(page), ['boats/f/summary', true, 'harbour']);
+    await page.eval(() => history.back());
+    await until(async () => (await rows(page)).length, 2);
+    assert.equal(new URL(await page.eval(() => location.href)).pathname, new URL(list(harbour)).pathname);
+    await page.tap('.put-off li a');
+    await until(() => place(page), ['beds/a/summary', true, 'garden']);
+
+    await page.reload();
+    await until(() => page.texts('.later .item .state'), ['To answer']);
+    await later(old, 'beds/a', false);
+    await until(() => places(page), ['a']);
+    // A new tab, because a reload returns to its place before it looks at the item.
+    const again = await browser.page(t, await page.eval(() => location.href), PHONE);
+    assert.deepEqual(await places(again), ['a']);
+    assert.equal(await again.eval(() => document.activeElement === document.body), true, 'the old link of an item that waits again opens its card, not the item');
+
+    await later(harbour, 'first/gate');
+    const other = await browser.page(t, `${harbour}?later=${encodeURIComponent('first/gate')}#boats`, PHONE);
+    assert.deepEqual(await other.texts('.workstream h2'), ['boats']);
+    await other.eval(() => scrollTo(0, 600));
+    await other.reload();
+    assert.equal(await other.eval(() => Math.round(scrollY)), 600, 'the item of another card leaves him at his place');
+  });
+
+  test('shows the day in the time zone of the user, with the year when it is another one', async (t) => {
+    const { pages, harbour, later, list } = await setUp(t);
+    const blank = await browser.page(t, harbour);
+    const [early, late, old] = await blank.eval(() => {
+      const year = new Date().getFullYear();
+      return [new Date(year, 11, 30, 0, 30), new Date(year, 11, 30, 23, 30), new Date(2024, 11, 30, 12)].map((day) => day.toISOString());
+    });
+    for (const key of ['boats/a', 'boats/b', 'boats/c', 'boats/d']) await later(harbour, key);
+    const file = `${pages.folder('harbour')}/later.json`;
+    const marks = JSON.parse(readFileSync(file, 'utf8'));
+    for (const [key, at] of [['a', early], ['b', late], ['c', old], ['d', undefined]] as const) marks[`boats/${key}`].at = at;
+    writeFileSync(file, JSON.stringify(marks));
+    const page = await browser.page(t, list(harbour), PHONE);
+    assert.deepEqual(await page.texts('.put-off .facts'), [
+      'boats To answer', 'boats To answer put off December 30, 2024', 'boats To answer put off December 30', 'boats To answer put off December 30',
+    ]);
+  });
+
+  test('is at the same place after Back, after a reload and after the link to the main content', async (t) => {
+    const pages = await startPages(t);
+    const ids = Array.from({ length: 30 }, (_, i) => `q${i}`);
+    const url = await pages.briefIn('/projects/harbour', 'harbour', workstream('boats', questions(...ids)));
+    const later = (id: string, on: boolean) =>
+      fetch(`${url}api/later`, { method: 'POST', headers: { origin: new URL(url).origin }, body: JSON.stringify({ brief: 1, key: `boats/${id}`, on }) });
+    for (const id of ids) await later(id, true);
+    const page = await browser.page(t, url.replace(/ea\/.*$/, 'later/'), PHONE);
+    const top = () => page.eval(() => Math.round(scrollY));
+    const goAndReturn = async () => {
+      await page.eval(() => scrollTo(0, 1200));
+      assert.equal(await top(), 1200);
+      await page.tap('.put-off li:nth-child(16) a');
+      await until(() => page.eval(() => document.querySelector('.later[open]') !== null), true);
+      await page.eval(() => history.back());
+      await until(async () => (await rows(page)).length, 30);
+      await until(top, 1200);
+    };
+    await goAndReturn();
+    await page.reload();
+    assert.equal(await top(), 1200);
+    await page.eval(() => document.querySelector<HTMLElement>('.skip-link')!.click());
+    await until(() => page.eval(() => location.hash), '#main');
+    await goAndReturn();
+
+    await page.reload();
+    assert.equal(await top(), 1200);
+    await page.eval(() => scrollTo(0, 300));
+    await later('q0', false);
+    await until(async () => (await rows(page)).length, 29);
+    assert.equal(await top(), 300, 'what another device changes below does not take him back');
+  });
+
+  test('gives the focus of a row that goes to the heading, and leaves it on one that stays', async (t) => {
+    const { harbour, old, later, list } = await setUp(t);
+    for (const key of ['boats/e', 'boats/f']) await later(harbour, key);
+    await later(old, 'beds/a');
+    const page = await browser.page(t, list(harbour));
+    const at = () => page.eval(() => (document.activeElement as HTMLElement).innerText.split(/\s+/)[0]);
+    await page.eval(() => document.querySelector<HTMLElement>('.put-off section:last-child li:last-child a')!.focus());
+    assert.equal(await at(), 'e');
+    await later(old, 'beds/a', false);
+    await until(async () => (await rows(page)).length, 2);
+    assert.equal(await at(), 'e');
+    await later(harbour, 'boats/e', false);
+    await until(async () => (await rows(page)).length, 1);
+    assert.equal(await at(), 'Later');
+  });
+
+  test('asks again when the user comes back to it, and an older answer that comes late replaces nothing', async (t) => {
+    const { harbour, old, later, list } = await setUp(t);
+    await later(harbour, 'boats/f');
+    const page = await browser.page(t, list(harbour));
+    await page.idle();
+    const [older, tabs] = [page.fault('api/view', 'hold-reply'), page.fault('api/pages', 'hold-reply')];
+    await page.eval(() => { document.dispatchEvent(new Event('visibilitychange')); });
+    await Promise.all([older.hit(), tabs.hit()]);
+    tabs.end();
+    await later(old, 'beds/a');
+    await until(async () => (await rows(page)).length, 2);
+    // A later refresh would hide that the older answer was shown.
+    await page.eval(() => {
+      const counts: number[] = (window as any).counts = [];
+      new MutationObserver(() => counts.push(document.querySelectorAll('.put-off li').length)).observe(document.querySelector('#main')!, { childList: true, subtree: true });
+    });
+    older.end();
+    await page.idle();
+    await sleep(500);
+    assert.equal((await rows(page)).length, 2);
+    assert.deepEqual(await page.eval(() => (window as any).counts.filter((n: number) => n !== 2)), []);
+  });
+
+  test('a notification for the brief that a row opened changes the card without a load', async (t) => {
+    const { pages, harbour, later } = await setUp(t);
+    await later(harbour, 'boats/f');
+    const page = await browser.page(t, `${harbour}?later=${encodeURIComponent('boats/f')}#boats`, {
+      before: () => {
+        class Fake { static permission = 'granted'; static requestPermission = async () => 'granted'; onclick = () => {}; constructor() { Object.assign(window, { sent: this }); } close() {} }
+        Object.defineProperty(window, 'Notification', { configurable: true, value: Fake });
+      },
+    });
+    assert.deepEqual(await place(page), ['boats/f/summary', true, 'harbour']);
+    await pages.briefIn('/projects/harbour', 'harbour', workstream('first', { ...decision, ...action('Hi') }), workstream('boats', questions('a', 'b', 'c', 'd', 'e', 'f')));
+    await page.until(() => 'sent' in window, true);
+    await page.eval(() => { (window as any).sent.onclick(); });
+    await until(() => page.texts('.workstream h2'), ['first']);
+    assert.equal(await page.eval(() => 'sent' in window), true, 'the page is the same');
+  });
+
+  test('has room for every tab with numbers of two digits, and each is wide enough for a finger', async (t) => {
+    const { harbour, list } = await setUp(t);
+    await fetch(harbour.replace(/ea\/.*$/, 'slack/api/on'), { method: 'POST', headers: { origin: new URL(harbour).origin }, body: '{"on":true}' });
+    for (const url of [harbour, list(harbour)]) {
+      for (const size of [{ width: 1280 }, { width: 768 }, { width: 768, touch: true }, PHONE, { ...PHONE, width: 320 }]) {
+        const page = await browser.page(t, url, {
+          ...size,
+          before: () => {
+            const ask = window.fetch;
+            window.fetch = async (...args) => {
+              const res = await ask(...args);
+              if (!/api\/pages$/.test(String(args[0]))) return res;
+              const tabs = await res.json();
+              return Response.json(tabs.map((tab: { name: string }) => ({ ...tab, ...(tab.name === 'Later' ? { aside: 12 } : tab.name === 'Slack' ? {} : { waiting: 12 }) })));
+            };
+          },
+        });
+        await until(() => page.texts('#pages a'), ['Briefs 12', 'Slack', 'Grills 12', 'Later 12']);
+        const [spare, narrowest, lowest] = await page.eval(() => {
+          const row = document.querySelector('#pages')!;
+          const boxes = [...row.children].map((tab) => tab.getBoundingClientRect());
+          return [row.clientWidth - row.scrollWidth, Math.min(...boxes.map(({ width }) => width)), Math.min(...boxes.map(({ height }) => height))];
+        });
+        assert.equal(spare, 0, `${url} at ${size.width}`);
+        assert.ok(narrowest >= 44 && lowest >= 32, `${narrowest} by ${lowest} at ${size.width}`);
+      }
+    }
+  });
+
+  test('says when the list cannot be loaded, and has it as soon as the server answers', async (t) => {
+    const { harbour, later, list } = await setUp(t);
+    await later(harbour, 'boats/f');
+    const page = await browser.page(t, `${harbour}#first`);
+    const fault = page.fault('api/view', 500, 100);
+    await page.eval((href) => { location.href = href; }, list(harbour));
+    await until(async () => /^This cannot be shown now: .*Trying again…$/.test((await page.texts('.about')).join()), true);
+    fault.end();
+    await until(async () => (await rows(page)).length, 1);
+  });
+
+  test('fits a narrow phone with every tab', async (t) => {
+    const { harbour, later, list } = await setUp(t);
+    await later(harbour, 'boats/f');
+    const page = await browser.page(t, list(harbour), { ...PHONE, width: 320 });
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
+    assert.ok(await page.eval(() => document.querySelector('.put-off li a')!.getBoundingClientRect().height) >= 44);
   });
 });

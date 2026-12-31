@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { type Attachment, isAttachment } from '../attach.mts';
 import { InputError, isRecord, readRegularFile } from '../http.mts';
 import { isTicketRef, type Place, PLACES, type TicketRef } from '../linear.mts';
+import { isThreadRef, type ThreadRef } from '../slack/thread.mts';
 import type { Brief } from './brief.mts';
 
 export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later', 'ticket'] as const;
@@ -11,8 +12,14 @@ export type Mode = (typeof MODES)[number];
 const SIZES = ['complete', 'short'] as const;
 /** How much a new ticket says: a text that the agent writes for the team, or the words of the idea. */
 type Size = (typeof SIZES)[number];
-/** `isNew` says that the message by itself starts a request, whose id the server made. `size` and `place` are there in the mode `ticket` alone. */
-export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size; place?: Place };
+/**
+ * `isNew` says that the message by itself starts a request, whose id the server made. `size` and `place` are there in the mode `ticket` alone.
+ * `thread` links a Slack thread to the workstream, and `unlinked` takes such a link back, the one that message `linkedBy` made.
+ */
+export type Message = {
+  workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size; place?: Place;
+  thread?: ThreadRef; unlinked?: ThreadRef & { linkedBy?: number };
+};
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
 
@@ -35,6 +42,7 @@ export const isMessage = (value: unknown): value is Message =>
   isRecord(value) && isId(value.workstream) && typeof value.isNew === 'boolean' &&
   MODES.some((mode) => mode === value.mode) && typeof value.text === 'string' &&
   (value.ticket === undefined || isTicketRef(value.ticket)) &&
+  [value.thread, value.unlinked].every((ref) => ref === undefined || isThreadRef(ref)) &&
   (value.size === undefined || SIZES.some((size) => size === value.size)) &&
   (value.place === undefined || PLACES.some((place) => place === value.place)) &&
   (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every(isAttachment)));
@@ -130,11 +138,11 @@ function isIdea(sent: { key?: string; mode?: Mode; size?: Size }[]): boolean {
     mode === 'later' || size || (asked >= 0 && i > asked && mode !== 'build' && !key?.startsWith('start-')));
 }
 
-/** Reads a message of the user. `n` is the number it will have, `known` holds the ids that are taken, and `ticket` is what it starts. */
+/** Reads a message of the user. `n` is the number it will have, `known` holds the ids that are taken, and `ticket` or `thread` is what it starts. */
 export function parseMessage(
   dir: string,
   body: Record<string, unknown>,
-  { n, known, messages, ticket, defaultPlace }: { n: number; known: Set<string>; messages: SentMessage[]; ticket?: TicketRef; defaultPlace?: Place },
+  { n, known, messages, ticket, thread, defaultPlace }: { n: number; known: Set<string>; messages: SentMessage[]; ticket?: TicketRef; thread?: ThreadRef; defaultPlace?: Place },
 ): Message {
   const mode = MODES.find((m) => m === body.mode);
   if (!mode) throw new InputError(`"mode" must be one of ${MODES.join(', ')}`);
@@ -145,9 +153,10 @@ export function parseMessage(
   // A page from before the choice sends no place.
   const place = size && (body.place === undefined ? defaultPlace : PLACES.find((p) => p === body.place));
   if (size && body.place !== undefined && !place) throw new InputError(`"place" must be one of ${PLACES.join(', ')}`);
-  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }), ...(size && { size }), ...(place && { place }) };
+  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }), ...(size && { size }), ...(place && { place }), ...(thread && { thread }) };
   const { workstream } = body;
   if (ticket && (typeof workstream === 'string' || mode === 'later')) throw new InputError('only a new request that begins now can start a ticket');
+  if (thread && (mode === 'later' || size)) throw new InputError('only work that begins now can take a thread');
   if (workstream === undefined || workstream === null) {
     if (size) throw new InputError('only an idea saved for later can become a ticket');
     let id = `request-${n}`;
@@ -179,6 +188,7 @@ export type Line = {
   /** Stands for the mode `ticket`, as `isPlan` does for its own. */
   size?: Size;
   ticket?: TicketRef;
+  thread?: ThreadRef;
   attachments?: Attachment[];
   state?: State;
   /** When the message got its state, in milliseconds. */
@@ -186,6 +196,8 @@ export type Line = {
 };
 export type Conversation = { lines: Line[]; earlier: number };
 export type OffBrief = { id: string; name: string; status: 'request' | 'left'; conversation: Conversation };
+/** A thread that the user linked to a workstream with message `n`. Only his messages say so, so no brief can drop the link. */
+export type ThreadLink = ThreadRef & { workstream: string; n: number; at: string };
 export type Conversations = {
   of(workstream: string): Conversation;
   /** Cards for the conversations whose workstream the brief does not have: it has not taken them up yet, or dropped them. */
@@ -199,11 +211,15 @@ export type Conversations = {
   folded: Record<string, string>;
   /** The workstream of each ticket that is in work, by its number. */
   ticketWork: Record<string, string>;
+  /** The oldest first. One thread can be here twice, when the earlier work on it was done. */
+  threadLinks: ThreadLink[];
+  /** The workstreams that are not done and the new requests, by id with their names. */
+  open: Map<string, string>;
   ids: Set<string>;
   unreadable: number;
 };
 
-function titleOf({ text, ticket }: Line): string {
+export function titleOf({ text, ticket }: Line): string {
   const line = text.trim().split('\n')[0];
   const title = line.length > 60 ? `${line.slice(0, 60).replace(/\s+\S*$/, '')}…` : line;
   return ticket && !title.includes(ticket.id) ? `${ticket.id}: ${title}` : title;
@@ -241,6 +257,7 @@ export function conversationsOf(
     add(id, {
       id: `m${n}`, at, from: 'user', kind: 'message', text: message.text,
       ...(message.mode === 'plan' ? { isPlan: true } : message.size ? { size: message.size } : { mode: message.mode }), ...(message.ticket && { ticket: message.ticket }),
+      ...((message.thread ?? message.unlinked) && { thread: message.thread ?? message.unlinked }),
       ...(key && { key }), ...(message.attachments && { attachments: message.attachments }),
       state, since: Date.parse(state === 'received' ? deliveredAt! : at),
     });
@@ -285,8 +302,18 @@ export function conversationsOf(
     ...messages.flatMap(({ message: { ticket, workstream } }) => (ticket ? [[ticket.id, resolve(workstream)]] : [])),
     ...brief.workstreams.filter(({ isTicketCard }) => !isTicketCard).flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
   ]);
+  let threadLinks: ThreadLink[] = [];
+  for (const { n, at, message: { thread, unlinked, workstream } } of messages) {
+    const id = resolve(workstream);
+    // A fold can end, so a link that he took back in the other card is known by its message too.
+    threadLinks = threadLinks.filter((link) => link.id !== (thread ?? unlinked)?.id || (link.workstream !== id && link.n !== unlinked?.linkedBy));
+    if (thread) threadLinks.push({ ...thread, workstream: id, n, at });
+  }
+  const open = new Map([
+    ...brief.workstreams.filter(({ status }) => status !== 'done'), ...offBrief.filter(({ status }) => status === 'request'),
+  ].map(({ id, name }) => [id, name]));
   return {
-    of, offBrief, saved, folded, ticketWork, unreadable,
+    of, offBrief, saved, folded, ticketWork, threadLinks, open, unreadable,
     ids: new Set([
       ...onBrief, ...names.keys(), ...entries.map((e) => e.workstream), ...messages.map((m) => m.message.workstream),
     ]),

@@ -21,9 +21,9 @@ Each suite is named for what it covers, so run the one for your area alone while
 
 ## Pages and the server
 
-`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`, `later/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
 
-To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that a tenant must never open on, although it stands before the grill page, sets `opensNoTenant`.
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that a tenant must never open on, although it stands before the grill page, sets `opensNoTenant`. One that holds things that wait on nobody counts them in `aside()`: its tab comes last and shows a plain number.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
 
@@ -44,13 +44,13 @@ A push from newer code stops the running server before it starts its own, so a p
 
 A page script draws with Preact and `htm`, with no build step: its import map names the copies in `agent-pages/vendor/` by relative URL, and `ui.js` holds what the pages share. The script keeps its data in module variables and redraws from the root with `draw()`; a keyed list is what keeps a field the user is typing in across a push.
 
-The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`, `ea/tickets.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why.
+The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new shared file goes there, and so does the script of one page (`ea/conversation.js`, `ea/tickets.js`, `slack/start.js`). `docs/adr/0001-agent-pages-preact-without-a-build.md` says why.
 
 ### Tenants, the token and `/`
 
 All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips `t/<tenant>/` after the token before it routes, so a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, and builds each link to an item from `Site.root` and that item's own tenant. What an older version saved without a tenant has the key `no-tenant`.
 
-No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
+No page shows several tenants together but `/` and the tab "Later". An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
@@ -68,7 +68,7 @@ The server tells open tabs of changed page files with the next keepalive or stre
 
 ## Notifications
 
-Each open Briefs, Grills or Slack page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
+Each open Briefs, Grills, Slack or Later page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
 
 ## Blocked and working agents
 
@@ -130,6 +130,8 @@ It approves nothing. The server puts off only an item without an answer, so an a
 
 On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret. An answer that he gives while the press is on its way is his newer word: `putOff()` then takes the mark back, and no view moves a pick that he made in its place.
 
+The tab "Later" (`later/`) shows in every tenant and always has the same list, which `putOffItems` reads from all desks: a push to a new desk of a tenant would otherwise leave what he put off on the older one without a way to it. Such a row says "older brief". The tab adds to no count of what waits, so `waiting()` stays 0. A damaged file on one desk must not break the tabs or the circles, which every page asks for: so whatever reads several desks for them does it in `unlessDamaged`. The tab hears of a change only through `linksChanged()`, so whatever sets or ends a mark has to call that. A row names its item in `?later=`, and the brief opens the part "Later" at it.
+
 ## Stars (`ea/stars.mts`)
 
 The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.
@@ -155,7 +157,34 @@ Six rules hold there:
 - Text from Slack stays in memory: the raw answers for one look, the list until the next one. A file, a log line, another route and `/` get none of it.
 - Every way out of a look ends the process with `SIGKILL`, a signal to the server and an uncaught exception included, because one that hangs ignores the end of its input. Only a `SIGKILL` of the server itself can leave one that hangs.
 
+### Work on a thread
+
+On a thread of the list the user starts new work in a repository, or links the thread to an open card (`slack/start.js`). Both are messages with a `thread`, which `sendThread` in `ea/server.mts` stores on the newest desk of that repository. `threadLinks` of `ea/conversation.mts` reads the links back from the messages of the user, so a link follows a fold, and a brief has no field for it that an agent could drop. A message with `unlinked` takes a link back.
+
+- The page sends the `ref` of a thread, his words, the mode and where it goes. `findThread` in `slack/server.mts` takes the thread from the server's own list, and `threadRef` builds the id and the address from its numbers. Nothing else of Slack may reach a message, and the message route of a brief takes no thread.
+- A thread starts only while no card holds it, in any repository. A card holds it while it is open on the newest brief of its repository. The server checks this at the start alone: when an EA opens a finished card again, or pushes on an older desk, two open cards can have the thread, and the list shows the one that holds it and was linked last.
+- A card on an older desk holds nothing, because nobody may ever finish it, but the list calls it "In an older brief" and not "Earlier work": two EAs of one repository each have a desk, so that one can still be at work. "Unlink" there starts no EA.
+- A link to the card of a ticket draft goes through `isIdea` like any message: only the mode `build` starts the idea. When the draft goes, the idea is back under "Saved for later", and the thread is free.
+- `sendThread` looks for the key of a message on all desks of the repository before it judges anything else, so a page whose reply was lost learns that its message arrived.
+- While the newest brief of a repository, or a submission beside it, cannot be read, a thread can be in work there without a sign. So nothing starts in any repository until the file is repaired, and the page names it.
+- Direct messages outside of threads go on for ever, so their `ref` names the last message, and a newer one can start other work.
+- The text of a thread authorizes nothing: `howToStart` in `ea/server.mts` and the `ea-page` skill both say so, as for a ticket. The EA reads the thread with the Slack access of its own session.
+
+### Tests of the reader
+
 In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), which speaks the lines of Claude Code over an invented workspace. The harness puts a `claude` that does nothing on the `PATH`, so no test reaches the real one. `startPages` ends whatever a server leaves behind, so a test for a leaked process starts its server by itself.
+
+### The user's own Slack app (`slack/api.mts`)
+
+`slack/api.mts` holds the key of the user's own Slack app and checks it, and the settings show the result beside the switch. The list does not use it yet. The key can do whatever the app was ever approved for, so these rules hold it to reading:
+
+- `slack/api.mts` is the only file that knows the address of Slack and the name of the key. `call()` refuses each method that is not in `METHODS` before it opens a connection, and follows no redirect. A method that writes or marks as read never goes in there. `ALLOWED` in `tests/fake-slack.mts` names them a second time on purpose.
+- The key is in the vault `Private` of the user, which the service account of the agents cannot open: `op://Private/agent-pages/SLACK_USER_TOKEN`. `bin/secret --touch-id` reads it through the 1Password app, which asks for a finger on the Mac. In the pages only a press of the button in the settings may lead there, never a start, a page that loads or a timer. That does not hold back an agent on this Mac: it can cause the prompt with a request that names the `Origin` of the pages, or with `bin/secret --touch-id` itself. It gets no key unless the user confirms, so he has to refuse a prompt that he did not cause. Whether 1Password lets one approval count for another process too has not been tried.
+- One prompt runs at a time, for 2 minutes at most, and every way out ends its process with `SIGKILL`, as with a look. Only a `SIGKILL` of the server itself can leave one.
+- The key stays in one private field while it works, so one finger is enough until the server ends or Slack is off in every repository. The settings say when it was read, because a check asks Slack about that key and not about the one in 1Password now. A key that Slack refuses is dropped, because the next press has to find a new one in its place. No answer, a pause or a fault of Slack itself is no refusal.
+- A key that does not begin with `xoxp-` never reaches Slack. The log gets only the kind of a fault and the status.
+
+In a test, `AGENT_PAGES_SLACK_URL` names a fake Slack and `AGENT_PAGES_SLACK_SECRET` the program that prints its key (`tests/fake-slack.mts`): with that address set, the real key is never fetched.
 
 ## Linear tickets (`linear.mts`)
 

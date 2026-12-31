@@ -26,8 +26,10 @@
   :where(.option) input { flex: none; margin: 0; }
   [role="switch"] { margin-inline-start: auto; }
   .about { margin-block-start: 0.4rem; }
-  #linear h3 { margin: 1rem 0 0.5rem; font-size: var(--fs); font-weight: 600; }
+  :is(#linear, #slack-app) h3 { margin: 1rem 0 0.5rem; font-size: var(--fs); font-weight: 600; }
   #linear ul { display: grid; gap: 0.25rem; margin: 0; padding: 0; list-style: none; }
+  #slack-app ul { margin: 0.4rem 0 0; padding-inline-start: 1.25rem; font-size: var(--fs-note); }
+  #slack-app button { margin-block: 0.75rem 0.35rem; }
   .problem { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
   .problem > :not(:empty) { margin-block-start: 0.75rem; }
   .problem p { flex: 1 1 14rem; min-width: 0; font-size: var(--fs-note); font-weight: 600; color: var(--warn); }
@@ -79,6 +81,7 @@
     <label class="option">Show who waits on me here <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
     <p id="slack-about" class="about">For this repository, on every device. It adds the tab Slack, with the same list in every repository that has this on. When you press “Check now” there, Claude reads your mentions, direct messages and threads of the last 7 days, so their text goes to Anthropic. The pages only read Slack.</p>
     <div class="problem"><p id="slack-problem" role="status"></p></div>
+    <div id="slack-app"></div>
   </section>
   <section id="linear" aria-labelledby="linear-heading"></section>
 </main>
@@ -107,7 +110,7 @@ function draw() {
   // Not `disabled`, which would take the focus away from a user who has just been refused.
   notifications.setAttribute('aria-disabled', String(state in ABOUT));
   const about = document.querySelector('#notifications-about');
-  about.textContent = ABOUT[state] ?? 'For all repositories, while Briefs, Grills or Slack of any of them is open in a tab. These settings and the list of all open briefs and grills send none. They say when new items wait on you on Grills or Briefs, when your EA replies, when a grill is finished, and when an agent is blocked.';
+  about.textContent = ABOUT[state] ?? 'For all repositories, while Briefs, Grills, Slack or Later of any of them is open in a tab. These settings and the list of all open briefs and grills send none. They say when new items wait on you on Grills or Briefs, when your EA replies, when a grill is finished, and when an agent is blocked.';
 }
 
 document.querySelector('#theme').addEventListener('change', (e) => chooseScheme(e.target.value));
@@ -168,11 +171,96 @@ function serverSwitch(id, api, onShow = () => {}) {
 }
 // Whether the server ends the old session of an EA by itself.
 const loadCloseOld = serverSwitch('close-old', './ea/api/close-old');
-const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, links }) => {
+const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, on, links }) => {
   document.querySelector('#slack-heading').textContent = name ? `Slack for ${name}` : 'Slack';
   document.querySelector('#slack-where').hidden = Boolean(links.choose);
   document.querySelector('.option:has(#slack)').hidden = document.querySelector('#slack-about').hidden = !links.choose;
+  showSlackApp(on ? links.app : null);
 });
+
+// Whether the key of the user's own Slack app works. Only a press of the button asks for his finger.
+let slackLink = null;
+let slackApp = null;
+let slackAppError = '';
+let slackAppTimer;
+/** Counts the requests, so that only the answer to the last one shows. */
+let slackAppTurn = 0;
+let isPressed = false;
+
+const SLACK_APP = {
+  unchecked: () => 'The pages hold no key now. The check asks for your finger on the Mac.',
+  confirming: () => 'Confirm with Touch ID on the Mac. 1Password asks there now, and the check ends by itself after 2 minutes.',
+  asking: () => 'Asking Slack about the key…',
+  works: ({ user, team, readAt }) => `Works, as ${user} in ${team}. This is the key that was in 1Password on ${dayAndTime(readAt)}. If you changed it since, turn Slack off in every repository and on again, so that the next check reads the new one.`,
+};
+const SLACK_APP_PROBLEMS = {
+  unconfirmed: () => 'Nobody confirmed on the Mac in time, so there is no key.',
+  unreadable: ({ keyAt }) => `1Password gave no key: it was not confirmed on the Mac, or 1Password is not running there with its CLI integration on, or the vault Private has no ${keyAt}.`,
+  expires: () => 'This key runs out after a few hours, so it is not used. A key that lasts begins with xoxp-.',
+  wrongKind: () => 'This is not the key that the pages need. Copy the “User OAuth Token” of your Slack app, which begins with xoxp-.',
+  refused: () => 'Slack does not take this key.',
+  denied: () => 'Your Slack workspace does not let this app in.',
+  twoFactor: () => 'Slack wants you to set up two-factor authentication for your account first.',
+  moving: () => 'Your Slack workspace is being moved into an organization. Check again when that is done.',
+  down: () => 'Slack has a fault of its own now. Check again later.',
+  unknown: ({ error }) => (error ? `Slack refused with an error that the pages do not know: ${error}.` : 'Slack refused with an error that the pages do not know.'),
+  scopes: () => 'The key works, but your Slack app lacks these User Token Scopes. Add them and reinstall the app:',
+  paused: ({ until }) => `Slack asked for a pause until ${time(until)}.`,
+  silent: () => 'Slack gave no answer that can be read.',
+};
+
+function showSlackApp(link) {
+  if (!link) {
+    clearTimeout(slackAppTimer);
+    slackAppTurn += 1;
+    slackLink = slackApp = null;
+    slackAppError = '';
+    return drawSlackApp();
+  }
+  slackLink = link;
+  if (!isPressed) loadSlackApp(() => request(link.href));
+}
+
+async function loadSlackApp(send, before = '') {
+  clearTimeout(slackAppTimer);
+  const turn = slackAppTurn += 1;
+  let failure = '';
+  const next = await send().catch((err) => { failure = before || `This cannot be checked now: ${err.message}.`; });
+  if (turn !== slackAppTurn) return;
+  slackApp = next ?? slackApp;
+  slackAppError = failure || (next.askAgainIn ? '' : before);
+  drawSlackApp();
+  const again = slackApp?.askAgainIn;
+  if (again) slackAppTimer = setTimeout(() => loadSlackApp(() => request(slackLink.href)), again);
+}
+
+async function checkSlackApp() {
+  if (isPressed || !slackApp?.links.check) return;
+  isPressed = true;
+  drawSlackApp();
+  await loadSlackApp(() => follow(slackApp.links.check, {}));
+  isPressed = false;
+  drawSlackApp();
+  // The server can have taken the press although its reply was lost, and then the Mac asks for the finger.
+  if (slackAppError && slackLink) loadSlackApp(() => request(slackLink.href), slackAppError);
+}
+
+function SlackApp() {
+  if (!slackLink) return null;
+  const { kind, missing, links } = slackApp ?? {};
+  const isBusy = isPressed || kind === 'confirming' || kind === 'asking';
+  const wrong = slackAppError || SLACK_APP_PROBLEMS[kind]?.(slackApp);
+  return html`
+    <h3>Your Slack app</h3>
+    <div role="status">
+      ${wrong ? html`<div class="problem"><p>${wrong}</p></div>` : html`<p class="about">${SLACK_APP[kind]?.(slackApp) ?? 'Loading…'}</p>`}
+      ${missing && !slackAppError ? html`<ul>${missing.map((scope) => html`<li key=${scope}><code>${scope}</code></li>`)}</ul>` : null}
+    </div>
+    ${slackApp ? html`<button type="button" aria-disabled=${isBusy || !links.check} onClick=${checkSlackApp}>${isBusy ? 'Checking…' : kind === 'unchecked' ? 'Check the key' : 'Check again'}</button>` : null}
+    <p class="about">For all repositories. The list does not use this app yet: Claude still reads Slack through its own connector.</p>
+  `;
+}
+const drawSlackApp = () => render(html`<${SlackApp} />`, document.querySelector('#slack-app'));
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
 let linear = null;
@@ -183,6 +271,7 @@ let changes = Promise.resolve();
 let left = 0;
 
 const time = (at) => new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+const dayAndTime = (at) => new Date(at).toLocaleString(undefined, { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const PROBLEMS = {
   silent: () => 'Linear does not answer.',
   paused: ({ until }) => `Linear asked for a pause until ${time(until)}.`,

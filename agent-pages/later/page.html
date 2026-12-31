@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#dcdcdd">
+<title>Later</title>
+<script>document.documentElement.style.colorScheme = localStorage.getItem('scheme') ?? '';</script>
+<link rel="stylesheet" href="../base.css">
+<style>
+@layer page {
+  h1, h2, p, ul { margin: 0; }
+  /* Nothing here opens a list on a narrow screen, so its header scrolls away whole. */
+  .sidebar { position: static; }
+  #attention { top: 0; }
+  .app-banners { inset-block-start: var(--attention-h); }
+
+  .put-off { width: 100%; max-width: calc(46rem + 2 * var(--gutter)); padding: 1.25rem var(--gutter) 2rem; }
+  h1 { font-size: var(--fs-title); font-weight: 600; line-height: 1.3; }
+  .about { color: var(--muted); }
+  h2 { margin-block: 1.4rem 0.4rem; font-size: var(--fs); font-weight: 600; }
+  .put-off ul { padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 6px; }
+  .put-off li + li { border-block-start: 1px solid var(--line-soft); }
+  .put-off li a { display: grid; gap: 0.15rem; padding: 0.7rem 0.75rem; color: inherit; text-decoration: none; border-radius: 5px; }
+  .put-off li a:focus-visible { outline-offset: -2px; }
+  .title { font-weight: 600; }
+  .text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .facts { display: flex; flex-wrap: wrap; gap: 0 0.75rem; font-size: var(--small); color: var(--muted); }
+
+  @media (width >= 48rem) and (height >= 28rem), (width >= 48rem) and (pointer: fine) {
+    .sidebar { position: sticky; }
+  }
+  @media (hover: hover) {
+    .put-off li a:hover { background: var(--hover); }
+  }
+}
+</style>
+</head>
+<body class="app-shell">
+<a class="skip-link" href="#main">Skip to main content</a>
+<nav id="tenants" aria-label="Tenants"></nav>
+<div class="sidebar"><header id="page-header"></header></div>
+<section id="attention" aria-label="Blocked agents" hidden></section>
+<main id="main" tabindex="-1"></main>
+<script type="importmap">
+{ "imports": { "preact": "../vendor/preact.mjs", "preact/hooks": "../vendor/hooks.mjs", "htm": "../vendor/htm.mjs" } }
+</script>
+<script type="module">
+import { render } from 'preact';
+import { refreshAttention } from '../attention.js';
+import { inline } from '../message.mjs';
+import { refreshPages } from '../pages.js';
+import { askLater, connectEvents, ConnectionBanner, elements, html, rememberPlace, request } from '../ui.js';
+
+const KINDS = { action: 'To do', question: 'To answer', concern: 'Concern' };
+
+let groups = null;
+let loadError = '';
+let connectionStatus = 'connecting';
+let updateAvailable = false;
+// An answer that comes after a newer request can be older than what that one brings.
+let asked = 0;
+
+const load = askLater(async () => {
+  const number = ++asked;
+  try {
+    const view = await request('api/view');
+    if (number !== asked) return;
+    groups = view.groups;
+    loadError = '';
+  } catch (err) {
+    loadError = err.message;
+    throw err;
+  } finally {
+    draw();
+  }
+});
+
+/** A row is a link already, so a link in its text is only text. */
+const unlinked = (nodes) => nodes.flatMap((node) => (
+  !node.children ? [node] : node.tag === 'a' ? unlinked(node.children) : [{ ...node, children: unlinked(node.children) }]
+));
+const text = (value) => elements(unlinked(inline(value)));
+
+function dayOf(at) {
+  const date = new Date(at);
+  const isThisYear = date.getFullYear() === new Date().getFullYear();
+  return date.toLocaleDateString('en', { month: 'long', day: 'numeric', ...(isThisYear ? {} : { year: 'numeric' }) });
+}
+
+const Row = ({ row }) => html`
+  <li><a href=${row.href}>
+    <span class="title">${text(row.title)}</span>
+    ${row.text ? html`<span class="text">${text(row.text)}</span>` : null}
+    <span class="facts">
+      <span>${row.workstream}</span><span>${KINDS[row.kind]}</span>
+      ${row.at ? html`<span>put off <time datetime=${row.at}>${dayOf(row.at)}</time></span>` : null}
+      ${row.isOld ? html`<span>older brief</span>` : null}
+    </span>
+  </a></li>
+`;
+
+function List() {
+  if (!groups) return html`<p class="about" role="status">${loadError ? `This cannot be shown now: ${loadError}. Trying again…` : 'Loading…'}</p>`;
+  if (!groups.length) return html`<p class="about">Nothing is put off. Press “Later” on an item of a brief to put it here.</p>`;
+  return html`
+    <p class="about">You put these off, in all repositories. None of them waits on you.</p>
+    ${groups.map(({ key, name, items }) => html`
+      <section key=${key} aria-labelledby=${key}>
+        <h2 id=${key}>${name}</h2>
+        <ul role="list">${items.map((row) => html`<${Row} key=${row.href} row=${row} />`)}</ul>
+      </section>
+    `)}
+  `;
+}
+
+const returnToPlace = rememberPlace();
+let hasReturned = false;
+
+function draw() {
+  const row = document.activeElement?.closest('.put-off li a');
+  render(html`
+    <${ConnectionBanner} status=${connectionStatus} hasContent=${false} isUnsaved=${false} updateAvailable=${updateAvailable} />
+    <div class=${groups?.length === 0 ? 'put-off empty' : 'put-off'}><h1 tabindex="-1">Later</h1><${List} /></div>
+  `, document.querySelector('#main'));
+  if (row && !row.isConnected) document.querySelector('h1').focus({ preventScroll: true });
+  if (groups && !hasReturned) {
+    hasReturned = true;
+    returnToPlace();
+  }
+}
+
+draw();
+// The link to the main content makes an entry of the history of its own.
+addEventListener('hashchange', returnToPlace);
+const refresh = () => { load(0); refreshPages(); refreshAttention(); };
+connectEvents({
+  channel: 'later',
+  onOpen: refresh,
+  onLinks: refresh,
+  onWake: refresh,
+  onStatus: (next) => { connectionStatus = next; draw(); },
+  onUpdate: (available) => { updateAvailable = available; draw(); },
+});
+</script>
+</body>
+</html>

@@ -1,6 +1,7 @@
 import { type Attachment, type AttachmentView, isAttachment } from '../attach.mts';
 import { draftText } from '../answer.mjs';
 import { ticketWarning } from '../linear.mts';
+import { THREAD_WARNING } from '../slack/thread.mts';
 import { pictureLines } from '../pictures.mts';
 import { attachmentLines, written } from '../written.mts';
 import {
@@ -115,10 +116,12 @@ export function submissionLog(answered: Answered): string {
   const { message } = submission;
   if (message) {
     const name = brief.workstreams.find((ws) => ws.id === message.workstream)?.name ?? message.workstream;
-    const { ticket } = message;
+    const { ticket, thread, unlinked } = message;
     out.push(
       `### Message on ${name}`, '', `- Mode: ${message.mode}${message.size ? `, ${message.size}` : ''}${message.place ? `, ${message.place === 'local' ? 'on this Mac' : 'in Linear'}` : ''}`,
       ...(ticket ? [`- Ticket: ${ticket.id}, ${'url' in ticket ? ticket.url : ticket.file}. ${ticketWarning(ticket)}`] : []),
+      ...(thread ? [`- Slack thread: ${thread.id}, ${thread.url}. ${THREAD_WARNING}`] : []),
+      ...(unlinked ? [`- Took back the link to the Slack thread ${unlinked.id}`] : []),
       ...written('Text', message.text), ...attachmentLines(message.attachments), '',
     );
   }

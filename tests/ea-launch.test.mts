@@ -551,7 +551,7 @@ test('a repository without a brief takes a request, which makes one desk for any
   assert.match(url, /\/ea\/new-shop-[0-9a-f]{6}\/$/);
   assert.equal((await (await fetch(`${url}api/view`)).json()).links.parallel, undefined, 'no desk to keep the choice');
   const listed = await (await fetch(url.replace(/\/ea\/.*/, '/api/pages'))).json();
-  assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Briefs', 'Grills']);
+  assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Briefs', 'Grills', 'Later']);
   assert.equal((await send(url, { text: ' ' })).status, 400);
   assert.equal((await send(url, { mode: 'rm' })).status, 400);
   assert.deepEqual(readdirSync(pages.notebook), [], 'a message that is refused makes no desk');
@@ -577,7 +577,7 @@ test('the home folder, the notebook and an unknown tenant get no page for a firs
     assert.equal((await fetch(url)).status, 404);
     assert.equal((await send(url, {})).status, 404);
     const listed = await (await fetch(url.replace(/\/ea\/.*/, '/api/pages'))).json();
-    assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Grills']);
+    assert.deepEqual(listed.map((p: { name: string }) => p.name), ['Grills', 'Later']);
   }
   const url = await withoutBrief(pages, pages.repository('shop'));
   assert.equal((await send(url.replaceAll(/shop-[0-9a-f]{6}/g, 'shop-000000'), {})).status, 404);

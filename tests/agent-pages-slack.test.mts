@@ -622,14 +622,14 @@ test('the tab is there only in a tenant that has Slack on, and stays in that ten
   const { pages, shop, atlas, send } = await setUpServer(t);
   await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
   const names = async (base: string) => (await tabsOf(base)).map(([name]: string[]) => name);
-  for (const base of [shop, atlas]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
+  for (const base of [shop, atlas]) assert.deepEqual(await names(base), ['Briefs', 'Grills', 'Later']);
   await send('slack/api/on', { on: true });
   assert.deepEqual((await tabsOf(shop))[1], ['Slack', `${new URL(shop).pathname}slack/`, 0]);
-  assert.deepEqual(await names(atlas), ['Briefs', 'Grills']);
+  assert.deepEqual(await names(atlas), ['Briefs', 'Grills', 'Later']);
   const res = await fetch(`${shop}slack/`, { redirect: 'manual' });
   assert.deepEqual([res.status, res.headers.get('content-type')?.split(';')[0]], [200, 'text/html']);
   await send('slack/api/on', { on: false });
-  assert.deepEqual(await names(shop), ['Briefs', 'Grills']);
+  assert.deepEqual(await names(shop), ['Briefs', 'Grills', 'Later']);
 });
 
 test('each tenant has its own choice, and only one that has it on gets the list or can look', async (t) => {
@@ -637,7 +637,7 @@ test('each tenant has its own choice, and only one that has it on gets the list 
   await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
   await lookOnce();
   const path = (base: string, rest: string) => new URL(base).pathname + rest;
-  assert.deepEqual((await send(`${shop}slack/api/on`)).body, { name: 'shop', on: true, links: { choose: { href: path(shop, 'slack/api/on'), method: 'POST' } } });
+  assert.deepEqual((await send(`${shop}slack/api/on`)).body, { name: 'shop', on: true, links: { choose: { href: path(shop, 'slack/api/on'), method: 'POST' }, app: { href: path(shop, 'slack/api/app'), method: 'GET' } } });
   assert.deepEqual((await send(`${atlas}slack/api/on`)).body, { name: 'atlas', on: false, links: { choose: { href: path(atlas, 'slack/api/on'), method: 'POST' } } });
   assert.deepEqual((await send(`${atlas}slack/api/view`)).body, { on: false, links: { settings: { href: path(atlas, 'settings'), method: 'GET' } } });
   assert.equal((await send(`${atlas}slack/api/check`, {})).status, 409);

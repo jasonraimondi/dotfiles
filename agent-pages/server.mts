@@ -210,6 +210,8 @@ export type Page = {
   stop?(): void;
   /** How many things of a tenant wait on the user, or null while the page has nothing to show. */
   waiting(tenant: string): number | null;
+  /** How many things it holds, over all tenants, that wait on nobody. Its tab comes last and shows this without a badge. */
+  aside?(): number;
   /** How many tasks of a tenant are in progress. */
   doing?(tenant: string): number;
   /** Whether the user can begin something here for a tenant that the page holds nothing of. */
@@ -227,7 +229,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'new-ticket.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'ea/tickets.js', 'ea/ticket-state.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'new-ticket.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'ea/tickets.js', 'ea/ticket-state.mjs', 'slack/start.js', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 /** The stylesheets a page may load. */
@@ -334,9 +336,9 @@ export async function serve(pages: Page[]): Promise<void> {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
       return sendJson(
         res,
-        pages.flatMap(({ name, mount, waiting, canBegin }) => {
+        pages.toSorted((a, b) => Number('aside' in a) - Number('aside' in b)).flatMap(({ name, mount, waiting, canBegin, aside }) => {
           const n = waiting(tenant) ?? (owner && canBegin?.(owner) ? 0 : null);
-          return n === null ? [] : [{ name, href: base + mount, waiting: n }];
+          return n === null ? [] : [{ name, href: base + mount, waiting: n, ...(aside && { aside: aside() }) }];
         }),
       );
     }

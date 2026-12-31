@@ -823,7 +823,7 @@ test('an old address without a tenant leads to the page at `/`, and lets the bro
   const desk = await pages.brief('desk', workstream('api'));
   const root = new URL('../../../../', desk).href;
   const accept = 'text/html';
-  for (const path of ['', 'settings', 'ea/', 'slack/', desk.slice(new URL('../../', desk).href.length), 'inbox/']) {
+  for (const path of ['', 'settings', 'ea/', 'slack/', 'later/', desk.slice(new URL('../../', desk).href.length), 'inbox/']) {
     const res = await fetch(root + path, { redirect: 'manual', headers: { accept } });
     // A redirect would lose the cookie after a click on another website.
     assert.equal(res.status, 200, path);
