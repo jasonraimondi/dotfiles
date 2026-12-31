@@ -427,7 +427,8 @@ test('a burst of agents that start is told once or twice, and nothing is told of
   const before = changes();
   for (const id of agents) herdr.status(id, { ...working, msg: 'next step' });
   herdr.status('mark', blocked('mark'));
-  await until(() => changes(), before + 1);
+  await until(() => attention.alerts().map((a) => [a.terminal, a.isLocating]), [['mark', false]]);
+  assert.equal(changes(), before + 2, 'the block is told, and that hc knows no folder for it');
 });
 
 test('the start and the end of a terminal are told by name, and an hc that ends leaves the last list', async (t) => {
