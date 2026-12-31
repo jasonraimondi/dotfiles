@@ -828,7 +828,8 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   const carried = before ? carryOver(desk, before.brief, brief) : desk;
   if (before) writeDesk(dir, carried);
   const items = answerable(brief);
-  const notLater = before ? [...laterOf(dir, answerable(before.brief))].filter((key) => !laterOf(dir, items).has(key)) : [];
+  const [laterBefore, later] = [before ? laterOf(dir, answerable(before.brief)) : new Set<string>(), laterOf(dir, items)];
+  const notLater = [...laterBefore].filter((key) => !later.has(key));
   dropReworded(dir, items);
   const briefNumber = currentN + 1;
   writeJson(join(dir, 'briefs', `${briefNumber}.json`), { ...brief, pushedAt: new Date().toISOString() });
@@ -848,6 +849,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
     kept: (carried.kept ?? []).slice(desk.kept?.length ?? 0).map(({ key }) => key),
     laterDropped: notLater.filter((key) => !items.has(key)),
     laterReworded: notLater.filter((key) => items.has(key)),
+    laterAgain: [...later].filter((key) => !laterBefore.has(key)),
   };
 };
 
@@ -1405,9 +1407,6 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   if (submission.workstreams.length === 0 && submission.notes.trim() === '') {
     throw new HttpError(400, 'nothing to submit');
   }
-  const folder = join(dir, 'submissions');
-  const n = (numbered(folder).at(-1) ?? 0) + 1;
-  writeJson(join(folder, `${n}.json`), { brief: body.brief, ...(key && { key }), submission });
   const sent = { ...desk.sent };
   const undone = { ...desk.undone };
   const drafts: Desk['drafts'] = {};
@@ -1425,6 +1424,12 @@ const submit = (dir: string, body: Record<string, unknown>) => {
   }
   const uploads = desk.uploads ? { ...desk.uploads } : undefined;
   if (uploads) delete uploads[''];
+  // Before the submission is there: a `wait` that claims it at once must not hear that an answer in it is put off.
+  // A note alone does no action, so that one stays put off.
+  takeBack(dir, [...answerable(brief)].filter(([key, { kind }]) => sent[key]?.at === at && (kind !== 'action' || sent[key].picked.length)).map(([key]) => key));
+  const folder = join(dir, 'submissions');
+  const n = (numbered(folder).at(-1) ?? 0) + 1;
+  writeJson(join(folder, `${n}.json`), { brief: body.brief, ...(key && { key }), submission });
   writeDesk(dir, {
     notes: '',
     drafts,
@@ -1435,8 +1440,6 @@ const submit = (dir: string, body: Record<string, unknown>) => {
     ...(uploads && Object.keys(uploads).length > 0 && { uploads }),
     ...(desk.kept && { kept: desk.kept }),
   });
-  // A note alone does no action, so that one stays put off.
-  takeBack(dir, [...answerable(brief)].filter(([key, { kind }]) => sent[key]?.at === at && (kind !== 'action' || sent[key].picked.length)).map(([key]) => key));
 };
 
 const answerView = <T extends Answer>(

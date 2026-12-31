@@ -13,7 +13,7 @@ const pathIn = (dir: string) => join(dir, 'later.json');
 
 function marksIn(dir: string): [string, Mark][] {
   const saved = readJson(pathIn(dir));
-  return isRecord(saved) ? Object.entries(saved as Record<string, Mark>) : [];
+  return isRecord(saved) ? Object.entries(saved as Record<string, Mark>).filter(([, mark]) => isRecord(mark) && isRecord(mark.item)) : [];
 }
 
 function keep(dir: string, holds: (key: string, mark: Mark) => boolean): void {

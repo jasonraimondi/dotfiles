@@ -85,7 +85,9 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
 
   test('is answered in the closed part of its card, where typing and a pick move nothing, or waits again', async (t) => {
     const pages = await startPages(t);
-    const page = await browser.page(t, await pages.brief('part', workstream('a', threeKinds)), PHONE);
+    const tasks = ['ship', 'tell'].map((id) => ({ id, text: id, state: 'todo', waitsOn: 'your answer' }));
+    // At this width the line of the part has room for only one of its two hints.
+    const page = await browser.page(t, await pages.brief('part', workstream('a', { ...threeKinds, tasks })), { ...PHONE, width: 360 });
     for (const key of ['a/a', 'a/risk', 'a/send']) {
       await rested(page);
       await page.tap(LATER(key));
@@ -99,11 +101,13 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
     await until(async () => (await page.texts('.later .item')).length, 3);
     const top = () => page.eval(() => [...document.querySelectorAll('.later :is(.item, .tools, textarea)')].map((e) => Math.round(e.getBoundingClientRect().top + scrollY)));
     const still = await top();
+    assert.deepEqual(await page.texts('.later > summary'), ['Later 3 2 tasks on this card wait on you']);
     await page.click('[id="a/a/notes"]');
     await page.type('x');
     await page.eval(() => document.getElementById('a/risk/Agree')!.click());
     await until(() => page.texts('#send .primary'), ['Submit 2 answers']);
     assert.deepEqual([await places(page), await top(), await page.value('[id="a/a/notes"]')], [inPart, still, 'x']);
+    assert.deepEqual(await page.texts('.later > summary'), ['Later 3 2 ready 2 tasks on this card wait on you']);
     await page.tap('#send .primary');
     await until(() => places(page), ['a', 'b', 'c', 'risk', 'later send']);
 
@@ -160,6 +164,129 @@ describe('an item that the user puts off in a browser', { concurrency: 4, skip: 
     assert.deepEqual([await button(page, 'a/q'), await places(page)], [['true', 'true', ''], ['line p', 'q', 'later p']]);
     slow.end();
     await until(() => places(page), ['line p', 'line q', 'later p', 'later q']);
+  });
+
+  test('stays under his hands when he answers it or types in it while the press is on its way', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string) => pages.brief('hands', workstream('a', { ...questions('p', 'q', 'r'), ...action('Hi'), headline }));
+    const url = await push('One.');
+    const [page, other] = [await browser.page(t, url), await browser.page(t, url)];
+    const all = ['send', 'p', 'q', 'r'];
+    const settledPress = (key: string) => until(async () => (await button(page, key))[1], 'false');
+    const typeAcross = async (press: string, key: string, outcome: 'hold' | 'hold-reply') => {
+      const slow = page.fault('api/later', outcome);
+      await page.click(press);
+      await slow.hit();
+      await page.click(`[id="${key}/notes"]`);
+      await page.type('ab');
+      await page.press('ArrowLeft');
+      slow.end();
+      await settledPress(key);
+      await page.type('cd');
+      assert.deepEqual([await page.value(`[id="${key}/notes"]`), await page.eval(focused), await page.eval(caret)], ['acdb', `${key}/notes`, 3], `${key} ${outcome}`);
+    };
+    for (const [key, outcome] of [['a/p', 'hold'], ['a/q', 'hold-reply']] as const) {
+      await typeAcross(LATER(key), key, outcome);
+      await until(() => button(page, key), ['false', 'false', 'Saved']);
+      assert.deepEqual([await places(page), await other.eval(() => document.querySelectorAll('.later .item').length)], [all, 0]);
+    }
+
+    await typeAcross(LATER('a/send'), 'a/send', 'hold-reply');
+    await until(() => button(page, 'a/send'), ['true', 'false', 'Saved']);
+    assert.deepEqual(await places(page), all, 'a note does no action, and he is still in it');
+    await page.click('[id="a/p/notes"]');
+    await push('Two.');
+    await until(() => places(page), ['line send', 'p', 'q', 'r', 'later send']);
+    assert.equal(await page.value('[id="a/send/notes"]'), 'acdb');
+
+    await page.click('.later > summary');
+    await page.eval(() => { (document.getElementById('a/send/notes') as HTMLTextAreaElement).select(); });
+    await page.press('Backspace');
+    await until(() => page.value('[id="a/send/notes"]'), '');
+    await typeAcross(UNDO, 'a/send', 'hold-reply');
+    assert.deepEqual(await places(page), ['line send', 'p', 'q', 'r', 'later send'], 'Undo moves nothing that he is in either');
+    await page.click('[id="a/p/notes"]');
+    await push('Three.');
+    await until(() => places(page), all);
+    assert.equal(await page.value('[id="a/send/notes"]'), 'acdb');
+  });
+
+  test('stays in sight with an approval that he picks while the press is on its way, also when the mark cannot be taken back', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string) => pages.brief('meanwhile', workstream('a', { questions: [...update('Guests can pay.').questions, ...questions('q').questions], headline }));
+    const page = await browser.page(t, await push('One.'), PHONE);
+    const later = () => Object.keys(JSON.parse(readFileSync(`${pages.folder('meanwhile')}/later.json`, 'utf8')));
+    const pickAcross = async () => {
+      const slow = page.fault('api/later', 'hold-reply');
+      await page.tap(LATER('a/update'));
+      await slow.hit();
+      await page.eval(() => document.getElementById('a/update/Post only')!.click());
+      await until(() => page.texts('#send .primary'), ['Submit 1 answer']);
+      return slow;
+    };
+    (await pickAcross()).end();
+    await until(later, []);
+    await until(() => button(page, 'a/update'), ['false', 'false', 'Saved']);
+    assert.deepEqual(await places(page), ['update', 'q']);
+
+    await page.tap('[data-answer="a/update"] [aria-label="Clear selection"]');
+    await until(() => page.texts('#send .primary'), ['Submit']);
+    await page.eval(() => { performance.now = ((now) => () => now() + 1_000)(performance.now.bind(performance)); });
+    const slow = await pickAcross();
+    const refused = page.fault('api/later', 500);
+    slow.end();
+    await refused.hit();
+    await until(() => button(page, 'a/update'), ['true', 'false', 'Saved']);
+    await page.click('[id="a/q/notes"]');
+    await push('Two.');
+    await until(() => page.texts('.headline'), ['Two.']);
+    assert.deepEqual([later(), await places(page)], [['a/update'], ['update', 'q']]);
+    await page.tap('#send .primary');
+    await until(later, []);
+  });
+
+  test('goes under Later from a field that keeps the focus, as on an iPhone, only when he has left it', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string) => pages.brief('field', workstream('a', { ...questions('p', 'q'), ...action('Hi'), headline }));
+    const page = await browser.page(t, await push('One.'), PHONE);
+    // A tap on a button leaves the focus where it is there, and so does this click.
+    const press = (key: string) => page.eval((id) => document.getElementById(`${id}/later`)!.click(), key);
+    await page.click('[id="a/send/notes"]');
+    await page.type('ab');
+    await press('a/send');
+    await until(() => button(page, 'a/send'), ['true', 'false', 'Saved']);
+    await page.type('cd');
+    assert.deepEqual([await page.value('[id="a/send/notes"]'), await page.eval(focused), await places(page)], ['abcd', 'a/send/notes', ['send', 'p', 'q']]);
+    await press('a/p');
+    await until(async () => (await places(page)).includes('later p'), true);
+    assert.equal(await page.eval(focused), 'a/send/notes', 'another item takes no focus from the field');
+
+    await page.eval(() => document.getElementById('a/q/Yes')!.focus());
+    await press('a/q');
+    await until(async () => (await places(page)).includes('later q'), true);
+    await page.until(focused, 'a/q/undo');
+  });
+
+  test('a slow press leaves the page where he has scrolled since', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('scroll', workstream('a', questions(...'abcdefghijkl')));
+    for (const size of [PHONE, {}]) {
+      const page = await browser.page(t, url, size);
+      for (const [press, place] of [[LATER('a/a'), 'later a'], [UNDO, 'a']]) {
+        await rested(page);
+        await page.eval(() => scrollTo({ top: 0, behavior: 'instant' }));
+        const slow = page.fault('api/later', 'hold');
+        await page.click(press);
+        await slow.hit();
+        const seen = () => page.eval(() => Math.round(document.getElementById('a/h/summary')!.getBoundingClientRect().top));
+        await page.eval(() => { document.getElementById('a/h/summary')!.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+        const before = await seen();
+        slow.end();
+        await until(async () => (await places(page)).includes(place), true);
+        await page.until(focused, place === 'a' ? 'a/a/summary' : 'a/a/undo');
+        await until(async () => Math.abs(await seen() - before) <= 1, true);
+      }
+    }
   });
 
   test('two devices end with what was pressed last, and none moves an item that he is in', async (t) => {

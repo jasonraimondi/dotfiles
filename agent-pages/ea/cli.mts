@@ -191,6 +191,9 @@ async function brief(args: string[]): Promise<number> {
   for (const key of (pushed.laterReworded as string[] | undefined) ?? []) {
     console.error(`warning: the user had put off "${key}", and its new words wait on him again. Change the words of such an item only when you ask for something else.`);
   }
+  for (const key of (pushed.laterAgain as string[] | undefined) ?? []) {
+    console.error(`warning: "${key}" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.`);
+  }
   console.log((await pageUrls(info, deskPath(dir))).join('\n'));
   console.log(`Brief ${pushed.brief}`);
   await announce(info, deskPath(dir));

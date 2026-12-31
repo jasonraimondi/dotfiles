@@ -120,9 +120,9 @@ Off is the same as never pressed: the EA chooses how many tasks run side by side
 
 `later.json` in the desk holds the items that the user put off, which only a page sets, each with its words and the time. A mark counts while the item asks the same (`asksSame`): it rests while the item is off the brief, and a push with other words deletes it, so that the old words cannot hide an item later. A put-off item waits on nobody, so each count of what waits has to leave it out: `waitingIn` on the server, `waiting` in `answer.mjs` on the page, and `undecidedIn` for `ea-page next`, which counts differently on purpose. The status that the agent wrote can still say "waiting on you", and `statusShown` corrects it.
 
-It approves nothing. The server puts off only an item without an answer, so an approval that was sent stays in force until the user clears it, and the page saves what he cleared first. Submit deletes the mark of what it sends, except of an action with only a note. The EA hears of it from `next` and beside a submission, and no `wait` ends for it, because it changes nothing that the EA has to do now.
+It approves nothing. The server puts off only an item without an answer, so an approval that was sent stays in force until the user clears it, and the page saves what he cleared first. Submit deletes the mark of what it sends, except of an action with only a note, and does so before it stores the submission, because a `wait` in another process can claim that at once. The EA hears of it from `next` and beside a submission, and no `wait` ends for it, because it changes nothing that the EA has to do now.
 
-On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret.
+On the page an item changes its place only in `putOff()` or while the user is not in it (`isAside`), so that another device takes no text field from under his caret. An answer that he gives while the press is on its way is his newer word: `putOff()` then takes the mark back, and no view moves a pick that he made in its place.
 
 ## Stars (`ea/stars.mts`)
 

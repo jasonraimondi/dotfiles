@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import { numbered } from '../agent-pages/ea/server.mts';
@@ -90,8 +90,11 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
 
     assert.match((await pushByCommand(card({ questions: [] }))).join(), /^warning: "shop\/gate" is off the brief, but the user had put it off.*word for word/);
     assert.deepEqual(await shown(), []);
-    assert.deepEqual(await pushByCommand(worded('Ship it?')), []);
+    assert.deepEqual(await pushByCommand(worded('Ship it?')), [
+      'warning: "shop/gate" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.',
+    ]);
     assert.deepEqual(await shown(), ['shop/gate'], 'back with the same words');
+    assert.deepEqual(await pushByCommand(worded('Ship it?', { panel: [{ name: 'peer', answer: 'Yes' }] })), [], 'said once');
 
     assert.match((await pushByCommand(worded('Ship it today?'))).join(), /^warning: the user had put off "shop\/gate", and its new words wait on him again/);
     assert.deepEqual(await shown(), []);
@@ -132,6 +135,35 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
     await save('shop/send', { picked: ['Done'], notes: 'on Monday' });
     assert.equal(await post('submit', {}), 200);
     assert.deepEqual(await shown(), ['shop/risk']);
+  });
+
+  test('is put off no more before the agent can claim its answer', async (t) => {
+    const { dir, later, save, post, run, shown } = await setUp(t, card());
+    await later('shop/gate');
+    await later('shop/risk');
+    await save('shop/gate', { picked: ['Yes'] });
+    const folder = join(dir, 'submissions');
+    mkdirSync(folder, { recursive: true });
+    chmodSync(folder, 0o555);
+    assert.equal(await post('submit', {}), 500);
+    chmodSync(folder, 0o755);
+    assert.deepEqual(await shown(), ['shop/risk'], 'when the submission cannot be stored yet');
+    assert.equal(await post('submit', {}), 200);
+    const { workstreams, putOff } = JSON.parse((await run('wait', dir, '--timeout', '0')).stdout);
+    assert.deepEqual([workstreams[0].answers.map(({ id }: { id: string }) => id), putOff], [['gate'], ['shop/risk']]);
+  });
+
+  test('is skipped when its mark is damaged, and the other marks count', async (t) => {
+    const { url, dir, later, push, get, shown } = await setUp(t, card());
+    await later('shop/gate');
+    const file = join(dir, 'later.json');
+    const marks = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ 'shop/send': { kind: 'action' }, 'shop/risk': { kind: 'concern', item: null }, ...marks }));
+    assert.deepEqual(await shown(), ['shop/gate']);
+    assert.equal((await get(`${url}../../api/pages`)).find(({ name }: { name: string }) => name === 'Briefs').waiting, 2);
+    await push(card({ headline: 'Pushed.' }));
+    assert.equal(await later('shop/risk'), 200);
+    assert.deepEqual((await shown()).sort(), ['shop/gate', 'shop/risk']);
   });
 
   test('is named to the agent as undecided at its next step, wakes no wait and makes no task ready', async (t) => {

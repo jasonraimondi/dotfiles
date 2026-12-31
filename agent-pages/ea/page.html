@@ -254,6 +254,7 @@
   .put-off-line [role="status"] { flex-basis: 100%; }
   .later { border-block: 1px solid var(--line-soft); }
   .later > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; padding: 0.3rem 0.25rem; color: var(--muted); cursor: pointer; }
+  .later > summary .reserved { visibility: hidden; }
   .later > summary .held { margin-inline-start: auto; font-size: var(--small); }
   .later .item:is([data-state="open"], [data-state="sent"]) { border-inline-start-color: var(--line); }
   .later [data-state="open"] .state { color: var(--muted); }
@@ -832,7 +833,11 @@ function updateAnswer(key, kind, item, asked, newBrief, busy, isIn) {
   Object.assign(answer, merge(answer, { item, draft: view.drafts[key], sent: view.sent[key], undone: view.undone?.[key] }, asked, busy, isIn && !answer.isSubmitted));
   answer.later = view.later.includes(key);
   // It does not move while he is in it, and `putOff` moves one that he has just pressed.
-  if (!isIn && !presses.get(`later/${key}`)?.isSaving) answer.isAside = answer.later;
+  if (!isIn && !presses.get(`later/${key}`)?.isSaving) {
+    // A pick that he made in its place, such as an approval, does not go out of sight.
+    const hasPickInPlace = old && !answer.isAside && answer.picked.length > 0;
+    answer.isAside = answer.later && !hasPickInPlace;
+  }
   answers.set(key, answer);
   if (old && !locked(answer) && toSend(answer) !== shownBefore) isOutdated = true;
   const reworded = old && !sameWords(before, item);
@@ -986,6 +991,7 @@ function OverallConflict() {
 function changed(answer, values, delay, target = 'notes', keepUploadError = false) {
   answer.savedTarget = target;
   answer.isSubmitted = false;
+  answer.changedAt = ++clock;
   if (target !== 'edit' && !keepUploadError) answer.uploadError = '';
   enter(answer, values);
   // An updated item has lost its pick and its mark, so the badge stays until there is a new one.
@@ -998,24 +1004,44 @@ function changed(answer, values, delay, target = 'notes', keepUploadError = fals
 /** Puts an item off or takes it back, and goes with the focus to where he can undo that or go on with the item. */
 async function putOff(answer, on) {
   const { key } = answer;
-  if (on) putOffHere.add(key);
-  await press(`later/${key}`, on, {
+  const pressedAt = ++clock;
+  const pressedTop = scrollY;
+  const pressedFrom = document.activeElement;
+  const save = (isOn) => press(`later/${key}`, isOn, {
     link: view.links.later,
     // The server puts off no item that has an answer there, such as one that he has just cleared.
     before: () => answer.draft.save(),
     body: { key, brief: view.n },
     isOn: () => answer.later,
-    take: () => { answer.later = on; },
+    take: () => { answer.later = isOn; },
   });
-  if (answers.get(key) !== answer || answer.later !== on) return;
+  if (on) putOffHere.add(key);
+  await save(on);
+  if (answers.get(key) !== answer) return;
+  if (on && !unanswered(answer)) {
+    // What he answered since the press is his newer word.
+    if (answer.later) await save(false);
+    if (answer.changedAt > pressedAt) {
+      // A failure would stand where the page says that his answer is saved.
+      presses.delete(`later/${key}`);
+      draw();
+    }
+    return;
+  }
+  if (answer.later !== on) return;
   const { activeElement } = document;
-  const isHere = activeElement === document.body || [`${key}/later`, `${key}/undo`].includes(activeElement.id);
+  // On an iPhone a tap on a button leaves the focus where it was, and he can go on typing in a field.
+  const isWherePressed = activeElement === pressedFrom && !activeElement.matches('textarea');
+  const isHere = activeElement === document.body || isWherePressed || [`${key}/later`, `${key}/undo`].includes(activeElement.id);
+  // The first view after he leaves it moves it.
+  if (!isHere && activeElement.closest('[data-answer]')?.dataset.answer === key) return;
+  const hasScrolled = scrollY !== pressedTop;
   if (answer.isAside !== on) {
     answer.isAside = on;
     keepPlace(draw);
   }
   restTaps();
-  if (isHere) document.getElementById(on ? `${key}/undo` : `${key}/summary`)?.focus();
+  if (isHere) document.getElementById(on ? `${key}/undo` : `${key}/summary`)?.focus({ preventScroll: hasScrolled });
 }
 
 let restTimer;
@@ -1043,10 +1069,11 @@ function PutOffLine({ answer }) {
 /** What he put off on a card. He can answer it here, and no number counts it. */
 function Later({ ws, mine }) {
   const foldKey = `${ws.id}/later`;
+  const toSubmit = mine.filter(ready).length;
   const held = ws.tasks.filter((t) => ['todo', 'doing'].includes(t.state) && !t.after.length && /^your?\b/i.test(t.waitsOn)).length;
   return html`
     <details class="later" open=${openFolds.has(foldKey)} onToggle=${toggleFold(foldKey)}>
-      <summary>Later <span>${mine.length}</span>${held ? html`<span class="held">${`${plural(held, 'task', 'tasks')} on this card ${held === 1 ? 'waits' : 'wait'} on you`}</span>` : null}</summary>
+      <summary>Later <span>${mine.length}</span><span class=${toSubmit ? 'ready' : 'ready reserved'}>${`${toSubmit} ready`}</span>${held ? html`<span class="held">${`${plural(held, 'task', 'tasks')} on this card ${held === 1 ? 'waits' : 'wait'} on you`}</span>` : null}</summary>
       ${mine.map((answer) => html`<${Item} key=${`${answer.key} ${answer.n}`} answer=${answer} />`)}
     </details>
   `;
