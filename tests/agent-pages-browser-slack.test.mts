@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
 import { type Behaviour, fakeClaude, quietDay, shopDay, SUPPORT } from './fake-claude.mts';
+import { answer, fakeSlack, SCOPES } from './fake-slack.mts';
 import { type Browser, chrome, cleanUp, type Page, questions, startBrowser, startPages, until, workstream } from './page-harness.mts';
 
 const NOTHING = /[Nn]othing waits/;
@@ -21,7 +22,8 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     const bin = realpathSync(mkdtempSync(join(tmpdir(), 'slack-page-')));
     cleanUp(t, async () => rmSync(bin, { recursive: true, force: true }));
     const claude = fakeClaude(bin, behaviour);
-    const pages = await startPages(t, { AGENT_PAGES_CLAUDE: claude.program });
+    const slackApp = await fakeSlack(t, bin);
+    const pages = await startPages(t, { ...slackApp.env, AGENT_PAGES_CLAUDE: claude.program });
     const brief = await pages.brief('desk', workstream('a'));
     await pages.round('grill', questions('a'));
     const atlasBrief = await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
@@ -31,7 +33,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
       fetch(`${base}slack/api/on`, { method: 'POST', headers: { origin: new URL(root).origin }, body: JSON.stringify({ on }) });
     if (on) await choose(shop, true);
     const open = (options = {}, base = shop) => browser.page(t, `${base}slack/`, options);
-    return { pages, claude, brief, atlasBrief, root, shop, atlas, choose, open };
+    return { pages, claude, slackApp, brief, atlasBrief, root, shop, atlas, choose, open };
   }
   const openSettings = (t: TestContext, base: string, options = {}) => browser.page(t, `${base}settings`, { ...options, waitForEventSource: false, before: () => {
     // The harness waits for the content of a page with a stream, which this one is not.
@@ -114,6 +116,76 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await silent.hit();
     await page.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
     assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
+  });
+
+  test('the settings ask for the finger only after a press, wait for it on each device, and say what came of it', async (t) => {
+    const { shop, atlas, choose, slackApp } = await setUp(t);
+    const page = await openSettings(t, shop, { width: 320, touch: true });
+    const status = (tab: Page) => tab.texts('#slack-app [role=status]');
+    const press = (tab: Page) => tab.texts('#slack-app button');
+    await until(() => press(page), ['Check the key']);
+    assert.match((await status(page))[0], /^Not checked since the pages started/);
+    await page.eval(() => { dispatchEvent(new Event('focus')); });
+    await page.idle();
+    assert.deepEqual(slackApp.prompts(), []);
+
+    slackApp.lock();
+    await page.click('#slack-app button');
+    await until(async () => /^Confirm with Touch ID on the Mac/.test((await status(page))[0]), true);
+    assert.deepEqual(await press(page), ['Checking…']);
+    await page.click('#slack-app button');
+    const other = await openSettings(t, shop);
+    await until(async () => /^Confirm with Touch ID on the Mac/.test((await status(other))[0]), true);
+    // A phone loses its connection while it waits, and goes on by itself.
+    const lost = page.fault('api/app', 'lost-request');
+    await lost.hit();
+    slackApp.unlock();
+    for (const tab of [page, other]) await until(() => status(tab), ['Works, as robin in Lantern and Fern.']);
+    assert.equal(slackApp.prompts().length, 1);
+    assert.equal(await page.eval(() => document.activeElement?.textContent), 'Check again', 'the focus stays on the button');
+
+    slackApp.scopes = SCOPES.filter((name) => name !== 'im:history' && name !== 'usergroups:read');
+    await page.click('#slack-app button', 'Check again');
+    await until(() => page.texts('#slack-app li'), ['im:history', 'usergroups:read']);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
+    slackApp.setKey('xoxe.xoxp-1-FAKE');
+    await page.click('#slack-app button', 'Check again');
+    await until(async () => /^This key runs out/.test((await status(page))[0]), true);
+    slackApp.setKey(null);
+    await page.click('#slack-app button', 'Check again');
+    await until(async () => /^1Password gave no key.*Private has no agent-pages\/SLACK_USER_TOKEN\.$/.test((await status(page))[0]), true);
+
+    const off = await openSettings(t, atlas);
+    await off.until(() => document.querySelector('#slack')!.getAttribute('aria-disabled'), 'false');
+    assert.deepEqual(await off.texts('#slack-app *'), [], 'nothing to check where Slack is off');
+    await choose(atlas, true);
+    await page.click('#slack');
+    await until(() => page.texts('#slack-app *'), []);
+  });
+
+  test('a press that fails says so and can be made again, one whose reply is lost goes on, and a pause of Slack takes the button away until it ends', async (t) => {
+    const { shop, slackApp } = await setUp(t);
+    const page = await openSettings(t, shop);
+    await until(() => page.texts('#slack-app button'), ['Check the key']);
+    const refused = page.fault('api/app/check', 500);
+    await page.click('#slack-app button');
+    await refused.hit();
+    await until(() => page.texts('#slack-app [role=status]'), ['This cannot be checked now: refused.']);
+    slackApp.lock();
+    const unheard = page.fault('api/app/check', 'lost-reply');
+    await page.click('#slack-app button');
+    await unheard.hit();
+    await until(async () => /^Confirm with Touch ID/.test((await page.texts('#slack-app [role=status]'))[0]), true);
+    slackApp.unlock();
+    await until(() => page.texts('#slack-app [role=status]'), ['Works, as robin in Lantern and Fern.']);
+    slackApp.fault = answer({ ok: false, error: 'ratelimited' }, { 'retry-after': '3' }, 429);
+    await page.click('#slack-app button');
+    await until(async () => /^Slack asked for a pause until/.test((await page.texts('#slack-app [role=status]'))[0]), true);
+    assert.equal(await page.eval(() => document.querySelector('#slack-app button')!.getAttribute('aria-disabled')), 'true');
+    await page.until(() => document.querySelector('#slack-app button')!.getAttribute('aria-disabled'), 'false');
+    slackApp.fault = null;
+    await page.click('#slack-app button');
+    await until(() => page.texts('#slack-app [role=status]'), ['Works, as robin in Lantern and Fern.']);
   });
 
   test('the settings where no repository is listed say where Slack and Linear can be set, and show no switch for them', async (t) => {

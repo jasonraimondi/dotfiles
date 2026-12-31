@@ -637,7 +637,7 @@ test('each tenant has its own choice, and only one that has it on gets the list 
   await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
   await lookOnce();
   const path = (base: string, rest: string) => new URL(base).pathname + rest;
-  assert.deepEqual((await send(`${shop}slack/api/on`)).body, { name: 'shop', on: true, links: { choose: { href: path(shop, 'slack/api/on'), method: 'POST' } } });
+  assert.deepEqual((await send(`${shop}slack/api/on`)).body, { name: 'shop', on: true, links: { choose: { href: path(shop, 'slack/api/on'), method: 'POST' }, app: { href: path(shop, 'slack/api/app'), method: 'GET' } } });
   assert.deepEqual((await send(`${atlas}slack/api/on`)).body, { name: 'atlas', on: false, links: { choose: { href: path(atlas, 'slack/api/on'), method: 'POST' } } });
   assert.deepEqual((await send(`${atlas}slack/api/view`)).body, { on: false, links: { settings: { href: path(atlas, 'settings'), method: 'GET' } } });
   assert.equal((await send(`${atlas}slack/api/check`, {})).status, 409);

@@ -4,6 +4,7 @@ import { fromPage, HttpError, InputError, isRecord, readJsonBody, sendAsset, sen
 import type { Links, Page, Tabs } from '../server.mts';
 import { home, readJson, writeJson } from '../store.mts';
 import { tenantKey, tenantName } from '../tenant.mts';
+import { SlackApp } from './api.mts';
 import { Fault, type FaultKind, type Look, look } from './reader.mts';
 
 const MOUNT = 'slack/';
@@ -63,6 +64,7 @@ export class Inbox {
   }
 
   isOn = (key: string) => this.#tenantsOn().includes(key);
+  isOnAnywhere = () => this.#tenantsOn().length > 0;
 
   view(key: string): View {
     if (!this.isOn(key)) return { on: false };
@@ -146,6 +148,7 @@ export class Inbox {
 
 let tabs: Tabs | null = null;
 let listed: () => string[] = () => [];
+const app = new SlackApp();
 const inbox = new Inbox(() => tabs?.send(CHANNEL, { kind: 'look' }), () => listed());
 
 async function handle({ req, res, path, tenant, site }: Parameters<Page['handle']>[0]): Promise<void> {
@@ -167,6 +170,13 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
       if (!inbox.isOn(tenant)) throw new HttpError(409, 'Slack is off');
       inbox.check(tenant);
       return sendView();
+    case 'GET api/app':
+    case 'POST api/app/check': {
+      if (!inbox.isOn(tenant)) throw new HttpError(409, 'Slack is off');
+      if (req.method === 'POST') app.check();
+      const { canCheck, ...shown } = app.view();
+      return sendJson(res, { ...shown, links: (canCheck ? { check: { href: `${at}api/app/check`, method: 'POST' } } : {}) satisfies Links });
+    }
     case 'GET api/on':
     case 'POST api/on': {
       const owner = site.tenants().find((t) => tenantKey(t) === tenant);
@@ -178,9 +188,14 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
         const { on } = await readJsonBody(req);
         if (typeof on !== 'boolean') throw new InputError('on is not true or false');
         inbox.choose(key, on);
+        if (!inbox.isOnAnywhere()) app.stop();
         site.tabs.linksChanged();
       }
-      return sendJson(res, { name: tenantName(owner), on: inbox.isOn(key), links: { choose: { href: `${at}api/on`, method: 'POST' } } satisfies Links });
+      const isOn = inbox.isOn(key);
+      return sendJson(res, {
+        name: tenantName(owner), on: isOn,
+        links: { choose: { href: `${at}api/on`, method: 'POST' }, ...(isOn && { app: { href: `${at}api/app`, method: 'GET' } }) } satisfies Links,
+      });
     }
     default:
       return sendText(res, 404, 'not found');
@@ -196,7 +211,10 @@ export const slackPage: Page = {
     tabs = open;
     listed = tenants;
   },
-  stop: () => inbox.stop(),
+  stop: () => {
+    inbox.stop();
+    app.stop();
+  },
   // Always 0: the same thread shows in each tenant that has it on, so a number on each circle would look like several threads.
   waiting: (tenant) => (inbox.isOn(tenant) ? 0 : null),
   tenants: () => [],

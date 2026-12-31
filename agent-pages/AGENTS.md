@@ -157,6 +157,18 @@ Six rules hold there:
 
 In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), which speaks the lines of Claude Code over an invented workspace. The harness puts a `claude` that does nothing on the `PATH`, so no test reaches the real one. `startPages` ends whatever a server leaves behind, so a test for a leaked process starts its server by itself.
 
+### The user's own Slack app (`slack/api.mts`)
+
+`slack/api.mts` holds the key of the user's own Slack app and checks it, and the settings show the result beside the switch. The list does not use it yet. The key can do whatever the app was ever approved for, so these rules hold it to reading:
+
+- `slack/api.mts` is the only file that knows the address of Slack and the name of the key. `call()` refuses each method that is not in `METHODS` before it opens a connection, and follows no redirect. A method that writes or marks as read never goes in there. `ALLOWED` in `tests/fake-slack.mts` names them a second time on purpose.
+- The key is in the vault `Private` of the user, which the service account of the agents cannot open: `op://Private/agent-pages/SLACK_USER_TOKEN`. `bin/secret --touch-id` reads it through the 1Password app, which asks for a finger on the Mac. So only a press of the button in the settings may lead there, never a start, a page that loads or a timer.
+- One prompt runs at a time, for 2 minutes at most, and every way out ends its process with `SIGKILL`, as with a look. Only a `SIGKILL` of the server itself can leave one.
+- The key stays in one private field while it works, so one finger is enough until the server ends. A key that does not work is dropped, because the next press has to find a new one in its place.
+- A key that does not begin with `xoxp-` never reaches Slack. The log gets only the kind of a fault and the status.
+
+In a test, `AGENT_PAGES_SLACK_URL` names a fake Slack and `AGENT_PAGES_SLACK_SECRET` the program that prints its key (`tests/fake-slack.mts`): with that address set, the real key is never fetched.
+
 ## Linear tickets (`linear.mts`)
 
 `linear.mts` reads the open Linear tickets of the user for each tenant that has it on in `~/.cache/grill-page/linear.json`, and `ea/tickets.js` lists them on a brief. It only reads. The same read brings the state of the tickets that the briefs name (`tickets` of a workstream), whoever they belong to. `ea/ticket-state.mjs` says when work and ticket disagree, and the page asks it, so a new brief needs no new read. When Linear refuses the query with the named tickets, the server asks once more without them, so that the list goes on.
