@@ -739,7 +739,7 @@ test('next knows a live wait with its pane, sweeps dead ones, and wait refuses d
   // A second wait without --replace is refused with the live waiter PID.
   const duplicate = await run('wait', dir, '--timeout', '0');
   assert.equal(duplicate.code, 1);
-  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}.*--replace`));
+  assert.match(duplicate.stderr, new RegExp(`a wait already runs on this desk: pid ${first.pid}; leave this desk to that session, or pass --replace if it is gone or is your own`));
 
   // --replace terminates the old waiter cleanly and records the new waiter's agent pane.
   const firstExited = new Promise<void>((resolve) => first.child.once('exit', () => resolve()));

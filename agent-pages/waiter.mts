@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   closeSync,
   existsSync,
@@ -19,6 +19,8 @@ import { dirId, home, readJson, writeJson } from './store.mts';
 
 export type LiveWaiter = { pid: number; startedAt: string; agentPane?: AgentPane };
 
+type Target = 'desk' | 'session';
+
 type WaiterRecord = { startedAt: string; agentPane?: AgentPane };
 
 const waitersOf = (dir: string) => join(home(), 'waiters', dirId(dir));
@@ -28,6 +30,9 @@ const START_TOLERANCE_MS = 2_000;
 const LOCK_TIMEOUT_MS = 5_000;
 const TERM_TIMEOUT_MS = 2_000;
 const KILL_TIMEOUT_MS = 500;
+const HERDR_TIMEOUT_MS = 3_000;
+/** The exit code with which `hc` says that it knows no such terminal. */
+export const NOT_FOUND = 3;
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -44,12 +49,15 @@ export const formatWaiter = ({ pid, agentPane }: Pick<LiveWaiter, 'pid' | 'agent
   `pid ${pid}${agentPane?.id ? ` (${agentPane.id})` : ''}`;
 
 /** Records that this process waits on a desk or session, until it exits. Only SIGKILL leaves the record behind. */
-export function recordWaiter(dir: string): void {
+export function recordWaiter(dir: string, target: Target): void {
   const path = join(waitersOf(dir), `${process.pid}.json`);
   const agentPane = detectPane(process.env);
   process.once('exit', () => rmSync(path, { force: true }));
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.once(signal, () => process.exit(128 + constants.signals[signal]));
+    process.once(signal, () => {
+      if (signal === 'SIGTERM') console.error(`this wait was stopped. Unless you did that, another session can have this ${target} now`);
+      process.exit(128 + constants.signals[signal]);
+    });
   }
   writeJson(path, { startedAt: new Date().toISOString(), ...(agentPane && { agentPane }) });
 }
@@ -213,12 +221,32 @@ export async function stopWaiters(dir: string, terminal: string): Promise<void> 
 }
 
 /**
+ * Throws when Herdr says that the terminal of this process has ended, because nobody would read what a wait takes then.
+ * While Herdr does not answer, the wait goes on.
+ */
+export function requireTerminal(): void {
+  const terminal = process.env.HC_TERMINAL_ID;
+  if (!terminal) return;
+  const { status, stdout } = spawnSync('hc', ['get', terminal, '--json'], { encoding: 'utf8', timeout: HERDR_TIMEOUT_MS, killSignal: 'SIGKILL' });
+  if (status !== NOT_FOUND && !(status === 0 && isFinished(stdout))) return;
+  throw new Error(`this wait took nothing, because its terminal ${terminal} is gone from Herdr. If you still read this, run it again with HC_TERMINAL_ID= before the command`);
+}
+
+function isFinished(answer: string): boolean {
+  try {
+    return JSON.parse(answer)?.state === 'finished';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Registers this process as the waiter on `dir`, refusing when another wait is already running
  * unless `replace` is true (in which case the old waiter process(es) are terminated first).
  */
 export async function acquireWaiter(
   dir: string,
-  options: { replace: boolean; target: 'desk' | 'session' },
+  options: { replace: boolean; target: Target },
 ): Promise<void> {
   const folder = waitersOf(dir);
   await withWaiterLock(folder, async () => {
@@ -226,12 +254,12 @@ export async function acquireWaiter(
     if (existing.length > 0) {
       if (!options.replace) {
         throw new Error(
-          `a wait already runs on this ${options.target}: ${existing.map(formatWaiter).join(', ')}; pass --replace to take over`,
+          `a wait already runs on this ${options.target}: ${existing.map(formatWaiter).join(', ')}; leave this ${options.target} to that session, or pass --replace if it is gone or is your own`,
         );
       }
       await terminateWaiters(folder, existing);
     }
-    recordWaiter(dir);
+    recordWaiter(dir, options.target);
   });
 }
 

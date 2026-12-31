@@ -34,13 +34,14 @@ import {
   deskFacts,
   deskPath,
   hasBrief,
+  hasUnclaimed,
   listDesks,
   newestDesk,
   requireSubmission,
 } from './server.mts';
 import { claimStars, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
-import { acquireWaiter, liveWaiters, stopWaiters } from '../waiter.mts';
+import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
 
 const USAGE = `usage:
   ea-page next [<dir>]
@@ -82,7 +83,9 @@ const USAGE = `usage:
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
       in a conversation. Exit 2 if the timeout passes first. Refuses to
-      start if another wait already runs on <dir>, unless --replace is given.
+      start if another wait already runs on <dir>, unless --replace is given,
+      which ends that wait with exit 143. Exit 1, with nothing taken, once
+      Herdr no longer has the terminal of this wait.
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
       "Work in parallel" on or off, and "stars" when he starred cards or took
@@ -271,6 +274,12 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const claimSent = () => {
+    if (!hasUnclaimed(dir)) return null;
+    requireTerminal();
+    // Herdr can take seconds, in which the desk can go to another EA.
+    return refusalFor(dir, me) ? null : claimSubmission(dir);
+  };
   /** To watch for the outcome of a handover is no act on the desk. */
   const isActing = () => !refusalFor(dir, me);
   if (isActing()) {
@@ -279,7 +288,7 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
+      const found = claimInPlace(dir, me, () => claimSent() ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {
