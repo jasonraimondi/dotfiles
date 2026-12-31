@@ -391,7 +391,7 @@ test('no typed text is lost and nothing reads as sent that was not, whatever com
       assert.equal(res.status, 200);
     };
     await push();
-    const { url } = await fetch(`${root}ea/`);
+    const { url } = await fetch(`${root}t/no-tenant/ea/`);
     const open = async () => {
       const tab = new Tab(url, tick);
       await tab.load();

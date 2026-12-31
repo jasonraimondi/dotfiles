@@ -890,9 +890,9 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
       document.querySelector('.veto-reason')?.getAttribute('aria-label'),
       Boolean(document.querySelector('.veto-reason')?.getAttribute('aria-describedby')),
     ]), ['#main', null, null, 'H3', 'Why veto it?', true]);
-    await until(() => page.eval(() => document.querySelector('#tenants a') !== null), true);
+    await until(() => page.eval(() => document.querySelector('#tenants a[data-tenant]') !== null), true);
     const grillTenantStyle = await page.eval(() => {
-      const a = document.querySelector('#tenants a')!;
+      const a = document.querySelector('#tenants a[data-tenant]')!;
       const probe = document.createElement('span');
       probe.style.color = 'var(--editor)';
       document.body.append(probe);

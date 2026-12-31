@@ -288,15 +288,40 @@ export function GoButton({ link, label, body = {} }) {
   `;
 }
 
-/** Shows a browser notification when the user has turned them on, and focuses the page on click. */
-export function sendNotification(title, options, onClick) {
-  if (notificationState() !== 'on') return;
+/** Focuses the page on click. */
+function sendNotification(title, options, onClick) {
   try {
     const n = new Notification(title, options);
     n.onclick = () => { window.focus(); onClick?.(); n.close(); };
   } catch {
     // Mobile browsers can expose Notification while refusing direct construction.
   }
+}
+
+const NOTIFIED = 'notified-block:';
+const NOTIFIED_MS = 7 * 24 * 60 * 60_000;
+/** By then a tab on which the user sees the event has said so, also when it heard of it last. */
+const SEEN_MS = 1_000;
+/** By then every tab sees what another one wrote to `localStorage`, which can take a moment. */
+const STORED_MS = 5_000;
+
+/**
+ * Shows a browser notification when the user has turned them on. Each tab of the browser learns of the event, and the
+ * first one to get here tells him, or none when one of them says that he sees it there.
+ */
+export async function notifyOnce(event, title, options, { isSeen = false, onClick } = {}) {
+  if (notificationState() !== 'on') return;
+  if (!isSeen) await new Promise((done) => { setTimeout(done, SEEN_MS); });
+  navigator.locks.request(`agent-pages-notify:${event}`, { ifAvailable: true }, (lock) => {
+    if (!lock) return;
+    if (localStorage.getItem(NOTIFIED + event)) return;
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(NOTIFIED) && localStorage.getItem(key) < Date.now() - NOTIFIED_MS) localStorage.removeItem(key);
+    }
+    localStorage.setItem(NOTIFIED + event, Date.now());
+    if (!isSeen) sendNotification(title, options, onClick);
+    return new Promise((done) => { setTimeout(done, STORED_MS); });
+  });
 }
 
 /** The document that a finished piece of work leaves for the next agent. `origin` says in a sentence where it comes from. */
@@ -694,9 +719,10 @@ const isTyping = () => document.activeElement?.matches('textarea:not(:read-only)
  * Shares one SSE connection per browser origin/token via BroadcastChannel + Web Locks (with a heartbeat fallback
  * over plain HTTP), opens a new one when the browser gave it up, tracks asset version for clean auto-reload vs sticky
  * update banner, exposes live/reconnecting/offline status, and triggers wake refreshes on visibilitychange, pageshow
- * (bfcache), and online.
+ * (bfcache), and online. It notifies of the news of every tenant, and `current` gives the part of the page that the
+ * user sees, as the hash names it.
  */
-export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
+export function connectEvents({ channel, current, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
   const root = new URL('stream', import.meta.url);
   root.pathname = root.pathname.replace(/\/t\/[^/]+\//, '/');
   const streamUrl = root.href;
@@ -735,6 +761,17 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
     openedOnce = true;
     clearTimeout(syncFallback);
     onOpen?.();
+  }
+
+  function receive(to, message) {
+    if (to === channel) onMessage?.(message);
+    if (to !== 'notice') return;
+    const { id, title, body, tag, path, parts } = message;
+    const page = new URL(path, streamUrl);
+    notifyOnce(id, title, { body, tag }, {
+      isSeen: !document.hidden && page.pathname === location.pathname && parts.includes(current?.()),
+      onClick: () => { location.href = `${page.href}#${encodeURIComponent(parts[0])}`; },
+    });
   }
 
   function handleHello(assets) {
@@ -783,7 +820,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       try {
         const { channel: ch, message } = JSON.parse(e.data);
         bc?.postMessage({ type: 'update', from: tabId, channel: ch, message });
-        if (ch === channel) onMessage?.(message);
+        receive(ch, message);
       } catch {}
     });
     source.addEventListener('error', () => {
@@ -923,7 +960,7 @@ export function connectEvents({ channel, onOpen, onLinks, onMessage, onStatus, o
       }
       if (data.type === 'update') {
         leaderSeenAt = Date.now();
-        if (data.channel === channel) onMessage?.(data.message);
+        receive(data.channel, data.message);
         return;
       }
       if (data.type === 'status') {

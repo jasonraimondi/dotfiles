@@ -1,5 +1,5 @@
 // What the pages share: the header of the sidebar, which names the tenant and lists whatever pages the server has,
-// the circles that move between tenants, the drawer, and the look of the groups in its list.
+// the link to the list of all repositories, the circles that move between tenants, the drawer, and the look of the groups in its list.
 import { h, render } from 'preact';
 import htm from 'htm';
 import { followScheme } from './settings.mjs';
@@ -31,8 +31,10 @@ let suppressClick = false;
 let suppressTimer = null;
 let wiredNav = null;
 
+const Icon = ({ d }) => html`<svg viewBox="0 0 16 16" aria-hidden="true"><path d=${d} /></svg>`;
+
 const isSaving = () => inFlight || queuedOrder !== null;
-const currentKeys = () => optimisticKeys ?? latestTenants.slice(1).map(tenantKeyOf).filter(Boolean);
+const currentKeys = () => optimisticKeys ?? latestTenants.map(tenantKeyOf);
 
 function moveItem(list, from, to) {
   if (from === to) return list;
@@ -43,10 +45,9 @@ function moveItem(list, from, to) {
 }
 
 function applyLocalOrder(tenants, keys) {
-  if (!keys || tenants.length < 3) return tenants;
-  const [all, ...rest] = tenants;
+  if (!keys) return tenants;
   const rank = new Map(keys.map((k, i) => [k, i]));
-  const ordered = [...rest].sort((a, b) => {
+  return [...tenants].sort((a, b) => {
     const ra = rank.get(tenantKeyOf(a));
     const rb = rank.get(tenantKeyOf(b));
     if (ra !== undefined && rb !== undefined) return ra - rb;
@@ -54,7 +55,6 @@ function applyLocalOrder(tenants, keys) {
     if (rb !== undefined) return 1;
     return 0;
   });
-  return [all, ...ordered];
 }
 
 /** Reads a text out to the user of a screen reader. */
@@ -71,17 +71,18 @@ export function announce(text) {
   queueMicrotask(() => { live.textContent = text; });
 }
 
+/** The key ends in a hash of the tenant's folder, so its colour stays, and two names with the same letters differ. */
+const hueOf = (key) => `0.12 ${parseInt(key.slice(-6), 16) % 360 || 0}`;
+
 function createGhost(tenant, x, y) {
   const ghost = document.createElement('div');
   ghost.id = 'tenant-drag-ghost';
   ghost.setAttribute('aria-hidden', 'true');
   ghost.style.left = `${x}px`;
   ghost.style.top = `${y}px`;
-  const key = tenantKeyOf(tenant);
-  const hue = key && (parseInt(key.slice(-6), 16) % 360 || 0);
   const circle = document.createElement('span');
   circle.className = 'circle';
-  if (key) circle.style.setProperty('--chroma-hue', `0.12 ${hue}`);
+  circle.style.setProperty('--chroma-hue', hueOf(tenantKeyOf(tenant)));
   circle.textContent = [...tenant.name].slice(0, 2).join('').toUpperCase();
   ghost.append(circle);
   if (tenant.waiting > 0) {
@@ -94,47 +95,48 @@ function createGhost(tenant, x, y) {
   return ghost;
 }
 
-/** A tenant as a circle, which opens the first page of the tenant. The first entry is all of them. */
-function tenantCircle(tenant, index, { canReorder, draggedKey }) {
+/** A tenant as a circle, which opens the first page of the tenant. */
+function tenantCircle(tenant, { canReorder, draggedKey }) {
   const { name, href, waiting, blocked, working, doing, current } = tenant;
-  // The key ends in a hash of the tenant's folder, so its colour stays, and two names with the same letters differ.
   const key = tenantKeyOf(tenant);
-  const hue = key && (parseInt(key.slice(-6), 16) % 360 || 0);
-  const draggable = Boolean(canReorder && key);
   const work = [
     working > 0 && `${working} ${working === 1 ? 'agent' : 'agents'} working`,
     doing > 0 && `${doing} ${doing === 1 ? 'task' : 'tasks'} in progress`,
   ];
   return html`<a
-    key=${key ?? ''}
+    key=${key}
     href=${href}
     title=${[name, ...work].filter(Boolean).join(', ')}
-    data-tenant=${key ?? null}
+    data-tenant=${key}
     data-work=${working > 0 ? 'working' : doing > 0 ? 'doing' : null}
-    draggable=${draggable ? 'false' : null}
-    class=${draggedKey && draggedKey === key ? 'drag-slot' : null}
+    draggable=${canReorder ? 'false' : null}
+    class=${draggedKey === key ? 'drag-slot' : null}
     aria-current=${current ? 'true' : null}
     aria-label=${[name, waiting && `${waiting} waiting on you`, blocked && `${blocked} blocked`, ...work].filter(Boolean).join(', ')}
-    aria-keyshortcuts=${draggable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null}
+    aria-keyshortcuts=${canReorder ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null}
   >
-    <span class="circle" style=${key && { '--chroma-hue': `0.12 ${hue}` }}>${index ? [...name].slice(0, 2).join('').toUpperCase() : 'All'}</span>
+    <span class="circle" style=${{ '--chroma-hue': hueOf(key) }}>${[...name].slice(0, 2).join('').toUpperCase()}</span>
     ${waiting > 0 && html`<span class="n">${waiting}</span>`}
     ${blocked > 0 && html`<span class="blocked">${blocked}</span>`}
     <span class="name">${name}</span>
   </a>`;
 }
 
+const HOME = 'M2 7.6 8 2.2l6 5.4M3.7 6.4v7.4h8.6V6.4M6.6 13.8V9.7h2.8v4.1';
+const homeLink = html`<a key="home" href="/" title="All open briefs and grills" aria-label="All open briefs and grills">
+  <${Icon} d=${HOME} /><span class="name">All open briefs and grills</span>
+</a>`;
+
 function drawTenants(tenants) {
   const nav = document.querySelector('#tenants');
   wireTenants(nav);
   const first = !nav.hasChildNodes();
-  const canReorder = Boolean(reorderLink && tenants.length > 2);
+  const canReorder = Boolean(reorderLink && tenants.length > 1);
   const shownList = drag?.active ? moveItem(tenants, drag.fromIndex, drag.toIndex) : tenants;
-  nav.hidden = tenants.length < 2;
   nav.toggleAttribute('data-reorder', canReorder);
   nav.toggleAttribute('data-dragging', Boolean(drag?.active));
   render(
-    shownList.map((t, i) => tenantCircle(t, i, { canReorder, draggedKey: drag?.active ? drag.key : null })),
+    [homeLink, ...shownList.map((t) => tenantCircle(t, { canReorder, draggedKey: drag?.active ? drag.key : null }))],
     nav,
   );
   const current = nav.querySelector('[aria-current]');
@@ -188,7 +190,7 @@ function commitReorder(from, to, { refocusKey } = {}) {
   if (!link) return;
   const moved = latestTenants[from];
   const reordered = moveItem(latestTenants, from, to);
-  const order = reordered.slice(1).map(tenantKeyOf).filter(Boolean);
+  const order = reordered.map(tenantKeyOf);
   orderGen += 1;
   optimisticKeys = order;
   latestTenants = reordered;
@@ -199,7 +201,7 @@ function commitReorder(from, to, { refocusKey } = {}) {
     const el = wiredNav.querySelector(`a[data-tenant="${CSS.escape(refocusKey)}"]`);
     if (el && document.activeElement !== el) el.focus();
   }
-  announce(`Moved ${moved.name} to position ${to} of ${reordered.length - 1}`);
+  announce(`Moved ${moved.name} to position ${to + 1} of ${reordered.length}`);
 
   queuedOrder = order;
   if (!inFlight) flushOrder();
@@ -310,13 +312,13 @@ function onPointerMove(e) {
   }
   const scrollNow = wiredNav ? (drag.vertical ? wiredNav.scrollTop : wiredNav.scrollLeft) : drag.startScroll;
   const pos = (drag.vertical ? e.clientY : e.clientX) + (scrollNow - drag.startScroll);
-  let best = 1;
+  let best = 0;
   let bestDist = Infinity;
   for (let i = 0; i < drag.slotCenters.length; i += 1) {
     const dist = Math.abs(pos - drag.slotCenters[i]);
     if (dist < bestDist) {
       bestDist = dist;
-      best = i + 1;
+      best = i;
     }
   }
   if (best !== drag.toIndex) {
@@ -375,12 +377,12 @@ function wireTenants(nav) {
     clearTimeout(suppressTimer);
     if (drag) return;
     if (!e.isPrimary || (e.pointerType !== 'touch' && e.button !== 0)) return;
-    if (!reorderLink || latestTenants.length < 3) return;
+    if (!reorderLink || latestTenants.length < 2) return;
     const anchor = e.target.closest('a[data-tenant]');
     if (!anchor || !nav.contains(anchor)) return;
     const key = anchor.dataset.tenant;
     const fromIndex = latestTenants.findIndex((t) => tenantKeyOf(t) === key);
-    if (fromIndex < 1) return;
+    if (fromIndex < 0) return;
 
     const vertical = getComputedStyle(nav).flexDirection === 'column';
     const anchors = [...nav.querySelectorAll('a[data-tenant]')];
@@ -422,12 +424,12 @@ function wireTenants(nav) {
     if (!delta) return;
     const anchor = e.target.closest('a[data-tenant]');
     if (!anchor || !nav.contains(anchor)) return;
-    if (!reorderLink || latestTenants.length < 3) return;
+    if (!reorderLink || latestTenants.length < 2) return;
     e.preventDefault();
     const key = anchor.dataset.tenant;
     const from = latestTenants.findIndex((t) => tenantKeyOf(t) === key);
-    if (from < 1) return;
-    const to = Math.max(1, Math.min(latestTenants.length - 1, from + delta));
+    if (from < 0) return;
+    const to = Math.max(0, Math.min(latestTenants.length - 1, from + delta));
     if (to === from) return;
     commitReorder(from, to, { refocusKey: key });
   });
@@ -449,8 +451,6 @@ const EXTERNAL = {
   repository: { name: 'Repository', icon: 'M4.5 1.8h8v12.4h-8A1.5 1.5 0 0 1 3 12.7V3.3a1.5 1.5 0 0 1 1.5-1.5ZM3 12.7a1.5 1.5 0 0 1 1.5-1.5h8M6 4.6h3.5' },
   pulls: { name: 'Pull requests', icon: 'M4 5v6M12 11V6a2 2 0 0 0-2-2H7.5M9.3 2.2 7.5 4l1.8 1.8M2.5 3.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM2.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0ZM10.5 12.5a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0Z' },
 };
-
-const Icon = ({ d }) => html`<svg viewBox="0 0 16 16" aria-hidden="true"><path d=${d} /></svg>`;
 
 /** The links that leave the pages, for what the server found of the tenant's repository. */
 const externalLinks = (links) =>

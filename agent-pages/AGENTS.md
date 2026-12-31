@@ -48,11 +48,13 @@ The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new
 
 ### Tenants, the token and `/`
 
-All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips an optional `t/<tenant>/` after the token before it routes, so every page, API route and shared file answers at both depths and a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, or everything when it is null, and builds each link to an item from `Site.root` and that item's own tenant.
+All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips `t/<tenant>/` after the token before it routes, so a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, and builds each link to an item from `Site.root` and that item's own tenant. What an older version saved without a tenant has the key `no-tenant`.
+
+No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it redirects to `/` and sets the cookie, because old links and bookmarks lead there.
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
-`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token.
+`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token. The first link of the bar on each page leads there.
 
 ## Browser tests
 
@@ -62,7 +64,11 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. Three choices count on every device, so the server keeps them: Linear and Slack, each for one tenant (`linear.json` and `slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+
+## Notifications
+
+Any open page tells the user of the news of every tenant. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together.
 
 ## Blocked and working agents
 
@@ -72,7 +78,7 @@ It runs one `hc events --json` while a tab is open and for 20 seconds after the 
 
 The same list says which terminals are live. The server adds an `address` to a session only while its terminal is one of them, so an `address` means that the session ran when Herdr last answered, and a phone offers to copy it. The start or end of a terminal goes through `tellLive()` of each page, only to the tabs that show the session and at most every 3 seconds, because each telling loads the brief or grill again.
 
-`attention.js` draws the banner on each page. A command can hold a secret, so its text stays behind the token: `/` shows only a count, and a notification leaves it out. A request to focus a pane names only the id of an alert.
+`attention.js` draws the banner on each page, for the agents that `api/attention` marks with `isHere`, and notifies of all of them. A command can hold a secret, so its text stays behind the token: `/` shows only counts, one for each tenant that it lists and one for all other agents, and a notification leaves it out. A request to focus a pane names only the id of an alert.
 
 ## Conversations
 
@@ -124,11 +130,11 @@ The page moves starred cards to the top of the list and `next` puts their tasks 
 
 ## Who waits in Slack (`slack/`)
 
-The user turns this on for each tenant in its settings, and it is off at first. The tab shows only in a tenant that has it on, and under "All tenants" while one of them does. They all show the same list: `slack/server.mts` holds one `Inbox` for the server, with the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now", in whichever tenant. So two tenants never cause two looks at once.
+The user turns this on for each tenant in its settings, and it is off at first. The tab shows only in a tenant that has it on. They all show the same list: `slack/server.mts` holds one `Inbox` for the server, with the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now", in whichever tenant. So two tenants never cause two looks at once.
 
 When one of several tenants turns it off, only its tab goes. When the last one does, the look ends, and the list and the proven id are forgotten. A tenant that the pages no longer list does not count as on, because nobody could turn it off there. No event tells that a tenant left the pages, so while there is a look or a list, the `Inbox` checks every 10 seconds which tenants have it on: it tells the open tabs of a change, and when none is left, it forgets as above. `slack.json` once held one switch for all tenants (`{"on":true}`): it names no tenant, so it turns none on, and the next choice drops it.
 
-The same thread waits in every tenant that has Slack on, so `waiting()` stays 0: the server adds up the numbers of the tenants, and would count it several times.
+The same thread waits in every tenant that has Slack on, so `waiting()` stays 0: a number on each circle would look like several threads.
 
 In a look, the model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
 

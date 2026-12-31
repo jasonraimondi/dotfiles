@@ -365,7 +365,7 @@ function setUpInbox(t: TestContext, behaviour?: Behaviour) {
   const inbox = new Inbox(() => { told += 1; }, () => tenants);
   t.after(() => inbox.stop());
   inbox.choose(SHOP, true);
-  const view = (key: string | null = SHOP) => {
+  const view = (key = SHOP) => {
     const now = inbox.view(key);
     assert.ok(now.on);
     return now;
@@ -376,10 +376,8 @@ function setUpInbox(t: TestContext, behaviour?: Behaviour) {
 test('nothing starts while the switch is off, and off is the start', async (t) => {
   const { claude } = setUp(t);
   const inbox = new Inbox(() => {}, () => ['/projects/shop']);
-  for (const key of [SHOP, null]) {
-    assert.deepEqual(inbox.view(key), { on: false });
-    inbox.check(key);
-  }
+  assert.deepEqual(inbox.view(SHOP), { on: false });
+  inbox.check(SHOP);
   await sleep(200);
   assert.deepEqual(claude.starts(), []);
 });
@@ -453,12 +451,11 @@ test('two tenants share one look and one list, and a press in the second starts 
   inbox.choose(ATLAS, true);
   inbox.check(SHOP);
   inbox.check(ATLAS);
-  inbox.check(null);
-  assert.deepEqual([view(ATLAS).isLooking, view(null).isLooking], [true, true]);
+  assert.equal(view(ATLAS).isLooking, true);
   await settled();
   assert.equal(claude.starts().length, 1);
   assert.equal(view().seen!.threads.length, 5);
-  for (const key of [ATLAS, null]) assert.equal(view(key).seen, view().seen);
+  assert.equal(view(ATLAS).seen, view().seen);
 });
 
 test('one tenant that turns it off leaves the look, the list and the proven id to the other, and the last one ends all', async (t) => {
@@ -483,7 +480,7 @@ test('one tenant that turns it off leaves the look, the list and the proven id t
   inbox.check(ATLAS);
   await until(() => claude.starts().length, 3);
   inbox.choose(ATLAS, false);
-  assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.view(key)), [{ on: false }, { on: false }, { on: false }]);
+  assert.deepEqual([SHOP, ATLAS].map((key) => inbox.view(key)), [{ on: false }, { on: false }]);
   await until(() => isAlive(claude.starts()[2].pid), false);
   inbox.choose(SHOP, true);
   assert.equal(view().seen, null);
@@ -501,7 +498,6 @@ test('a tenant that the pages no longer list keeps neither the tab nor the list,
   tenants.pop();
   assert.deepEqual(inbox.view(ATLAS), { on: false });
   inbox.choose(SHOP, false);
-  assert.deepEqual(inbox.view(null), { on: false });
   await until(() => isAlive(claude.starts()[0].pid), false);
   tenants.push('/projects/atlas');
   assert.equal(view(ATLAS).seen, null);
@@ -579,12 +575,12 @@ test('the old switch for all repositories turns none on, and the first choice ta
   const inbox = new Inbox(() => {}, () => ['/projects/shop', '/projects/atlas']);
   for (const text of ['{"on":true}', '{', '[]', `{"${SHOP}":true}`, `{"${SHOP}":{"on":"yes"}}`]) {
     writeFileSync(file, text);
-    assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.isOn(key)), [false, false, false], text);
+    assert.deepEqual([SHOP, ATLAS].map((key) => inbox.isOn(key)), [false, false], text);
   }
   writeFileSync(file, '{"on":true}');
   inbox.choose(ATLAS, true);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { [ATLAS]: { on: true } });
-  assert.deepEqual([SHOP, ATLAS, null].map((key) => inbox.isOn(key)), [false, true, true]);
+  assert.deepEqual([SHOP, ATLAS].map((key) => inbox.isOn(key)), [false, true]);
 });
 
 /** A server with a brief, a grill and a fake `claude`, and Slack off. The paths of `send` start at the shop. */
@@ -623,17 +619,17 @@ const textsIn = (folder: string) =>
 const tabsOf = async (base: string) => (await (await fetch(`${base}api/pages`)).json()).map(({ name, href, waiting }: any) => [name, href, waiting]);
 
 test('the tab is there only in a tenant that has Slack on, and stays in that tenant', async (t) => {
-  const { pages, root, shop, atlas, send } = await setUpServer(t);
+  const { pages, shop, atlas, send } = await setUpServer(t);
   await pages.briefIn('/projects/atlas', 'atlas-desk', workstream('b'));
   const names = async (base: string) => (await tabsOf(base)).map(([name]: string[]) => name);
-  for (const base of [shop, atlas, root]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
+  for (const base of [shop, atlas]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
   await send('slack/api/on', { on: true });
-  for (const base of [shop, root]) assert.deepEqual((await tabsOf(base))[1], ['Slack', `${new URL(base).pathname}slack/`, 0]);
+  assert.deepEqual((await tabsOf(shop))[1], ['Slack', `${new URL(shop).pathname}slack/`, 0]);
   assert.deepEqual(await names(atlas), ['Briefs', 'Grills']);
   const res = await fetch(`${shop}slack/`, { redirect: 'manual' });
   assert.deepEqual([res.status, res.headers.get('content-type')?.split(';')[0]], [200, 'text/html']);
   await send('slack/api/on', { on: false });
-  for (const base of [shop, root]) assert.deepEqual(await names(base), ['Briefs', 'Grills']);
+  assert.deepEqual(await names(shop), ['Briefs', 'Grills']);
 });
 
 test('each tenant has its own choice, and only one that has it on gets the list or can look', async (t) => {
@@ -645,8 +641,7 @@ test('each tenant has its own choice, and only one that has it on gets the list 
   assert.deepEqual((await send(`${atlas}slack/api/on`)).body, { name: 'atlas', on: false, links: { choose: { href: path(atlas, 'slack/api/on'), method: 'POST' } } });
   assert.deepEqual((await send(`${atlas}slack/api/view`)).body, { on: false, links: { settings: { href: path(atlas, 'settings'), method: 'GET' } } });
   assert.equal((await send(`${atlas}slack/api/check`, {})).status, 409);
-  assert.deepEqual((await send(`${root}slack/api/view`)).body.seen, (await view()).seen);
-  assert.deepEqual((await send(`${root}slack/api/on`)).body, { links: {} });
+  for (const path of ['view', 'on']) assert.equal((await send(`${root}slack/api/${path}`)).status, 404, `${path} without a tenant`);
   for (const base of [root, `${root}t/nobody-000000/`]) assert.equal((await send(`${base}slack/api/on`, { on: true })).status, 404);
   await send(`${atlas}slack/api/on`, { on: true });
   assert.deepEqual((await send(`${atlas}slack/api/view`)).body.seen, (await view()).seen, 'the same list, without a look');
@@ -662,7 +657,7 @@ test('no number counts a thread that waits, however many tenants have Slack on',
   await lookOnce();
   assert.equal((await view()).seen.threads.filter(({ state }: { state: string }) => state === 'waits').length, 3);
   assert.deepEqual(await numbers(), before);
-  for (const base of [root, shop, atlas]) assert.equal((await tabsOf(base)).find(([name]: string[]) => name === 'Slack')[2], 0);
+  for (const base of [shop, atlas]) assert.equal((await tabsOf(base)).find(([name]: string[]) => name === 'Slack')[2], 0);
 });
 
 test('a repository without a brief still opens on its grills, not on Slack', async (t) => {

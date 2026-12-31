@@ -1644,7 +1644,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     const [first] = await notifs();
     assert.equal(first.title, 'notify-brief: waiting on you');
     assert.equal(first.body, '1 item in b.');
-    assert.equal(first.tag, new URL(url).pathname);
+    assert.equal(first.tag, `brief:${new URL(url).pathname.split('/').at(-2)}`);
     assert.equal(first.closed, false);
 
     // Clicking the notification focuses the window, switches to #b, and closes it.
@@ -1676,6 +1676,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await page.eval(() => { (window as any).__setHidden(true); (window as any).Notification.permission = 'denied'; });
     await pages.brief('notify-brief', a({ headline: 'Denied.' }), b({ actions: [{ id: 'ship2', text: 'Ship again.' }] }));
     await until(() => page.texts('.headline'), ['Denied.']);
+    await sleep(1_500);
     assert.equal((await notifs()).length, 3);
 
     await page.eval(() => { delete (window as any).Notification; });

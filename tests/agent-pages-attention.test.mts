@@ -530,7 +530,7 @@ test('the server scopes alerts to a tenant, counts them, and focuses a pane by t
   const secret = 'deploy --key hunter2';
   pages.herdr.snapshot(
     terminal('t1', shop, blocked(secret), 1_000), terminal('t2', blog, blocked('two'), 2_000),
-    terminal('t3', outside, blocked('three'), 3_000), terminal('t4', outside, working),
+    terminal('t3', outside, blocked('three'), 3_000), terminal('t4', outside, working), terminal('t5', outside, blocked(secret), 4_000),
   );
   const get = async (url: string) => (await fetch(url)).json();
   assert.deepEqual(await get(`${root}api/attention`), []);
@@ -539,20 +539,22 @@ test('the server scopes alerts to a tenant, counts them, and focuses a pane by t
   t.after(() => tab.abort());
   await fetch(`${root}stream`, { signal: tab.signal });
 
-  const ids = async (base: string) => (await get(`${base}api/attention`)).map((a: { terminal: string }) => a.terminal);
-  await until(() => ids(root), ['t1', 't2', 't3']);
+  const ids = async (base: string, here = true) => (await get(`${base}api/attention`))
+    .filter((a: { isHere: boolean }) => a.isHere === here).map((a: { terminal: string }) => a.terminal);
+  await until(() => ids(shopRoot, false), ['t2', 't5']);
   assert.deepEqual(await ids(shopRoot), ['t1', 't3'], 'a brief of the shop lists t3');
   const counts = (await get(`${root}api/tenants`)).map(({ name, blocked }: { name: string; blocked: number }) => [name, blocked]);
-  assert.deepEqual(counts, [['All tenants', 3], ['blog', 1], ['shop', 2]]);
+  assert.deepEqual(counts, [['blog', 1], ['shop', 2]]);
 
   const [first] = await get(`${shopRoot}api/attention`);
-  assert.deepEqual(Object.keys(first).sort(), ['address', 'agent', 'id', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
+  assert.deepEqual(Object.keys(first).sort(), ['address', 'agent', 'id', 'isHere', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
   assert.equal(new URL(first.tenantHref, root).href, `${shopRoot}ea/`);
 
   const start = await (await fetch(new URL('/', root), {
     headers: { cookie: (await fetch(desk, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0] },
   })).text();
-  assert.deepEqual(start.match(/\d+ blocked/g), ['3 blocked', '1 blocked', '2 blocked']);
+  assert.deepEqual(start.match(/\d+ blocked/g), ['1 blocked', '1 blocked', '2 blocked']);
+  assert.match(start, /<span class="blocked">1 blocked outside this list</, 't5 works in no repository');
   assert.ok(!start.includes('hunter2') && !start.includes('t1<'), 'the start page shows no command');
 
   const focus = new URL(first.links.focus.href, root).href;

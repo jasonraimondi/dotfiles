@@ -417,8 +417,8 @@ import { tickets } from '../../ea/tickets.js';
 import { ticketsOf } from '../../ea/ticket-state.mjs';
 import {
   AddressButton, ANSWER_MS, askLater, AttachmentChips, autosave, CancelUploads, ConflictBanner, connectEvents, ConnectionBanner, CopyButton, elements,
-  failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, OUTDATED,
-  PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, sendNotification, SLOW_MS,
+  failedLine, Figures, follow, GoButton, Handoff, holdCard, holdStill, html, insertMarker, mayHaveArrived, newKey, noReply, notifyOnce, OUTDATED,
+  PanelAnswers, peerTags, removeMarker, request, rememberPlace, requireUploaded, rich, scrollBehavior, SLOW_MS,
   SUBMIT_AGAIN, UnreadLine, uploadAttachment, uploadFailed, uploadingLine, WAITS_FOR_SAVE, WAITS_FOR_SUBMIT, willExplain,
 } from '../../ui.js';
 
@@ -1946,14 +1946,13 @@ const overallDraft = autosave({
   },
 });
 
+/** The server tells each open page of this too, with the same id. This page also learns of what came while it had no connection. */
 function notify(fresh, count) {
   if (count === 0) return;
-  if (!document.hidden && fresh.some((ws) => ws.id === current)) return;
-  const target = fresh[0];
-  sendNotification(
-    `${view.title}: waiting on you`,
-    { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: location.pathname },
-    () => { if (target.id !== current) location.hash = encodeURIComponent(target.id); },
+  notifyOnce(
+    `brief:${deskChannel}:${view.n}`, `${view.title}: waiting on you`,
+    { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: `brief:${deskChannel}` },
+    { isSeen: !document.hidden && fresh.some((ws) => ws.id === current), onClick: () => { location.hash = encodeURIComponent(fresh[0].id); } },
   );
 }
 
@@ -1968,9 +1967,8 @@ function tellReplies(isUpdate) {
     lastReply = Math.max(lastReply, newest);
     if (!isUpdate || newest <= known) continue;
     announce(`Your EA replied in ${ws.name}`);
-    if (!document.hidden && ws.id === current) continue;
-    sendNotification(`${ws.name}: your EA replied`, { body: view.title, tag: `${location.pathname}#${ws.id}` },
-      () => { location.hash = encodeURIComponent(ws.id); });
+    notifyOnce(`reply:${deskChannel}:${newest}`, `${ws.name}: your EA replied`, { body: view.title, tag: `reply:${deskChannel}:${ws.id}` },
+      { isSeen: !document.hidden && ws.id === current, onClick: () => { location.hash = encodeURIComponent(ws.id); } });
   }
 }
 
@@ -2412,6 +2410,7 @@ addEventListener('pagehide', () => {
 
 connectEvents({
   channel: deskChannel,
+  current: () => current,
   isDirty: () => anyConflict() || anyUnsaved() || dropped.size > 0 || sending || refused !== null || uploadTargets().some((a) => a.uploads.size > 0 || a.failed.length > 0) || talk.busy(),
   onOpen: () => { load({ resend: true }).then(talk.flush); refreshPages(); refreshAttention(); },
   // Another page may just have saved a newer answer, which a failed save sent again now would replace.

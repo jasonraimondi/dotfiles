@@ -13,7 +13,7 @@ import {
   tenantOrderPath,
 } from '../agent-pages/tenant-order.mts';
 
-test('parseTenantOrder accepts unique valid keys and rejects malformed or reserved input', () => {
+test('parseTenantOrder accepts unique valid keys and rejects malformed input', () => {
   assert.deepEqual(parseTenantOrder([]), []);
   assert.deepEqual(parseTenantOrder(['shop-a1b2c3', 'docs-d4e5f6']), ['shop-a1b2c3', 'docs-d4e5f6']);
 
@@ -25,9 +25,6 @@ test('parseTenantOrder accepts unique valid keys and rejects malformed or reserv
     [''],
     ['   '],
     [' shop-a1b2c3'],
-    ['all'],
-    ['All'],
-    ['ALL'],
     ['shop/sub'],
     ['shop\nline'],
     ['a'.repeat(201)],
@@ -83,6 +80,6 @@ test('saveTenantOrder and readTenantOrder persist atomically and ignore corrupt 
   writeFileSync(tenantOrderPath(), 'not-json{');
   assert.deepEqual(readTenantOrder(), []);
 
-  writeFileSync(tenantOrderPath(), JSON.stringify(['ok-1', 'all', 42, 'ok-1', 'bad/key', 'ok-2']));
+  writeFileSync(tenantOrderPath(), JSON.stringify(['ok-1', 'bad ', 42, 'ok-1', 'bad/key', 'ok-2']));
   assert.deepEqual(readTenantOrder(), ['ok-1', 'ok-2']);
 });

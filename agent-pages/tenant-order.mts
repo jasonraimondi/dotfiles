@@ -12,11 +12,10 @@ function isValidKey(value: unknown): value is string {
     value.length > 0 &&
     value.length <= MAX_KEY_LENGTH &&
     value.trim() === value &&
-    !/[/\x00-\x1f\x7f]/.test(value) &&
-    value.toLowerCase() !== 'all';
+    !/[/\x00-\x1f\x7f]/.test(value);
 }
 
-/** Validates an incoming order array from the browser, rejecting malformed or reserved keys. */
+/** Validates an incoming order array from the browser, rejecting malformed keys. */
 export function parseTenantOrder(value: unknown): string[] {
   if (!Array.isArray(value)) throw new InputError('order must be an array');
   if (value.length > MAX_KEYS) throw new InputError(`order has over ${MAX_KEYS} tenants`);

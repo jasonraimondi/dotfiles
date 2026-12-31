@@ -45,15 +45,15 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => ESCAPES[c]);
 const waitingFirst = (a: { waiting: number }, b: { waiting: number }) =>
   Number(b.waiting > 0) - Number(a.waiting > 0);
 
-/** How many agents are blocked in the tenant with this key, or in all of them. */
-type BlockedIn = (key: string | null) => number;
+/** The ids of the agents that are blocked in the tenant with this key, or anywhere. */
+type BlockedIn = (key: string | null) => string[];
 
 function groups(items: OpenItem[], blockedIn: BlockedIn) {
   const order = readTenantOrder();
   return [...Map.groupBy(items, (item) => item.tenant)]
     .map(([tenant, owned]) => ({
-      key: tenant === undefined ? undefined : tenantKey(tenant),
-      blocked: tenant === undefined ? 0 : blockedIn(tenantKey(tenant)),
+      key: tenantKey(tenant),
+      blocked: blockedIn(tenantKey(tenant)),
       name: tenant === undefined ? 'No tenant' : tenantName(tenant),
       waiting: owned.reduce((sum, item) => sum + item.waiting, 0),
       items: owned.toSorted(waitingFirst),
@@ -72,9 +72,9 @@ const row = ({ kind, title, href, waiting }: OpenItem) => `
 const blockedBadge = (count: number, href: string) =>
   count ? ` <a class="blocked" href="${escape(href)}">${count} blocked</a>` : '';
 
-const section = ({ key, name, items, blocked }: ReturnType<typeof groups>[number], index: number) => `
+const section = ({ name, items, blocked }: ReturnType<typeof groups>[number], index: number) => `
   <section aria-labelledby="tenant-${index}">
-    <div class="heading"><h2 id="tenant-${index}">${escape(name)}</h2>${key ? blockedBadge(blocked, items[0].href) : ''}</div>
+    <div class="heading"><h2 id="tenant-${index}">${escape(name)}</h2>${blockedBadge(blocked.length, items[0].href)}</div>
     <ul role="list">${items.map(row).join('')}
     </ul>
   </section>`;
@@ -124,7 +124,7 @@ const STYLE = `
   .kind { flex: none; font-size: var(--small); color: var(--muted); }
   .waiting { flex: none; padding: 0 0.45rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.6; color: var(--editor); background: var(--accent); white-space: nowrap; }
   .heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
-  a.blocked { min-height: 0; padding: 0 0.5rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.8; color: var(--editor); background: var(--error); white-space: nowrap; }
+  .blocked { min-height: 0; padding: 0 0.5rem; border-radius: 999px; font-size: var(--fs-pill); font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.8; color: var(--editor); background: var(--error); white-space: nowrap; }
   a.blocked:focus-visible { outline-offset: 2px; }
   .empty { margin-block-start: 0.5rem; color: var(--muted); }
   @media (hover: hover) {
@@ -185,6 +185,8 @@ const HEADERS = {
 /** The page at `/`: a link to each open brief and grill of every tenant, and nothing to answer. */
 export function sendStartPage(res: ServerResponse, pages: Page[], root: string, blockedIn: BlockedIn): void {
   const tenants = groups(pages.flatMap((page) => page.openItems(root)), blockedIn);
+  const listed = new Set(tenants.flatMap(({ blocked }) => blocked));
+  const elsewhere = blockedIn(null).filter((id) => !listed.has(id)).length;
   res.writeHead(200, HEADERS);
   res.end(`<!doctype html>
 <html lang="en">
@@ -197,7 +199,7 @@ export function sendStartPage(res: ServerResponse, pages: Page[], root: string, 
 </head>
 <body>
 <main>
-  <div class="heading"><h1>Open briefs and grills</h1>${blockedBadge(blockedIn(null), root)}</div>${tenants.map(section).join('') || `
+  <div class="heading"><h1>Open briefs and grills</h1>${elsewhere ? ` <span class="blocked">${elsewhere} blocked outside this list</span>` : ''}</div>${tenants.map(section).join('') || `
   <p class="empty">Nothing is open. A brief or grill shows here when an agent pushes one.</p>`}
 </main>
 <script>${REFRESH}</script>

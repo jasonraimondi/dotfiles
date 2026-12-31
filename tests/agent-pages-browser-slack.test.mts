@@ -75,16 +75,16 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
   });
 
   test('a press in one tenant brings the list to the other that has Slack on, which keeps it when the first turns it off', async (t) => {
-    const { claude, root, shop, atlas, choose, open } = await setUp(t);
+    const { claude, shop, atlas, choose, open } = await setUp(t);
     await choose(atlas, true);
-    const [page, other, all] = [await open(), await open({}, atlas), await open({}, root)];
-    for (const tab of [page, other, all]) await until(async () => /Not looked yet/.test(await text(tab)), true);
-    assert.equal(await other.eval(() => document.querySelector<HTMLAnchorElement>('#pages [aria-current]')!.pathname === location.pathname), true);
+    const [page, other] = [await open(), await open({}, atlas)];
+    for (const tab of [page, other]) await until(async () => /Not looked yet/.test(await text(tab)), true);
+    await other.until(() => document.querySelector<HTMLAnchorElement>('#pages [aria-current]')?.pathname === location.pathname, true);
     await check(page);
-    for (const tab of [page, other, all]) await until(() => tab.texts('.inbox h2'), ['Waiting on you (3)']);
+    for (const tab of [page, other]) await until(() => tab.texts('.inbox h2'), ['Waiting on you (3)']);
     await choose(shop, false);
     await until(() => page.texts('.inbox .none'), ['Slack is off. Turn it on in Settings.']);
-    assert.deepEqual([(await rows(other)).length, (await rows(all)).length], [3, 3]);
+    assert.equal((await rows(other)).length, 3);
     await page.click('.inbox .none a');
     await page.until(() => document.querySelector('#slack-heading')?.textContent, 'Slack for shop');
     assert.equal(claude.starts().length, 1);
@@ -104,27 +104,16 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     assert.deepEqual(await rows(page), []);
   });
 
-  test('the settings of all tenants send the user to one of them, on a narrow phone too', async (t) => {
-    const { root, shop } = await setUp(t);
-    const all = await openSettings(t, root, { width: 320, touch: true });
-    await until(() => all.texts('#slack-where'), ['Slack is set for each tenant. Open one, then its settings.']);
-    const shown = (page: Page) => page.eval(() => ['#slack-where', '#slack', '#slack-about'].map((id) => document.querySelector(id)!.checkVisibility()));
-    await until(() => shown(all), [true, false, false]);
-    const slow = all.fault('api/on', 'hold');
-    await all.eval(() => location.reload());
-    await slow.hit();
-    assert.deepEqual(await shown(all), [false, false, false], 'nothing is known yet');
-    slow.end();
-    await until(() => shown(all), [true, false, false]);
-    const silent = all.fault('api/on', 'lost-request');
-    await all.eval(() => location.reload());
+  test('the settings say when the switch cannot be read, and fit a narrow phone', async (t) => {
+    const { shop } = await setUp(t);
+    const page = await openSettings(t, shop, { width: 320, touch: true });
+    await page.until(() => document.querySelector<HTMLInputElement>('#slack')!.checked, true);
+    assert.equal(await page.eval(() => document.documentElement.scrollWidth), 320);
+    const silent = page.fault('api/on', 'lost-request');
+    await page.eval(() => location.reload());
     await silent.hit();
-    await all.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
-    assert.deepEqual(await shown(all), [false, false, false], 'no switch that is not there');
-    const one = await openSettings(t, shop, { width: 320, touch: true });
-    await one.until(() => document.querySelector<HTMLInputElement>('#slack')!.checked, true);
-    assert.deepEqual(await shown(one), [false, true, true]);
-    assert.equal(await one.eval(() => document.documentElement.scrollWidth), 320);
+    await page.until(() => /^This cannot be set now/.test(document.querySelector('#slack-problem')?.textContent ?? ''), true);
+    assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
   });
 
   test('"Check now" shows who waits on every open device, with one process', async (t) => {
