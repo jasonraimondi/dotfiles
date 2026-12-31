@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  action, type Browser, caret, chrome, conflict, decision, confirmEnd, focused, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
+  action, type Browser, caret, chrome, conflict, decision, confirmEnd, focused, FOLDED, label, NOTES, type Page, type Pages, pasteFile, picksOfAll,
   questions, settled, spots, startBrowser, startPages, threeKinds, until, update, vetoBox, vetoes, workstream,
 } from './page-harness.mts';
 import { hasHidden } from '../agent-pages/message.mjs';
@@ -341,7 +341,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
   test('"Explain this" that is taken back after it was sent does not go out with the next answer', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('unmark', workstream('a', decision)));
-    const sent = (text: string) => until(() => page.texts('.item[data-state=sent] .state'), [text]);
+    const sent = (text: string) => until(() => page.texts(FOLDED), [text]);
     await page.click('button', 'Explain this');
     await page.click('#send .primary');
     await sent('✓ Sent: Asked to explain');
@@ -1460,7 +1460,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click(pickOf('Post only'));
     await until(() => state(page), 'ready');
     await page.click('#send .primary');
-    await until(() => state(page), 'sent');
+    await until(async () => (await page.texts(FOLDED)).length, 1);
     assert.deepEqual(approvedIn(pages), { ticket: 'SHOP-88', comment: 'One.  \nTwo three', from: 'In Progress' });
     await page.click('.item > summary');
     assert.deepEqual([await page.texts(HEAD), await page.texts(BODY)], [['Comment on SHOP-88, edited by you'], ['One. Two three']]);
@@ -1555,7 +1555,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     await page.click(pickOf('Post only'));
     await until(() => state(page), 'ready');
     await page.click('#send .primary');
-    await until(() => state(page), 'sent');
+    await until(() => page.texts(FOLDED), ['✓ Sent: Post only']);
     assert.equal(approvedIn(pages).comment, comment);
     await page.click('.item > summary');
     await until(() => written(page, `.item ${BODY} > *`), inSight(comment));
@@ -1704,7 +1704,7 @@ describe('answers in a browser', { concurrency: 4, skip: !chrome && !process.env
     const page = await browser.page(t, await pages.brief('desk', workstream('shop', update('One'))));
     await page.click(pickOf('Post only'));
     await page.click('#send .primary');
-    await until(() => page.texts('.item .state'), ['✓ Sent: Post only']);
+    await until(() => page.texts(FOLDED), ['✓ Sent: Post only']);
     await page.click('.item > summary');
     await page.click('button', 'Change');
     await page.click('[aria-label="Clear selection"]');

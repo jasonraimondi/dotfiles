@@ -2110,15 +2110,23 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await turnOn(root, SHOP);
     const page = await browser.page(t, url);
     await until(async () => (await differing(page)).length, 1);
+    const asked = linear.askedFor('Tickets').length;
+    /** Waits until the server knows that Linear failed `times` reads, because a failure that comes later puts off the next read. */
+    const failed = async (times: number) => {
+      await until(() => linear.askedFor('Tickets').length, asked + times);
+      await until(async () => (await (await fetch(`${url}api/tickets`)).json()).isReading, false);
+    };
     linear.fail(status(502));
     linear.ahead(9 * 60_000);
     await news(root);
     const old = 'The work here is done, but the ticket is still In Progress.';
     await until(() => states(page), [`SHOP-88 In Progress Draft an update ${old} 9 min ago`]);
+    await failed(1);
     linear.ahead(10 * 60_000);
     await news(root);
     await until(async () => /^SHOP-88 was In Progress at (\w+ \d+, )?\d+:\d\d [AP]M$/.test((await states(page))[0]), true);
     assert.deepEqual(await differing(page), []);
+    await failed(2);
 
     linear.fail(null);
     linear.ahead(30 * 60_000);
@@ -2126,6 +2134,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(async () => (await differing(page)).length, 1);
     // A computer that slept, on which only the clock went on, and a server that does not answer.
     page.fault('api/', 'lost-request', 1_000);
+    await page.idle();
     const setClock = (minutes: number) => page.eval((minutes) => {
       const w = window as any;
       w.__now ??= Date.now;

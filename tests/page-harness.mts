@@ -12,6 +12,8 @@ import { tenantPath } from '../agent-pages/tenant.mts';
 
 const checkout = join(import.meta.dirname, '..');
 const TIMEOUT_MS = 15_000;
+// The first start of Chrome on a fresh runner has taken up to 20 seconds.
+const BROWSER_START_MS = 60_000;
 const POLL_MS = 15;
 
 /** The browser the tests drive, or undefined on a machine that has none. */
@@ -43,10 +45,10 @@ async function readAgain<T>(read: () => Promise<T>): Promise<T> {
 }
 
 /** Fails with the name of what did not happen in time. */
-export async function within<T>(promise: Promise<T>, what: string): Promise<T> {
+export async function within<T>(promise: Promise<T>, what: string, ms = TIMEOUT_MS): Promise<T> {
   let timer: NodeJS.Timeout;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`never happened: ${what}`)), TIMEOUT_MS);
+    timer = setTimeout(() => reject(new Error(`never happened: ${what}`)), ms);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
@@ -498,6 +500,8 @@ export type Page = {
   type(text: string): Promise<void>;
   /** Applies to the next `times` requests whose address has `path` at its `api/`, like `api/draft`, or for `stream`. */
   fault(path: string, outcome: Outcome, times?: number): Fault;
+  /** Waits until no request but the event stream is on its way. A fault that comes later cannot stop an answer to one that is. */
+  idle(): Promise<void>;
   /** Number of EventSource connections opened by this tab so far. */
   eventSourceCount(): number;
   /** Closes this tab cleanly (without disposing a shared browser context). */
@@ -519,6 +523,12 @@ export type Browser = {
 type Send = (method: string, params?: object) => Promise<any>;
 type Listener = (method: string, params: any) => void;
 
+/** Where it is noon now, so that a time some minutes ago is of the same day, whenever the tests run. */
+function zoneAtNoon(): string {
+  const hour = new Date().getUTCHours();
+  return hour === 12 ? 'Etc/GMT' : `Etc/GMT${hour > 12 ? '+' : ''}${hour - 12}`;
+}
+
 /** Starts Chrome without a window and with a new profile, and talks to it over a pipe, so it needs no port. */
 export async function startBrowser(): Promise<Browser> {
   if (!chrome) throw new Error('no Chrome found, set CHROME_PATH');
@@ -531,7 +541,7 @@ export async function startBrowser(): Promise<Browser> {
     // macOS slows the renderer of a page that no window shows, and keeps a copy of Chrome from each start.
     '--disable-renderer-backgrounding', '--disable-features=MacAppCodeSignClone',
     '--disable-component-update', '--use-mock-keychain', '--password-store=basic', 'about:blank',
-  ], process.env, { pipes: true });
+  ], { ...process.env, TZ: zoneAtNoon() }, { pipes: true });
 
   let id = 0;
   let rest = '';
@@ -551,12 +561,16 @@ export async function startBrowser(): Promise<Browser> {
       replies.delete(id);
     }
   });
-  function send(method: string, params: object = {}, sessionId?: string): Promise<any> {
+  function send(method: string, params: object = {}, sessionId?: string, ms?: number): Promise<any> {
     const reply = Promise.withResolvers<any>();
     replies.set(++id, reply);
     input.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
-    return within(Promise.race([reply.promise, ended]), `an answer of Chrome to ${method}`);
+    return within(Promise.race([reply.promise, ended]), `an answer of Chrome to ${method}`, ms);
   }
+  await send('Browser.getVersion', {}, undefined, BROWSER_START_MS).catch(async (err) => {
+    await stop();
+    throw err;
+  });
 
   return {
     async page(t, url, { width = 1280, height = 844, context, waitForEventSource = true, motion = false, touch = false, forcedColors = false, before } = {}) {
@@ -600,6 +614,10 @@ export async function startBrowser(): Promise<Browser> {
   };
 }
 
+/** Runs in the page. The line about the EA can come later than the rest of a brief, and moves what is below it by a part of a pixel. */
+const isDrawn = () => document.querySelector('main .round, main .workstream, main .new-request') !== null &&
+  document.querySelector('.ea-state .status')?.textContent !== '';
+
 async function openPage(
   send: Send,
   listen: (listener: Listener) => void,
@@ -617,6 +635,7 @@ async function openPage(
   const connected = Promise.withResolvers<void>();
   connected.promise.catch(() => {});
   let eventSources = 0;
+  const underway = new Set<string>();
   let onEventSource = () => connected.resolve();
 
   function intercept({ requestId, request, responseStatusCode }: any) {
@@ -652,6 +671,8 @@ async function openPage(
 
   listen((method, params) => {
     if (method === 'Fetch.requestPaused') intercept(params);
+    if (method === 'Network.requestWillBeSent' && params.type !== 'EventSource') underway.add(params.requestId);
+    if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') underway.delete(params.requestId);
     if (method === 'Network.responseReceived' && params.type === 'EventSource') {
       eventSources += 1;
       onEventSource();
@@ -795,7 +816,7 @@ async function openPage(
       onEventSource = () => reconnected.resolve();
       await send('Page.reload');
       await within(reconnected.promise, 'the event stream after reload');
-      await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
+      await page.until(isDrawn, true);
     },
     async type(text) {
       for (const key of text) {
@@ -816,13 +837,18 @@ async function openPage(
         },
       };
     },
+    async idle() {
+      await until(() => underway.size, 0);
+      // The page reads an answer a moment after it came.
+      await page.eval(() => new Promise<void>((resolve) => setTimeout(resolve)));
+    },
     eventSourceCount: () => eventSources,
     close,
     contextId,
   };
   // Before this the page would miss what another page or a push changes.
   if (waitForEventSource) await within(connected.promise, 'the event stream of the page');
-  await page.until(() => document.querySelector('main .round, main .workstream, main .new-request') !== null, true);
+  await page.until(isDrawn, true);
   return page;
 }
 
@@ -831,6 +857,8 @@ const options = [{ label: 'Yes', description: 'do it', recommended: true }, { la
 export const question = (id: string) => ({ id, header: id, question: `Question ${id}?`, options });
 export const questions = (...ids: string[]) => ({ questions: ids.map(question) });
 export const NOTES = '#q-1-a-notes';
+/** The state of each item that is sent and folded. An item can say that it is sent one view before it folds, and a click then closes it. */
+export const FOLDED = '.item[data-state=sent]:not([open]) .state';
 export const conflict = (page: Page) => page.texts('.conflict .newer');
 export const workstream = (id: string, extra = {}) => ({ id, name: id, status: 'waiting-on-you', headline: 'It waits.', ...extra });
 export const action = (message: string) => ({ actions: [{ id: 'send', text: 'Send it.', message }] });
