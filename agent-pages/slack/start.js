@@ -54,7 +54,9 @@ export function starts({ getView, draw, load }) {
     draft.isSending = true;
     draw();
     try {
-      const { href } = await follow(draft.sent.link, draft.sent.body, AbortSignal.timeout(ANSWER_MS));
+      const { start } = getView().links;
+      if (!start) throw new Error('this page cannot send it now');
+      const { href } = await follow(start, draft.sent, AbortSignal.timeout(ANSWER_MS));
       drafts.delete(id);
       keep(id);
       if (isFirst && !document.hidden) return location.assign(href);
@@ -76,8 +78,8 @@ export function starts({ getView, draw, load }) {
     const { repository, card, mode, text, sent } = drafts.get(id);
     const { ref, links = {} } = getView().work?.[id] ?? {};
     if (sent || !links.start || problemOf(drafts.get(id))) return;
-    const words = text.trim() ? text : card ? 'This Slack thread belongs to this work. Read it and go on from there.' : 'Work on this Slack thread';
-    change(id, { sent: { link: links.start, body: { key: newKey(), thread: ref, repository, card: card || undefined, mode, text: words } } });
+    const words = text.trim() ? text : card ? 'This Slack thread belongs to this work. Read it and tell me what it changes.' : 'Work on this Slack thread';
+    change(id, { sent: { key: newKey(), thread: ref, repository, card: card || undefined, mode, text: words } });
     flush(id, true);
   }
 
@@ -140,7 +142,7 @@ export function starts({ getView, draw, load }) {
   function ThreadWork({ id, from, children }) {
     const { card, links = {} } = getView().work?.[id] ?? {};
     const isFree = Boolean(links.start);
-    const label = !card ? '' : !card.isOpen ? 'Earlier work' : isFree ? 'An earlier message is in work' : 'In work';
+    const label = !card ? '' : !card.isOpen ? 'Earlier work' : card.isOld ? 'In an older brief' : isFree ? 'An earlier message is in work' : 'In work';
     return html`
       ${card ? html`<p class="work">${label}: <a href=${card.href}>${card.name}</a>${card.repository ? html` <span class="notes">${card.repository}</span>` : null}</p>` : null}
       <div class="thread-tools">

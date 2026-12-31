@@ -192,6 +192,7 @@ function Seen() {
     ` : html`<p id="waiting" class="none">${none}</p>`}
     ${more.length ? html`<p class="more">There can be more: ${more.join(', and ')}.</p>` : null}
     ${view.seen.isProven ? null : html`<p class="more">${UNPROVEN}</p>`}
+    ${view.unreadable.length ? html`<p class="more">A file of the brief of ${view.unreadable.join(' and of ')} cannot be read, so a thread in work there can look free. Nothing can start until an agent has repaired it.</p>` : null}
     ${unread.length ? html`<h2 id="unread">Not read (${unread.length})</h2><${List} threads=${unread} />` : null}
     ${calm.length ? html`
       <details id="calm" open=${isFoldOpen || calm.some(({ id }) => work.has(id))} onToggle=${(e) => { isFoldOpen = e.currentTarget.open; }}>

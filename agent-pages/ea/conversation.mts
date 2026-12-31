@@ -11,10 +11,10 @@ export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later'
 export type Mode = (typeof MODES)[number];
 /**
  * `isNew` says that the message starts a request, whose id the server made. `thread` links a Slack thread to the workstream,
- * and `unlinked` takes such a link back.
+ * and `unlinked` takes such a link back, the one that message `linkedBy` made.
  */
 export type Message = {
-  workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; thread?: ThreadRef; unlinked?: ThreadRef;
+  workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; thread?: ThreadRef; unlinked?: ThreadRef & { linkedBy?: number };
 };
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
@@ -264,7 +264,8 @@ export function conversationsOf(
   let threadLinks: ThreadLink[] = [];
   for (const { n, at, message: { thread, unlinked, workstream } } of messages) {
     const id = resolve(workstream);
-    threadLinks = threadLinks.filter((link) => link.id !== (thread ?? unlinked)?.id || link.workstream !== id);
+    // A fold can end, so a link that he took back in the other card is known by its message too.
+    threadLinks = threadLinks.filter((link) => link.id !== (thread ?? unlinked)?.id || (link.workstream !== id && link.n !== unlinked?.linkedBy));
     if (thread) threadLinks.push({ ...thread, workstream: id, n, at });
   }
   const open = new Map([

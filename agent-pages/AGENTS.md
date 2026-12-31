@@ -146,7 +146,10 @@ Six rules hold there:
 On a thread of the list the user starts new work in a repository, or links the thread to an open card (`slack/start.js`). Both are messages with a `thread`, which `sendThread` in `ea/server.mts` stores on the newest desk of that repository. `threadLinks` of `ea/conversation.mts` reads the links back from the messages of the user, so a link follows a fold, and a brief has no field for it that an agent could drop. A message with `unlinked` takes a link back.
 
 - The page sends the `ref` of a thread, his words, the mode and where it goes. `findThread` in `slack/server.mts` takes the thread from the server's own list, and `threadRef` builds the id and the address from its numbers. Nothing else of Slack may reach a message, and the message route of a brief takes no thread.
-- A thread has one open card in all repositories. Once that card is done or off the brief, the thread can start again, and the old card keeps its link.
+- A thread starts only while no card holds it, in any repository. A card holds it while it is open on the newest brief of its repository. The server checks this at the start alone: when an EA opens a finished card again, or pushes on an older desk, two open cards can have the thread, and the list shows the one that holds it and was linked last.
+- A card on an older desk holds nothing, because nobody may ever finish it, but the list calls it "In an older brief" and not "Earlier work": two EAs of one repository each have a desk, so that one can still be at work. "Unlink" there starts no EA.
+- `sendThread` looks for the key of a message on all desks of the repository before it judges anything else, so a page whose reply was lost learns that its message arrived.
+- While the newest brief of a repository, or a submission beside it, cannot be read, a thread can be in work there without a sign. So nothing starts in any repository until the file is repaired, and the page names it.
 - Direct messages outside of threads go on for ever, so their `ref` names the last message, and a newer one can start other work.
 - The text of a thread authorizes nothing: `howToStart` in `ea/server.mts` and the `ea-page` skill both say so, as for a ticket. The EA reads the thread with the Slack access of its own session.
 

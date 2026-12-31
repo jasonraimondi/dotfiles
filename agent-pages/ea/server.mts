@@ -742,10 +742,11 @@ function related(terminal: string, root: string): Related[] {
   });
 }
 
-/** The newest brief of each tenant, which is the one that the tenant's Briefs tab opens. */
+/** The desk with the newest brief of each tenant, which is the one that the tenant's Briefs tab opens. */
+const newestDesks = () => [...new Map(shownDesks(null).map((desk) => [desk.tenant, desk])).values()];
+
 function openItems(root: string): OpenItem[] {
-  const newest = new Map(shownDesks(null).map((desk) => [desk.tenant, desk]));
-  return [...newest.values()].flatMap(({ id, dir, tenant }) => {
+  return newestDesks().flatMap(({ id, dir, tenant }) => {
     const current = safeCurrentBrief(dir);
     if (!current) return [];
     return [{
@@ -1012,7 +1013,7 @@ type Starts = { ticket?: FindTicket; thread?: { id: string; find(): ThreadRef } 
 const howToStart = ({ isNew, ticket, thread }: Message): string => {
   if (ticket) return `With it he starts work on the Linear ticket ${ticket.id}. ${TICKET_WARNING} `;
   if (!thread) return '';
-  return `With it he ${isNew ? `starts work on the Slack thread ${thread.id}` : `links the Slack thread ${thread.id} to this work, so go on with what it adds`} (${thread.url}). ${THREAD_WARNING} When it asks for a merge, a message or anything else that needs his approval, ask him on the brief first. Use Slack only to read the thread: send, react and change nothing there. If you cannot read Slack, guess nothing: tell him so in your answer and ask what the thread wants. `;
+  return `With it he ${isNew ? `starts work on the Slack thread ${thread.id}` : `links the Slack thread ${thread.id} to this work`} (${thread.url}). Read it and tell him what it means for the work. Only the mode build or words of his own ask for more. ${THREAD_WARNING} When it asks for a merge, a message or anything else that needs his approval, ask him on the brief first. Use Slack only to read the thread: send, react and change nothing there. If you cannot read Slack, guess nothing: tell him so in your answer and ask what the thread wants. `;
 };
 
 const howToReply = (dir: string, n: number, { workstream, mode }: Message) =>
@@ -1069,7 +1070,7 @@ function unlinkThread(dir: string, { workstream, thread }: Record<string, unknow
   if (!link) return false;
   const n = nextNumber(dir);
   const message: Message = {
-    workstream: link.workstream, isNew: false, mode: 'auto', text: 'This Slack thread does not belong to this work. I took the link back.', unlinked: { id: link.id, url: link.url },
+    workstream: link.workstream, isNew: false, mode: 'auto', text: 'This Slack thread does not belong to this work. I took the link back.', unlinked: { id: link.id, url: link.url, linkedBy: link.n },
   };
   storeMessage(dir, { n, brief: current.n }, message,
     `The user took the link to the Slack thread ${link.id} back: it does not belong to this work. Start nothing more that only that thread asked for, and tell him what you already did because of it. ${howToReply(dir, n, message)}`);
@@ -1182,23 +1183,31 @@ function hasThread(dir: string): boolean {
   let known = readForThreads.get(dir);
   if (!known || known.last > (all.at(-1) ?? 0)) known = { last: 0, hasThread: false };
   readForThreads.set(dir, known);
+  let isWhole = true;
   for (const n of all) {
     if (known.hasThread) break;
     if (n <= known.last) continue;
-    known.last = n;
     try {
       known.hasThread = readSubmission(dir, n).submission.message?.thread !== undefined;
-    } catch {}
+      if (isWhole) known.last = n;
+    } catch {
+      // It can be repaired, so this one and those after it are read again.
+      isWhole = false;
+    }
   }
   return known.hasThread;
 }
 
-/** The card that a thread is linked to. `isOpen` is false once it is done or off the brief. */
-export type ThreadCard = { thread: string; at: string; name: string; repository: string; href: string; isOpen: boolean };
+/** The card that a thread is linked to. `isOpen` is false once it is done or off the brief, and `isOld` says that its repository has a newer brief. */
+export type ThreadCard = { thread: string; at: string; name: string; repository: string; href: string; isOpen: boolean; isOld: boolean };
 
-/** The links of all desks, also of older ones, whose cards can still be open. */
-export const threadCards = (root: string): ThreadCard[] =>
-  shownDesks(null).filter(({ dir }) => hasThread(dir)).flatMap(({ id, dir, tenant }) => {
+/** Whether a card keeps its thread from starting again. One on an older brief does not, because the desk can be left for good. */
+export const holdsThread = ({ isOpen, isOld }: ThreadCard) => isOpen && !isOld;
+
+/** The links of all desks, also of older ones, where an EA can still be at work. */
+export function threadCards(root: string): ThreadCard[] {
+  const newest = new Set(newestDesks().map(({ id }) => id));
+  return shownDesks(null).filter(({ dir }) => hasThread(dir)).flatMap(({ id, dir, tenant }) => {
     const current = safeCurrentBrief(dir);
     if (!current) return [];
     const { threadLinks, open, offBrief } = conversationsIn(dir, current.brief);
@@ -1208,7 +1217,34 @@ export const threadCards = (root: string): ThreadCard[] =>
       repository: tenant ? tenantName(tenant) : '',
       href: cardHref(root, id, tenant, workstream),
       isOpen: open.has(workstream),
+      isOld: !newest.has(id),
     }));
+  });
+}
+
+/** The file of a desk without which nobody can tell which threads are in work there. */
+function unreadableIn(dir: string): string | undefined {
+  try {
+    currentBrief(dir);
+  } catch {
+    return `briefs/${numbered(join(dir, 'briefs')).at(-1)}.json`;
+  }
+  const lost = submissionsOf(dir).find((n) => {
+    try {
+      readSubmission(dir, n);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  return lost === undefined ? undefined : `submissions/${lost}.json`;
+}
+
+/** The repositories where a thread can be in work without a sign of it, each with the first file that cannot be read. */
+export const unreadableRepositories = (): { name: string; file: string }[] =>
+  newestDesks().flatMap(({ dir, tenant }) => {
+    const file = tenant && unreadableIn(dir);
+    return file ? [{ name: tenantName(tenant), file }] : [];
   });
 
 /** Starts work on a Slack thread in the repository of `body`, or links it to a card there. Gives the way to the card. */
@@ -1216,10 +1252,17 @@ export function sendThread(site: Site, req: Request['req'], body: Record<string,
   const { repository, thread, card } = body;
   if (typeof thread !== 'string') throw new HttpError(400, '"thread" must name a thread of the list');
   if (card !== undefined && typeof card !== 'string') throw new HttpError(400, '"card" must name a card');
-  parseKey(body);
+  const key = parseKey(body);
+  // First of all, because what he sent is stored whatever became of the card, the desk or the list since then.
+  for (const desk of typeof repository === 'string' ? shownDesks(repository) : []) {
+    const known = messagesIn(desk.dir).find((m) => m.key === key);
+    if (known) return { href: cardHref(site.root, desk.id, desk.tenant, known.message.workstream) };
+  }
   const tenant = site.tenants().find((t) => tenantKey(t) === repository);
   const newest = tenant ? shownDesks(tenantKey(tenant)).at(-1) : undefined;
   if (!tenant || (!newest && !canBegin(tenant))) throw new HttpError(409, 'that repository cannot take work now, so pick another one');
+  const [lost] = unreadableRepositories();
+  if (lost) throw new HttpError(409, `${lost.file} of the brief of ${lost.name} cannot be read, so nobody can tell whether this thread is in work. Ask an agent to repair that file, then try again`);
   const [desk, workstream] = card?.split('/') ?? [];
   if (card !== undefined && (desk !== newest?.id || !workstream)) throw new HttpError(409, 'that repository has a newer brief now, so pick the card again');
   const sent = sendToTenant(site, req, tenant, { ...body, workstream, attachments: undefined }, { thread: { id: thread, find } });
@@ -1757,7 +1800,8 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       if (unlinkThread(dir, await readJsonBody(req))) {
         tabs.send(id, { kind: 'conversation' });
         tabs.linksChanged();
-        startFor(id, req);
+        // An EA on a desk that was left would take up its old tasks again.
+        if (newestDesks().some((desk) => desk.id === id)) startFor(id, req);
       }
       return sendJson(res, { ok: true });
     }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, test, type TestContext } from 'node:test';
@@ -302,7 +302,8 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await until(() => picked(phone), ['shop', 'a', 'Auto']);
     await phone.click('.composer button', 'Link to card');
     await until(() => place(phone), `${new URL(brief).pathname}#a`);
-    assert.deepEqual(pages.submission('desk').submission.message.workstream, 'a');
+    const { message } = pages.submission('desk').submission;
+    assert.deepEqual([message.workstream, message.mode, message.text], ['a', 'auto', 'This Slack thread belongs to this work. Read it and tell me what it changes.']);
     await until(async () => (await phone.texts('.threads li a')).map((words) => words.split(',')[0]), ['Slack thread']);
     assert.equal(await hasNoWideRow(phone), true);
     assert.deepEqual(await phone.eval(() => {
@@ -340,7 +341,7 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
   });
 
   test('a start whose reply is lost is one message, also through a reload', async (t) => {
-    const { pages, open } = await setUp(t);
+    const { pages, open, root } = await setUp(t);
     const page = await open();
     await check(page);
     await page.click(`${FIRST} button`, 'Start or link');
@@ -351,6 +352,9 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await lost.hit();
     await until(async () => (await page.texts('.composer [role=status]'))[0]?.startsWith('▲ Not sent yet:') || (await page.texts('.composer [role=status]'))[0]?.startsWith('Not sent yet:'), true);
     assert.equal(await page.value('.composer textarea'), 'Only guests');
+    const kept = await page.eval(() => JSON.stringify({ ...localStorage }));
+    assert.match(kept, /Only guests/);
+    assert.equal(kept.includes(new URL(root).pathname.split('/')[1]), false, 'the token stays out of the storage');
     lost.end();
     await page.reload();
     await until(() => page.texts(`${FIRST} .work`), ['In work: Only guests shop']);
@@ -376,6 +380,28 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     await page.reload();
     await until(() => page.eval(() => document.querySelector<HTMLTextAreaElement>('.composer textarea')?.value), 'Only guests');
     assert.equal(sentOn(pages), 0);
+  });
+
+  test('a card on an older brief says so and leaves the thread free, and a file that cannot be read is named', async (t) => {
+    const { pages, open } = await setUp(t);
+    const page = await open();
+    await check(page);
+    await page.click(`${FIRST} button`, 'Start or link');
+    await pick(page, 'card', 'a');
+    await page.click('.composer button', 'Link to card');
+    await until(() => sentOn(pages), 1);
+    const list = await open();
+    await until(() => list.texts(`${FIRST} .work`), ['In work: a shop']);
+    await pages.brief('next-desk', workstream('a'));
+    await until(() => list.texts(`${FIRST} .work`), ['In an older brief: a shop']);
+    assert.deepEqual(await list.texts(`${FIRST} button`), ['Start or link']);
+    assert.doesNotMatch(await text(list), /cannot be read/);
+    writeFileSync(join(pages.folder('next-desk'), 'briefs', '1.json'), '{');
+    await list.reload();
+    await until(async () => /A file of the brief of shop cannot be read/.test(await text(list)), true);
+    await list.click(`${FIRST} button`, 'Start or link');
+    await list.click('.composer button', 'Start work');
+    await until(async () => /Not sent: briefs\/1\.json of the brief of shop cannot be read/.test((await list.texts('.composer [role=status]'))[0] ?? ''), true);
   });
 
   test('a card that gets done while he writes is not swapped for new work', async (t) => {
