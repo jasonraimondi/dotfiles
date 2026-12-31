@@ -1,13 +1,13 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import type { Context } from '../excerpt.mts';
+import { type Context, wrongExcerpts } from '../excerpt.mts';
 import { InputError, isRecord } from '../http.mts';
 import { isTicketNumber } from '../linear.mts';
 import { hasHidden } from '../message.mjs';
 import { isPicture, type Picture, picture } from '../pictures.mts';
 import { type Question, strict } from '../question.mts';
-import { absent, checked, list, object, oneOf, optionalFlag, optionalList, optionalText, parse, picked, text } from '../schema.mts';
+import { absent, checked, ignoredFields, list, object, oneOf, optionalFlag, optionalList, optionalText, parse, picked, text, warningLines } from '../schema.mts';
 
 export const STATUSES = ['waiting-on-you', 'in-progress', 'blocked', 'on-track', 'done'] as const;
 export const TASK_STATES = ['todo', 'doing', 'done', 'dropped'] as const;
@@ -355,4 +355,17 @@ function localIsoNow(now = new Date()): string {
 export function parseBrief(input: unknown): Brief {
   if (!isRecord(input)) throw new InputError('a brief must be an object');
   return parse(brief, input);
+}
+
+/** What a brief that can be read says without effect. The server writes `pushedAt` in each stored brief, which an agent may push again. */
+export function briefWarnings(input: unknown): string[] {
+  const read = parseBrief(input);
+  return [
+    ...warningLines(
+      input,
+      ignoredFields(input, read).filter(({ path }) => path[0] !== 'pushedAt'),
+      read.workstreams.flatMap(({ questions }, w) => wrongExcerpts(questions, ['workstreams', w, 'questions'])),
+    ),
+    ...unaskedWaits(read),
+  ];
 }

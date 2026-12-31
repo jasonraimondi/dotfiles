@@ -123,6 +123,29 @@ test('a round with mistakes in several questions is rejected with all of them', 
   ].join('\n'));
 });
 
+test('a pushed round is shown, and warns about each field and each line of a file that the page ignores', async () => {
+  const gone = join(scratch, 'ignored-gone.ts');
+  const { code, stdout, stderr } = await run('round', join(scratch, 'ignored'), writeRound('ignored.json', {
+    title: 7,
+    question: 'Go?',
+    questions: [question('gate', { escalated: 'true', multiselect: true, context: [{ path: gone }], draft: { ticket: 'SHOP-1' } })],
+    settled: [{ id: 'S1', decision: 'Keep it', reason: 5, veto: { vetoed: true } }],
+  }));
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /^Round 1: /);
+  assert.deepEqual(stderr.split('\n'), [
+    'warning: title must be a string, so the page ignores it',
+    'warning: question is no field here, so the page ignores it',
+    'warning: questions[0] ("gate").escalated must be true or false, so the page ignores it',
+    'warning: questions[0] ("gate").multiselect is no field here, so the page ignores it',
+    'warning: questions[0] ("gate").draft is no field here, so the page ignores it',
+    'warning: settled[0] ("S1").reason must be a string, so the page ignores it',
+    'warning: settled[0] ("S1").veto is no field here, so the page ignores it',
+    `warning: questions[0] ("gate").context[0] shows no lines: ENOENT: no such file or directory, open '${gone}'`,
+    '',
+  ]);
+});
+
 test('a draft survives new questions, and wait prints the submitted answers', async () => {
   const dir = join(scratch, 'session');
   const first = await run('round', dir, roundFile('r1.json', [question('a'), question('b')]), '--topic', 'demo');
@@ -1250,19 +1273,12 @@ test('the list of tenants names each one, counts what waits there and marks the 
 
   const fromOne = await tenants(inOne.page);
   assert.deepEqual(
-    { ...fromOne[0], waiting: 0 },
-    { name: 'All tenants', href: base, waiting: 0, blocked: 0, working: 0, doing: 0, current: false },
-  );
-  assert.deepEqual(
     fromOne.find((t) => t.name === 'menu-one'),
     { name: 'menu-one', href: inOne.page, waiting: 1, blocked: 0, working: 0, doing: 0, current: true },
   );
   assert.equal(fromOne.find((t) => t.name === 'menu-two')!.current, false);
 
-  const [all, ...others] = await tenants(base);
-  assert.equal(all.current, true);
-  assert.ok(all.waiting >= 2);
-  const names = others.map((t) => t.name);
+  const names = fromOne.map((t) => t.name);
   assert.ok(names.indexOf('menu-one') < names.indexOf('menu-two'));
 });
 
@@ -1297,12 +1313,12 @@ test('a submitted round is unread after 5 seconds, until the command in the mess
   assert.ok(fresh.askAgainIn > 3_000 && fresh.askAgainIn <= 5_000, String(fresh.askAgainIn));
   grill.age(1, 4);
   assert.deepEqual((await grill.unread()).late, []);
-  const tabNumbers = await (await call('api/pages')).json();
+  const numbers = await (await call('api/tenants')).json();
   grill.age(1, 6);
   const { late, message } = await grill.unread();
   assert.deepEqual(late, [1]);
   assert.doesNotMatch(message, /secret|\bNo\b/);
-  assert.deepEqual(await (await call('api/pages')).json(), tabNumbers);
+  assert.deepEqual(await (await call('api/tenants')).json(), numbers);
 
   const command = message.split('\n').find((line: string) => line.startsWith('grill-page '));
   const PATH = `${join(import.meta.dirname, '..', 'bin')}:${process.env.PATH}`;
@@ -1472,8 +1488,11 @@ test('a corrupt round JSON in one session does not break listing or viewing heal
   assert.equal(sessionsRes.status, 200);
   const sessions = await sessionsRes.json();
   assert.ok(sessions.some((s: { topic: string }) => s.topic === 'healthy-grill'));
-  assert.equal((await call('api/tenants')).status, 200);
-  assert.equal((await call('api/pages')).status, 200);
+  const tenantsRes = await call('api/tenants');
+  assert.equal(tenantsRes.status, 200);
+  for (const { href } of await tenantsRes.json()) {
+    assert.equal((await fetch(new URL('api/pages', new URL(href, origin)))).status, 200, href);
+  }
 
   const goodId = await sessionFor('healthy-grill');
   assert.equal((await call(`api/session?id=${goodId}`)).status, 200);

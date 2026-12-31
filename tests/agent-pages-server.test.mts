@@ -46,7 +46,6 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
       .map(({ name, href, waiting }: Entry) => [name, new URL(href, root).href, waiting]);
 
   assert.deepEqual(await entries(root), [
-    ['All tenants', root, 2],
     ['blog', blogPage, 1],
     ['shop', shopPage, 1],
   ]);
@@ -57,7 +56,6 @@ test('the list of tenants opens the brief of a tenant that has one, else its gri
   ] }));
   const brief = runIn(shop, 'ea', 'brief', join(scratch, 'desk'), file).split('\n')[0];
   const withBrief = [
-    ['All tenants', `${root}ea/`, 4],
     ['blog', blogPage, 1],
     ['shop', `${shopPage}ea/`, 3],
   ];
@@ -128,8 +126,8 @@ test('a page loads the shared scripts and the library below every tenant, and no
   const brief = run('ea', 'brief', join(scratch, 'desk'), file).split('\n')[0];
   const tenantRoot = new URL('../..', brief).href;
   assert.match(tenantRoot, /\/t\/[^/]+\/$/);
-  const root = tenantRoot.replace(/t\/[^/]+\/$/, '');
-  for (const base of [root, tenantRoot]) {
+  const noTenant = tenantRoot.replace(/t\/[^/]+\/$/, 't/no-tenant/');
+  for (const base of [noTenant, tenantRoot]) {
     for (const name of ['pages.js', 'ui.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'ea/ticket-state.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs']) {
       const res = await fetch(base + name);
       assert.equal(res.status, 200, base + name);
@@ -169,6 +167,7 @@ test('a page loads the shared scripts and the library below every tenant, and no
   }
 });
 
+const tenantKeyIn = (url: string) => url.match(/\/t\/([^/]+)\//)![1];
 const currentPages = join(import.meta.dirname, '..', 'agent-pages');
 
 /** Agents that push to a server of their own, and the URLs that they opened in a browser. */
@@ -313,7 +312,7 @@ test('a saved push succeeds when the server stops before it says whether a page 
   assert.equal(opened().length, 1);
 });
 
-test('saved tenant order reorders api/tenants, keeps All first, persists across restart, keeps returning tenants in slot, and broadcasts SSE', async (t) => {
+test('saved tenant order reorders api/tenants, persists across restart, keeps returning tenants in slot, and broadcasts SSE', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'agent-pages-order-'));
   const guarded = guardScratch(scratch);
   symlinkSync('/usr/bin/true', join(scratch, 'open'));
@@ -361,8 +360,7 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   const initialRes = await fetch(`${root}api/tenants`);
   const initial: TenantEntry[] = await initialRes.json();
   assert.ok(Array.isArray(initial), 'api/tenants remains an array for backward compatibility');
-  assert.deepEqual(initial.map((e) => e.name), ['All tenants', 'atlas', 'blog', 'shop']);
-  assert.equal(initial[0].links, undefined, 'All tenants JSON shape stays unchanged');
+  assert.deepEqual(initial.map((e) => e.name), ['atlas', 'blog', 'shop']);
   const reorderHref = initialRes.headers.get('link')?.match(/<([^>]+)>;\s*rel="reorder"/)?.[1];
   assert.ok(reorderHref, 'api/tenants exposes rel="reorder" Link header when 2+ tenants exist');
 
@@ -400,8 +398,8 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
   assert.match(sseChunk, /event: links/);
   abort.abort();
 
-  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'shop', 'atlas', 'blog']);
-  assert.deepEqual((await listAt(shopPage)).map((e) => e.name), ['All tenants', 'shop', 'atlas', 'blog']);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['shop', 'atlas', 'blog']);
+  assert.deepEqual((await listAt(shopPage)).map((e) => e.name), ['shop', 'atlas', 'blog']);
 
   // Hide atlas (close + done + dismiss), reorder remaining [blog, shop], then bring atlas back and add new zebra.
   runIn(atlas, 'grill', 'close', join(scratch, 'sessions', 'atlas-g'));
@@ -413,7 +411,7 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
     body: JSON.stringify({ session: atlasSessionId }),
   });
   assert.equal(dismissRes.status, 200);
-  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'shop', 'blog']);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['shop', 'blog']);
 
   const reorder2 = await fetch(`${shopPage}api/tenants/order`, {
     method: 'POST',
@@ -421,19 +419,19 @@ test('saved tenant order reorders api/tenants, keeps All first, persists across 
     body: JSON.stringify({ order: [blogKey, shopKey] }),
   });
   assert.equal(reorder2.status, 200);
-  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'blog', 'shop']);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['blog', 'shop']);
 
   // Returning tenant keeps its middle slot; brand-new tenant appends at the end.
   pushGrill(atlas, 'atlas-back');
   const zebra = makeRepo(join(scratch, 'zebra'));
   pushGrill(zebra, 'zebra-g');
-  assert.deepEqual((await listAt(root)).map((e) => e.name), ['All tenants', 'blog', 'atlas', 'shop', 'zebra']);
+  assert.deepEqual((await listAt(root)).map((e) => e.name), ['blog', 'atlas', 'shop', 'zebra']);
 
   // Saved order persists across a server stop and restart.
   runIn(scratch, 'grill', 'stop');
   const restarted = pushGrill(shop, 'shop-after-restart').split('#')[0];
   const restartedRoot = new URL('../..', restarted).href;
-  assert.deepEqual((await listAt(restartedRoot)).map((e) => e.name), ['All tenants', 'blog', 'atlas', 'shop', 'zebra']);
+  assert.deepEqual((await listAt(restartedRoot)).map((e) => e.name), ['blog', 'atlas', 'shop', 'zebra']);
 });
 
 test('POST api/tenants/order rejects wrong origin, missing token, wrong method, and invalid payloads', async (t) => {
@@ -464,8 +462,6 @@ test('POST api/tenants/order rejects wrong origin, missing token, wrong method, 
     JSON.stringify({ order: 'shop-123456' }),
     JSON.stringify({ order: [123] }),
     JSON.stringify({ order: [''] }),
-    JSON.stringify({ order: ['all'] }),
-    JSON.stringify({ order: ['All'] }),
     JSON.stringify({ order: ['shop-123456', 'shop-123456'] }),
     JSON.stringify({ order: ['bad/key'] }),
   ];
@@ -674,6 +670,8 @@ test('a slow server gets time to start, a crash fails at once, and only a server
   const shorter = client.replace(/START_TIMEOUT_MS = \d+_000;/, 'START_TIMEOUT_MS = 3_000;');
   assert.notEqual(shorter, client);
   writeFileSync(join(impatient, 'client.mts'), shorter);
+  const changing = join(scratch, 'changing');
+  cpSync(currentPages, changing, { recursive: true });
   const FOREVER = 'setInterval(() => {}, 1000); await new Promise(() => {});';
   /** Opens a page while the server first runs `start`, and returns the pid of that server. */
   const openWith = async (name: string, start: string, pages: string, failure?: RegExp) => {
@@ -696,12 +694,13 @@ if (process.argv[1].endsWith('serve.mts')) {
   };
   const failed = /the server didn't start/;
   const began = Date.now();
-  const [silent, answering, slow] = await Promise.all([
+  const [silent, answering, slow, changed] = await Promise.all([
     openWith('silent', FOREVER, impatient, failed),
     openWith('answering', `writeFileSync(${JSON.stringify(join(scratch, 'answering', 'server.json'))},
     JSON.stringify({ port: 1, token: 'x', pid: process.pid, version: 'other' }));
   ${FOREVER}`, impatient, failed),
     openWith('slow', 'await new Promise((r) => setTimeout(r, 6000));', currentPages),
+    openWith('changed', `writeFileSync(${JSON.stringify(join(changing, 'store.mts'))}, '// A pull came in between.\\n', { flag: 'a' });`, changing),
     openWith('crash', 'process.exit(1);', currentPages, failed)
       .then(() => assert.ok(Date.now() - began < 20_000, 'a crash does not wait for the timeout')),
   ]);
@@ -709,6 +708,7 @@ if (process.argv[1].endsWith('serve.mts')) {
   assert.equal(alive(silent), false);
   assert.equal(alive(answering), true);
   assert.equal(alive(slow), true);
+  assert.equal(alive(changed), true, 'a server whose code changed while it started is used');
 });
 
 test('home, server.json, and serve.log get strict permissions, serve.log omits raw token, and proxy headers are refused', async (t) => {
@@ -818,6 +818,87 @@ test('assertOutcome accepts valid fault outcomes and rejects typos or out-of-ran
   }
 });
 
+test('an old address without a tenant leads to the page at `/`, and lets the browser in there', async (t) => {
+  const pages = await startPages(t);
+  const desk = await pages.brief('desk', workstream('api'));
+  const root = new URL('../../../../', desk).href;
+  const accept = 'text/html';
+  for (const path of ['', 'settings', 'ea/', 'slack/', desk.slice(new URL('../../', desk).href.length), 'inbox/']) {
+    const res = await fetch(root + path, { redirect: 'manual', headers: { accept } });
+    // A redirect would lose the cookie after a click on another website.
+    assert.equal(res.status, 200, path);
+    const text = await res.text();
+    assert.match(text, /<meta http-equiv="refresh" content="0;url=\/">/, path);
+    assert.doesNotMatch(text, new RegExp(new URL(root).pathname.split('/')[1]), 'the token');
+    assert.match(res.headers.get('set-cookie')!, /; SameSite=Strict/);
+    const cookie = res.headers.get('set-cookie')!.split(';')[0];
+    assert.match(await (await fetch(new URL('/', root), { headers: { cookie } })).text(), /<h1>Open briefs and grills/, path);
+  }
+  const wrong = await fetch(new URL(`/${'0'.repeat(32)}/`, root), { redirect: 'manual', headers: { accept } });
+  assert.deepEqual([wrong.status, wrong.headers.get('set-cookie')], [404, null]);
+  assert.equal((await fetch(`${root}api/pages`)).status, 404);
+});
+
+/** What a browser would tell the user, as the stream of every open tab brings it. */
+async function noticesOf(t: TestContext, root: string) {
+  const tab = new AbortController();
+  t.after(() => tab.abort());
+  const stream = await fetch(`${root}stream`, { signal: tab.signal });
+  const notices: any[] = [];
+  let rest = '';
+  void (async () => {
+    for await (const chunk of stream.body!.pipeThrough(new TextDecoderStream())) {
+      const events = (rest + chunk).split('\n\n');
+      rest = events.pop()!;
+      for (const event of events) {
+        const data = /^event: update\ndata: (.*)$/.exec(event)?.[1];
+        const { channel, message } = data ? JSON.parse(data) : {};
+        if (channel === 'notice') notices.push(message);
+      }
+    }
+  })().catch(() => {});
+  return notices;
+}
+
+test('every open tab hears once of each round, finished grill, new item and reply of every tenant', async (t) => {
+  const pages = await startPages(t);
+  const ask = (id: string, words = 'Gate?') => ({ id, question: words, options: [{ label: 'Yes', recommended: true }, { label: 'No' }] });
+  const desk = await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate')] }), workstream('web'));
+  const { pathname } = new URL(desk);
+  const token = `/${pathname.split('/')[1]}/`;
+  const notices = await noticesOf(t, new URL(token, desk).href);
+  const told = (n: number) => until(() => notices.length, n).then(() => {
+    const { id: _id, tag: _tag, ...notice } = notices[n - 1];
+    return notice;
+  });
+  const at = pathname.slice(token.length);
+  const id = desk.split('/').at(-2);
+
+  await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate')], headline: 'Nothing new.' }), workstream('web'));
+  await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate', 'Another gate?')] }), workstream('web', { questions: [ask('a'), ask('b')] }));
+  assert.deepEqual(await told(1), { title: 'blog-desk: waiting on you', body: '3 items in api, web.', path: at, parts: ['api', 'web'] });
+  assert.equal(notices[0].id, `brief:${id}:3`, 'the page of the brief makes the same id');
+  await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate', 'Another gate?')], headline: 'Nothing new.' }), workstream('web', { questions: [ask('a'), ask('b')] }));
+  const { n, newsIn } = await (await fetch(`${desk}api/view`)).json();
+  assert.deepEqual([n, newsIn], [4, 3]);
+
+  await pages.write('blog-desk', { kind: 'progress', workstream: 'web', text: 'Working' });
+  await pages.write('blog-desk', { kind: 'message', workstream: 'web', text: 'A secret line' });
+  assert.deepEqual(await told(2), { title: 'web: your EA replied', body: 'blog-desk', path: at, parts: ['web'] });
+  assert.equal(notices[1].id, `reply:${id}:1`);
+
+  const grill = await pages.round('checkout', questions('a'));
+  const session = new URL(grill).hash.slice(1);
+  const path = new URL(grill).pathname.slice(token.length);
+  assert.deepEqual(await told(3), { title: 'checkout: your turn', body: 'New questions are waiting.', path, parts: [session] });
+  await pages.round('checkout', questions('b'));
+  await told(4);
+  await pages.close('checkout');
+  await pages.done('checkout');
+  assert.deepEqual(await told(5), { title: 'checkout: grill finished', body: 'The handoff is ready.', path, parts: [session] });
+  assert.equal(new Set(notices.map((n) => n.id)).size, 5);
+});
+
 test('SSE stream emits hello with asset version and relays channel updates', async (t) => {
   const { pushRound } = scratchAgents(t);
   const grills = pageOf(await pushRound('first'));
@@ -846,7 +927,7 @@ test('SSE stream emits hello with asset version and relays channel updates', asy
 
   await pushRound('second');
   const update = await nextUpdate;
-  assert.equal(update.channel, 'grill');
+  assert.equal(update.channel, `grill:${tenantKeyIn(grills)}`);
   assert.equal(update.message.kind, 'round');
   abort.abort();
 });
@@ -864,7 +945,7 @@ test('the list of tenants counts working agents and tasks in progress, tells of 
   const root = new URL('../../../../', desk).href;
   const counts = async () => (await (await fetch(`${root}api/tenants`)).json())
     .map(({ name, working, doing }: { name: string; working: number; doing: number }) => [name, working, doing]);
-  assert.deepEqual(await counts(), [['All tenants', 0, 3], ['blog', 0, 2], ['quiet', 0, 0], ['shop', 0, 1]]);
+  assert.deepEqual(await counts(), [['blog', 0, 2], ['quiet', 0, 0], ['shop', 0, 1]]);
 
   const tab = new AbortController();
   t.after(() => tab.abort());
@@ -875,7 +956,7 @@ test('the list of tenants counts working agents and tasks in progress, tells of 
   })().catch(() => {});
   pages.herdr.snapshot(terminal('t1', tree, { app: 'agy', state: 'working' }), terminal('t2', tmpdir(), { app: 'agy', state: 'working' }));
   await until(() => told, 1);
-  assert.deepEqual(await counts(), [['All tenants', 1, 3], ['blog', 0, 2], ['quiet', 0, 0], ['shop', 1, 1]]);
+  assert.deepEqual(await counts(), [['blog', 0, 2], ['quiet', 0, 0], ['shop', 1, 1]]);
 
   const cookie = (await fetch(desk, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0];
   const start = await (await fetch(new URL('/', root), { headers: { cookie } })).text();
@@ -884,5 +965,5 @@ test('the list of tenants counts working agents and tasks in progress, tells of 
 
   await pages.briefIn(blog, 'blog-desk', tasks('done'));
   await until(() => told, 2);
-  assert.deepEqual((await counts())[1], ['blog', 0, 0]);
+  assert.deepEqual((await counts())[0], ['blog', 0, 0]);
 });

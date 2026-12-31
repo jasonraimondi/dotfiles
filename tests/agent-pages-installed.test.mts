@@ -123,7 +123,7 @@ async function setUp(t: TestContext) {
     install: (root: string, extra = {}) => run('bash', [join(root, 'agent-pages/install.sh')], extra),
     pushArgs: (desk: string) => ['brief', join(scratch, desk), brief],
     push: (root: string, desk: string) => cli(root, 'brief', join(scratch, desk), brief),
-    pageStatus: async () => (await fetch(`${serverUrl()}ea/`)).status,
+    pageStatus: async () => (await fetch(`${serverUrl()}t/shop/`)).status,
   };
 }
 

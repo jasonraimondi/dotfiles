@@ -50,7 +50,7 @@ import {
 } from './brief.mts';
 import {
   appendEntry, type Conversations, conversationsOf, isMessage, type Line, MAX_TEXT, type Message, parseEntry, parseMessage,
-  type SentMessage,
+  readEntries, type SentMessage,
 } from './conversation.mts';
 import { historyOf } from './history.mts';
 import { Caller, refusalFor } from './handover.mts';
@@ -184,6 +184,12 @@ const draftsIn = (brief: Brief, desk: Desk) =>
   (desk.notes.trim() ? 1 : 0);
 
 const writeDesk = (dir: string, desk: Desk) => writeJson(join(dir, 'desk.json'), desk);
+
+/** Whether there is a submission that no `wait` has printed. */
+export function hasUnclaimed(dir: string): boolean {
+  const folder = join(dir, 'submissions');
+  return numbered(folder).some((n) => !existsSync(join(folder, `${n}.delivered`)));
+}
 
 /**
  * Takes the oldest submission no `wait` has printed. Creating the marker file lets only one `wait` win.
@@ -669,7 +675,7 @@ function submissionOf(brief: Brief, desk: Desk, submittedAt: string): Submission
 const desksPath = () => join(home(), 'desks.json');
 type DeskEntry = {
   dir: string;
-  /** The tenant of the first brief. Desks from older versions lack it and show only where every tenant does. */
+  /** The tenant of the first brief. Desks from older versions lack it. */
   tenant?: string;
   /** The pane of the agent that pushed the latest brief, when there was one. */
   agentPane?: AgentPane;
@@ -696,8 +702,8 @@ function isUnanswered(kind: Item['kind'], key: string, desk: Desk): boolean {
 }
 
 /** How many items of a workstream wait on the user. One that he put off waits on nobody. */
-const waitingIn = (ws: Workstream, desk: Desk, later: Set<string>): number =>
-  itemsOf(ws).filter(({ kind, item }) => {
+const waitingIn = (ws: Workstream, desk: Desk, later: Set<string>, asked = itemsOf(ws)): number =>
+  asked.filter(({ kind, item }) => {
     const key = `${ws.id}/${item.id}`;
     return !later.has(key) && isUnanswered(kind, key, desk);
   }).length;
@@ -723,7 +729,7 @@ export const listDesks = (tenant: string) =>
     }
   });
 
-function waiting(tenant: string | null): number | null {
+function waiting(tenant: string): number | null {
   const newest = shownDesks(tenant).at(-1);
   return newest ? waitingOn(newest.dir) : null;
 }
@@ -794,6 +800,52 @@ function parseHandled(dir: string, value: unknown): number[] {
   return value;
 }
 
+/** The number of the last brief of each desk that brought news, by which a page names the same news that it finds by itself. */
+const newsIn = new Map<string, number>();
+
+/** Tells the user which items of a new brief wait on him and are new or say something else than before. */
+function notifyOfItems(
+  tabs: Tabs,
+  { id, tenant, n, desk, later, before, brief }: { id: string; tenant?: string; n: number; desk: Desk; later: Set<string>; before?: Brief; brief: Brief },
+): void {
+  const old = before && answerable(before);
+  const fresh = brief.workstreams
+    .map((ws) => {
+      const asked = itemsOf(ws).filter((item) => {
+        const was = old?.get(`${ws.id}/${item.item.id}`);
+        return !isSameItem(was, item) || !sameWords(was?.item, item.item);
+      });
+      return { ws, count: waitingIn(ws, desk, later, asked) };
+    })
+    .filter(({ count }) => count > 0);
+  if (!fresh.length) return;
+  newsIn.set(id, n);
+  const count = fresh.reduce((sum, ws) => sum + ws.count, 0);
+  tabs.notify({
+    id: `brief:${id}:${n}`,
+    title: `${brief.title}: waiting on you`,
+    body: `${count} ${count === 1 ? 'item' : 'items'} in ${fresh.map(({ ws }) => ws.name).join(', ')}.`,
+    tag: `brief:${id}`,
+    path: deskHref('', id, tenant),
+    parts: fresh.map(({ ws }) => ws.id),
+  });
+}
+
+/** Tells the user that the EA answered in a conversation, which can go on in the workstream that it was folded into. */
+function notifyOfReply(tabs: Tabs, id: string, dir: string, brief: Brief, workstream: string): void {
+  const { offBrief, folded } = conversationsIn(dir, brief);
+  const card = [...brief.workstreams, ...offBrief].find((ws) => ws.id === (folded[workstream] ?? workstream));
+  if (!card) return;
+  tabs.notify({
+    id: `reply:${id}:${readEntries(dir).entries.length - 1}`,
+    title: `${card.name}: your EA replied`,
+    body: brief.title,
+    tag: `reply:${id}:${card.id}`,
+    path: deskHref('', id, desks()[id].tenant),
+    parts: [card.id],
+  });
+}
+
 const push = async (tabs: Tabs, req: Request['req']) => {
   const body = await readJsonBody(req);
   if (typeof body.dir !== 'string' || !isAbsolute(body.dir)) {
@@ -843,6 +895,7 @@ const push = async (tabs: Tabs, req: Request['req']) => {
   recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   tabs.send(id, { kind: 'brief' });
+  notifyOfItems(tabs, { id, tenant, n: briefNumber, desk: carried, later, before: before?.brief, brief });
   tabs.linksChanged();
   return {
     brief: briefNumber,
@@ -1239,14 +1292,16 @@ const writeEntry = async (site: Site, req: Request['req']) => {
   requirePlace(dir, body);
   const handled = parseHandled(dir, body.handled);
   const { ids } = conversationsIn(dir, current.brief);
-  appendEntry(dir, parseEntry(body, {
+  const entry = parseEntry(body, {
     known: (ws) => ids.has(ws),
     onBrief: (ws) => current.brief.workstreams.some((w) => w.id === ws),
-  }));
+  });
+  appendEntry(dir, entry);
   recordPane(dir, agentPane);
   recordFirstWrite(dir, agentPane?.id, callerOf(body));
   for (const n of handled) markHandled(dir, n);
   site.tabs.send(id, { kind: 'conversation' });
+  if (entry.kind === 'message') notifyOfReply(site.tabs, id, dir, current.brief, entry.workstream);
   followPosted(site, id, dir, handled);
 };
 
@@ -1495,6 +1550,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const overallAttachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
   return {
     n: current.n,
+    newsIn: newsIn.get(id),
     ...current.brief,
     notes: desk.notes,
     ...(overallAttachments.length && { attachments: overallAttachments }),
@@ -1594,7 +1650,6 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
   }
   if (req.method === 'GET' && path === '') {
     const newest = shownDesks(tenant).at(-1);
-    if (!newest && !tenant) return sendText(res, 404, 'no brief yet');
     res.writeHead(302, { location: `${base}${MOUNT}${newest?.id ?? NEW_DESK + tenant}/`, 'cache-control': 'no-store' });
     res.end();
     return;

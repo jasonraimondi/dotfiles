@@ -204,6 +204,44 @@ test('a terminal belongs to the repository its agent is in now, worktrees includ
   await until(() => attention.alerts().map((a) => [a.terminal, a.tenant]), [['t1', shop], ['t2', shop]]);
 });
 
+test('an alert says that its repository is still looked for, until hc answers, fails or takes too long', async (t) => {
+  const told: unknown[] = [];
+  const { folder, herdr, attention } = follow(t, {
+    locateMs: 1_500,
+    onChange: () => { told.push(attention.alerts().map((a) => [a.tenant, a.isLocating])); },
+  });
+  const shop = makeRepo(join(folder, 'shop'));
+  herdr.snapshot();
+  attention.tabsOpen(1);
+  const tellsOf = async (address: string, expected: unknown[]) => {
+    told.length = 0;
+    herdr.status(address, blocked('one'));
+    await until(() => told, expected);
+    herdr.status(address, null);
+    await until(() => attention.alerts(), []);
+  };
+  for (const address of ['t1', 't2']) herdr.place(address, shop);
+  herdr.slowGet('t1', 0.5);
+  await tellsOf('t1', [[[null, true]], [[shop, false]]]);
+  herdr.slowGet('t2', 2.5);
+  await tellsOf('t2', [[[null, true]], [[null, false]], [[shop, false]]]);
+  await tellsOf('t3', [[[null, true]], [[null, false]]]);
+});
+
+test('an alert does not wait for a repository that nobody looks for, or that a hook named', async (t) => {
+  const { herdr, attention } = follow(t);
+  const waits = () => attention.alerts().map((a) => [a.terminal, a.tenant, a.isLocating]);
+  herdr.snapshot(terminal('box/t2', tmpdir(), blocked('far'), 1_000));
+  attention.tabsOpen(1);
+  await until(waits, [['box/t2', null, false]]);
+  attention.report(report());
+  herdr.place('t1', tmpdir());
+  herdr.slowGet('t1');
+  herdr.status('t1', blocked('Bash'));
+  await until(() => herdr.gets(), ['t1']);
+  assert.deepEqual(waits(), [['box/t2', null, false], ['t1', tmpdir(), false]]);
+});
+
 test('the hook and Herdr tell of one incident, with the words of the hook, whichever comes first', async (t) => {
   for (const hookFirst of [true, false]) {
     const { herdr, attention, shown } = follow(t);
@@ -389,7 +427,8 @@ test('a burst of agents that start is told once or twice, and nothing is told of
   const before = changes();
   for (const id of agents) herdr.status(id, { ...working, msg: 'next step' });
   herdr.status('mark', blocked('mark'));
-  await until(() => changes(), before + 1);
+  await until(() => attention.alerts().map((a) => [a.terminal, a.isLocating]), [['mark', false]]);
+  assert.equal(changes(), before + 2, 'the block is told, and that hc knows no folder for it');
 });
 
 test('the start and the end of a terminal are told by name, and an hc that ends leaves the last list', async (t) => {
@@ -530,7 +569,7 @@ test('the server scopes alerts to a tenant, counts them, and focuses a pane by t
   const secret = 'deploy --key hunter2';
   pages.herdr.snapshot(
     terminal('t1', shop, blocked(secret), 1_000), terminal('t2', blog, blocked('two'), 2_000),
-    terminal('t3', outside, blocked('three'), 3_000), terminal('t4', outside, working),
+    terminal('t3', outside, blocked('three'), 3_000), terminal('t4', outside, working), terminal('t5', outside, blocked(secret), 4_000),
   );
   const get = async (url: string) => (await fetch(url)).json();
   assert.deepEqual(await get(`${root}api/attention`), []);
@@ -539,20 +578,22 @@ test('the server scopes alerts to a tenant, counts them, and focuses a pane by t
   t.after(() => tab.abort());
   await fetch(`${root}stream`, { signal: tab.signal });
 
-  const ids = async (base: string) => (await get(`${base}api/attention`)).map((a: { terminal: string }) => a.terminal);
-  await until(() => ids(root), ['t1', 't2', 't3']);
+  const ids = async (base: string, here = true) => (await get(`${base}api/attention`))
+    .filter((a: { isHere: boolean }) => a.isHere === here).map((a: { terminal: string }) => a.terminal);
+  await until(() => ids(shopRoot, false), ['t2', 't5']);
   assert.deepEqual(await ids(shopRoot), ['t1', 't3'], 'a brief of the shop lists t3');
   const counts = (await get(`${root}api/tenants`)).map(({ name, blocked }: { name: string; blocked: number }) => [name, blocked]);
-  assert.deepEqual(counts, [['All tenants', 3], ['blog', 1], ['shop', 2]]);
+  assert.deepEqual(counts, [['blog', 1], ['shop', 2]]);
 
   const [first] = await get(`${shopRoot}api/attention`);
-  assert.deepEqual(Object.keys(first).sort(), ['address', 'agent', 'id', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
+  assert.deepEqual(Object.keys(first).sort(), ['address', 'agent', 'id', 'isHere', 'isLocating', 'kind', 'links', 'since', 'summary', 'tenantHref', 'tenantName', 'terminal']);
   assert.equal(new URL(first.tenantHref, root).href, `${shopRoot}ea/`);
 
   const start = await (await fetch(new URL('/', root), {
     headers: { cookie: (await fetch(desk, { headers: { accept: 'text/html' } })).headers.get('set-cookie')!.split(';')[0] },
   })).text();
-  assert.deepEqual(start.match(/\d+ blocked/g), ['3 blocked', '1 blocked', '2 blocked']);
+  assert.deepEqual(start.match(/\d+ blocked/g), ['1 blocked', '1 blocked', '2 blocked']);
+  assert.match(start, /<span class="blocked">1 blocked outside this list</, 't5 works in no repository');
   assert.ok(!start.includes('hunter2') && !start.includes('t1<'), 'the start page shows no command');
 
   const focus = new URL(first.links.focus.href, root).href;

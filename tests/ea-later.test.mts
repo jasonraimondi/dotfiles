@@ -27,7 +27,7 @@ async function setUp(t: TestContext, ...workstreams: object[]) {
   const run = (...args: string[]) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
     execFile(process.execPath, [join(import.meta.dirname, '..', 'agent-pages', 'ea', 'cli.mts'), ...args], {
       cwd: repository,
-      env: { ...process.env, HOME: pages.userHome, AGENT_PAGES_HOME: join(scratch, 'home'), EA_HANDOVER: '', PATH: `${scratch}:${process.env.PATH}` },
+      env: { ...process.env, HOME: pages.userHome, AGENT_PAGES_HOME: join(scratch, 'home'), EA_HANDOVER: '', HC_TERMINAL_ID: '', PATH: `${scratch}:${process.env.PATH}` },
     }, (err, stdout, stderr) => resolve({ code: err ? Number(err.code) : 0, stdout, stderr }));
   });
   return {
@@ -64,7 +64,7 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
     });
     const counts = (waiting: number, start = waiting) => ({
       tab: waiting,
-      circles: [`All tenants ${waiting + 1}`, `harbour ${waiting}`, 'shop 1'],
+      circles: [`harbour ${waiting}`, 'shop 1'],
       list: waiting ? `${waiting}` : undefined,
       isListed: waiting > 0,
       fromGrill: waiting ? `${waiting} waiting on you` : 'nothing waits on you',
@@ -83,7 +83,7 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
   });
 
   test('stays put off while it asks the same, also after it was off the brief, and other words end that for good', async (t) => {
-    const { later, push, pushByCommand, shown } = await setUp(t, worded('Ship it?'));
+    const { url, get, later, push, pushByCommand, shown } = await setUp(t, worded('Ship it?'));
     await later('shop/gate');
     await push(worded('Ship it?', { panel: [{ name: 'peer', answer: 'No' }] }));
     assert.deepEqual(await shown(), ['shop/gate'], 'what another agent says asks nothing else');
@@ -94,6 +94,7 @@ describe('an item that the user put off', { concurrency: 4 }, () => {
       'warning: "shop/gate" is on the brief again in the words that the user put off, so it is still under Later and does not wait on him. If you ask it anew, change its words.',
     ]);
     assert.deepEqual(await shown(), ['shop/gate'], 'back with the same words');
+    assert.equal((await get(`${url}api/view`)).newsIn, 1, 'and no notification says that it waits');
     assert.deepEqual(await pushByCommand(worded('Ship it?', { panel: [{ name: 'peer', answer: 'Yes' }] })), [], 'said once');
 
     assert.match((await pushByCommand(worded('Ship it today?'))).join(), /^warning: the user had put off "shop\/gate", and its new words wait on him again/);

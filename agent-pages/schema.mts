@@ -17,7 +17,7 @@ export const absent = (message: string) => z.undefined(message).optional();
 export const object = <T extends z.ZodRawShape>(shape: T) => z.object(shape, 'must be an object')
   .transform((value) => Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as typeof value);
 
-type Wrong = { path: PropertyKey[]; message: string };
+export type Wrong = { path: PropertyKey[]; message: string };
 /** Reads a value with the schema that `pick` finds for it. */
 export const picked = <T,>(
   pick: (value: unknown) => z.ZodType<T>,
@@ -63,12 +63,65 @@ function placeOf(sent: unknown, path: PropertyKey[]): string {
   return at;
 }
 
+function worded(sent: unknown, { path, message }: Wrong): string {
+  const at = placeOf(sent, path);
+  return `${at}${at === '' || at.endsWith(' ') || /^[.:]/.test(message) ? '' : ' '}${message}`;
+}
+
 /** Throws one error with a line for each wrong field. */
 export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const { data, error } = schema.safeParse(value);
   if (!error) return data;
-  throw new InputError(error.issues.map(({ path, message }) => {
-    const at = placeOf(value, path);
-    return `${at}${at === '' || at.endsWith(' ') || /^[.:]/.test(message) ? '' : ' '}${message}`;
-  }).join('\n'));
+  throw new InputError(error.issues.map((issue) => worded(value, issue)).join('\n'));
+}
+
+const isEmpty = (value: unknown) =>
+  value === undefined || value === null || value === '' || (typeof value === 'object' && Object.keys(value).length === 0);
+
+/** The fields that hold something and that a schema read as left out: `read` is what it made of `sent`. */
+export function ignoredFields(sent: unknown, read: unknown, path: PropertyKey[] = []): Wrong[] {
+  if (Array.isArray(sent) && Array.isArray(read)) return sent.flatMap((entry, i) => ignoredFields(entry, read[i], [...path, i]));
+  if (isRecord(sent) && isRecord(read)) {
+    return Object.entries(sent).filter(([, value]) => !isEmpty(value)).flatMap(([key, value]) =>
+      Object.hasOwn(read, key)
+        ? ignoredFields(value, read[key], [...path, key])
+        : [{ path: [...path, key], message: 'is no field here, so the page ignores it' }]);
+  }
+  if (typeof sent === typeof read) return [];
+  return [{ path, message: `must be ${typeof read === 'boolean' ? 'true or false' : 'a string'}, so the page ignores it` }];
+}
+
+const MAX_WARNINGS = 10;
+
+/** The ids of the questions, settled decisions or workstreams that hold the mistakes. */
+function holders(sent: unknown, wrong: Wrong[]): string[] {
+  const ids = wrong.flatMap(({ path: [list, i] }) => {
+    const entries = isRecord(sent) ? sent[String(list)] : undefined;
+    const entry: unknown = Array.isArray(entries) ? entries[Number(i)] : undefined;
+    return isRecord(entry) ? [String(entry.id)] : [];
+  });
+  return [...new Set(ids)];
+}
+
+const named = (before: string, ids: string[]) => ids.length ? `${before} ${ids.map((id) => `"${id}"`).join(', ')}` : '';
+
+function lineOf(sent: unknown, same: Wrong[]): string {
+  const [first, ...more] = same;
+  if (more.length === 0) return worded(sent, first);
+  const [, ...others] = holders(sent, same);
+  return `${worded(sent, first)} (the same in ${more.length} more place${more.length === 1 ? '' : 's'}${named(', also in', others)})`;
+}
+
+const byKind = (all: Wrong[]) =>
+  [...Map.groupBy(all, ({ path, message }) => `${path.filter((key) => typeof key !== 'number').join('.')} ${message}`).values()];
+
+/** A line for each kind of mistake, at its first place. Only the ignored fields end in a count, so that no missing file is hidden. */
+export function warningLines(sent: unknown, ignored: Wrong[], excerpts: Wrong[]): string[] {
+  const kinds = byKind(ignored);
+  const rest = kinds.slice(MAX_WARNINGS);
+  return [
+    ...kinds.slice(0, MAX_WARNINGS).map((same) => lineOf(sent, same)),
+    ...rest.length ? [`and ${rest.length} more like these${named(', in', holders(sent, rest.flat()))}`] : [],
+    ...byKind(excerpts).map((same) => lineOf(sent, same)),
+  ];
 }
