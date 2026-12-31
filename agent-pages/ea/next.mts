@@ -18,18 +18,21 @@ export type DeskFacts = {
   saved: number;
   /** Whether "Work in parallel" is on. */
   parallel: boolean;
+  /** The ids of the workstreams and new requests that he starred. A star rests while its workstream is done. */
+  starred: string[];
   /** Path to the latest brief JSON file when a brief exists on the desk. */
   latestBrief?: string;
-  /** In the order of the brief, with the texts of the unfinished tasks each one comes after. */
-  tasks: (Task & { after: string[] })[];
+  /** In the order of the brief, each with its workstream and the texts of the unfinished tasks it comes after. */
+  tasks: (Task & { workstream: string; after: string[] })[];
 };
 
 type DeskTask = DeskFacts['tasks'][number];
 
 const blocked = (task: DeskTask) => task.after.length > 0 || task.waitsOn !== '';
 
-function reason({ after, waitsOn }: DeskTask): string {
+function reason({ after, waitsOn }: DeskTask, isStarred: boolean): string {
   const parts = [
+    isStarred ? 'starred' : '',
     after.length ? `after ${after.map((text) => `"${text}"`).join(', ')}` : '',
     waitsOn ? `waits on ${waitsOn}` : '',
   ].filter(Boolean);
@@ -44,12 +47,16 @@ const what = ({ n, message }: Submission) =>
  * before the work, because another session may already be doing it.
  */
 export function nextLines(
-  { unread, unhandled, open, vetoable, drafts, requests, saved, parallel, latestBrief, tasks }: DeskFacts,
+  { unread, unhandled, open, vetoable, drafts, requests, saved, parallel, starred, latestBrief, tasks }: DeskFacts,
   waiters: LiveWaiter[],
   handover: { alone: boolean; lines: string[] } = { alone: false, lines: [] },
 ): string[] {
   if (handover.alone) return handover.lines;
-  const todo = tasks.filter((t) => t.state === 'todo');
+  const isStarred = (id: string) => starred.includes(id);
+  const starredFirst = <T,>(all: T[], idOf: (one: T) => string) =>
+    [...all.filter((one) => isStarred(idOf(one))), ...all.filter((one) => !isStarred(idOf(one)))];
+  const about = (t: DeskTask) => `${t.text}${reason(t, isStarred(t.workstream))}`;
+  const todo = starredFirst(tasks.filter((t) => t.state === 'todo'), (t) => t.workstream);
   const doing = tasks.filter((t) => t.state === 'doing');
   const ready = todo.filter((t) => !blocked(t));
   // A task that waits for somebody has no helper.
@@ -64,26 +71,27 @@ export function nextLines(
     ...unhandled.map((s) =>
       `do act on ${what(s)} claimed but not marked handled: ${s.path}`
     ),
-    ...requests.map((id) =>
+    ...starredFirst(requests, (id) => id).map((id) =>
       `do put request ${id} on the brief as a workstream with that id, or continue it in another one with ea-page fold`
     ),
     ...(parallel && room && ready.length
-      ? [`do start up to ${Math.min(room, ready.length)} of the tasks below now, side by side, each in its own checkout, and only what he approved: nobody works on them`]
+      ? [`do start up to ${Math.min(room, ready.length)} of the tasks below now, ${ready.some((t) => isStarred(t.workstream)) ? 'starred ones first, ' : ''}side by side, each in its own checkout, and only what he approved: nobody works on them`]
       : []),
-    ...(room ? ready.map((t) => `do start task ${t.id}: ${t.text}`) : []),
+    ...(room ? ready.map((t) => `do start task ${t.id}: ${about(t)}`) : []),
   ];
   // He may still send a draft when nothing is open, such as a veto of a decision.
   const expected = open ? 'items are open' : drafts ? 'a draft is not sent' : '';
   if (expected && !waiters.length) lines.push(`do start a wait: ${expected} and no wait is running`);
   if (open) lines.push(`wait ${open} open for the user`);
   lines.push(
-    ...(room ? [] : ready.map((t) => `wait task ${t.id}: ${t.text} (${working} tasks are in work, the most at once)`)),
-    ...todo.filter(blocked).map((t) => `wait task ${t.id}: ${t.text}${reason(t)}`),
-    ...doing.map((t) => `note task ${t.id} is in work: ${t.text}${reason(t)}`),
+    ...(room ? [] : ready.map((t) => `wait task ${t.id}: ${about(t)} (${working} tasks are in work, the most at once)`)),
+    ...todo.filter(blocked).map((t) => `wait task ${t.id}: ${about(t)}`),
+    ...doing.map((t) => `note task ${t.id} is in work: ${about(t)}`),
   );
   if (saved) lines.push(`note ${saved} ${saved === 1 ? 'idea' : 'ideas'} the user saved for later on this desk`);
   if (lines.length === 0 && !drafts) lines.push('note nothing to do');
   if (parallel) lines.push(`note "Work in parallel" is on: at most ${MOST_AT_ONCE} tasks in work at once. It approves no task, merge, install or message`);
+  if (starred.length) lines.push(`note he starred ${starred.join(', ')}: start the tasks there first. A star approves nothing and stops nothing that runs`);
   if (vetoable) lines.push(`note ${vetoable} ${vetoable === 1 ? 'decision' : 'decisions'} the user can still veto`);
   if (drafts) lines.push(`note ${drafts} ${drafts === 1 ? 'draft' : 'drafts'} not sent`);
   if (latestBrief) lines.push(`note latest brief: ${latestBrief}`);

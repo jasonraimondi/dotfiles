@@ -38,6 +38,7 @@ import {
   newestDesk,
   requireSubmission,
 } from './server.mts';
+import { claimStars, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
 import { acquireWaiter, liveWaiters, stopWaiters } from '../waiter.mts';
 
@@ -84,7 +85,8 @@ const USAGE = `usage:
       start if another wait already runs on <dir>, unless --replace is given.
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
-      "Work in parallel" on or off. And it can print a "handover" request to
+      "Work in parallel" on or off, and "stars" when he starred cards or took
+      stars away. And it can print a "handover" request to
       an EA whose memory is full, or the outcome of its handover. For the fresh
       EA of a handover, the first wait takes the desk.
   ea-page handover <dir> <note>
@@ -145,9 +147,10 @@ function next(args: string[]): number {
   const me = caller();
   const facts = deskFacts(dir);
   const handover = nextOfHandover(dir, me);
-  // The request to hand over forbids new helpers, so only the next EA hears of the switch.
-  if (placeOf(dir, me) === 'asked') facts.parallel = false;
+  // The request to hand over forbids new helpers, so only the next EA hears of the switch and the stars.
+  if (placeOf(dir, me) === 'asked') Object.assign(facts, { parallel: false, starred: [] });
   if (facts.parallel && !handover.alone) noteSaid(dir);
+  if (!handover.alone) noteStarsSaid(dir, facts.starred);
   console.log(nextLines(facts, liveWaiters(dir), handover).join('\n'));
   return 0;
 }
@@ -268,7 +271,7 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', () => {
-      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimClose(dir));
+      const found = claimInPlace(dir, me, () => claimSubmission(dir) ?? claimHandover(dir, me) ?? claimParallel(dir, me) ?? claimStars(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {

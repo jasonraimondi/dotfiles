@@ -178,6 +178,196 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => parallel(page), [false, 'false', '']);
   });
 
+  const PAST_DOUBLE_TAP_MS = 600;
+  const STAR = (id: string) => `[id="${id}/star"]`;
+  /** Each card of the list in its order, a starred one with "*", and what is wrong. */
+  const cards = (page: Page) => page.eval(() => [...document.querySelectorAll('#tabs > li')].map((card) => {
+    const star = card.querySelector('.star');
+    return [
+      card.querySelector('a')!.dataset.id, star?.getAttribute('aria-pressed') === 'true' ? '*' : '',
+      star?.getAttribute('aria-disabled') === 'true' ? ' saving' : '', card.querySelector('[role=status]')?.textContent && ` ${card.querySelector('[role=status]')!.textContent}`,
+    ].join('');
+  }));
+  const three = (extra = {}) => ['a', 'b', 'c'].map((id) => workstream(id, { ...decision, ...extra }));
+
+  test('a starred card goes to the top on every device, and the others keep the order of the agent, also in the next brief', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('stars', ...three());
+    const [page, phone] = [await browser.page(t, url), await browser.page(t, url, { width: 390, touch: true })];
+    await until(() => cards(page), ['a', 'b', 'c']);
+    await page.click(STAR('c'));
+    for (const shown of [page, phone]) await until(() => cards(shown), ['c*', 'a', 'b']);
+    await phone.tap('#drawer-toggle');
+    await phone.tap(STAR('b'));
+    for (const shown of [page, phone]) await until(() => cards(shown), ['b*', 'c*', 'a']);
+    assert.equal(await phone.eval(() => document.querySelector('#drawer')!.checkVisibility()), true, 'the list stays open for the next star');
+    assert.deepEqual([await page.texts('.workstream h2'), await phone.texts('#drawer-toggle .current')], [['a'], ['a']], 'he stays where he is');
+    await pages.brief('stars', ...three({ headline: 'Pushed.' }), workstream('d'));
+    for (const shown of [page, phone]) await until(() => cards(shown), ['b*', 'c*', 'a', 'd']);
+    await page.click(STAR('b'));
+    for (const shown of [page, phone]) await until(() => cards(shown), ['c*', 'a', 'b', 'd']);
+    const next = await browser.page(t, url.split('#')[0]);
+    assert.deepEqual(await next.texts('.workstream h2'), ['c'], 'the brief opens on it');
+  });
+
+  test('a card that moves takes neither the focus, the caret, the text, the open folds nor the place on the page', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('stars-still', ...['a', 'b', 'c'].map((id) => workstream(id, questions(...'pqrstuv'))));
+    const [page, other] = [await browser.page(t, `${url}#c`), await browser.page(t, `${url}#c`, { width: 390, touch: true })];
+    await other.eval(() => { document.querySelector<HTMLDetailsElement>('.item[data-answer="c/q"]')!.open = false; });
+    await other.click('[id="c/t/notes"]');
+    await other.type('half');
+    await other.press('ArrowLeft');
+    await until(() => other.texts('.item[data-answer="c/t"] .saved'), ['Saved']);
+    const place = () => other.eval(() => [
+      Math.round(scrollY), Math.round(document.getElementById('c/t/notes')!.getBoundingClientRect().top),
+      document.activeElement!.id, (document.activeElement as HTMLTextAreaElement).value, (document.activeElement as HTMLTextAreaElement).selectionStart,
+      document.querySelector<HTMLDetailsElement>('.item[data-answer="c/q"]')!.open,
+    ]);
+    const before = await place();
+    assert.ok(Number(before[0]) > 0);
+    await page.eval((s) => document.querySelector<HTMLElement>(s)!.focus(), STAR('c'));
+    await page.press(' ');
+    for (const shown of [page, other]) await until(() => cards(shown), ['c*', 'a', 'b']);
+    assert.deepEqual(await place(), before);
+    await page.until(focused, 'c/star');
+
+    await page.eval(() => document.getElementById('b/tab')!.focus());
+    await other.eval(() => document.getElementById('b/star')!.click());
+    await until(() => cards(page), ['b*', 'c*', 'a']);
+    await page.until(focused, 'b/tab');
+    await other.type('X');
+    assert.equal(await other.value('[id="c/t/notes"]'), 'halXf');
+  });
+
+  test('a double tap stars one card, and two devices that press at the same time end with the same stars', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('stars-twice', ...three());
+    const [page, other] = [await browser.page(t, url, { width: 390, touch: true }), await browser.page(t, url)];
+    await page.tap('#drawer-toggle');
+    const top = (id: string) => page.eval((s) => document.querySelector(s)!.getBoundingClientRect().top, STAR(id));
+    const spot = await top('c');
+    await page.eval(() => {
+      const [now, at] = [performance.now.bind(performance), performance.now()];
+      Object.assign(window, { goOn: () => { performance.now = now; } });
+      performance.now = () => at;
+    });
+    await page.tap(STAR('c'));
+    await until(() => cards(page), ['c*', 'a', 'b']);
+    assert.equal(await top('b'), spot);
+    await page.tap(STAR('b'));
+    await page.tap(STAR('a'));
+    await until(() => cards(page), ['a*', 'c*', 'b']);
+    await page.eval(() => (window as any).goOn());
+    await sleep(PAST_DOUBLE_TAP_MS);
+    await page.tap(STAR('a'));
+    await until(() => cards(page), ['c*', 'a', 'b']);
+    await sleep(PAST_DOUBLE_TAP_MS);
+
+    const slow = page.fault('api/star', 'hold-reply');
+    await page.tap(STAR('a'));
+    await slow.hit();
+    await page.tap(STAR('a'));
+    await until(() => cards(other), ['a*', 'c*', 'b']);
+    assert.ok((await cards(page)).includes('a* saving'));
+    await sleep(PAST_DOUBLE_TAP_MS);
+    await Promise.all([other.click(STAR('a')), page.tap(STAR('b'))]);
+    await until(() => cards(other), ['b*', 'c*', 'a']);
+    slow.end();
+    for (const shown of [page, other]) await until(() => cards(shown), ['b*', 'c*', 'a']);
+  });
+
+  test('a star shows what the server holds after a lost request, a lost reply or a refusal, and its card says when it was not saved', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('stars-lost', ...three());
+    const [page, other] = [await browser.page(t, url, { width: 390, touch: true }), await browser.page(t, url)];
+    await page.tap('#drawer-toggle');
+    const press = async (outcome: 'lost-request' | 'lost-reply' | number) => {
+      await sleep(PAST_DOUBLE_TAP_MS);
+      const fault = page.fault('api/star', outcome);
+      await page.tap(STAR('b'));
+      await fault.hit();
+    };
+    for (const outcome of ['lost-request', 500] as const) {
+      await press(outcome);
+      await until(() => cards(page), ['a', 'b Not saved. Try again.', 'c']);
+    }
+    const views = page.fault('api/view', 'lost-request', Infinity);
+    await press('lost-request');
+    await until(() => cards(page), ['a', 'b Perhaps not saved.', 'c']);
+    views.end();
+    await until(() => cards(page), ['a', 'b Not saved. Try again.', 'c']);
+    await press('lost-reply');
+    for (const shown of [page, other]) await until(() => cards(shown), ['b*', 'a', 'c']);
+  });
+
+  test('a done card has no star and rests in its fold, and its star is back when the card is', async (t) => {
+    const pages = await startPages(t);
+    const [a, b, c] = three();
+    const page = await browser.page(t, await pages.brief('stars-done', a, b, c));
+    await page.click(STAR('c'));
+    await until(() => cards(page), ['c*', 'a', 'b']);
+    await page.until(focused, 'c/star');
+    await pages.brief('stars-done', a, b, { ...c, status: 'done' });
+    await until(() => cards(page), ['a', 'b']);
+    await page.until(focused, 'done-name');
+    await page.click('#done summary');
+    assert.deepEqual(await page.texts('#done li'), ['1 c Done']);
+    assert.equal(await page.eval(() => document.querySelectorAll('#done .star').length), 0);
+    await pages.brief('stars-done', a, b, c);
+    await until(() => cards(page), ['c*', 'a', 'b']);
+    await pages.brief('stars-done', a, b);
+    await until(() => cards(page), ['a', 'b']);
+  });
+
+  test('a star is a button with a name, a target for a finger and enough contrast, and fits a small phone with wide letters', async (t) => {
+    const pages = await startPages(t);
+    const long = workstream('long', { ...decision, name: 'Checkout: retries, refunds and the telephone notifications', status: 'in-progress' });
+    const url = await pages.brief('stars-look', workstream('a', decision), long);
+    for (const [width, font] of [[320, ''], [320, 'Verdana, "DejaVu Sans"'], [390, 'Verdana, "DejaVu Sans"'], [1280, 'Verdana, "DejaVu Sans"']] as const) {
+      const isPhone = width < 600;
+      const page = await browser.page(t, url, { width, touch: isPhone });
+      await page.eval((sans) => { if (sans) document.documentElement.style.setProperty('--sans', sans); }, font);
+      if (isPhone) await page.tap('#drawer-toggle');
+      await page.eval(measureColors);
+      const look = () => page.eval((s) => {
+        const star = document.querySelector<HTMLElement>(s)!;
+        const card = star.closest('li')!;
+        const [box, row] = [star.getBoundingClientRect(), card.getBoundingClientRect()];
+        const list = card.closest('#drawer')!;
+        const words = document.createRange();
+        words.selectNodeContents(card.querySelector('a')!);
+        return {
+          kind: [star.tagName, star.getAttribute('type'), star.getAttribute('aria-label')],
+          size: [box.width, box.height].map(Math.round),
+          isInside: box.left >= row.left && box.right <= row.right && box.top >= row.top && box.bottom <= row.bottom,
+          isClear: [...words.getClientRects()].every((r) => r.right <= box.left + 0.5),
+          isWide: document.documentElement.scrollWidth > innerWidth || list.scrollWidth > list.clientWidth,
+          place: [box.x, box.y, row.height],
+        };
+      }, STAR('long'));
+      const before = await look();
+      assert.deepEqual({ ...before, place: null }, {
+        kind: ['BUTTON', 'button', 'Star Checkout: retries, refunds and the telephone notifications'],
+        size: isPhone ? [44, 44] : [28, 28], isInside: true, isClear: true, isWide: false, place: null,
+      }, `${width} ${font}`);
+      const ratios = () => page.eval((s) => ['light', 'dark'].map((scheme) => {
+        document.documentElement.style.colorScheme = scheme;
+        const star = document.querySelector(s)!;
+        return contrast(getComputedStyle(star).color, star);
+      }), STAR('long'));
+      assert.ok(Math.min(...await ratios()) >= 4.5);
+      await page.tap(STAR('long'));
+      await until(async () => (await cards(page))[0], 'long*');
+      assert.ok(Math.min(...await ratios()) >= 4.5);
+      assert.equal(await page.eval((s) => getComputedStyle(document.querySelector(s)!, '::before').content, STAR('long')), 'none', 'no tick beside the star');
+      assert.deepEqual([(await look()).place[0], (await look()).place[2]], [before.place[0], before.place[2]], 'the row keeps its form');
+      await sleep(PAST_DOUBLE_TAP_MS);
+      await page.tap(STAR('long'));
+      await until(() => cards(page), ['a', 'long']);
+    }
+  });
+
   test('Next is gone when nothing is open', async (t) => {
     const pages = await startPages(t);
     const page = await browser.page(t, await pages.brief('none-open', workstream('a', decision)), { width: 390 });
@@ -985,12 +1175,12 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
         window.fetch = async (...args) => {
           const res = await real(...args);
           if (!String(args[0]).endsWith('api/view') || !(window as any).__isOlder) return res;
-          const { links: { explain, veto, ...links }, ...view } = await res.json();
+          const { links: { explain, veto, star, ...links }, starred, ...view } = await res.json();
           return Response.json({ ...view, links });
         };
       },
     });
-    assert.equal((await page.texts('[aria-pressed]')).length, 1);
+    assert.equal((await page.texts('[aria-pressed]')).length, 2);
     await page.eval(() => { (window as any).__isOlder = true; });
     await brief('later');
     await until(() => page.texts('.workstream h2'), ['later']);
