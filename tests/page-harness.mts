@@ -10,6 +10,7 @@ import { claimRound } from '../agent-pages/grill/server.mts';
 import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 
+const checkout = join(import.meta.dirname, '..');
 const TIMEOUT_MS = 15_000;
 const POLL_MS = 15;
 
@@ -48,6 +49,11 @@ export async function within<T>(promise: Promise<T>, what: string): Promise<T> {
     timer = setTimeout(() => reject(new Error(`never happened: ${what}`)), TIMEOUT_MS);
   });
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+/** Lets copies of the pages in `root` run with the packages of this checkout, as after an install there. */
+export function installIn(root: string): void {
+  for (const name of ['package-lock.json', 'node_modules']) symlinkSync(join(checkout, name), join(root, name));
 }
 
 const cleanups = new WeakMap<TestContext, (() => Promise<void>)[]>();
