@@ -21,9 +21,9 @@ Each suite is named for what it covers, so run the one for your area alone while
 
 ## Pages and the server
 
-`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`) with its own `server.mts` routes, `cli.mts` and `page.html`.
+`agent-pages/` serves the local pages where agents put things in front of the user. The files at its root are shared: the server, HTTP and storage helpers, file excerpts and CLI plumbing. Each page is a subfolder (`grill/`, `ea/`, `slack/`) with its own `server.mts` routes and `page.html`, and a `cli.mts` when agents push to it.
 
-To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session.
+To add a page, export a `Page` from a new subfolder, list it in `agent-pages/serve.mts` before the grill page, and add its launcher to `bin/`. The page then appears in the switcher that every page loads from `pages.js`, and its `related()` puts links to it on the other pages, matched by the terminal of the agent session. A page that belongs to no tenant sets `isShared`: its tab leads to one address from everywhere, and no tenant opens on it.
 
 The server sends every link: a page follows the `links` of a response, and an action that is not allowed now has no link.
 
@@ -62,7 +62,7 @@ A change to focus, the caret, scrolling, or what a page does when a request fail
 
 The server tells open tabs of changed page files with the next keepalive or stream, but not while its own code differs from the checkout: such files can need the server that replaces it. A tab then reloads by itself, or shows "Update available" and leaves the reload to the user if the caret is in a text field or a file picker is open at that moment, or `isDirty` says that a reload would lose something.
 
-`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Two choices count on every device, so the server keeps them: Linear, for each tenant, and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
+`settings.html` is no `Page`: the server sends it at `settings`, the gear in the header that `pages.js` draws leads to it, and it has no tab. `settings.mjs` reads and writes what it sets, which each browser keeps in `localStorage`. A page that sends notifications asks `notificationState()` first. Three choices count on every device, so the server keeps them: Linear, for each tenant, Slack, for all of them (`slack.json`), and whether the server also ends the old session of an EA that the user started, for all desks (`~/.cache/grill-page/close-old.json`). It leaves such a session alone unless the log surely has nothing from the user since the handover: `isOfUser` in `ea/memory.mts` counts every entry as his that Claude Code does not mark as its own.
 
 ## Blocked and working agents
 
@@ -121,6 +121,21 @@ Off is the same as never pressed: the EA chooses how many tasks run side by side
 The stars on the cards of a brief are the ids in `stars.json` of the desk, which only a page sets. They follow the pattern of the switch above: `stars.told.json` holds what a `wait` told, `stars.said.json` what `next` named since, and an EA that is asked to hand over hears nothing. A `wait` holds a change back until the stars rest for 3 seconds, so that several quick taps reach the EA as one. A star that rests is not told until a brief brings its card back.
 
 The page moves starred cards to the top of the list and `next` puts their tasks and requests first, followed by the tasks that those need, and both keep the order of the agent inside each group. A star never changes which tasks are ready. It belongs to one id: it rests while the card is done or off the brief, and a fold leaves it behind, because otherwise an agent could star a card with `ea-page fold`.
+
+## Who waits in Slack (`slack/`)
+
+`slack/server.mts` holds the last good list in memory, and `slack/reader.mts` fills it with one `claude` process for each press of "Check now". The model makes four searches, then reads the threads that code picked from their hits. Code reads sender, channel, time, link and who wrote last from the raw answers of Slack. The model adds only whether a thread waits, and a line about it.
+
+Six rules hold there:
+
+- "Nothing waits" needs a whole look for the right person: each search made with the exact input and answered in the known form, no further page, and each picked thread read to its end. The model answers in good form even when it had no Slack or a call was refused, so its answer proves nothing. A doubt about a search is a `Fault`, and one about a thread makes it `unread`.
+- The user id in the searches comes from the model, so Slack has to prove it. The search `from:me` in his direct messages names nobody, and Slack itself knows who `me` is: the sender of its hits is the user. Another id in the other searches is a `Fault`. The server keeps a proven id in memory until Slack is turned off, for a week without a direct message of his own. While nothing proved the id, `isProven` is false and the page says that somebody can wait who is not listed.
+- The process gets the two tools that read, and the server checks that before its first message. When the connector gets a new tool, each look stops with `changed` until you add the tool to `DENIED`.
+- The arguments and the environment of the process hold only values that the server made.
+- Text from Slack stays in memory: the raw answers for one look, the list until the next one. A file, a log line, another route and `/` get none of it.
+- Every way out of a look ends the process with `SIGKILL`, a signal to the server and an uncaught exception included, because one that hangs ignores the end of its input. Only a `SIGKILL` of the server itself can leave one that hangs.
+
+In a test, `AGENT_PAGES_CLAUDE` names the program (`tests/fake-claude.mts`), which speaks the lines of Claude Code over an invented workspace. The harness puts a `claude` that does nothing on the `PATH`, so no test reaches the real one. `startPages` ends whatever a server leaves behind, so a test for a leaked process starts its server by itself.
 
 ## Linear tickets (`linear.mts`)
 

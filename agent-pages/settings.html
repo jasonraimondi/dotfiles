@@ -73,6 +73,12 @@
     <p id="close-old-about" class="about">For all repositories, on every device. Once a fresh EA has taken over and the old one is at rest, its tab in Herdr closes, unless you wrote there since or it is the EA of another brief. Text that you typed there and did not send is lost. Turning this on also closes the old ones that are open now. An EA that this page started closes with this off, too.</p>
     <div class="problem"><p id="close-old-problem" role="status"></p></div>
   </section>
+  <section aria-labelledby="slack-heading">
+    <h2 id="slack-heading">Slack</h2>
+    <label class="option">Show who waits on me <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
+    <p id="slack-about" class="about">For all repositories, on every device. It adds the tab Slack. When you press “Check now” there, Claude reads your mentions, direct messages and threads of the last 7 days, so their text goes to Anthropic. The pages only read Slack.</p>
+    <div class="problem"><p id="slack-problem" role="status"></p></div>
+  </section>
   <section id="linear" aria-labelledby="linear-heading"></section>
 </main>
 <script type="importmap">
@@ -118,43 +124,49 @@ notifications.addEventListener('change', async () => {
   draw();
 });
 
-// Whether the server ends the old session of an EA by itself. It counts on every device.
-const closeOldSwitch = document.querySelector('#close-old');
-let closeOld = null;
-let isSavingCloseOld = false;
+/** A switch that the server keeps for all repositories, on every device. Returns a function that asks for its state again. */
+function serverSwitch(id, api) {
+  const input = document.querySelector(`#${id}`);
+  let choice = null;
+  let isSaving = false;
 
-function drawCloseOld(problem) {
-  closeOldSwitch.checked = closeOld?.on ?? false;
-  closeOldSwitch.setAttribute('aria-disabled', String(isSavingCloseOld || !closeOld));
-  document.querySelector('#close-old-problem').textContent = problem;
-}
-async function loadCloseOld(failure = '') {
-  if (isSavingCloseOld) return;
-  const asked = closeOld;
-  let problem = failure;
-  const next = await request('./ea/api/close-old').catch((err) => { problem ||= `This cannot be set now: ${err.message}.`; });
-  // A change since then has a newer answer.
-  if (isSavingCloseOld || closeOld !== asked) return;
-  closeOld = next ?? closeOld;
-  drawCloseOld(problem);
-}
-closeOldSwitch.addEventListener('click', (e) => {
-  if (closeOldSwitch.getAttribute('aria-disabled') === 'true') e.preventDefault();
-});
-closeOldSwitch.addEventListener('change', async () => {
-  const { on, links } = closeOld;
-  closeOld = { on: !on, links };
-  isSavingCloseOld = true;
-  drawCloseOld('');
-  let problem = '';
-  closeOld = await follow(links.choose, { on: !on }).catch((err) => {
-    problem = `Not saved: ${err.message}.`;
-    return { on, links };
+  function show(problem) {
+    input.checked = choice?.on ?? false;
+    input.setAttribute('aria-disabled', String(isSaving || !choice));
+    document.querySelector(`#${id}-problem`).textContent = problem;
+  }
+  async function load(failure = '') {
+    if (isSaving) return;
+    const asked = choice;
+    let problem = failure;
+    const next = await request(api).catch((err) => { problem ||= `This cannot be set now: ${err.message}.`; });
+    // A change since then has a newer answer.
+    if (isSaving || choice !== asked) return;
+    choice = next ?? choice;
+    show(problem);
+  }
+  input.addEventListener('click', (e) => {
+    if (input.getAttribute('aria-disabled') === 'true') e.preventDefault();
   });
-  isSavingCloseOld = false;
-  drawCloseOld(problem);
-  if (problem) loadCloseOld(problem);
-});
+  input.addEventListener('change', async () => {
+    const { on, links } = choice;
+    choice = { on: !on, links };
+    isSaving = true;
+    show('');
+    let problem = '';
+    choice = await follow(links.choose, { on: !on }).catch((err) => {
+      problem = `Not saved: ${err.message}.`;
+      return { on, links };
+    });
+    isSaving = false;
+    show(problem);
+    if (problem) load(problem);
+  });
+  return () => load();
+}
+// Whether the server ends the old session of an EA by itself.
+const loadCloseOld = serverSwitch('close-old', './ea/api/close-old');
+const loadSlack = serverSwitch('slack', './slack/api/on');
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
 let linear = null;
@@ -278,9 +290,10 @@ if (new URL(document.referrer || 'about:blank').origin === location.origin) {
 followScheme();
 addEventListener('storage', draw);
 // The user can come back from the browser's settings, or from another tab.
-addEventListener('focus', () => { draw(); loadCloseOld(); loadLinear(); });
+addEventListener('focus', () => { draw(); loadCloseOld(); loadSlack(); loadLinear(); });
 draw();
 loadCloseOld();
+loadSlack();
 drawLinear();
 loadLinear();
 </script>

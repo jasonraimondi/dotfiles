@@ -507,10 +507,9 @@ export async function refreshPages() {
   if (seq !== refreshSeq) return;
   if (isSaving()) sawRefreshWhileSaving = true;
   const keepOrder = savingAtStart || isSaving() || genAtStart !== orderGen;
-  // The grill page is at the root, so the longest match is the page we are on.
-  const current = pages
-    .filter((p) => location.pathname.startsWith(p.href))
-    .sort((a, b) => b.href.length - a.href.length)[0];
+  // The grill page is at the root, which every other address starts with too.
+  const root = new URL('.', import.meta.url).pathname;
+  const current = pages.find(({ href }) => (href === root ? location.pathname === root : location.pathname.startsWith(href)));
   showTenants(tenants, reorderLinkFrom(tenantsRes), keepOrder);
   shown = {
     tenant: tenants.find((t) => t.current) ?? { name: '' },

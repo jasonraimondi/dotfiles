@@ -957,6 +957,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     assert.deepEqual(await page.texts('#linear .problem p'), ['Not saved: refused.']);
 
     // The first of two changes is saved, and then the server answers nothing more.
+    await page.idle();
     const first = page.fault('api/linear', 'hold');
     await page.click('#linear li label', 'Atlas');
     await first.hit();

@@ -22,7 +22,7 @@ import {
 } from '../attach.mts';
 import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
-import { HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
+import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { isTicketNumber, TICKET_WARNING, ticketRef, type TicketRef } from '../linear.mts';
 import { hasHidden, isEdit } from '../message.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -1063,9 +1063,6 @@ async function tend(): Promise<void> {
   setTimeout(tend, TEND_MS).unref();
 }
 const QUIET_CHECK_MS = 5 * 60_000;
-
-/** Only a page that this server served may start a program, so unlike for other writes a missing origin is refused too. The server has checked that it matches. */
-const fromPage = ({ headers }: Request['req']) => headers.origin !== undefined;
 
 /** Starts an EA for a message or answers that have none, but not for an idea to save. What he sent is stored whatever comes of it. */
 function startFor(id: string, req: Request['req'], { mode }: Record<string, unknown> = {}): void {
