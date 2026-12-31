@@ -1,4 +1,4 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   announce,
@@ -18,6 +18,7 @@ import {
 } from '../client.mts';
 import { detectPane } from '../hosts.mts';
 import { HttpError } from '../http.mts';
+import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
 import { briefWarnings } from './brief.mts';
@@ -40,6 +41,7 @@ import {
   newestDesk,
   putOffIn,
   requireSubmission,
+  takeApproval,
 } from './server.mts';
 import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
@@ -77,12 +79,19 @@ const USAGE = `usage:
   ea-page fold <dir> <request> <workstream>
       Continue the conversation of a request, or of a workstream that is off
       the brief, in another workstream of the brief.
-  ea-page approved <dir> <submission> <workstream>/<question> <folder>
+  ea-page approved <dir> <submission> <workstream>/<question> <folder> [--create]
       Write the comment that the user approved in <submission>, word for word,
       to a new file in <folder>, and print that file, the id for the comment,
       the ticket, the state the ticket must still have, the new state if he
       approved one, and his notes, as JSON. Exit 1 when no approval stands, and
-      delete the file of an earlier run: then post nothing.
+      delete the files of an earlier run: then post nothing.
+      "argsFile" sets the shell array "args" to the arguments that linear needs
+      for the new state, so that no shell reads a name as anything else.
+      For a new ticket it prints its title, team, state and person, and the
+      paths of two files. Only --create writes them, "file" with the text and
+      "argsFile" with all arguments of linear issue create, and only once for
+      each approval, because a create whose reply was lost can have made the
+      ticket. After that it says how to look for it.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -231,19 +240,45 @@ async function fold(args: string[]): Promise<number> {
 }
 
 function approved(args: string[]): number {
+  const isCreating = hasFlag(args, '--create');
   const [dirArg, number, key, folder] = positional(args, 4);
   if (!/^\d+$/.test(number)) throw new UsageError('<submission> is a number, such as 3');
   if (!/^[\w.-]+\/[\w.-]+$/.test(key)) throw new UsageError('the item is <workstream>/<question>');
   // No id holds a "+", so no two approvals share a file.
   const file = join(resolve(folder), `${Number(number)}+${key.replace('/', '+')}.md`);
+  const argsFile = file.replace(/md$/, 'args.sh');
+  const writeArgs = (args: string[], setup = '') => writeFileSync(argsFile, `${setup}args=(${args.map(shellQuote).join(' ')})\n`, { flag: 'wx' });
   // Before any check, so that no refusal leaves a text that he took back.
-  rmSync(file, { force: true });
+  for (const old of [file, argsFile]) rmSync(old, { force: true });
   const dir = deskDir(dirArg);
   const refusal = refusalFor(dir, caller());
   if (refusal) throw new Error(refusal);
-  const { comment, ...update } = approvalIn(dir, Number(number), key);
+  // The EA pastes the printed paths between single quotes, and JSON prints these characters in another way.
+  if (/['"\\\p{Cc}]/u.test(file)) {
+    throw new Error('the path of this folder has a quote, a backslash or a control character, which breaks the next command. The approval is as it was: run this again with another folder');
+  }
+  // An approval is good for one create, so it is not used up for files that cannot be written.
+  accessSync(resolve(folder), constants.W_OK | constants.X_OK);
+  const approval = approvalIn(dir, Number(number), key);
+  if ('title' in approval) {
+    const { text, title, team, state, person, note, submissionNote } = approval;
+    if (isCreating) {
+      takeApproval(dir, Number(number), key, title);
+      writeFileSync(file, text, { flag: 'wx' });
+      writeArgs([
+        `--title=${title}`, `--description-file=${file}`, `--team=${team}`, `--state=${state}`,
+        ...(person === NOBODY ? [] : [`--assignee=${person === ME ? '@me' : person}`]),
+        '--no-use-default-template', '--no-input',
+      ], 'export LINEAR_ISSUE_CREATE_ASSIGN_SELF=never\n');
+    }
+    console.log(JSON.stringify({ file, argsFile, title, team, state, person, note, submissionNote }, null, 2));
+    return 0;
+  }
+  if (isCreating) throw new UsageError('--create is only for a new ticket');
+  const { comment, ...update } = approval;
   writeFileSync(file, comment, { flag: 'wx' });
-  console.log(JSON.stringify({ file, ...update }, null, 2));
+  if (update.to) writeArgs([`--state=${update.to}`]);
+  console.log(JSON.stringify({ file, ...(update.to && { argsFile }), ...update }, null, 2));
   return 0;
 }
 

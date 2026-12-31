@@ -1,10 +1,12 @@
 import { statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { draftText } from '../answer.mjs';
 import { type Context, wrongExcerpts } from '../excerpt.mts';
 import { InputError, isRecord } from '../http.mts';
 import { isTicketNumber } from '../linear.mts';
 import { hasHidden } from '../message.mjs';
+import { finalTicket, ME, NOBODY, peopleOf, readTicket } from '../new-ticket.mjs';
 import { isPicture, type Picture, picture } from '../pictures.mts';
 import { type Question, strict } from '../question.mts';
 import { absent, checked, ignoredFields, list, object, oneOf, optionalFlag, optionalList, optionalText, parse, picked, text, warningLines } from '../schema.mts';
@@ -56,9 +58,14 @@ type AgentSession = {
   closeWhen: string;
 };
 /** An update of a Linear ticket that waits for the approval of the user: the comment, and the state before and after it. */
-type Draft = { ticket: string; comment: string; from: string; to: string };
-/** What he approved: the comment word for word, and the new state only when he picked that too. */
-export type Approval = Omit<Draft, 'to'> & { to?: string };
+type Update = { ticket: string; comment: string; from: string; to: string };
+type Team = { key: string; name: string; states: string[]; people?: string[] };
+type TicketFields = { title: string; team: string; state: string; person: string; text: string };
+/** A new Linear ticket that waits for his approval, with the teams, states and people that he can change it to. */
+type NewTicket = TicketFields & { teams: Team[] };
+type Draft = Update | NewTicket;
+/** What he approved: a comment word for word, with the new state only when he picked that too, or all of a new ticket. */
+export type Approval = (Omit<Update, 'to'> & { to?: string }) | TicketFields;
 export type BriefQuestion = Question & { draft?: Draft };
 export type Source = { label: string; path: string } | { label: string; url: string };
 export type Workstream = {
@@ -171,12 +178,17 @@ const id = text.refine((value) => /^[\w.-]+$/.test(value), {
 /** The longest text that the user can edit. Together with a note it fits in the 64 KiB that a browser sends when a page closes. */
 export const MAX_EDIT_LENGTH = 20_000;
 const MAX_STATE = 60;
+const MAX_TITLE = 255;
 
 const POST_ONLY = 'Post only';
-const andSet = ({ to }: Draft) => `Post and set to ${to}`;
+const CREATE = 'Create the ticket';
+const andSet = ({ to }: Update) => `Post and set to ${to}`;
 
 /** Only the server words the options, so that no agent can say something else about what a pick approves. */
-const optionsFor = (draft: Draft) => [
+const optionsFor = (draft: Draft) => 'title' in draft ? [
+  { label: CREATE, description: 'Creates exactly this ticket in Linear.', recommended: true },
+  { label: "Don't create", description: 'Nothing reaches Linear. The idea stays under Saved for later.', recommended: false },
+] : [
   { label: andSet(draft), description: 'Posts exactly this text and changes the state.', recommended: true },
   { label: POST_ONLY, description: 'Posts exactly this text. The state stays as it is.', recommended: false },
   { label: "Don't post", description: 'Nothing reaches Linear.', recommended: false },
@@ -185,6 +197,10 @@ const optionsFor = (draft: Draft) => [
 /** What the picks on a question approve, with the edited text of the user when there is one. */
 export function approvalOf({ draft }: BriefQuestion, picked: string[], edit?: string): Approval | undefined {
   if (!draft) return undefined;
+  if ('title' in draft) {
+    const ticket = picked.includes(CREATE) && readTicket(edit ?? draftText(draft));
+    return ticket ? finalTicket(ticket) : undefined;
+  }
   const isSet = picked.includes(andSet(draft));
   if (!isSet && !picked.includes(POST_ONLY)) return undefined;
   const { ticket, comment, from, to } = draft;
@@ -199,15 +215,52 @@ const stateName = text.transform((state) => state.trim()).refine(
 
 const ticket = z.custom<string>(isTicketNumber, 'must be the number of a Linear ticket, such as SHOP-131');
 
-const draft = checked<Draft>(object({
+const HIDDEN = 'has characters that do not show or a space that is no ordinary one, so the user could not approve them';
+const markdown = (sent: z.ZodType<string>, max: number) => sent.transform((value) => value.replace(/\r\n?/g, '\n').trimEnd())
+  .refine((value) => value.length <= max, `is over ${max.toLocaleString('en')} characters`)
+  .refine((value) => !hasHidden(value), HIDDEN);
+
+const update = checked<Update>(object({
   ticket,
-  comment: text.transform((comment) => comment.replace(/\r\n?/g, '\n').trimEnd())
-    .refine((comment) => comment.length <= MAX_EDIT_LENGTH, `is over ${MAX_EDIT_LENGTH.toLocaleString('en')} characters`)
-    .refine((comment) => !hasHidden(comment), 'has characters that do not show or a space that is no ordinary one, so the user could not approve them'),
+  comment: markdown(text, MAX_EDIT_LENGTH),
   from: stateName,
   to: stateName,
 }), ({ from, to }) =>
   isFilled(from) && isFilled(to) && from.trim() === to.trim() ? [{ path: ['to'], message: 'must be another state than from' }] : []);
+
+const person = text.transform((name) => name.trim())
+  .refine((name) => name.length <= MAX_STATE && !/[\n\t]/.test(name) && !hasHidden(name), 'must be a name or an email address on one line');
+
+const team = object({
+  key: text.refine((key) => /^[A-Z][A-Z0-9]*$/.test(key), 'must be the key of a team in Linear, such as SHOP'),
+  name: person,
+  states: list(stateName).refine((all) => all.length > 0, 'needs at least one state'),
+  people: optionalList(person.refine((name) => ![ME, NOBODY].some((own) => own.toLowerCase() === name.toLowerCase()), 'is on every list already')),
+});
+
+const newTicket = checked<NewTicket>(object({
+  title: text.transform((title) => title.trim())
+    .refine((title) => title.length <= MAX_TITLE, `is over ${MAX_TITLE} characters`)
+    .refine((title) => !/[\n\t]/.test(title), 'must be one line without tabs')
+    .refine((title) => !hasHidden(title), HIDDEN),
+  team: text,
+  state: stateName,
+  person: person.default(ME),
+  // The fields around it count in the text that he edits.
+  text: markdown(optionalText, MAX_EDIT_LENGTH - 1_000),
+  teams: list(team).refine((all) => all.length > 0, 'needs at least one team'),
+}), (sent) => {
+  const own = sentIn(sent, 'teams').find(({ key }) => key === sent.team);
+  if (!isFilled(sent.team)) return [];
+  if (!own) return [{ path: ['team'], message: 'must be the key of one of the teams' }];
+  const has = (all: unknown, name: string) => Array.isArray(all) && all.some((one) => typeof one === 'string' && one.trim() === name.trim());
+  return [
+    ...isFilled(sent.state) && !has(own.states, sent.state) ? [{ path: ['state'], message: `must be one of the states of the team ${sent.team}` }] : [],
+    ...isFilled(sent.person) && !has(peopleOf(own), sent.person) ? [{ path: ['person'], message: `must be ${ME}, ${NOBODY} or one of the people of the team ${sent.team}` }] : [],
+  ];
+});
+
+const draft = picked<Draft>((sent) => isRecord(sent) && 'title' in sent ? newTicket : update);
 
 const named = { ...strict, id, images: absent('is not a field of a question: put its pictures in context') };
 const plainQuestion = object(named);
@@ -262,6 +315,15 @@ const source = checked<Source>(object({
 }).transform((sent) => sent as Source), ({ path, url }) =>
   (path === undefined) === (url === undefined) ? [{ path: [], message: 'needs either "path" or "url"' }] : []);
 
+/** One workstream makes one ticket, so the draft of a second one never reaches the user. */
+function wrongNewTickets(sent: Sent) {
+  const drafts = sentIn(sent, 'questions').filter(({ draft }) => isRecord(draft) && 'title' in draft);
+  if (drafts.length > 1) return [{ path: ['questions'], message: 'draft more than one new ticket' }];
+  return drafts.length && Array.isArray(sent.tickets) && sent.tickets.length
+    ? [{ path: ['questions'], message: 'draft a new ticket, but the workstream has one already in tickets' }]
+    : [];
+}
+
 const workstream = checked<Workstream>(object({
   id,
   name: text,
@@ -293,6 +355,7 @@ const workstream = checked<Workstream>(object({
 }), (sent) => [
   ...usedTwice(['actions', 'questions', 'concerns'].flatMap((key) => sentIn(sent, key)), []),
   ...usedTwice(sentIn(sent, 'settled'), ['settled']),
+  ...wrongNewTickets(sent),
   ...sent.handoff !== undefined && STATUSES.some((status) => status !== 'done' && status === sent.status)
     ? [{ path: ['handoff'], message: 'is only for a workstream with the status done' }]
     : [],

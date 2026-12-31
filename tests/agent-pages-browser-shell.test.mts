@@ -1045,7 +1045,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const teams = (page: Page) => page.eval(() =>
       [...document.querySelectorAll('#linear li')].map((li) => `${li.textContent} ${li.querySelector('input')!.checked}`));
     await toSettings(page);
-    await until(() => page.texts('#linear h2'), ['Linear for shop']);
+    await until(() => page.texts('#linear h2'), ['Tickets for shop']);
     assert.deepEqual([await state(page), linear.keyCalls()], [[false, 'false'], []], 'a look at the settings reads no key');
 
     await page.click('#linear-on');
@@ -1088,7 +1088,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     const first = page.fault('api/linear', 'hold');
     await page.click('#linear li label', 'Atlas');
     await first.hit();
-    await page.click('#linear-on');
+    await page.click('#linear-off');
     const down = page.fault('api/linear', 500, Infinity);
     first.end();
     await down.hit();
@@ -1096,7 +1096,7 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     await until(async () => [(await state(page))[0], await teams(page)], [true, ['Shop true', 'Warehouse true', 'Atlas true']]);
     down.end();
 
-    await other.click('#linear-on');
+    await other.click('#linear-off');
     await until(() => state(other), [false, 'false']);
     await other.eval(() => { location.href = location.pathname.replace(/t\/[^/]+\//, ''); });
     await other.until(() => [location.pathname, document.querySelector('h1')?.textContent], ['/', 'Open briefs and grills']);

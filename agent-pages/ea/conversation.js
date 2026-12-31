@@ -9,6 +9,7 @@ const MODES = {
   research: { label: 'Research', hint: 'Look into it and report. Nothing gets built.' },
   build: { label: 'Build', hint: 'Starts the work, up to a draft PR. It asks before a merge.' },
   later: { label: 'Save for later', hint: 'Your EA puts it in the backlog. Start it when you want.' },
+  ticket: { label: 'Make a ticket' },
   plan: { label: 'Plan first', hint: 'Your EA reads the ticket and shows you a plan here. Nothing gets built and Linear does not change.' },
 };
 const TICKET_MODES = ['plan', 'build', 'brainstorm'];
@@ -52,6 +53,8 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
   let landed = [];
   // The workstream whose earlier lines the user asked for.
   let expanded = null;
+  // How long the ticket of each saved idea is to be, where he changed that.
+  const sizes = new Map();
   let uploads = 0;
   let sending = false;
   let retry = null;
@@ -106,10 +109,10 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       for (;;) {
         const message = outbox.find((m) => !m.refused && !m.taken);
         if (!message || !linkOf()) return;
-        const { key, workstream, mode, text, attachments, ticket } = message;
+        const { key, workstream, mode, text, attachments, ticket, size } = message;
         let reply;
         try {
-          reply = await follow(linkOf(), { key, workstream, mode, text, attachments, ticket });
+          reply = await follow(linkOf(), { key, workstream, mode, text, attachments, ticket, size });
         } catch (err) {
           if (err.status >= 400 && err.status < 500) {
             message.refused = err.message;
@@ -142,10 +145,10 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     outbox = outbox.filter((m) => m.key !== key);
     save(store('outbox', key), null);
   }
-  function post({ workstream, mode, text, attachments, ticket, key = newKey() }) {
+  function post({ workstream, mode, text, attachments, ticket, size, key = newKey() }) {
     outbox = outbox.filter((m) => m.key !== key || !m.refused);
     if (outbox.some((m) => m.key === key)) return;
-    const message = { key, workstream, mode, text, attachments, ticket, at: Date.now() };
+    const message = { key, workstream, mode, text, attachments, ticket, size, at: Date.now() };
     outbox.push(message);
     save(store('outbox', key), message);
     draw();
@@ -269,6 +272,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
           <strong>${line.from === 'user' ? 'You' : 'Your EA'}</strong>
           ${line.ticket ? html`<a class="tag" href=${line.ticket.url} target="_blank" rel="noreferrer">${line.ticket.id}</a>` : null}
           ${line.isPlan ? html`<span class="tag">${MODES.plan.label}</span>` : null}
+          ${line.size ? html`<span class="tag">${MODES.ticket.label}</span>` : null}
           ${line.mode && line.mode !== 'auto' ? html`<span class="tag">${MODES[line.mode].label}</span>` : null}
           ${time}
         </div>
@@ -307,7 +311,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       </li>
     `;
   }
-  const pendingOf = (workstream) => outbox.filter((m) => m.workstream === workstream)
+  const pendingOf = (workstream) => outbox.filter((m) => m.workstream === workstream && !m.size)
     .map((message) => html`<${Pending} key=${message.key} message=${message} />`);
 
   function focusField(id) {
@@ -401,6 +405,33 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
     `;
   }
 
+  /** Asks the EA for the draft of a ticket from an idea. One button stays through all of it, so that it keeps the focus. */
+  function MakeTicket({ idea }) {
+    if (!getView().links.makeTicket) return null;
+    const { workstream, asks, wish } = idea;
+    // Two devices that see the same idea make one request, also when he picked another size on each.
+    const key = `ticket-${workstream}-${asks}`;
+    const own = outbox.find((m) => m.key === key);
+    const isAsking = own && !own.refused;
+    const size = sizes.get(workstream) ?? 'complete';
+    function press() {
+      if (wish === 'card') location.hash = encodeURIComponent(workstream);
+      else if (!wish && !isAsking) post({ key, workstream, mode: 'ticket', size, text: idea.text, attachments: idea.attachments ?? [] });
+    }
+    return html`
+      ${wish || isAsking ? null : html`
+        <label class="mode"><span class="sr-only">Text of the ticket</span>
+          <select value=${size} onChange=${(e) => { sizes.set(workstream, e.currentTarget.value); draw(); }}>
+            <option value="complete" selected=${size === 'complete'}>Complete text</option>
+            <option value="short" selected=${size === 'short'}>Short, in my words</option>
+          </select>
+        </label>
+      `}
+      <button key="make" type="button" aria-disabled=${Boolean(isAsking || wish === 'asked')} onClick=${press}>${
+        wish === 'card' ? 'Open its card' : wish ? 'Ticket asked for' : isAsking ? 'Asking…' : 'Make a ticket'}</button>
+    `;
+  }
+
   /** The ideas that he saved, from the stored messages, so they show without an EA. */
   function Saved({ open: isOpen, onToggle }) {
     const ideas = getView()?.saved ?? [];
@@ -409,18 +440,22 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       <details class="saved-ideas" open=${isOpen} onToggle=${onToggle}>
         <summary>${`Saved for later (${ideas.length})`}</summary>
         <ul>${ideas.map((idea) => {
-          const own = outbox.find((m) => m.key === `start-${idea.workstream}`);
-          const starting = own && !own.refused;
+          const start = outbox.find((m) => m.key === `start-${idea.workstream}`);
+          const starting = start && !start.refused;
+          const own = start ?? outbox.find((m) => m.workstream === idea.workstream && m.size);
+          const what = start ? 'started' : 'asked for';
           return html`
             <li key=${idea.id}>
               <${Text} text=${idea.text} />
               <${AttachmentChips} attachments=${idea.attachments} notes=${idea.text} />
+              ${idea.words?.length ? html`<ol class="lines">${idea.words.map((line) => html`<${Line} key=${line.id} line=${line} />`)}</ol>` : null}
               ${idea.answer ? html`<p class="notes">${rich(idea.answer)}</p>` : null}
               ${own?.refused || own?.failed ? html`<p class="delivery" role="status">${
-                own.refused ? failedLine(`Not started: ${own.refused}`) : failedLine(`Not started yet: ${own.failed}. Trying again…`, true)}</p>` : null}
+                own.refused ? failedLine(`Not ${what}: ${own.refused}`) : failedLine(`Not ${what} yet: ${own.failed}. Trying again…`, true)}</p>` : null}
               <div class="composer-tools">
                 <span class=${idea.state !== 'sent' && isLate(idea) ? 'delivery late' : 'delivery'}>${`${clockTime(idea.at)} · ${idea.state === 'sent' ? 'Saved' : stateText(idea)}`}</span>
-                <button type="button" aria-disabled=${Boolean(starting)} onClick=${() => post({
+                <${MakeTicket} idea=${idea} />
+                <button key="start" type="button" aria-disabled=${Boolean(starting)} onClick=${() => post({
                   // Two devices that start the same idea make one message.
                   key: `start-${idea.workstream}`, workstream: idea.workstream, mode: 'auto', text: idea.text, attachments: idea.attachments ?? [],
                 })}>${starting ? 'Starting…' : 'Start'}</button>
@@ -428,6 +463,7 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
             </li>
           `;
         })}</ul>
+        ${getView().links.makeTicket ? html`<p class="notes">A ticket starts as a draft on this page. Nothing reaches Linear before you approve it.</p>` : null}
       </details>
     `;
   }
@@ -458,13 +494,17 @@ export function conversations({ desk, getView, draw, load, sent, showTickets, go
       const arrived = new Set([
         ...[...view.workstreams, ...(view.offBrief ?? [])].flatMap((ws) => ws.conversation?.lines ?? []), ...(view.saved ?? []),
       ].map((line) => line.key).filter(Boolean));
-      for (const { key, taken } of outbox) if (taken || arrived.has(key)) drop(key);
+      const ideas = new Set((view.saved ?? []).map((idea) => idea.workstream));
+      // A refused request for a ticket shows on its idea alone.
+      for (const { key, taken, size, refused, workstream } of outbox) {
+        if (taken || arrived.has(key) || (size && refused && !ideas.has(workstream))) drop(key);
+      }
     },
     /** Workstreams that are gone from the view while a message to them is typed or on its way. */
     orphans(ids) {
       const wanted = new Map([
         ...[...composers].filter(([id, own]) => id !== NEW && !ticketIn(id) && own.text.trim()).map(([id, own]) => [id, own.name]),
-        ...outbox.filter((m) => m.workstream !== null && !m.key.startsWith('start-')).map((m) => [m.workstream, composers.get(m.workstream)?.name]),
+        ...outbox.filter((m) => m.workstream !== null && !m.size && !m.key.startsWith('start-')).map((m) => [m.workstream, composers.get(m.workstream)?.name]),
       ]);
       return [...wanted].filter(([id]) => !ids.has(id)).map(([id, name]) => ({ id, name: name || id }));
     },

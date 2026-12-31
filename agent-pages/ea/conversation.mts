@@ -6,10 +6,13 @@ import { InputError, isRecord, readRegularFile } from '../http.mts';
 import { isTicketRef, type TicketRef } from '../linear.mts';
 import type { Brief } from './brief.mts';
 
-export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later'] as const;
+export const MODES = ['auto', 'plan', 'brainstorm', 'research', 'build', 'later', 'ticket'] as const;
 export type Mode = (typeof MODES)[number];
-/** `isNew` says that the message starts a request, whose id the server made. */
-export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef };
+const SIZES = ['complete', 'short'] as const;
+/** How much a new ticket says: a text that the agent writes for the team, or the words of the idea. */
+type Size = (typeof SIZES)[number];
+/** `isNew` says that the message by itself starts a request, whose id the server made. `size` is there in the mode `ticket` alone. */
+export type Message = { workstream: string; isNew: boolean; mode: Mode; text: string; attachments?: Attachment[]; ticket?: TicketRef; size?: Size };
 /** A stored message. `key` is what the page named it, so that a second try is not a second message. */
 export type SentMessage = { n: number; at: string; key?: string; message: Message; deliveredAt: string | null; handled: boolean };
 
@@ -32,6 +35,7 @@ export const isMessage = (value: unknown): value is Message =>
   isRecord(value) && isId(value.workstream) && typeof value.isNew === 'boolean' &&
   MODES.some((mode) => mode === value.mode) && typeof value.text === 'string' &&
   (value.ticket === undefined || isTicketRef(value.ticket)) &&
+  (value.size === undefined || SIZES.some((size) => size === value.size)) &&
   (value.attachments === undefined || (Array.isArray(value.attachments) && value.attachments.every(isAttachment)));
 
 const isEntry = (value: unknown): value is Entry =>
@@ -115,6 +119,16 @@ function parseAttachments(dir: string, value: unknown, text: string): Attachment
   });
 }
 
+/**
+ * Whether these messages leave an idea as it is, so that its work has not started. After he asked for a ticket, the
+ * others are about its draft, unless they come from Start or ask for a build.
+ */
+function isIdea(sent: { key?: string; mode?: Mode; size?: Size }[]): boolean {
+  const asked = sent.findIndex(({ size }) => size);
+  return sent.length > 0 && sent.every(({ key, mode, size }, i) =>
+    mode === 'later' || size || (asked >= 0 && i > asked && mode !== 'build' && !key?.startsWith('start-')));
+}
+
 /** Reads a message of the user. `n` is the number it will have, `known` holds the ids that are taken, and `ticket` is what it starts. */
 export function parseMessage(
   dir: string,
@@ -125,10 +139,13 @@ export function parseMessage(
   if (!mode) throw new InputError(`"mode" must be one of ${MODES.join(', ')}`);
   const text = parseText(body.text, MAX_TEXT);
   const attachments = parseAttachments(dir, body.attachments, text);
-  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }) };
+  const size = mode === 'ticket' ? SIZES.find((s) => s === body.size) : undefined;
+  if (mode === 'ticket' && !size) throw new InputError(`"size" must be one of ${SIZES.join(', ')}`);
+  const message = { mode, text, ...(attachments.length && { attachments }), ...(ticket && { ticket }), ...(size && { size }) };
   const { workstream } = body;
   if (ticket && (typeof workstream === 'string' || mode === 'later')) throw new InputError('only a new request that begins now can start a ticket');
   if (workstream === undefined || workstream === null) {
+    if (size) throw new InputError('only an idea saved for later can become a ticket');
     let id = `request-${n}`;
     while (known.has(id)) id += '-new';
     return { workstream: id, isNew: true, ...message };
@@ -136,7 +153,8 @@ export function parseMessage(
   if (!isId(workstream) || !known.has(workstream)) throw new InputError('this desk has no such workstream');
   if (mode === 'later') throw new InputError('only a new request can be saved for later');
   const earlier = messages.filter((m) => m.message.workstream === workstream);
-  return { workstream, isNew: earlier.length > 0 && earlier.every((m) => m.message.mode === 'later'), ...message };
+  const sent = earlier.map((m) => ({ key: m.key, ...m.message }));
+  return { workstream, isNew: isIdea(sent) && !isIdea([...sent, { key: String(body.key), mode, size }]), ...message };
 }
 
 /**
@@ -154,6 +172,8 @@ export type Line = {
   mode?: Mode;
   /** Stands for the mode `plan`, because an open page of an older version cannot draw a mode that it does not know. */
   isPlan?: true;
+  /** Stands for the mode `ticket`, as `isPlan` does for its own. */
+  size?: Size;
   ticket?: TicketRef;
   attachments?: Attachment[];
   state?: State;
@@ -166,11 +186,17 @@ export type Conversations = {
   of(workstream: string): Conversation;
   /** Cards for the conversations whose workstream the brief does not have: it has not taken them up yet, or dropped them. */
   offBrief: OffBrief[];
-  /** New requests that he saved for later and has not started. */
-  saved: (Line & { workstream: string; answer: string })[];
+  /**
+   * New requests that he saved for later and has not started. `asks` counts how often he asked for a ticket, and `wish`
+   * says where the last of them is: with the EA, which has not acted on message `asked`, or on a card of the brief.
+   * `words` is what else he wrote on it, while no card shows that.
+   */
+  saved: (Line & { workstream: string; answer: string; words: Line[]; asks: number; asked?: number; wish?: 'asked' | 'card' })[];
   folded: Record<string, string>;
   /** The workstream of each ticket that is in work, by its number. */
   ticketWork: Record<string, string>;
+  /** The workstreams of the brief that only say which ticket an idea became. */
+  ticketCards: Set<string>;
   ids: Set<string>;
   unreadable: number;
 };
@@ -183,7 +209,9 @@ function titleOf({ text, ticket }: Line): string {
 
 export function conversationsOf(
   dir: string,
-  { brief, messages, names, all }: { brief: Brief; messages: SentMessage[]; names: Map<string, string>; all?: string | null },
+  { brief, messages, names, started, all }: {
+    brief: Brief; messages: SentMessage[]; names: Map<string, string>; started: Set<string>; all?: string | null;
+  },
 ): Conversations {
   const { entries, unreadable } = readEntries(dir);
   const onBrief = new Set(brief.workstreams.map((ws) => ws.id));
@@ -210,7 +238,7 @@ export function conversationsOf(
     const state = handled ? 'acted' : deliveredAt !== null ? 'received' : 'sent';
     add(id, {
       id: `m${n}`, at, from: 'user', kind: 'message', text: message.text,
-      ...(message.mode === 'plan' ? { isPlan: true } : { mode: message.mode }), ...(message.ticket && { ticket: message.ticket }),
+      ...(message.mode === 'plan' ? { isPlan: true } : message.size ? { size: message.size } : { mode: message.mode }), ...(message.ticket && { ticket: message.ticket }),
       ...(key && { key }), ...(message.attachments && { attachments: message.attachments }),
       state, since: Date.parse(state === 'received' ? deliveredAt! : at),
     });
@@ -227,12 +255,22 @@ export function conversationsOf(
   const offBrief: OffBrief[] = [];
   const saved: Conversations['saved'] = [];
   for (const [id, found] of lines) {
-    if (onBrief.has(id) || !found.some((line) => line.kind === 'message')) continue;
-    const mine = found.filter((line) => line.from === 'user');
-    if (!names.has(id) && mine.length && mine.every((line) => line.mode === 'later')) {
-      saved.push({ ...mine[0], workstream: id, answer: found.findLast((line) => line.from === 'ea')?.text ?? '' });
+    // What was folded into a workstream says nothing of whether that is an idea.
+    const own = new Set(messages.filter(({ message }) => message.workstream === id).map(({ n }) => `m${n}`));
+    const mine = found.filter((line) => own.has(line.id));
+    const asked = mine.filter((line) => line.size);
+    // A card that an EA made of an idea by itself is work, but the one of a draft leaves the idea where it was.
+    if (isIdea(mine) && !started.has(id) && (asked.length || !names.has(id))) {
+      const last = asked.at(-1);
+      const wish = onBrief.has(id) ? 'card' : last && waits(last) ? 'asked' : undefined;
+      saved.push({
+        ...mine[0], workstream: id, answer: found.findLast((line) => line.from === 'ea')?.text ?? '', asks: asked.length,
+        words: onBrief.has(id) ? [] : found.filter((line) => line.from === 'user' && line !== mine[0] && !line.size),
+        ...(wish && last && { wish, asked: Number(last.id.slice(1)) }),
+      });
       continue;
     }
+    if (onBrief.has(id) || !found.some((line) => line.kind === 'message')) continue;
     offBrief.push({
       id,
       name: names.get(id) ?? titleOf(found[0]),
@@ -241,12 +279,15 @@ export function conversationsOf(
     });
   }
   const folded = Object.fromEntries([...folds.keys()].filter((id) => resolve(id) !== id).map((id) => [id, resolve(id)]));
+  const ticketCards = new Set(brief.workstreams
+    .filter(({ id, status, tickets, tasks }) => status === 'done' && tickets?.length && !tasks.length && messages.some(({ message }) => message.workstream === id && message.size))
+    .map(({ id }) => id));
   const ticketWork = Object.fromEntries([
     ...messages.flatMap(({ message: { ticket, workstream } }) => (ticket ? [[ticket.id, resolve(workstream)]] : [])),
-    ...brief.workstreams.flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
+    ...brief.workstreams.filter(({ id }) => !ticketCards.has(id)).flatMap(({ id, tickets = [] }) => tickets.map((number) => [number, id])),
   ]);
   return {
-    of, offBrief, saved, folded, ticketWork, unreadable,
+    of, offBrief, saved, folded, ticketWork, ticketCards, unreadable,
     ids: new Set([
       ...onBrief, ...names.keys(), ...entries.map((e) => e.workstream), ...messages.map((m) => m.message.workstream),
     ]),

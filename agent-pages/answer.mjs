@@ -2,6 +2,7 @@
 // server changes it.
 // It uses no browser API, so Node can test it.
 import { isEdit } from './message.mjs';
+import { finalTicket, readTicket, writeTicket } from './new-ticket.mjs';
 
 const FIELDS = ['picked', 'notes', 'edit', 'unclear'];
 
@@ -18,15 +19,26 @@ const wordsOf = (item) =>
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
-/** The words of an item that the user can edit: the message of an action, or the comment that a question drafts for a ticket. */
-export const editable = (item) => item?.draft?.comment ?? item?.message;
+/** The one text of a draft or an approval: the comment for a ticket, or all of a new ticket. */
+export const draftText = (draft) => ('title' in draft ? writeTicket(draft).trimEnd() : draft.comment);
+
+/** The words of an item that the user can edit: the message of an action, or what a question drafts for Linear. */
+export const editable = (item) => (item?.draft ? draftText(item.draft) : item?.message);
+
+/** What Submit approves of a draft whose text he sees as `text`. */
+export function approvedText({ draft }, text) {
+  const ticket = 'title' in draft && readTicket(text);
+  return ticket ? draftText(finalTicket(ticket)) : text.trimEnd();
+}
 
 /** Whether `text` is an edit of an item. A comment goes out as it stands but for its end, so there each other space counts. */
 export const isEditOf = (item, text) =>
-  (item?.draft ? text.trim() !== '' && text.trimEnd() !== item.draft.comment : isEdit(item?.message, text));
+  (item?.draft ? text.trim() !== '' && text.trimEnd() !== editable(item) : isEdit(item?.message, text));
+
+const targetOf = (draft) => draft && (draft.ticket ?? 'a new one');
 
 /** Whether two items with one key are still one. A draft for another ticket is another item, which gets nothing of the old answer. */
-export const isSameItem = (a, b) => a?.kind === b?.kind && a?.item.draft?.ticket === b?.item.draft?.ticket;
+export const isSameItem = (a, b) => a?.kind === b?.kind && targetOf(a?.item.draft) === targetOf(b?.item.draft);
 
 /**
  * Whether Submit sends what is saved for an item. The reason for a veto that the user took back is no answer, and neither

@@ -226,7 +226,7 @@ export type Page = {
 
 /** The scripts a page may load. A request gets no other file of this folder, whatever path it names. */
 const SHARED_SCRIPTS = new Set([
-  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'ea/tickets.js', 'ea/ticket-state.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
+  'pages.js', 'ui.js', 'attention.js', 'message.mjs', 'answer.mjs', 'new-ticket.mjs', 'blank.mjs', 'settings.mjs', 'ea/conversation.js', 'ea/tickets.js', 'ea/ticket-state.mjs', 'vendor/preact.mjs', 'vendor/hooks.mjs', 'vendor/htm.mjs',
 ]);
 
 /** The stylesheets a page may load. */
