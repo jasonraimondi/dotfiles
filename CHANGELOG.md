@@ -4,7 +4,7 @@
 
 The circle "All" and the pages that showed the briefs, grills and Slack of all repositories together are gone. The first link in the bar now leads to the page at the bare address (`/`), which lists what is open in every repository. It also counts the blocked agents that work in no repository on that list.
 
-An old link or bookmark to "All" leads to that page. To open a repository directly, bookmark its own page. Notifications now come from all repositories, whichever page is open.
+An old link or bookmark to "All" leads to that page. To open a repository directly, bookmark its own page. Notifications now come from all repositories while Briefs, Grills or Slack of any of them is open in a tab. The settings and the page at `/` send none.
 
 ## 2026-12-30: Slack on the agent pages is set for each repository
 

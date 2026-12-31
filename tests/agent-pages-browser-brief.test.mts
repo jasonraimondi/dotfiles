@@ -1684,6 +1684,30 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => page.texts('.headline'), ['Absent.']);
   });
 
+  test('a new item notifies once when a push without news comes before the page has loaded it', async (t) => {
+    const pages = await startPages(t);
+    const push = (headline: string, ...ids: string[]) =>
+      pages.brief('twice', workstream('a', { headline, actions: ids.map((id) => ({ id, text: `Do ${id}.` })) }));
+    const page = await browser.page(t, await push('One.'), { before: () => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      (window as any).__sent = [];
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(_title: string, { body }: { body: string }) { (window as any).__sent.push(body); }
+        close() {}
+      };
+    } });
+    await page.idle();
+    const view = page.fault('api/view', 'hold');
+    await push('Two.', 'new');
+    await view.hit();
+    await push('Three.', 'new');
+    view.end();
+    await until(() => page.texts('.headline'), ['Three.']);
+    await sleep(1_500);
+    assert.deepEqual(await page.eval(() => (window as any).__sent), ['1 item in a.']);
+  });
+
   test('a push that comes between a move to another workstream and its hashchange does not undo the move', async (t) => {
     const pages = await startPages(t);
     const push = (headline: string) => pages.brief('moves', workstream('a', { headline }), workstream('b', { ...decision, headline }));

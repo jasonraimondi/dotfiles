@@ -75,6 +75,7 @@
   </section>
   <section aria-labelledby="slack-heading">
     <h2 id="slack-heading">Slack</h2>
+    <p id="slack-where" class="about" hidden>Slack can be set only for a repository that has a brief or grill on these pages. Open one from <a href="/">the list of all</a>, then its settings.</p>
     <label class="option">Show who waits on me here <input id="slack" type="checkbox" role="switch" aria-disabled="true" aria-describedby="slack-about"></label>
     <p id="slack-about" class="about">For this repository, on every device. It adds the tab Slack, with the same list in every repository that has this on. When you press “Check now” there, Claude reads your mentions, direct messages and threads of the last 7 days, so their text goes to Anthropic. The pages only read Slack.</p>
     <div class="problem"><p id="slack-problem" role="status"></p></div>
@@ -106,7 +107,7 @@ function draw() {
   // Not `disabled`, which would take the focus away from a user who has just been refused.
   notifications.setAttribute('aria-disabled', String(state in ABOUT));
   const about = document.querySelector('#notifications-about');
-  about.textContent = ABOUT[state] ?? 'For all repositories, while any of these pages is open. They say when new items wait on you on Grills or Briefs, when your EA replies, when a grill is finished, and when an agent is blocked.';
+  about.textContent = ABOUT[state] ?? 'For all repositories, while Briefs, Grills or Slack of any of them is open in a tab. These settings and the list of all open briefs and grills send none. They say when new items wait on you on Grills or Briefs, when your EA replies, when a grill is finished, and when an agent is blocked.';
 }
 
 document.querySelector('#theme').addEventListener('change', (e) => chooseScheme(e.target.value));
@@ -167,8 +168,10 @@ function serverSwitch(id, api, onShow = () => {}) {
 }
 // Whether the server ends the old session of an EA by itself.
 const loadCloseOld = serverSwitch('close-old', './ea/api/close-old');
-const loadSlack = serverSwitch('slack', './slack/api/on', ({ name }) => {
-  document.querySelector('#slack-heading').textContent = `Slack for ${name}`;
+const loadSlack = serverSwitch('slack', './slack/api/on', ({ name, links }) => {
+  document.querySelector('#slack-heading').textContent = name ? `Slack for ${name}` : 'Slack';
+  document.querySelector('#slack-where').hidden = Boolean(links.choose);
+  document.querySelector('.option:has(#slack)').hidden = document.querySelector('#slack-about').hidden = !links.choose;
 });
 
 // What the server knows of Linear for this tenant. Unlike the settings above, it counts on every device.
@@ -247,6 +250,9 @@ function pick(team, isPicked) {
 
 function Linear() {
   if (!linear) return html`<h2 id="linear-heading">Linear</h2><p class="about">${linearError || 'Loading…'}</p>`;
+  if (!linear.links.choose) {
+    return html`<h2 id="linear-heading">Linear</h2><p class="about">Linear can be set only for a repository that has a brief or grill on these pages. Open one from <a href="/">the list of all</a>, then its settings.</p>`;
+  }
   const { name, on, teams, hasTeams, problem } = linear;
   const needsKey = problem?.kind === 'refused' || problem?.kind === 'unreadable';
   const isStuck = needsKey && !on;

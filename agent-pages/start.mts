@@ -182,6 +182,15 @@ const HEADERS = {
   ].join('; '),
 };
 
+/**
+ * Sends a browser on to `/` from a page of this server. After a click on another website, a redirect would still count as
+ * a request of that website, and the browser would leave out the cookie, which is `SameSite=Strict`.
+ */
+export function sendToStartPage(res: ServerResponse): void {
+  res.writeHead(200, HEADERS);
+  res.end('<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=/"><title>Open briefs and grills</title><a href="/">Open briefs and grills</a></html>');
+}
+
 /** The page at `/`: a link to each open brief and grill of every tenant, and nothing to answer. */
 export function sendStartPage(res: ServerResponse, pages: Page[], root: string, blockedIn: BlockedIn): void {
   const tenants = groups(pages.flatMap((page) => page.openItems(root)), blockedIn);

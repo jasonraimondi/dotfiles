@@ -1947,10 +1947,12 @@ const overallDraft = autosave({
 });
 
 /** The server tells each open page of this too, with the same id. This page also learns of what came while it had no connection. */
-function notify(fresh, count) {
+function notify(before, fresh, count) {
   if (count === 0) return;
+  // The server names the news after the brief that brought it, which a later one can have replaced before this page loads.
+  const broughtBy = view.newsIn > before.n ? view.newsIn : view.n;
   notifyOnce(
-    `brief:${deskChannel}:${view.n}`, `${view.title}: waiting on you`,
+    `brief:${deskChannel}:${broughtBy}`, `${view.title}: waiting on you`,
     { body: `${plural(count, 'item', 'items')} in ${fresh.map((ws) => ws.name).join(', ')}.`, tag: `brief:${deskChannel}` },
     { isSeen: !document.hidden && fresh.some((ws) => ws.id === current), onClick: () => { location.hash = encodeURIComponent(fresh[0].id); } },
   );
@@ -2083,7 +2085,7 @@ function show(next, asked) {
   releaseList?.();
   release();
   if (before === null) returnToPlace();
-  if (before !== null && next.n > before.n) notify(fresh, freshCount);
+  if (before !== null && next.n > before.n) notify(before, fresh, freshCount);
   tellReplies(before !== null);
 }
 

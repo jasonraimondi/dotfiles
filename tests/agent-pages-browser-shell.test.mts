@@ -9,7 +9,7 @@ import { dirId } from '../agent-pages/store.mts';
 import { tenantPath } from '../agent-pages/tenant.mts';
 import { fakeLinear, SHOP, turnOn } from './fake-linear.mts';
 import {
-  action, type Browser, caret, chrome, decision, focused, guard, installIn, NOTES, type Page, pasteFile, questions, settled, startBrowser,
+  action, type Browser, caret, chrome, decision, focused, guard, installIn, linkOnOtherSite, NOTES, type Page, pasteFile, questions, settled, startBrowser,
   startPages, terminal, threeTenantBriefs, until, workstream,
 } from './page-harness.mts';
 
@@ -735,6 +735,39 @@ describe('what all pages share in a browser', { concurrency: 4, skip: !chrome &&
     for (const tab of [atlas, shop, grills]) await tab.eval(() => (window as any).__sent.find((n: { title: string }) => n.title === 'blog-grill: your turn')?.onclick());
     const { pathname, hash } = new URL(blog);
     await until(async () => (await Promise.all([atlas, shop, grills].map((tab) => tab.eval(() => location.pathname + location.hash).catch(() => '')))).includes(pathname + hash), true);
+  });
+
+  test('the only tab tells the news also when it leaves its page just after it heard of them', async (t) => {
+    const pages = await startPages(t);
+    const page = await browser.page(t, await pages.round('one', questions('a')), { before: () => {
+      (window as any).Notification = class {
+        static permission = 'granted';
+        constructor(title: string) { localStorage.setItem('sent', `${localStorage.getItem('sent') ?? ''}${title}. `); }
+        close() {}
+      };
+      const Source = window.EventSource;
+      window.EventSource = class extends Source {
+        constructor(url: string | URL) {
+          super(url);
+          this.addEventListener('update', ({ data }) => {
+            // Not to a page of the server, which could make good what is lost here, or to `/`, which answers late.
+            if (JSON.parse(data).channel === 'notice') setTimeout(() => { location.href = '/elsewhere'; }, 300);
+          });
+        }
+      };
+    } });
+    await pages.round('two', questions('b'));
+    await page.until(() => location.pathname, '/elsewhere');
+    await sleep(1_500);
+    assert.equal(await page.eval(() => localStorage.getItem('sent')), 'two: your turn. ');
+  });
+
+  test('an old link on another website leads to the page at the bare address', async (t) => {
+    const pages = await startPages(t);
+    const url = await pages.brief('home', workstream('api', decision));
+    const page = await browser.page(t, await linkOnOtherSite(t, new URL('../../../../', url).href), { waitForEventSource: false });
+    await page.click('a');
+    await page.until(() => [location.pathname, document.querySelector('h1')?.textContent], ['/', 'Open briefs and grills']);
   });
 
   test('the first link of the bar leads to the page at the bare address', async (t) => {

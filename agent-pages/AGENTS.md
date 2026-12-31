@@ -50,7 +50,7 @@ The server serves only the scripts in `SHARED_SCRIPTS` of `server.mts`, so a new
 
 All pages share one server, one token and `~/.cache/grill-page/`. Each session and desk belongs to a tenant, the main checkout of the repository its agent ran in (`tenant.mts`), and keeps the tenant of its first push. The server strips `t/<tenant>/` after the token before it routes, so a page's relative URLs keep its tenant. A page lists only what `Request.tenant` owns, and builds each link to an item from `Site.root` and that item's own tenant. What an older version saved without a tenant has the key `no-tenant`.
 
-No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it redirects to `/` and sets the cookie, because old links and bookmarks lead there.
+No page shows several tenants together but `/`. An address without a tenant is for the commands of an agent, the stream and the shared files. Asked for a page, it sets the cookie and answers with a page that leads to `/`, because old links and bookmarks lead there. It is no redirect, which would lose the `SameSite=Strict` cookie after a click on another website.
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
@@ -68,7 +68,7 @@ The server tells open tabs of changed page files with the next keepalive or stre
 
 ## Notifications
 
-Any open page tells the user of the news of every tenant. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together.
+Each open Briefs, Grills or Slack page tells the user of the news of every tenant. The settings and `/` have no stream, so they tell of nothing. A route that has news calls `Tabs.notify()`, whose `Notice` reaches each tab through the stream, and `connectEvents` passes it to `notifyOnce` of `ui.js`. That shows it in one tab of the browser, whichever takes the lock for its `id` first, and in none when a tab says that the user sees it there. So the other tabs wait a second. The only tab does not, because its news would be lost if it left its page meanwhile. Blocked agents come the same way from `attention.js`. The page of a brief also finds new items and replies by itself when it loads the brief, because a notice that is sent while it has no connection is lost: it makes the same `id` as the server, so change both together. A later brief can replace the one that brought the news before the page loads it, so the view names that one as `newsIn`.
 
 ## Blocked and working agents
 

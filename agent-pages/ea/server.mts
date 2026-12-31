@@ -774,6 +774,9 @@ function parseHandled(dir: string, value: unknown): number[] {
   return value;
 }
 
+/** The number of the last brief of each desk that brought news, by which a page names the same news that it finds by itself. */
+const newsIn = new Map<string, number>();
+
 /** Tells the user which items of a new brief wait on him and are new or say something else than before. */
 function notifyOfItems(
   tabs: Tabs,
@@ -790,6 +793,7 @@ function notifyOfItems(
     })
     .filter(({ count }) => count > 0);
   if (!fresh.length) return;
+  newsIn.set(id, n);
   const count = fresh.reduce((sum, ws) => sum + ws.count, 0);
   tabs.notify({
     id: `brief:${id}:${n}`,
@@ -1507,6 +1511,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   const overallAttachments = attachmentsFor(desk, '', desk.notes).map((a) => attachmentView(a, at));
   return {
     n: current.n,
+    newsIn: newsIn.get(id),
     ...current.brief,
     notes: desk.notes,
     ...(overallAttachments.length && { attachments: overallAttachments }),

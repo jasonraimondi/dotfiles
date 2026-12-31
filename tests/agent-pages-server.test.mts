@@ -821,7 +821,12 @@ test('an old address without a tenant leads to the page at `/`, and lets the bro
   const accept = 'text/html';
   for (const path of ['', 'settings', 'ea/', 'slack/', desk.slice(new URL('../../', desk).href.length), 'inbox/']) {
     const res = await fetch(root + path, { redirect: 'manual', headers: { accept } });
-    assert.deepEqual([res.status, res.headers.get('location')], [302, '/'], path);
+    // A redirect would lose the cookie after a click on another website.
+    assert.equal(res.status, 200, path);
+    const text = await res.text();
+    assert.match(text, /<meta http-equiv="refresh" content="0;url=\/">/, path);
+    assert.doesNotMatch(text, new RegExp(new URL(root).pathname.split('/')[1]), 'the token');
+    assert.match(res.headers.get('set-cookie')!, /; SameSite=Strict/);
     const cookie = res.headers.get('set-cookie')!.split(';')[0];
     assert.match(await (await fetch(new URL('/', root), { headers: { cookie } })).text(), /<h1>Open briefs and grills/, path);
   }
@@ -869,6 +874,9 @@ test('every open tab hears once of each round, finished grill, new item and repl
   await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate', 'Another gate?')] }), workstream('web', { questions: [ask('a'), ask('b')] }));
   assert.deepEqual(await told(1), { title: 'blog-desk: waiting on you', body: '3 items in api, web.', path: at, parts: ['api', 'web'] });
   assert.equal(notices[0].id, `brief:${id}:3`, 'the page of the brief makes the same id');
+  await pages.briefIn('/projects/blog', 'blog-desk', workstream('api', { questions: [ask('gate', 'Another gate?')], headline: 'Nothing new.' }), workstream('web', { questions: [ask('a'), ask('b')] }));
+  const { n, newsIn } = await (await fetch(`${desk}api/view`)).json();
+  assert.deepEqual([n, newsIn], [4, 3]);
 
   await pages.write('blog-desk', { kind: 'progress', workstream: 'web', text: 'Working' });
   await pages.write('blog-desk', { kind: 'message', workstream: 'web', text: 'A secret line' });

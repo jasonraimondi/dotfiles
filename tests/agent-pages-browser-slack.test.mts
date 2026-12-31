@@ -116,6 +116,18 @@ describe('the Slack page', { concurrency: 4, skip: !chrome && !process.env.CI &&
     assert.equal(await page.eval(() => document.querySelector('#slack')!.getAttribute('aria-disabled')), 'true');
   });
 
+  test('the settings where no repository is listed say where Slack and Linear can be set, and show no switch for them', async (t) => {
+    const { root } = await setUp(t);
+    for (const key of ['no-tenant', 'gone-123456']) {
+      const page = await openSettings(t, `${root}t/${key}/`);
+      await until(async () => (await page.texts('#slack-where, #linear .about')).map((text) => text.replace(/^\w+/, '')), Array(2).fill(
+        ' can be set only for a repository that has a brief or grill on these pages. Open one from the list of all, then its settings.',
+      ));
+      assert.deepEqual(await page.eval(() => [...document.querySelectorAll('[role=switch]')].filter((e) => e.checkVisibility()).map((e) => e.id)), ['notifications', 'close-old']);
+      assert.deepEqual(await page.texts('.problem p'), ['', '']);
+    }
+  });
+
   test('"Check now" shows who waits on every open device, with one process', async (t) => {
     const { claude, open } = await setUp(t);
     const [page, phone] = [await open(), await open({ width: 390, touch: true })];

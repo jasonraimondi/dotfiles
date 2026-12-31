@@ -12,7 +12,7 @@ import { repositoryLinks } from './github.mts';
 import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { Linear } from './linear.mts';
-import { isKnownDevice, rememberDevice, sendStartPage } from './start.mts';
+import { isKnownDevice, rememberDevice, sendStartPage, sendToStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
 import { keyPath, nameOfKey, tenantKey, tenantName } from './tenant.mts';
@@ -316,8 +316,7 @@ export async function serve(pages: Page[]): Promise<void> {
     // Such an address is an old link to the pages that showed every tenant.
     if (tenant === null && req.method === 'GET' && (rest === 'settings' || /(^|\/)$/.test(rest))) {
       rememberDevice(req, res, token);
-      res.writeHead(302, { location: '/', 'cache-control': 'no-store' });
-      return res.end();
+      return sendToStartPage(res);
     }
     // A proxy on this machine connects from loopback for every device it serves.
     const proxied =
@@ -403,6 +402,8 @@ export async function serve(pages: Page[]): Promise<void> {
     }
     if (rest === 'api/linear' || rest.startsWith('api/linear/')) {
       const owner = allTenants().find((t) => tenantKey(t) === tenant);
+      // Without a link the settings say where the user can choose.
+      if (!owner && tenant !== null && req.method === 'GET' && rest === 'api/linear') return sendJson(res, { links: {} });
       if (!owner) throw new HttpError(404, 'no such tenant');
       const key = tenantKey(owner);
       switch (`${req.method} ${rest}`) {

@@ -648,6 +648,7 @@ describe('Linear on the server', { concurrency: 4 }, () => {
     assert.equal((await get(`${all}api/linear`)).status, 404);
     assert.equal((await post(`${all}api/linear`, { on: true })).status, 404);
     assert.equal((await post(`${all}t/gone-123456/api/linear`, { on: true })).status, 404);
+    assert.deepEqual((await get(`${all}t/gone-123456/api/linear`)).body, { links: {} });
   });
 
   test('a tenant without a brief has the tickets too, and no list of tenants or start page tells of them', async (t) => {

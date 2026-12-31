@@ -170,6 +170,8 @@ async function handle({ req, res, path, tenant, site }: Parameters<Page['handle'
     case 'GET api/on':
     case 'POST api/on': {
       const owner = site.tenants().find((t) => tenantKey(t) === tenant);
+      // Without a link the settings say where the user can choose.
+      if (!owner && req.method === 'GET') return sendJson(res, { links: {} });
       if (!owner) throw new HttpError(404, 'no such tenant');
       const key = tenantKey(owner);
       if (req.method === 'POST') {

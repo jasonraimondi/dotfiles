@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
@@ -15,6 +17,14 @@ const TIMEOUT_MS = 15_000;
 // The first start of Chrome on a fresh runner has taken up to 20 seconds.
 const BROWSER_START_MS = 60_000;
 const POLL_MS = 15;
+
+/** Serves a page with a link to `href` at `localhost`, which a browser takes for another website than `127.0.0.1`. */
+export async function linkOnOtherSite(t: TestContext, href: string): Promise<string> {
+  const site = createServer((_, res) => res.writeHead(200, { 'content-type': 'text/html' }).end(`<main><a class="round" href="${href}">An old link</a></main>`));
+  await new Promise<void>((done) => { site.listen(0, '127.0.0.1', done); });
+  t.after(() => { site.close(); site.closeAllConnections(); });
+  return `http://localhost:${(site.address() as AddressInfo).port}/`;
+}
 
 /** The browser the tests drive, or undefined on a machine that has none. */
 export const chrome = [

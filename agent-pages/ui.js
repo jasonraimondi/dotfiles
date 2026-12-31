@@ -305,13 +305,24 @@ const SEEN_MS = 1_000;
 /** By then every tab sees what another one wrote to `localStorage`, which can take a moment. */
 const STORED_MS = 5_000;
 
+/** The path of the event stream, which every tab shares, whatever tenant it shows. */
+const STREAM_PATH = new URL('stream', import.meta.url).pathname.replace(/\/t\/[^/]+\//, '/');
+const STREAM_LOCK = `agent-pages-sse-lock:${STREAM_PATH}`;
+
+/** Every connected tab holds the lock of the stream or waits for it. */
+async function isOnlyTab() {
+  const { held, pending } = await navigator.locks.query();
+  return [...held, ...pending].filter(({ name }) => name === STREAM_LOCK).length <= 1;
+}
+
 /**
  * Shows a browser notification when the user has turned them on. Each tab of the browser learns of the event, and the
- * first one to get here tells him, or none when one of them says that he sees it there.
+ * first one to get here tells him, or none when one of them says that he sees it there. The only tab does not wait for
+ * others, because the news would be lost if it left its page meanwhile.
  */
 export async function notifyOnce(event, title, options, { isSeen = false, onClick } = {}) {
   if (notificationState() !== 'on') return;
-  if (!isSeen) await new Promise((done) => { setTimeout(done, SEEN_MS); });
+  if (!isSeen && !await isOnlyTab()) await new Promise((done) => { setTimeout(done, SEEN_MS); });
   navigator.locks.request(`agent-pages-notify:${event}`, { ifAvailable: true }, (lock) => {
     if (!lock) return;
     if (localStorage.getItem(NOTIFIED + event)) return;
@@ -723,11 +734,8 @@ const isTyping = () => document.activeElement?.matches('textarea:not(:read-only)
  * user sees, as the hash names it.
  */
 export function connectEvents({ channel, current, onOpen, onLinks, onMessage, onStatus, onUpdate, onWake, isDirty }) {
-  const root = new URL('stream', import.meta.url);
-  root.pathname = root.pathname.replace(/\/t\/[^/]+\//, '/');
-  const streamUrl = root.href;
-  const bcName = `agent-pages-sse:${root.pathname}`;
-  const lockName = `agent-pages-sse-lock:${root.pathname}`;
+  const streamUrl = new URL(STREAM_PATH, import.meta.url).href;
+  const bcName = `agent-pages-sse:${STREAM_PATH}`;
   const tabId = Math.random().toString(36).slice(2);
 
   let status = navigator.onLine ? 'connecting' : 'offline';
@@ -884,7 +892,7 @@ export function connectEvents({ channel, current, onOpen, onLinks, onMessage, on
     if (navigator.locks?.request) {
       if (!lockRequested) {
         lockRequested = true;
-        navigator.locks.request(lockName, () => new Promise((resolve) => {
+        navigator.locks.request(STREAM_LOCK, () => new Promise((resolve) => {
           if (unloading) return resolve();
           releaseLock = resolve;
           isLeader = true;

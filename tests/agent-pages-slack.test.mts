@@ -643,6 +643,7 @@ test('each tenant has its own choice, and only one that has it on gets the list 
   assert.equal((await send(`${atlas}slack/api/check`, {})).status, 409);
   for (const path of ['view', 'on']) assert.equal((await send(`${root}slack/api/${path}`)).status, 404, `${path} without a tenant`);
   for (const base of [root, `${root}t/nobody-000000/`]) assert.equal((await send(`${base}slack/api/on`, { on: true })).status, 404);
+  assert.deepEqual((await send(`${root}t/nobody-000000/slack/api/on`)).body, { links: {} });
   await send(`${atlas}slack/api/on`, { on: true });
   assert.deepEqual((await send(`${atlas}slack/api/view`)).body.seen, (await view()).seen, 'the same list, without a look');
   assert.equal(claude.starts().length, 1);
