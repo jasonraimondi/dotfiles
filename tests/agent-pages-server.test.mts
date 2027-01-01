@@ -641,7 +641,7 @@ test('a launcher uses the global Node in place of the one a folder pins, and the
   *) exit 1 ;;
 esac`);
   const help = async (name: string, folder: string) => (await promisify(execFile)(
-    join(import.meta.dirname, '..', 'bin', name), ['--help'],
+    join(import.meta.dirname, 'bin', name), ['--help'],
     { cwd: scratch, env: { ...process.env, PATH: `${join(scratch, folder)}:/usr/bin:/bin` } },
   )).stdout;
   for (const name of ['ea-page', 'grill-page']) {

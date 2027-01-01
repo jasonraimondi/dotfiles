@@ -3,6 +3,7 @@
   lib,
   pkgs,
   checkout,
+  agentPages,
   ...
 }:
 let
@@ -18,11 +19,21 @@ let
   # Skills written or synced in this repository link straight to the checkout,
   # so an edit is live. The checkout is listed rather than the flake source so
   # that a new skill is linked before it is staged in git.
-  live =
-    package:
-    lib.genAttrs (skillsIn "${checkout}/skills/${package}") (
-      name: config.lib.file.mkOutOfStoreSymlink "${checkout}/skills/${package}/${name}"
+  liveIn =
+    directory:
+    lib.genAttrs (skillsIn directory) (
+      name: config.lib.file.mkOutOfStoreSymlink "${directory}/${name}"
     );
+  live = package: removeAttrs (liveIn "${checkout}/skills/${package}") frozen;
+
+  # The copies here are frozen and serve only the tests of agent-pages/. The
+  # live ones are in the checkout of the agent pages.
+  frozen = [
+    "ea"
+    "ea-page"
+    "grill-page"
+  ];
+  agentPagesSkills = "${agentPages}/skills/personal";
 
   # Third-party skills are copied into the Nix store with their invocation
   # policy applied there, which leaves the tracked SKILL.md files untouched.
@@ -44,6 +55,7 @@ let
     lib.genAttrs (skillsIn source) (name: "${patched}/${name}");
 
   packages = map live config.dotfiles.liveSkillPackages ++ [
+    (lib.optionalAttrs (builtins.pathExists agentPagesSkills) (liveIn agentPagesSkills))
     (withPolicy "disable" "vendor")
     (withPolicy "auto" "vendor-auto")
   ];

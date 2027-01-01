@@ -1322,7 +1322,7 @@ test('a submitted round is unread after 5 seconds, until the command in the mess
   assert.deepEqual(await (await call('api/tenants')).json(), numbers);
 
   const command = message.split('\n').find((line: string) => line.startsWith('grill-page '));
-  const PATH = `${join(import.meta.dirname, '..', 'bin')}:${process.env.PATH}`;
+  const PATH = `${join(import.meta.dirname, 'bin')}:${process.env.PATH}`;
   const printed = execFileSync('sh', ['-c', command], { env: { ...env, PATH }, encoding: 'utf8' });
   assert.equal(JSON.parse(printed).answers[0].notes, 'a secret note');
   assert.equal(await grill.unread(), null);

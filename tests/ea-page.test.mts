@@ -1476,7 +1476,7 @@ test('a submission is unread after 5 seconds, until the command in the message r
   assert.deepEqual(await (await fetch(new URL('../../api/pages', url))).json(), tabNumbers);
 
   const command = message.split('\n').find((line: string) => line.startsWith('ea-page '));
-  const PATH = `${join(pages, '..', 'bin')}:${process.env.PATH}`;
+  const PATH = `${join(import.meta.dirname, 'bin')}:${process.env.PATH}`;
   const printed = execFileSync('sh', ['-c', command], { env: { ...env, PATH }, encoding: 'utf8' });
   assert.equal(JSON.parse(printed).workstreams[0].answers[0].notes, 'a secret note');
   assert.equal(await unread(url), null);

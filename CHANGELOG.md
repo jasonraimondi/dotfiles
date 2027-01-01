@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-31: the agent pages move to a repository of their own
+
+`ea-page`, `grill-page`, the skills `ea`, `ea-page` and `grill-page`, and the Claude Code hook of the agent pages now come from a checkout of [agent-pages](https://github.com/jasonraimondi/agent-pages) at `~/Code/jason/agent-pages`. Without it, the two commands stop and print how to get it, and `setup-home.sh` warns and links neither the skills nor the hook. The copy in `agent-pages/` is frozen and goes soon.
+
+`merge-and-install` now takes the repository first: `merge-and-install dotfiles 190` or `merge-and-install agent-pages 3`. It refuses a number alone.
+
+On each machine, after the pull, from the checkout of the dotfiles:
+
+```bash
+git clone https://github.com/jasonraimondi/agent-pages.git ~/Code/jason/agent-pages
+bash ~/Code/jason/agent-pages/agent-pages/install.sh
+bash setup-home.sh
+```
+
+A running server keeps running the old copy. Run `ea-page stop`, then `ea-page open` with a folder that `ea-page list` names.
+
 ## 2026-12-31: the key of your own Slack app moves to the `Agents` vault
 
 The agent pages now read `SLACK_USER_TOKEN` from `Agents/dotfiles` through the service account, without Touch ID, and no longer from the item `agent-pages` in `Private`. `secret --touch-id` is gone. New rules in `claude/settings.json` refuse this one name to Claude Code, and `op item get dotfiles`, which shows every key of the item. A script gets around them, and Pi and `agy` do not have them.

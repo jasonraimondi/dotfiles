@@ -17,13 +17,15 @@ nix flake update nixpkgs         # Upgrade the command-line tools; apply with ba
 nix flake update prezto          # Move another pinned dependency (prezto, dracula-vim, home-manager)
 ```
 
-Every shell script with a test has it in `tests/`, run with `bash tests/NAME`. The commands for the agent pages are in `agent-pages/AGENTS.md`.
+Every shell script with a test has it in `tests/`, run with `bash tests/NAME`.
 
 ## Architecture
 
 ### Agent Pages
 
-`agent-pages/` serves the local pages where agents put things in front of the user (`ea-page`, `grill-page`). Read `agent-pages/AGENTS.md` before you change anything in it, its tests (`tests/agent-pages-*`, `tests/ea-*`, `tests/grill-*`) or `claude/hooks/agent-pages-attention.sh`: it holds the rules on secrets, the token, and starting and ending agents.
+The local pages where agents put things in front of the user (`ea-page`, `grill-page`) have a repository of their own, checked out at `~/Code/jason/agent-pages`. Change the pages, their tests, the skills `ea`, `ea-page` and `grill-page`, and the hook `agent-pages-attention.sh` there. The copies here are frozen: `agent-pages/`, `tests/agent-pages-*`, `tests/ea-*`, `tests/grill-*`, those three folders in `skills/personal/`, and `claude/hooks/agent-pages-attention.sh`.
+
+This repository runs and links that checkout: `bin/ea-page` and `bin/grill-page` call its commands, `nix/skills.nix` links its skills, and `nix/desktop/links.nix` links its hook. Without the checkout, `setup-home.sh` warns and leaves the skills and the hook out. `merge-and-install dotfiles|agent-pages PR_NUMBER` merges and installs a pull request of either repository.
 
 ### Profiles
 
@@ -90,7 +92,7 @@ Homebrew is macOS only: on Linux `setup.sh` skips it, the system preferences and
 
 prezto and the vim dracula theme are flake inputs, pinned by commit in `flake.lock`.
 
-The root `package.json` holds exact versions. `devDependencies` has the type checker, the Preact and htm that `agent-pages/vendor/` copies, and the Playwright that runs the WebKit tests. `dependencies` has the package that the agent pages import when they run, `zod`: `agent-pages/install.sh` installs it alone, which `merge-and-install` and `setup.sh` run. `.npmrc` turns install scripts off and skips versions younger than a week.
+The root `package.json` holds exact versions. `devDependencies` has the type checker, the Preact and htm that `agent-pages/vendor/` copies, and the Playwright that runs the WebKit tests. `dependencies` has the package that the agent pages import when they run, `zod`: `agent-pages/install.sh` installs it alone, which `merge-and-install dotfiles` runs while the frozen copy is here. `.npmrc` turns install scripts off and skips versions younger than a week.
 
 ## Conventions
 
