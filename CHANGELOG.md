@@ -1,5 +1,11 @@
 # Changelog
 
+## 2027-01-01: the old copy of the agent pages is gone
+
+`agent-pages/`, its tests, its skills and its hook left this repository, with `package.json`, `package-lock.json`, `tsconfig.json` and `.npmrc`. The agent pages run only from `~/Code/jason/agent-pages`.
+
+A machine that took the steps of the entry below needs nothing more. On any other machine, take them first: a server that still runs the old copy shows empty pages once its files are gone. The folder `node_modules/` at the root of this checkout has no use now and can be deleted.
+
 ## 2026-12-31: the agent pages move to a repository of their own
 
 `ea-page`, `grill-page`, the skills `ea`, `ea-page` and `grill-page`, and the Claude Code hook of the agent pages now come from a checkout of [agent-pages](https://github.com/jasonraimondi/agent-pages) at `~/Code/jason/agent-pages`. Without it, the two commands stop and print how to get it, and `setup-home.sh` warns and links neither the skills nor the hook. The copy in `agent-pages/` is frozen and goes soon.

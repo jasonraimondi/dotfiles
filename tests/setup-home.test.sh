@@ -96,17 +96,11 @@ assert_agent_pages_missing() {
 }
 
 run_agent_pages_case() {
-  local src home name
+  local src home
   src="$(new_dir)"
   home="$(new_dir)"
   make_fixture "$src"
   make_agent_pages "$home/Code/jason/agent-pages"
-  # The frozen copies.
-  for name in ea ea-page grill-page; do
-    write_skill "$src/skills/personal/$name"
-  done
-  mkdir "$src/claude/hooks"
-  touch "$src/claude/hooks/agent-pages-attention.sh"
 
   echo "case: the skills and the hook of the agent pages come from their own checkout"
   setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
