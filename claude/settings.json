@@ -63,7 +63,20 @@
       "Bash(pnpm exec igrp force-deploy *)",
       "Bash(pnpm exec igrp infra-deploy *)",
       "Bash(pnpm exec igrp push *)",
-      "Bash(pnpm igfe-deploy *)"
+      "Bash(pnpm igfe-deploy *)",
+      "mcp__claude_ai_Slack__slack_add_list_comment",
+      "mcp__claude_ai_Slack__slack_add_list_record",
+      "mcp__claude_ai_Slack__slack_add_reaction",
+      "mcp__claude_ai_Slack__slack_complete_file_upload",
+      "mcp__claude_ai_Slack__slack_create_canvas",
+      "mcp__claude_ai_Slack__slack_create_conversation",
+      "mcp__claude_ai_Slack__slack_create_list",
+      "mcp__claude_ai_Slack__slack_schedule_message",
+      "mcp__claude_ai_Slack__slack_send_message",
+      "mcp__claude_ai_Slack__slack_update_canvas",
+      "mcp__claude_ai_Slack__slack_update_list",
+      "mcp__claude_ai_Slack__slack_update_list_comment",
+      "mcp__claude_ai_Slack__slack_update_list_record"
     ],
     "defaultMode": "auto"
   },
