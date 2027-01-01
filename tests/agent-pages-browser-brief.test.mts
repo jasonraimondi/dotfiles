@@ -2242,7 +2242,7 @@ describe('what a brief shows in a browser', { concurrency: 4, skip: !chrome && !
     await until(() => summary(page), ['Your tickets (5)']);
     assert.deepEqual(await rows(page), [
       'SHOP-88 Let shoppers pay without an account In Progress High',
-      'SHOP-131 Loyalty points: show the balance in the checkout Todo High Due Jan 9, 2027',
+      'SHOP-131 Loyalty points: show the balance in the checkout Todo High Due Jan 9, 2099',
       'SHOP-140 Sold-out plants still show “Add to cart” Triage Urgent',
       'WARE-17 Packing list prints the wrong pot size Backlog',
       'SHOP-9 <img src=x onerror="document.title=1"> **bold** Todo',

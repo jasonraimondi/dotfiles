@@ -21,7 +21,7 @@ import { HttpError } from '../http.mts';
 import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
-import { hasNotebook, readTickets, STATES } from '../local-tickets.mts';
+import { hasNotebook, readTickets, SAME, STATES } from '../local-tickets.mts';
 import { defaultPlace, type Place } from '../linear.mts';
 import { briefWarnings, parseBrief, unbegunTickets } from './brief.mts';
 import { readEntries } from './conversation.mts';
@@ -45,7 +45,9 @@ import {
   requireSubmission,
   takeApproval,
   tenantOfDesk,
+  ticketsInWork,
 } from './server.mts';
+import { claimClosedTickets, hasClosedTicketNews } from './closed-tickets.mts';
 import { claimStars, hasStarNews, noteStarsSaid } from './stars.mts';
 import { shellQuote } from '../unread.mts';
 import { acquireWaiter, liveWaiters, requireTerminal, stopWaiters } from '../waiter.mts';
@@ -107,9 +109,12 @@ const USAGE = `usage:
       is safe. --here is for a repository whose tickets go elsewhere, when his
       own words ask for one on this Mac. --not-in-linear is for an idea on which a
       create in Linear began, when none came of it: a refusal says how to look.
-  ea-page move-ticket <dir> <number> <state> ["<line>"]
+  ea-page move-ticket <dir> <number> <state> ["<line>"] [--he-asked]
       Set the state of a ticket on this Mac: ${STATES.map((state) => `"${state}"`).join(', ')}.
-      <line> goes into its history, also when the state stays.
+      <line> goes into its history. To add only a line, give "${SAME}" as the
+      state, because the one that you know can be an old one. A ticket that the
+      user closed on the page gets another state only with --he-asked, for when
+      his own words since then ask for that state.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -120,7 +125,8 @@ const USAGE = `usage:
       It can also print a "close" request, only in a session that the page
       started, after a day without work. It prints "parallel" when the user turned
       "Work in parallel" on or off, and "stars" when he starred cards or took
-      stars away. And it can print a "handover" request to
+      stars away. It prints "tickets" when he closed a ticket on this Mac whose
+      work is open on the brief, or took that back. And it can print a "handover" request to
       an EA whose memory is full, or the outcome of its handover. For the fresh
       EA of a handover, the first wait takes the desk.
   ea-page handover <dir> <note>
@@ -307,9 +313,10 @@ async function makeTicket(args: string[]): Promise<number> {
 }
 
 async function moveTicket(args: string[]): Promise<number> {
+  const isAsked = hasFlag(args, '--he-asked');
   if (args.length !== 3 && args.length !== 4) throw new UsageError('expected 3 or 4 argument(s)');
   const [dir, number, state, text] = args;
-  return sendTicket(dir, { number, state, text });
+  return sendTicket(dir, { number, state, text, isAsked });
 }
 
 function approved(args: string[]): number {
@@ -395,6 +402,8 @@ async function wait(args: string[]): Promise<number> {
       return [];
     }
   };
+  const tenant = tenantOfDesk(dir);
+  const inWork = () => ticketsInWork(dir);
   const claimAnswers = () => {
     const found = claimSubmission(dir);
     if (!found) return null;
@@ -414,11 +423,11 @@ async function wait(args: string[]): Promise<number> {
   }
   try {
     return await poll(timeout, 'nothing submitted yet', async () => {
-      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow));
+      const isNews = isActing() && (hasUnclaimed(dir) || hasParallelNews(dir, me) || hasStarNews(dir, me, starredNow) || hasClosedTicketNews(dir, me, tenant, inWork));
       if (isNews) await requireTerminal();
       // Herdr can take seconds, in which the desk can go to another EA, so the place on it is checked after that.
       const found = claimInPlace(dir, me, () =>
-        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
+        (isNews ? claimAnswers() ?? claimParallel(dir, me) ?? claimStars(dir, me, starredNow) ?? claimClosedTickets(dir, me, tenant, inWork) : null) ?? claimHandover(dir, me) ?? claimClose(dir));
       return found ? print(found) : undefined;
     });
   } finally {

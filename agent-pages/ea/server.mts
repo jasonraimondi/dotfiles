@@ -24,7 +24,7 @@ import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { defaultPlace, hasTeams, isTicketNumber, type Place, ticketRef, type TicketRef, ticketWarning } from '../linear.mts';
-import { hasNotebook, hasTicket, hasTickets, kindOf, type LocalTicket, makeTicket, minute, moveTicket, readTickets, ticketFrom, ticketText } from '../local-tickets.mts';
+import { hasNotebook, hasTicket, hasTickets, isOpen, kindOf, type LocalTicket, makeTicket, minute, moveAsAgent, moveOnPage, readTickets, ticketFrom, ticketText, undoOf } from '../local-tickets.mts';
 import { hasHidden, isEdit } from '../message.mjs';
 import { offers, readTicket } from '../new-ticket.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -521,6 +521,12 @@ export function putOffIn(dir: string): string[] {
   const { brief } = currentBrief(dir)!;
   const later = laterOf(dir, answerable(brief));
   return undecidedIn(brief, readDesk(dir)).filter((key) => later.has(key));
+}
+
+/** The numbers of the tickets whose work is open on the brief. */
+export function ticketsInWork(dir: string): string[] {
+  const { ticketWork, open } = conversationsIn(dir, currentBrief(dir)!.brief);
+  return Object.keys(ticketWork).filter((number) => open.has(ticketWork[number]));
 }
 
 export function deskFacts(dir: string): DeskFacts {
@@ -1505,6 +1511,10 @@ async function handleNewDesk({ req, res, query, site }: Request, id: string, pat
       return sendTickets(res, site, tenant, id, `${at}api/`, { refresh: true });
     case 'GET api/ticket':
       return sendTicket(res, tenant, query.get('number'));
+    case 'POST api/close-ticket':
+      return closeTicket(site, req, res, tenant, `${at}api/`);
+    case 'GET api/closing':
+      return sendClosing(res, tenant, query.get('number'), `${at}api/`);
     case 'POST api/message': {
       const body = await readJsonBody(req);
       parseKey(body);
@@ -1544,7 +1554,10 @@ const ticketsIn = (dir: string): string[] => currentBrief(dir)?.brief.workstream
 /** The tickets on this Mac as they are now, in the form of those of Linear. Nothing in them is as old as an answer of Linear can be. */
 function localTickets(key: string, at: string, linked: string[] = []) {
   const start = { href: `${at}message`, method: 'POST' as const };
-  const shown = (ticket: LocalTicket) => ({ isLocal: true, number: ticket.number, state: ticket.state, url: `${at}ticket?${new URLSearchParams({ number: ticket.number })}` });
+  const close = { href: `${at}close-ticket`, method: 'POST' as const };
+  const about = (what: string, { number }: LocalTicket) => `${at}${what}?${new URLSearchParams({ number })}`;
+  const closing = (ticket: LocalTicket) => ({ href: about('closing', ticket), method: 'GET' as const });
+  const shown = (ticket: LocalTicket) => ({ isLocal: true, number: ticket.number, state: ticket.state, url: about('ticket', ticket) });
   let found: ReturnType<typeof readTickets> | null = null;
   let trouble = '';
   try {
@@ -1556,16 +1569,20 @@ function localTickets(key: string, at: string, linked: string[] = []) {
     trouble,
     damaged: found?.damaged.map(({ name }) => name) ?? [],
     conflicts: found?.conflicts ?? [],
-    tickets: found?.open.map((ticket) => ({ ...shown(ticket), title: ticket.title, isStarted: ticket.state === 'In Progress', links: { start } satisfies Links })) ?? null,
+    tickets: found?.open.map((ticket) => ({ ...shown(ticket), title: ticket.title, isStarted: ticket.state === 'In Progress', links: { start, close, closing: closing(ticket) } satisfies Links })) ?? null,
     linked: found?.all.filter(({ number }) => linked.includes(number)).map((ticket) => ({ ...shown(ticket), type: kindOf(ticket) })) ?? [],
   };
 }
 
-/** Sends one ticket on this Mac to read, also a closed one. */
-function sendTicket(res: ServerResponse, tenant: string | undefined, number: string | null): void {
+function localTicket(tenant: string | undefined, number: string | null): LocalTicket {
   const ticket = tenant && readTickets(tenantKey(tenant)).all.find((ticket) => ticket.number === number);
   if (!ticket) throw new HttpError(404, 'no such ticket, or its file cannot be read');
-  sendText(res, 200, ticketText(ticket), { 'cache-control': 'no-store' });
+  return ticket;
+}
+
+/** Sends one ticket on this Mac to read, also a closed one. */
+function sendTicket(res: ServerResponse, tenant: string | undefined, number: string | null): void {
+  sendText(res, 200, ticketText(localTicket(tenant, number)), { 'cache-control': 'no-store' });
 }
 
 /** Sends what the server knows now of the tickets of a tenant. The page `id` hears when there is more. */
@@ -1628,6 +1645,33 @@ function deskOf(body: Record<string, unknown>) {
   return { id, dir, current };
 }
 
+function tellOfTickets({ tabs }: Site, key: string): void {
+  for (const id of [...shownDesks(key).map((desk) => desk.id), NEW_DESK + key]) tabs.send(id, { kind: 'tickets' });
+}
+
+/** The state of a ticket on this Mac, with the way back while a closing of the user stands. */
+function closingOf(ticket: LocalTicket, at: string) {
+  const undo = undoOf(ticket);
+  return { state: ticket.state, ...(undo && { undo, links: { undo: { href: `${at}close-ticket`, method: 'POST' } } satisfies Links }) };
+}
+
+/** Tells a page that got no reply to a press what became of it. */
+function sendClosing(res: ServerResponse, tenant: string | undefined, number: string | null, at: string): void {
+  const ticket = localTicket(tenant, number);
+  sendJson(res, { ...closingOf(ticket, at), isOpen: isOpen(ticket) });
+}
+
+/** Closes a ticket on this Mac for the user, or takes that back. */
+async function closeTicket(site: Site, req: Request['req'], res: ServerResponse, tenant: string | undefined, at: string): Promise<void> {
+  if (!fromPage(req)) throw new HttpError(403, 'only the page may close a ticket for the user');
+  const { number, state, was, closedAt } = await readJsonBody(req);
+  if (!tenant) throw new HttpError(409, 'this desk belongs to no repository, so it has no tickets');
+  const key = tenantKey(tenant);
+  const ticket = moveOnPage(key, { number, state, was, closedAt });
+  tellOfTickets(site, key);
+  sendJson(res, closingOf(ticket, at));
+}
+
 /** Makes the ticket on this Mac that an idea asks for, or moves one. The server alone writes them, so that the open pages hear of it. */
 const writeTicket = async (site: Site, req: Request['req']) => {
   const body = await readJsonBody(req);
@@ -1639,7 +1683,7 @@ const writeTicket = async (site: Site, req: Request['req']) => {
   const { workstream, number, title, text } = body;
   let ticket: LocalTicket;
   if (number !== undefined) {
-    ticket = moveTicket(key, String(number), body.state, text);
+    ticket = moveAsAgent(key, String(number), { state: body.state, line: text, isAsked: body.isAsked === true });
   } else {
     const { folded } = conversationsIn(dir, current.brief);
     const mine = messagesIn(dir).filter(({ message }) => [message.workstream, folded[message.workstream]].includes(String(workstream)));
@@ -1664,7 +1708,7 @@ const writeTicket = async (site: Site, req: Request['req']) => {
   }
   recordPane(dir, agentPane);
   recordFirstWrite(dir, agentPane?.id, callerOf(body));
-  for (const desk of shownDesks(key)) site.tabs.send(desk.id, { kind: 'tickets' });
+  tellOfTickets(site, key);
   return { number: ticket.number, state: ticket.state, title: ticket.title, file: ticket.file };
 };
 
@@ -2075,6 +2119,10 @@ async function handle({ req, res, path, query, tenant, site }: Request): Promise
       return sendTickets(res, site, desks()[id].tenant, id, `${base}${MOUNT}${id}/api/`, { refresh: true, linked: ticketsIn(dir) });
     case 'GET api/ticket':
       return sendTicket(res, desks()[id].tenant, query.get('number'));
+    case 'POST api/close-ticket':
+      return closeTicket(site, req, res, desks()[id].tenant, at);
+    case 'GET api/closing':
+      return sendClosing(res, desks()[id].tenant, query.get('number'), at);
     case 'GET api/unread':
       return sendJson(res, unreadIn(dir));
     case 'GET api/source':
