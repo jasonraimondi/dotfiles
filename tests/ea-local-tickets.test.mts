@@ -357,10 +357,49 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     assert.equal((await move('MAC-1', 'In Progress')).code, 0, 'he took the closing back');
   });
 
+  test('a line of the EA sets no state, so it does not close a ticket that the user opened again', async (t) => {
+    const { put, press, move, read } = await setUp(t);
+    put('MAC-1.json', ticket());
+    const { undo } = (await press({ number: 'MAC-1', state: 'Canceled', was: 'Todo' })).body;
+    const refused = await move('MAC-1', 'Done', 'Merged');
+    assert.match(refused.stderr, /A line for its history goes in with "same" as the state/);
+    assert.equal((await move('MAC-1', 'same', 'The branch stays')).code, 0);
+    assert.deepEqual([read('MAC-1').state, read('MAC-1').history.at(-1).text], ['Canceled', 'The branch stays']);
+    await press(undo);
+    assert.equal((await move('MAC-1', 'same', 'The branch is gone')).code, 0);
+    assert.deepEqual([read('MAC-1').state, read('MAC-1').history.at(-1).text], ['Todo', 'The branch is gone']);
+  });
+
+  test('the words of the page in a line of the EA are no press of the user', async (t) => {
+    const { put, press, move, read } = await setUp(t);
+    put('MAC-1.json', ticket());
+    await move('MAC-1', 'Done', 'The user closed it on the page');
+    assert.equal((await move('MAC-1', 'Todo')).code, 0);
+    await press({ number: 'MAC-1', state: 'Done', was: 'Todo' });
+    await move('MAC-1', 'Done', 'The user took that back on the page');
+    assert.equal((await move('MAC-1', 'Todo')).code, 1);
+    assert.equal(read('MAC-1').state, 'Done');
+  });
+
+  test('the page can ask what became of a press, which changes nothing', async (t) => {
+    const { put, press, move, read, get, url } = await setUp(t);
+    put('MAC-1.json', ticket());
+    const { links } = (await get('tickets')).tickets[0];
+    assert.deepEqual([links.closing.method, new URL(links.closing.href, url).href], ['GET', `${url}api/closing?number=MAC-1`]);
+    const ask = () => get('closing?number=MAC-1');
+    assert.deepEqual(await ask(), { state: 'Todo', isOpen: true });
+    const closed = (await press({ number: 'MAC-1', state: 'Done', was: 'Todo' })).body;
+    assert.deepEqual(await ask(), { ...closed, isOpen: false });
+    assert.equal(read('MAC-1').history.length, 2);
+    await move('MAC-1', 'Canceled', 'He said so', '--he-asked');
+    assert.deepEqual(await ask(), { state: 'Canceled', isOpen: false }, 'the EA closed it, so there is no way back');
+    assert.equal((await fetch(`${url}api/closing?number=MAC-9`)).status, 404);
+  });
+
   test('a press from a clock that runs ahead holds back no news, and a damaged brief does not end the wait', async (t) => {
     const { pages, put, wait, dir } = await setUp(t);
     const closedIn = (seconds: number) => ticket({
-      state: 'Done', history: [{ at: '2026-01-02T03:04:05Z', state: 'Todo' }, { at: new Date(Date.now() + seconds * 1000).toISOString(), state: 'Done', text: 'The user closed it on the page' }],
+      state: 'Done', history: [{ at: '2026-01-02T03:04:05Z', state: 'Todo' }, { at: new Date(Date.now() + seconds * 1000).toISOString(), state: 'Done', text: 'The user closed it on the page', was: 'Todo' }],
     });
     await pages.brief('desk', workstream('ferns', { tickets: ['MAC-1', 'MAC-2'] }));
     assert.equal((await wait()).n, 1, 'the saved idea comes first');

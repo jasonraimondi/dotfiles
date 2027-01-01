@@ -21,7 +21,7 @@ import { HttpError } from '../http.mts';
 import { ME, NOBODY } from '../new-ticket.mjs';
 import { pageUrls, readServerInfo } from '../store.mts';
 import { tenantKey, tenantName, tenantOf } from '../tenant.mts';
-import { hasNotebook, readTickets, STATES } from '../local-tickets.mts';
+import { hasNotebook, readTickets, SAME, STATES } from '../local-tickets.mts';
 import { defaultPlace, type Place } from '../linear.mts';
 import { briefWarnings, parseBrief, unbegunTickets } from './brief.mts';
 import { readEntries } from './conversation.mts';
@@ -111,7 +111,8 @@ const USAGE = `usage:
       create in Linear began, when none came of it: a refusal says how to look.
   ea-page move-ticket <dir> <number> <state> ["<line>"] [--he-asked]
       Set the state of a ticket on this Mac: ${STATES.map((state) => `"${state}"`).join(', ')}.
-      <line> goes into its history, also when the state stays. A ticket that the
+      <line> goes into its history. To add only a line, give "${SAME}" as the
+      state, because the one that you know can be an old one. A ticket that the
       user closed on the page gets another state only with --he-asked, for when
       his own words since then ask for that state.
   ea-page wait <dir> [--timeout seconds] [--replace]

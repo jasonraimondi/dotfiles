@@ -526,7 +526,7 @@ test('an EA that is to hand over hears of no ticket that he closed, and the fres
   const folder = ticketFolder(tenantKey(tenant));
   mkdirSync(folder, { recursive: true });
   const at = (minutes: number) => new Date(Date.now() - minutes * MINUTE).toISOString();
-  writeFileSync(join(folder, 'MAC-1.json'), JSON.stringify({ title: 'Ferns', state: 'Done', history: [{ at: at(9), state: 'Todo' }, { at: at(2), state: 'Done', text: 'The user closed it on the page' }] }));
+  writeFileSync(join(folder, 'MAC-1.json'), JSON.stringify({ title: 'Ferns', state: 'Done', history: [{ at: at(9), state: 'Todo' }, { at: at(2), state: 'Done', text: 'The user closed it on the page', was: 'Todo' }] }));
   assert.equal((await wait(old, '--timeout', '1').ended).code, 2);
   const { fresh } = await launched();
   const { tickets } = JSON.parse((await wait(fresh, '--timeout', '20').ended).out);
