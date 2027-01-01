@@ -1946,7 +1946,7 @@ const answerView = <T extends Answer>(
 };
 
 const view = (id: string, dir: string, site: Site, all: string | null) => {
-  const { base, related, addressOf } = site;
+  const { base, htmlHref, related, addressOf } = site;
   const current = currentBrief(dir);
   if (!current) throw new HttpError(404, 'this desk has no brief');
   const at = `${base}${MOUNT}${id}/api/`;
@@ -1964,7 +1964,7 @@ const view = (id: string, dir: string, site: Site, all: string | null) => {
   };
   const shownLines = ({ lines, earlier }: ReturnType<typeof of>) => ({ lines: lines.map(shownLine), earlier });
   const shown = (of: Workstream | Item['item']) =>
-    figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`));
+    figuresOf(of).map((c) => show(c, (name) => `${at}picture?${new URLSearchParams({ name })}`, (name) => htmlHref(id, name)));
   // Keyed "workstream/item", and "workstream" for its own.
   const contexts = current.brief.workstreams.flatMap((ws) => [
     [ws.id, shown(ws)],
@@ -2242,6 +2242,7 @@ export const eaPage: Page = {
   tenants: () => shownDesks(null).flatMap((desk) => desk.tenant ?? []),
   tellLive,
   related,
+  folderOf: (id) => desks()[id]?.dir,
   openItems,
   handle,
 };

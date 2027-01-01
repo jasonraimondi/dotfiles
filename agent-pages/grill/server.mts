@@ -766,7 +766,7 @@ const move = async (tabs: Tabs, req: Request['req']) => {
   announce(tabs, session, { kind: 'moved' });
 };
 
-const sessionView = (id: string | null, { base, related, addressOf }: Site) => {
+const sessionView = (id: string | null, { base, htmlHref, related, addressOf }: Site) => {
   const session = summaries(null).find((s) => s.id === id);
   if (!session) throw new HttpError(404, `no session ${String(id)}`);
   const pictureHref = (name: string) => `${base}api/picture?${new URLSearchParams({ session: session.id, name })}`;
@@ -778,7 +778,7 @@ const sessionView = (id: string | null, { base, related, addressOf }: Site) => {
       : 'Decided without you',
     questions: round.questions.map((q) => ({
       ...q,
-      context: q.context.map((c) => show(c, pictureHref)),
+      context: q.context.map((c) => show(c, pictureHref, (name) => htmlHref(session.id, name))),
       draft: {
         ...q.draft,
         attachments: q.draft.attachments.map((a) => attachmentView(session.id, a, base)),
@@ -867,6 +867,7 @@ export const grillPage: Page = {
   tenants: () => readSessions().flatMap((s) => s.tenant ?? []),
   tellLive,
   related,
+  folderOf: (id) => readSessions().find((s) => s.id === id)?.dir,
   openItems,
   handle,
 };

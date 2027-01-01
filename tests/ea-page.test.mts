@@ -2076,6 +2076,71 @@ test('a picture is served only with the token, and only from the folder of its d
   assert.equal((await fetch(`${new URL(url).origin}/ea/api/picture?name=${mine}`)).status, 404);
 });
 
+test('an HTML file opens outside the token at an address that opens nothing else, and may do nothing but run', async () => {
+  const dir = join(scratch, 'shown');
+  const [file, other] = [join(scratch, 'list.html'), join(scratch, 'map.html')];
+  const content = '<!doctype html><title>List</title><script>document.title = 1</script>';
+  writeFileSync(file, content);
+  writeFileSync(other, '<!doctype html><title>Map</title>');
+  const url = await push(dir, workstream({ images: [{ html: file, label: 'The list' }] }));
+  const elsewhere = await push(join(scratch, 'shown-other'), workstream({ images: [{ html: other, label: 'The map' }] }));
+  rmSync(file);
+  const { origin, pathname } = new URL(url);
+  const token = pathname.split('/')[1];
+  const shownIn = async (at: string) => (await view(at)).contexts.api[0];
+  const { caption, rows, html: { href } } = await shownIn(url);
+  assert.deepEqual([caption, rows], ['The list', []]);
+  assert.ok(!href.includes(token));
+  const { html: { href: map } } = await shownIn(elsewhere);
+
+  const res = await fetch(origin + href, { headers: { accept: 'text/html' } });
+  assert.equal(await res.text(), content);
+  assert.deepEqual(
+    ['content-type', 'x-content-type-options', 'referrer-policy', 'cache-control', 'set-cookie', 'location', 'access-control-allow-origin'].map((name) => res.headers.get(name)),
+    ['text/html; charset=utf-8', 'nosniff', 'no-referrer', 'no-store', null, null, null],
+  );
+  assert.deepEqual(res.headers.get('content-security-policy')!.split('; '), [
+    'sandbox allow-scripts allow-forms allow-modals', "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'",
+    'img-src data: blob:', 'media-src data: blob:', 'font-src data:', "form-action 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+  ]);
+
+  const answer = async (path: string, init: RequestInit = {}) => {
+    const res = await fetch(origin + path, init);
+    return [res.status, await res.text()];
+  };
+  const unknown = await answer('/none');
+  assert.deepEqual(unknown, [404, 'not found']);
+  const [, , key, id, name] = href.split('/');
+  const [, , mapKey, mapId, mapName] = map.split('/');
+  const refused = [
+    `/shown/${mapKey}/${id}/${name}`, `/shown/${key}/${mapId}/${mapName}`, `/shown/${key}/${id}/${mapName}`, `/shown/${key}/${mapId}/${name}`,
+    `/shown/${'0'.repeat(64)}/${id}/${name}`, `/shown/${id}/${name}`, `/shown/${key}/${id}/`, `/shown/${key}/${id}`, '/shown/', '/shown',
+    `${href}/`, `/shown/${key}/${id}/..%2fbriefs%2f1.json`, `/${token}${href}`,
+  ];
+  for (const path of refused) assert.equal((await answer(path))[0], 404, path);
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) assert.deepEqual(await answer(href, { method }), unknown, method);
+
+  const inside = await fetch(`${url}api/picture?${new URLSearchParams({ name })}`);
+  assert.deepEqual([inside.headers.get('content-type'), inside.headers.get('content-disposition')], ['application/octet-stream', 'attachment']);
+
+  const copy = join(dir, 'pictures', name);
+  const gone = [404, 'no such file'];
+  rmSync(copy);
+  assert.deepEqual(await answer(href), gone);
+  symlinkSync(other, copy);
+  assert.deepEqual(await answer(href), gone);
+  rmSync(copy);
+  execFileSync('mkfifo', [copy]);
+  assert.deepEqual(await answer(href, { signal: AbortSignal.timeout(3000) }), gone);
+});
+
+test('a page of no origin, as an HTML file of an agent is, cannot write even with the token', async () => {
+  const url = await push(join(scratch, 'no-origin'), workstream());
+  const body = JSON.stringify({ brief: 1, key: 'api/send', picked: ['Done'], notes: '' });
+  assert.equal((await fetch(`${url}api/draft`, { method: 'POST', headers: { origin: 'null' }, body })).status, 403);
+  assert.deepEqual((await view(url)).drafts, {});
+});
+
 test('a brief sends its sounds and videos whole or in the parts that a player asks for', async () => {
   const dir = join(scratch, 'media');
   const [audio, video] = [join(scratch, 'mix.wav'), join(scratch, 'motion.mp4')];

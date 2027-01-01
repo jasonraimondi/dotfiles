@@ -2,10 +2,10 @@ import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { isRecord, readRegularFile } from './http.mts';
-import { isMedia, isPicture, type Media, mediaFor } from './pictures.mts';
+import { isHtml, isMedia, isPicture, type Media, mediaFor } from './pictures.mts';
 import { object, picked, type Wrong } from './schema.mts';
 
-/** Shown as evidence: a range of a file, read when the page is, code or a diff the agent sent, or a picture, sound or video. */
+/** Shown as evidence: a range of a file, read when the page is, code or a diff the agent sent, or a picture, sound, video or HTML file. */
 export type Context =
   | { path: string; lines?: string; highlight?: string }
   | { label: string; code: string }
@@ -18,7 +18,8 @@ export type Shown =
   /** A tab from before pictures draws the empty `rows`, and without them no card at all. */
   | { caption: string; rows: []; picture: { href: string; width: number; height: number } }
   | { caption: string; rows: []; audio: { href: string } }
-  | { caption: string; rows: []; video: { href: string; width: number; height: number } };
+  | { caption: string; rows: []; video: { href: string; width: number; height: number } }
+  | { caption: string; rows: []; html: { href: string } };
 
 const MAX_SHOWN_LINES = 400;
 const DEFAULT_LINES: [number, number] = [1, 60];
@@ -75,7 +76,7 @@ export const context = picked<Context>((sent) => {
   if (typeof sent.label === 'string' && typeof sent.code === 'string') return code;
   if (typeof sent.label === 'string' && typeof sent.diff === 'string') return diff;
   if (isMedia(sent)) return mediaFor(sent);
-  return z.never('needs an absolute "path", both "label" and "code", both "label" and "diff", or "label" with "image", "audio" or "video"');
+  return z.never('needs an absolute "path", both "label" and "code", both "label" and "diff", or "label" with "image", "audio", "video" or "html"');
 });
 
 function missingLines(c: Context): string[] {
@@ -102,8 +103,9 @@ export const wrongExcerpts = (questions: { context: Context[] }[], path: Propert
   questions.flatMap(({ context }, q) => context.flatMap((c, i) =>
     missingLines(c).map((message) => ({ path: [...path, q, 'context', i], message }))));
 
-/** `pictureHref` gives the address of a picture, sound or video from the name of its copy. */
-export function show(c: Context, pictureHref: (name: string) => string): Shown {
+/** `pictureHref` gives the address of a picture, sound or video from the name of its copy, and `htmlHref` that of an HTML file. */
+export function show(c: Context, pictureHref: (name: string) => string, htmlHref: (name: string) => string): Shown {
+  if (isHtml(c)) return { caption: c.label, rows: [], html: { href: htmlHref(c.html) } };
   if (isPicture(c)) {
     return { caption: c.label, rows: [], picture: { href: pictureHref(c.image), width: c.width, height: c.height } };
   }

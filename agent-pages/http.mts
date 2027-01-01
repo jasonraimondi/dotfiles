@@ -1,6 +1,6 @@
 import { closeSync, constants, createReadStream, fstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, extname } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { pipeline } from 'node:stream';
 
 const MAX_JSON_BYTES = 1024 * 1024;
@@ -205,6 +205,36 @@ export function sendMediaIn(req: IncomingMessage, res: ServerResponse, folder: s
   }
   // A player drops a request whenever it has enough, which is no fault.
   pipeline(createReadStream('', { fd, start, end }), res, () => {});
+}
+
+/**
+ * What an HTML file of an agent may do. The sandbox gives it an origin of its own, so it reads no page, cookie or storage
+ * of this server. It may have forms, or Chrome would not even tell its script of a submit, but they lead nowhere.
+ */
+const SHOWN_POLICY = [
+  'sandbox allow-scripts allow-forms allow-modals',
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'media-src data: blob:',
+  'font-src data:',
+  "form-action 'none'",
+  "base-uri 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+/** Sends an HTML file of an agent to run. Any other way to send one has to make it a download. */
+export function sendHtmlIn(res: ServerResponse, folder: string, name: string): void {
+  const { opened: bytes } = openIn(folder, join(folder, name), (file) => readFileSync(file));
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'no-store',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': SHOWN_POLICY,
+  });
+  res.end(bytes);
 }
 
 /** Sends a picture to show, and any other file to download. */

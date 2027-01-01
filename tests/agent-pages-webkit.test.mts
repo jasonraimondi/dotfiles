@@ -10,6 +10,7 @@ import { MP4, wav } from './media-files.mts';
 import {
   action, caret, decision, focused, linkOnOtherSite, NOTES, picksOfAll, questions, spots, startPages, terminal, threeKinds, until, workstream,
 } from './page-harness.mts';
+import { learnsAndSendsNothing, opensAndRuns } from './shown-files.mts';
 import { button, fault, openPage, skip, startWebKit, texts } from './webkit-harness.mts';
 
 let browser: Browser;
@@ -282,6 +283,9 @@ describe('the pages in WebKit', { concurrency: 3, skip }, () => {
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   });
+
+  test('a tap on a phone opens an HTML file of an agent in a tab of its own, and its script runs', (t) => opensAndRuns(t, browser));
+  test('an HTML file of an agent learns no token, cannot answer or read a page, and its requests reach nothing', (t) => learnsAndSendsNothing(t, browser));
 
   test('Submit, Back and a reload keep the item of a brief where it is', async (t) => {
     const pages = await startPages(t);
