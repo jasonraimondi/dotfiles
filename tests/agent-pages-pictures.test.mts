@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
@@ -95,6 +96,28 @@ test('a picture that cannot be shown is refused with its field', () => {
   for (const [entry, message] of cases) assert.throws(() => parseContext(entry), { status: 400, message });
 });
 
+test('an HTML file that cannot be shown is refused with its field', () => {
+  const page = '<!doctype html><p>Hi';
+  const good = file('good.html', page);
+  mkdirSync(join(scratch, 'folder.html'));
+  execFileSync('mkfifo', [join(scratch, 'pipe.html')]);
+  symlinkSync(join(scratch, 'pipe.html'), join(scratch, 'link-to-pipe.html'));
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ html: good }, /^context\[0\]\.label must be a non-empty string$|needs an absolute/],
+    [{ html: 7, label: 'x' }, /^context\[0\]\.html must be a non-empty string$/],
+    [{ html: 'good.html', label: 'x' }, /^context\[0\]\.html must be absolute$/],
+    [{ html: file('page.txt', page), label: 'x' }, /^context\[0\]\.html must be an html file$/],
+    [{ html: join(scratch, 'none.html'), label: 'x' }, /^context\[0\]\.html: no file .*none\.html$/],
+    ...['folder.html', 'pipe.html', 'link-to-pipe.html'].map((name): [Record<string, unknown>, RegExp] =>
+      [{ html: join(scratch, name), label: 'x' }, new RegExp(`^context\\[0\\]\\.html: no file .*${name}$`)]),
+    [{ html: file('words.html', 'Only words'), label: 'x' }, /^context\[0\]\.html: .*words\.html does not hold HTML in UTF-8$/],
+    [{ html: file('image.html', png(4, 4, 0)), label: 'x' }, /^context\[0\]\.html: .*image\.html does not hold HTML in UTF-8$/],
+    [{ html: file('big.html', page + ' '.repeat(10.5 * 1024 * 1024)), label: 'x' }, /^context\[0\]\.html: .*big\.html is 10\.5 MB, over the limit of 10 MB$/],
+  ];
+  for (const [entry, message] of cases) assert.throws(() => parseContext(entry), { status: 400, message });
+  for (const html of [good, file('good.HTM', page)]) assert.deepEqual(parseContext({ html, label: 'x' }), { html, label: 'x' });
+});
+
 test('the same content is copied once, and named by what it holds and not by what its name says', () => {
   const dir = join(scratch, 'desk');
   const images = [
@@ -127,4 +150,7 @@ test('a picture taken again asks the same, and another label, one more picture o
   const act = (image: string) => ({ id: 'a', text: 'Look.', images: [picture(image)] });
   assert.equal(sameWords(act('1.png'), act('2.png')), true);
   assert.equal(sameWords(act('1.png'), { ...act('1.png'), text: 'Look again.' }), false);
+  const shown = (html: string, label = 'The list') => ask({ html, label });
+  assert.equal(sameWords(shown('1.html'), shown('2.html')), true);
+  assert.equal(sameWords(shown('1.html'), shown('1.html', 'The map')), false);
 });

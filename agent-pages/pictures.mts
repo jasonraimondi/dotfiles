@@ -1,5 +1,6 @@
-// How a picture, sound or video that an agent names gets from its file to a page: checked, copied into the folder of the
+// How a picture, sound, video or HTML file that an agent names gets to a page: checked, copied into the folder of the
 // desk or session, and served from there.
+import { isUtf8 } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, constants, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -7,17 +8,19 @@ import { extname, isAbsolute, join } from 'node:path';
 import type { z } from 'zod';
 import { IMAGE_TYPES, InputError, isRecord, MEDIA_TYPES, sendFileIn, sendMediaIn } from './http.mts';
 import { lookAtSound, lookAtVideo, type Sound, sound, type Video, video } from './media.mts';
-import { object, picked, readBy, text } from './schema.mts';
+import { absolute, object, picked, readBy, text } from './schema.mts';
 import { oneLine } from './written.mts';
 
 type Size = { width: number; height: number };
 /** `image` is the file the agent names, and after `keepPictures` the name of its copy. The label is also the alt text. */
 export type Picture = { image: string; label: string } & Size;
-export type Media = Picture | Sound | Video;
+/** `html` is like `image`. The file runs in a tab of its own (`shown.mts`). */
+export type Html = { html: string; label: string };
+export type Media = Picture | Sound | Video | Html;
 
 const MAX_MEGABYTES = 10;
 
-const folderOf = (dir: string) => join(dir, 'pictures');
+export const folderOf = (dir: string) => join(dir, 'pictures');
 
 /** Whether the Exif data of a JPEG makes a browser turn it on its side. */
 function isTurned(segment: Buffer): boolean {
@@ -91,14 +94,18 @@ function reading<T>(at: string, read: () => T): T {
   }
 }
 
-function readPicture(path: string, at: string) {
+function readWhole(path: string, at: string): Buffer {
   const file = reading(at, () => statSync(path, { throwIfNoEntry: false }));
   if (!file?.isFile()) throw new InputError(`${at}: no file ${path}`);
   if (file.size > MAX_MEGABYTES * 1024 * 1024) {
     const size = (file.size / 1024 / 1024).toFixed(1);
     throw new InputError(`${at}: ${path} is ${size} MB, over the limit of ${MAX_MEGABYTES} MB`);
   }
-  const bytes = reading(at, () => readFileSync(path));
+  return reading(at, () => readFileSync(path));
+}
+
+function readPicture(path: string, at: string) {
+  const bytes = readWhole(path, at);
   const found = measure(bytes);
   if (!found) throw new InputError(`${at}: ${path} does not hold a png, jpg, gif or webp picture`);
   return { bytes, ...found };
@@ -113,17 +120,34 @@ export const picture: z.ZodType<Picture> = object({
   label: text,
 }).transform(({ image: { image, ...size }, label }) => ({ image, label, ...size }));
 
-/** Finds the schema of a picture, sound or video by the field that names its file. */
+function readHtml(path: string, at: string): Buffer {
+  const bytes = readWhole(path, at);
+  if (!isUtf8(bytes) || !/<[a-z!]/i.test(bytes.toString('utf8'))) throw new InputError(`${at}: ${path} does not hold HTML in UTF-8`);
+  return bytes;
+}
+
+const html: z.ZodType<Html> = object({
+  html: absolute.refine((path) => /\.html?$/i.test(path), 'must be an html file')
+    .pipe(readBy((path) => {
+      readHtml(path, '');
+      return path;
+    })),
+  label: text,
+});
+
+/** Finds the schema of a picture, sound, video or HTML file by the field that names it. */
 export const mediaFor = (sent: unknown): z.ZodType<Media> => {
   if (!isRecord(sent) || sent.image !== undefined) return picture;
   if (sent.audio !== undefined) return sound;
-  return sent.video === undefined ? picture : video;
+  if (sent.video !== undefined) return video;
+  return sent.html === undefined ? picture : html;
 };
 export const media = picked<Media>(mediaFor);
 
 export const isPicture = (entry: object): entry is Picture => 'image' in entry;
 const isSound = (entry: object): entry is Sound => 'audio' in entry;
-export const isMedia = (entry: object): entry is Media => isPicture(entry) || isSound(entry) || 'video' in entry;
+export const isHtml = (entry: object): entry is Html => 'html' in entry;
+export const isMedia = (entry: object): entry is Media => isPicture(entry) || isSound(entry) || isHtml(entry) || 'video' in entry;
 
 /** The hash of a file, read in parts because a video is large. */
 function hashOf(path: string): string {
@@ -155,26 +179,35 @@ function keepLarge(dir: string, entry: Sound | Video): void {
   }
 }
 
+/** Copies bytes into the folder under the name of their hash, which it returns. */
+function keepBytes(dir: string, bytes: Buffer, type: string): string {
+  const name = `${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}.${type}`;
+  const copy = join(folderOf(dir), name);
+  if (!existsSync(copy)) {
+    mkdirSync(folderOf(dir), { recursive: true });
+    const tmp = `${copy}.${process.pid}.tmp`;
+    writeFileSync(tmp, bytes);
+    renameSync(tmp, copy);
+  }
+  return name;
+}
+
 /**
  * Copies what was just parsed into the folder of a desk or session, and makes each entry name its copy.
  * A copy is named after its content, so the same picture is there once and a new version gets a new address.
  */
 export function keepPictures(dir: string, entries: Media[]): void {
   for (const picture of entries) {
+    if (isHtml(picture)) {
+      picture.html = keepBytes(dir, readHtml(picture.html, 'html'), 'html');
+      continue;
+    }
     if (!isPicture(picture)) {
       keepLarge(dir, picture);
       continue;
     }
     const { bytes, type, size } = readPicture(picture.image, 'image');
-    const name = `${createHash('sha256').update(bytes).digest('hex').slice(0, 32)}.${type}`;
-    const copy = join(folderOf(dir), name);
-    if (!existsSync(copy)) {
-      mkdirSync(folderOf(dir), { recursive: true });
-      const tmp = `${copy}.${process.pid}.tmp`;
-      writeFileSync(tmp, bytes);
-      renameSync(tmp, copy);
-    }
-    Object.assign(picture, { image: name, ...size });
+    Object.assign(picture, { image: keepBytes(dir, bytes, type), ...size });
   }
 }
 
@@ -184,7 +217,11 @@ export function sendPicture(req: IncomingMessage, res: ServerResponse, dir: stri
   sendFileIn(res, folderOf(dir), path);
 }
 
-const nameOf = (entry: Media) => isPicture(entry) ? 'Picture' : isSound(entry) ? 'Sound' : 'Video';
+const nameOf = (entry: Media) => {
+  if (isPicture(entry)) return 'Picture';
+  if (isHtml(entry)) return 'HTML file';
+  return isSound(entry) ? 'Sound' : 'Video';
+};
 
-/** The lines of a log that name the pictures, sounds and videos the user got. */
+/** The lines of a log that name the pictures, sounds, videos and HTML files the user got. */
 export const pictureLines = (entries: object[]) => entries.filter(isMedia).map((m) => `- ${nameOf(m)}: ${oneLine(m.label)}`);

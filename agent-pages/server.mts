@@ -13,6 +13,7 @@ import { focusPane } from './hosts.mts';
 import { HttpError, InputError, isRecord, readBody, readJsonBody, sendAsset, sendJson, sendText } from './http.mts';
 import { Linear } from './linear.mts';
 import { ticketFolder } from './local-tickets.mts';
+import { sendShown, shownBy, shownHref } from './shown.mts';
 import { isKnownDevice, rememberDevice, sendStartPage, sendToStartPage } from './start.mts';
 import { assetVersion, readServerInfo, type ServerInfo, serverInfoPath, serverPort, version, writeJson } from './store.mts';
 import { compareTenantOrder, parseTenantOrder, readTenantOrder, saveTenantOrder } from './tenant-order.mts';
@@ -176,6 +177,8 @@ export type Site = {
   root: string;
   /** The path the pages of the request are under: `root`, then the tenant. The commands of an agent name none. */
   base: string;
+  /** The address that opens one HTML file of a desk or session. */
+  htmlHref(id: string, name: string): string;
   /** What the other pages hold about the agent in a terminal. */
   related(terminal: string | undefined): ({ page: string } & Related)[];
   /** The address to find a session by in Herdr, as a field to spread, or nothing when it does not run there. */
@@ -222,6 +225,8 @@ export type Page = {
   tellLive(tabs: Tabs, terminals: ReadonlySet<string>): void;
   /** Each link starts at `root` and goes to the tenant of what it shows. */
   related(terminal: string, root: string): Related[];
+  /** The folder of the desk or session with this id, for a page that agents push files to. */
+  folderOf?(id: string): string | undefined;
   /** What the user can enter now, for every tenant, with links like those of `related`. */
   openItems(root: string): OpenItem[];
   handle(request: Request): Promise<void>;
@@ -296,11 +301,17 @@ export async function serve(pages: Page[]): Promise<void> {
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const url = URL.parse(req.url ?? '/', 'http://127.0.0.1');
     if (!url?.pathname.startsWith(prefix)) {
-      // The one path that the cookie opens. Every other path needs the token.
+      // The one path that the cookie opens.
       if (req.method === 'GET' && url?.pathname === '/' && isKnownDevice(req, token)) {
         await attention.look();
         const blockedIn = readBlocked();
         return sendStartPage(res, pages, prefix, (key) => blockedIn(key).map(({ id }) => id));
+      }
+      // Each of these addresses opens one file, and like the token nobody can guess it.
+      const shown = req.method === 'GET' && url ? shownBy(token, url.pathname) : null;
+      if (shown) {
+        const dir = pages.map((p) => p.folderOf?.(shown.id)).find((folder) => folder !== undefined);
+        return sendShown(res, dir, shown.name);
       }
       return sendText(res, 404, 'not found');
     }
@@ -489,7 +500,8 @@ export async function serve(pages: Page[]): Promise<void> {
       terminal === undefined ? [] : pages
         .filter((p) => p !== page)
         .flatMap((p) => p.related(terminal, prefix).map((r) => ({ page: p.name, ...r })));
-    const site = { tabs, root: prefix, base, related, addressOf, tenants: allTenants, linear };
+    const htmlHref: Site['htmlHref'] = (id, name) => shownHref(token, id, name);
+    const site = { tabs, root: prefix, base, htmlHref, related, addressOf, tenants: allTenants, linear };
     rememberDevice(req, res, token);
     await page.handle({ req, res, path, query: url.searchParams, tenant, site });
   };

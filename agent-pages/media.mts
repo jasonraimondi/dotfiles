@@ -1,10 +1,9 @@
 // Which sounds and videos a page takes: those that both Safari and Chrome play, known by what the file holds. Only the
 // parts of a file that say so are read.
 import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import type { z } from 'zod';
 import { InputError } from './http.mts';
-import { object, readBy, text } from './schema.mts';
+import { absolute, object, readBy, text } from './schema.mts';
 
 type Size = { width: number; height: number };
 /** `audio` and `video` are the file the agent names, and after `keepPictures` the name of its copy. */
@@ -201,8 +200,6 @@ function look<T>(at: string, path: string, named: string, none: string, find: (r
 /** What a page needs to know of the file at `path`, which a message names as `named`. */
 export const lookAtSound = (path: string, named = path, at = 'audio') => ({ type: look(at, path, named, NO_SOUND, soundType) });
 export const lookAtVideo = (path: string, named = path, at = 'video') => ({ type: 'mp4', size: look(at, path, named, NO_VIDEO, videoSize) });
-
-const absolute = text.refine(isAbsolute, { error: 'must be absolute', abort: true });
 
 export const sound: z.ZodType<Sound> = object({
   audio: absolute.pipe(readBy((path) => {

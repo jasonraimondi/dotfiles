@@ -1472,6 +1472,32 @@ test('a round plays copies of its sounds and videos, in parts, and log names the
   assert.match((await run('log', dir)).stdout, /^Question hear\?\n\n- Sound: The mix\n- Video: The motion\n- Choice: skipped/m);
 });
 
+test('a round shows a copy of an HTML file for as long as its session is there', async () => {
+  const dir = join(scratch, 'shown');
+  const html = join(scratch, 'list.html');
+  const content = '<!doctype html><title>List</title>';
+  writeFileSync(html, content);
+  const pushed = await run('round', dir, roundFile('shown.json', [question('try', { context: [{ html, label: 'The list' }] })]), '--topic', 'shown');
+  assert.deepEqual([pushed.code, pushed.stderr], [0, '']);
+  rmSync(html);
+  const session = await sessionFor('shown');
+  const { rounds: [round] } = await (await call(`api/session?id=${session}`)).json();
+  const { caption, html: { href } } = round.questions[0].context[0];
+  assert.equal(caption, 'The list');
+  const shown = async () => {
+    const res = await fetch(new URL(href, base));
+    return [res.status, await res.text()];
+  };
+  assert.deepEqual(await shown(), [200, content]);
+  await call('api/submit', { session, round: 1 });
+  assert.match((await run('log', dir)).stdout, /^Question try\?\n\n- HTML file: The list\n- Choice: skipped/m);
+  assert.equal((await run('wait', dir, '--timeout', '0')).code, 0);
+  assert.equal((await run('done', dir)).code, 0);
+  assert.deepEqual(await shown(), [200, content]);
+  assert.equal((await call('api/dismiss', { session })).status, 200);
+  assert.deepEqual(await shown(), [404, 'no such file']);
+});
+
 test('a round that was good before there were pictures still is', async () => {
   const context = [{ label: 'code', code: 'x', image: 'none' }];
   const file = roundFile('before-pictures.json', [question('a', { images: 'none', context })]);

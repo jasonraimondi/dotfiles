@@ -455,7 +455,7 @@ const isPlaying = () => [...document.querySelectorAll('audio, video')].some((pla
 const isTall = ({ picture }) => Boolean(picture) && picture.height > picture.width;
 
 function Figure({ item, context }) {
-  const { caption, picture, audio, video } = context;
+  const { caption, picture, audio, video, html: file } = context;
   if (audio || video) {
     return html`
       <figure class="player">
@@ -473,6 +473,15 @@ function Figure({ item, context }) {
         <a href=${picture.href} target="_blank" rel="noreferrer">
           <img key=${picture.href} src=${picture.href} alt=${caption} width=${picture.width} height=${picture.height} />
         </a>
+      </figure>
+    `;
+  }
+  if (file) {
+    // The file runs scripts of an agent, so it must not learn the address of this page, which holds the token.
+    return html`
+      <figure class="file">
+        <figcaption>${caption}</figcaption>
+        <a href=${file.href} target="_blank" rel="noopener noreferrer" aria-label=${`Open in a new tab: ${caption}`}>Open in a new tab</a>
       </figure>
     `;
   }
@@ -497,7 +506,7 @@ function Figure({ item, context }) {
   `;
 }
 
-/** The code, pictures, sounds and videos that go with a text. A server from before pictures sends none for most texts. `item` names what they belong to. */
+/** The code, pictures, sounds, videos and HTML files that go with a text. A server from before pictures sends none for most texts. `item` names what they belong to. */
 export function Figures({ item, contexts }) {
   if (!contexts?.length) return null;
   const tall = contexts.filter(isTall);

@@ -46,6 +46,15 @@ They go the way of a picture: the same fields, the folder `pictures/` and the ro
 
 A push can give an item new elements while the user listens. `Player` in `ui.js` moves the old player into them within the same drawing, because a browser stops one only when it is still off the page afterwards. So give a player no other way onto the page. It finds the old player by item and address, because two items can show the same file. A player that a fold hides pauses and keeps its place (`pauseHidden`). A tab that plays does not reload by itself.
 
+### HTML files
+
+An HTML file is checked and copied like a picture (`html` in `pictures.mts`), but its scripts run, on the origin of the pages. So it opens at an address of its own (`shown.mts`), and these rules hold there:
+
+- The policy is on the response, because the file opens as a tab: a `sandbox` without `allow-same-origin`. Only `sendHtmlIn` sends one to run, and every other route sends it as a download.
+- A script can read its own address, the referrer and its opener. So the address holds no token, and the link has `noopener noreferrer`. Without `noreferrer` the pages would tell it their address, because their policy is `same-origin`.
+- The boundary is the token and the origin, not the network. The policy stops what the file would load and its requests (`default-src 'none'`, `form-action 'none'`), but no policy stops WebRTC, a preconnect in WebKit or a file that leads its own tab elsewhere, a device in the network of the user included. So a file can send out what it knows: its own content and address, and what the user types into it.
+- In WebKit a script that never rests also blocks the page that opened the file.
+
 ### Scripts
 
 A page script draws with Preact and `htm`, with no build step: its import map names the copies in `agent-pages/vendor/` by relative URL, and `ui.js` holds what the pages share. The script keeps its data in module variables and redraws from the root with `draw()`; a keyed list is what keeps a field the user is typing in across a push.
@@ -60,7 +69,9 @@ No page shows several tenants together but `/` and the tab "Later". An address w
 
 The server listens on every network, so a route that takes a file path to read goes in the page's `localOnly`.
 
-`GET /` is the one path outside the token: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token. The first link of the bar on each page leads there.
+Two paths are outside the token, both for `GET` only. `/shown/<key>/<id>/<name>` opens one HTML file of a desk or session and nothing else. The key is an HMAC of the other two parts, made with the token, so nobody can guess it or make one for another file, and only the view of the brief or grill that shows the file names it. It sets and reads no cookie.
+
+The other is `/`: `start.mts` lists there what each page's `openItems()` returns, only for a browser whose cookie shows that it opened a page with the token before, and answers any other request like an unknown path. That cookie must open nothing else, so every other route keeps needing the token. The first link of the bar on each page leads there.
 
 ## Browser tests
 

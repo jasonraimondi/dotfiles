@@ -108,7 +108,7 @@ const REFUSED: [value: unknown, brief: string, round?: string | null][] = [
     'questions[0] ("q").panel[0].evidence[1] must be a non-empty string', 'questions[0] ("q").panel[0].evidence[1] must be a string'],
   [{ ...valid, context: {} }, 'questions[0] ("q").context must be an array'],
   [{ ...valid, context: ['a.ts'] }, 'questions[0] ("q").context[0] must be an object'],
-  [{ ...valid, context: [{}] }, 'questions[0] ("q").context[0] needs an absolute "path", both "label" and "code", both "label" and "diff", or "label" with "image", "audio" or "video"'],
+  [{ ...valid, context: [{}] }, 'questions[0] ("q").context[0] needs an absolute "path", both "label" and "code", both "label" and "diff", or "label" with "image", "audio", "video" or "html"'],
   [{ ...valid, context: [{ path: 'a.ts' }] }, 'questions[0] ("q").context[0].path must be absolute'],
   [{ ...valid, context: [{ path: '/a.ts', lines: 'x' }] }, 'questions[0] ("q").context[0].lines must look like "40" or "40-48"'],
   [{ ...valid, context: [{ path: '/a.ts', lines: null }] }, 'questions[0] ("q").context[0].lines must look like "40" or "40-48"'],

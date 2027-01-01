@@ -93,7 +93,7 @@ test('a text without an added or removed line is no diff', () => {
 
 test('a diff beside a question goes to the page as lines, whatever ends them', () => {
   const diff = parseContext({ label: 'save()', diff: '-a\r\n+b\n\n' });
-  assert.deepEqual(show(diff, String), {
+  assert.deepEqual(show(diff, String, String), {
     caption: 'save()',
     rows: ['-a', '+b', ''].map((text) => ({ n: null, text, hit: false })),
     diff: true,

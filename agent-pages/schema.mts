@@ -1,9 +1,11 @@
 // How the pages read what an agent sends: a schema for each kind of field, and errors that name each wrong one.
+import { isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { InputError, isRecord } from './http.mts';
 
 export const text = z.string('must be a non-empty string')
   .refine((value) => value.trim() !== '', { error: 'must be a non-empty string', abort: true });
+export const absolute = text.refine(isAbsolute, { error: 'must be absolute', abort: true });
 export const optionalText = z.string('must be a string').default('')
   .transform((value) => value.trim() === '' ? '' : value);
 export const optionalFlag = z.boolean('must be true or false').default(false);

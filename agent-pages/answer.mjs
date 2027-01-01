@@ -12,7 +12,8 @@ const isBlank = (value) => !value || String(value).trim() === '';
 const withoutFile = (e) => {
   if (e.image) return { picture: e.label };
   if (e.audio) return { audio: e.label };
-  return e.video ? { video: e.label } : e;
+  if (e.video) return { video: e.label };
+  return e.html ? { html: e.label } : e;
 };
 const withoutFiles = (entries) => entries?.map(withoutFile);
 const wordsOf = (item) =>
@@ -20,7 +21,7 @@ const wordsOf = (item) =>
 
 /**
  * Whether an item still asks the same, so its answer stands. The answers of other agents can come later, and a picture,
- * sound or video can be taken again.
+ * sound, video or HTML file can be made again.
  */
 export const sameWords = (a, b) => same(wordsOf(a), wordsOf(b));
 
