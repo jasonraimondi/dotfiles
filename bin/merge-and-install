@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
 #
-# Merges a pull request of this repository when every check on it passed,
-# installs the packages of the agent pages and runs setup-home.sh in the main
-# checkout, and reports the workflow runs that the merge starts on main. It
-# cannot tell whether anyone approved the merge. Running it again for a merged
-# pull request finishes the install and report.
+# Merges a pull request of the dotfiles or of the agent pages when every check
+# on it passed, updates the main checkout of that repository, installs the
+# packages of the agent pages in it, runs setup-home.sh of the dotfiles, and
+# reports the workflow runs that the merge starts on main. It cannot tell
+# whether anyone approved the merge. Running it again for a merged pull request
+# finishes the install and report.
 #
-# Usage: merge-and-install PR_NUMBER
+# Usage: merge-and-install dotfiles|agent-pages PR_NUMBER
 
 set -euo pipefail
 
-if [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]]; then
-  echo "Usage: merge-and-install PR_NUMBER" >&2
+if [[ $# -ne 2 || ! $1 =~ ^(dotfiles|agent-pages)$ || ! $2 =~ ^[1-9][0-9]*$ ]]; then
+  echo "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER" >&2
+  [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]] ||
+    echo "Both repositories can have a #$1, so name one: merge-and-install dotfiles $1, or merge-and-install agent-pages $1" >&2
   exit 2
 fi
-number=$1
+repository=$1
+number=$2
 done_steps="every check passed"
 left=""
 
 die() { echo "merge-and-install: $*" >&2; exit 1; }
 
 report_stop() {
-  [[ -z "$left" ]] || printf 'Stopped. Done: %s.\nLeft: %s. To finish, run: merge-and-install %s\n' "$done_steps" "$left" "$number" >&2
+  [[ -z "$left" ]] || printf 'Stopped. Done: %s.\nLeft: %s. To finish, run: merge-and-install %s %s\n' "$done_steps" "$left" "$repository" "$number" >&2
 }
 trap report_stop EXIT
 
@@ -31,7 +35,14 @@ mark_merged() {
 }
 
 # This script can run from a worktree. Git lists the main checkout first.
-main="$(git -C "$(dirname "${BASH_SOURCE[0]}")" worktree list --porcelain | sed -n '1s/^worktree //p')"
+dotfiles="$(git -C "$(dirname "${BASH_SOURCE[0]}")" worktree list --porcelain | sed -n '1s/^worktree //p')"
+main="$dotfiles"
+setup=(bash "$dotfiles/setup-home.sh")
+if [[ "$repository" == agent-pages ]]; then
+  main="$HOME/Code/jason/agent-pages"
+  setup+=(-s)
+  [[ -e "$main/.git" ]] || die "there is no checkout of the agent pages at $main; nothing was merged"
+fi
 cd "$main"
 unset GH_REPO
 
@@ -159,10 +170,13 @@ git fetch --quiet origin main
 # git-ignored file without a word.
 git merge --quiet --ff-only --no-autostash --no-overwrite-ignore origin/main || die "main in $main could not be fast-forwarded"
 git merge-base --is-ancestor "$merged" HEAD || die "origin/main does not have ${merged:0:7} yet"
-bash "$main/agent-pages/install.sh" ||
-  die "#$number is merged and $main is updated, but the packages of the agent pages are not installed and setup-home.sh did not run"
-echo "Updated $main; running its setup-home.sh"
-bash "$main/setup-home.sh"
+# The dotfiles hold a frozen copy of the agent pages for a while.
+if [[ "$repository" == agent-pages || -e "$main/agent-pages/install.sh" ]]; then
+  bash "$main/agent-pages/install.sh" ||
+    die "#$number is merged and $main is updated, but the packages of the agent pages are not installed and setup-home.sh did not run"
+fi
+echo "Updated $main; running ${setup[*]:1}"
+"${setup[@]}"
 done_steps="#$number is merged and installed"
 left="the report of the runs on main"
 report_runs

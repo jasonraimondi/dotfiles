@@ -61,6 +61,15 @@ if [[ -n "$delete" ]]; then
   [[ "$profile" != server ]] || configuration=server-unlinked
 fi
 
+if [[ -z "$delete" && ! -d "$HOME/Code/jason/agent-pages/skills/personal" ]]; then
+  cat >&2 <<'EOF'
+warning: ~/Code/jason/agent-pages is missing or incomplete, so the skills ea, ea-page and grill-page are not linked, nor is the Claude Code hook of the agent pages. To get them, run:
+  git clone https://github.com/jasonraimondi/agent-pages.git ~/Code/jason/agent-pages
+  bash ~/Code/jason/agent-pages/agent-pages/install.sh
+Then run setup-home.sh again.
+EOF
+fi
+
 # A non-interactive shell does not source the profile script that puts nix on PATH.
 export PATH="$PATH:/nix/var/nix/profiles/default/bin"
 

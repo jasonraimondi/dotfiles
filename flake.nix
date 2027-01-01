@@ -51,6 +51,7 @@
           extraSpecialArgs = {
             inherit inputs;
             checkout = builtins.getEnv "DOTFILES_HOME";
+            agentPages = "${builtins.getEnv "HOME"}/Code/jason/agent-pages";
           };
           modules = [
             {

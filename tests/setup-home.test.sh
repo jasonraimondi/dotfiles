@@ -67,11 +67,83 @@ make_fixture() {
   write_skill "$src/skills/pending/delta"
 }
 
+make_agent_pages() {
+  local pages=$1 name
+  for name in ea ea-page grill-page; do
+    write_skill "$pages/skills/personal/$name"
+  done
+  mkdir -p "$pages/claude/hooks"
+  echo "#!/usr/bin/env bash" > "$pages/claude/hooks/agent-pages-attention.sh"
+}
+
+assert_agent_pages_linked() {
+  local home=$1 pages=$2 dir name
+  for dir in .claude/skills .agents/skills; do
+    for name in ea ea-page grill-page; do
+      assert_links_to "$home" "$dir/$name" "$pages/skills/personal/$name"
+    done
+  done
+}
+
+assert_agent_pages_missing() {
+  local home=$1 dir name
+  for dir in .claude/skills .agents/skills; do
+    for name in ea ea-page grill-page; do
+      [[ ! -e "$home/$dir/$name" && ! -L "$home/$dir/$name" ]] || fail "$dir/$name is linked without a checkout of the agent pages"
+    done
+  done
+  grep -q 'warning: ~/Code/jason/agent-pages is missing' "$home.log" || { fail "no warning about the missing agent pages"; tail -5 "$home.log" >&2; }
+}
+
+run_agent_pages_case() {
+  local src home name
+  src="$(new_dir)"
+  home="$(new_dir)"
+  make_fixture "$src"
+  make_agent_pages "$home/Code/jason/agent-pages"
+  # The frozen copies.
+  for name in ea ea-page grill-page; do
+    write_skill "$src/skills/personal/$name"
+  done
+  mkdir "$src/claude/hooks"
+  touch "$src/claude/hooks/agent-pages-attention.sh"
+
+  echo "case: the skills and the hook of the agent pages come from their own checkout"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agent_pages_linked "$home" "$home/Code/jason/agent-pages"
+  assert_links_to "$home" .claude/hooks/agent-pages-attention.sh "$home/Code/jason/agent-pages/claude/hooks/agent-pages-attention.sh"
+  assert_links_to "$home" .claude/skills/alpha "$src/skills/personal/alpha"
+  ! grep -q 'warning: ~/Code/jason/agent-pages' "$home.log" || fail "it warns although the agent pages are there"
+
+  echo "case: -s links a new skill of the agent pages"
+  write_skill "$home/Code/jason/agent-pages/skills/personal/theta"
+  setup_home "$home" "$src" -s || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agent_pages_linked "$home" "$home/Code/jason/agent-pages"
+  assert_links_to "$home" .claude/skills/theta "$home/Code/jason/agent-pages/skills/personal/theta"
+
+  echo "case: without the checkout of the agent pages -s unlinks their skills and warns"
+  mv "$home/Code/jason/agent-pages" "$home/elsewhere"
+  setup_home "$home" "$src" -s || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agent_pages_missing "$home"
+  assert_links_to "$home" .claude/skills/alpha "$src/skills/personal/alpha"
+
+  echo "case: without the checkout of the agent pages a full run unlinks the hook and warns"
+  setup_home "$home" "$src" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agent_pages_missing "$home"
+  [[ ! -L "$home/.claude/hooks/agent-pages-attention.sh" ]] || fail "the hook is still linked"
+
+  echo "case: -D does not warn about the agent pages"
+  setup_home "$home" "$src" -D || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  ! grep -q 'warning: ~/Code/jason/agent-pages' "$home.log" || fail "-D warns about the agent pages"
+  rm -rf "$src" "$home" "$home.log"
+}
+
 run_repo_case() {
   local home dangling left profile
   home="$(new_dir)"
   echo "case: a real run links this repository into an empty home"
   setup_home "$home" "$REPO" || { fail "exit nonzero"; tail -5 "$home.log" >&2; }
+  assert_agent_pages_missing "$home"
 
   assert_links_to "$home" .zshrc "$REPO/zsh/dot-zshrc"
   assert_links_to "$home" .zsh "$REPO/zsh/dot-zsh"
@@ -439,6 +511,7 @@ run_repo_case
 run_dry_run_case
 run_skills_case
 run_skills_only_case
+run_agent_pages_case
 run_agy_settings_case
 run_agy_broken_settings_case
 run_server_case

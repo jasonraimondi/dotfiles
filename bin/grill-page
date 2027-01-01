@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-here="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd)"
-exec "$here/../agent-pages/run-cli.sh" grill/cli.mts "$@"
+command="$HOME/Code/jason/agent-pages/bin/grill-page"
+if [[ ! -x "$command" ]]; then
+  cat >&2 <<'MISSING'
+grill-page: the checkout of the agent pages at ~/Code/jason/agent-pages is missing or incomplete. To get it, run:
+  git clone https://github.com/jasonraimondi/agent-pages.git ~/Code/jason/agent-pages
+  bash ~/Code/jason/agent-pages/agent-pages/install.sh
+Then run setup-home.sh of the dotfiles.
+MISSING
+  exit 1
+fi
+exec "$command" "$@"

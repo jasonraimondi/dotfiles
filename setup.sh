@@ -34,6 +34,9 @@ git config core.hooksPath .githooks
 
 # nix builds the Home Manager generation that setup-home.sh links into $HOME
 [ -x /nix/var/nix/profiles/default/bin/nix ] || curl -fsSL https://nixos.org/nix/install | sh -s -- --daemon --yes
+# setup-home.sh links skills and a hook from this checkout
+mkdir -p "$HOME/Code/jason"
+[ -d "$HOME/Code/jason/agent-pages" ] || git clone https://github.com/jasonraimondi/agent-pages.git "$HOME/Code/jason/agent-pages"
 bash setup-home.sh
 
 # the Home Manager profile holds dockutil and mise, which the steps below call
@@ -52,6 +55,6 @@ fi
 
 mise install --yes
 mise reshim
-bash agent-pages/install.sh
+bash "$HOME/Code/jason/agent-pages/agent-pages/install.sh"
 
 echo "✅ SUCCESS"

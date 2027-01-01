@@ -14,7 +14,7 @@ Brief the subagent with **context pointers**: wiki pages, research notes, commit
 
 When it reports back, relay the result to the user: lead with the outcome and anything they must decide, and add detail only when it changes what they would do.
 
-To merge and install a dotfiles PR the user approved, run `merge-and-install <pr>`.
+To merge and install a PR of `dotfiles` or `agent-pages` the user approved, run `merge-and-install <repository> <pr>`.
 
 When the page asks you to hand the desk over, start no more subagents.
 

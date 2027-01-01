@@ -1,3 +1,5 @@
+**This copy is frozen. The live agent pages, with their tests, skills and hook, are in `~/Code/jason/agent-pages` (https://github.com/jasonraimondi/agent-pages); make every change there.**
+
 # Agent Pages
 
 How the local pages of `ea-page` and `grill-page` work, and the rules that a change to them has to keep. The rest of the repository is covered by `../AGENTS.md`.

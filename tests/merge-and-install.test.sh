@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ $# -eq 0 ]]; then
+  for repository in dotfiles agent-pages; do
+    echo "== $repository"
+    "$BASH" "${BASH_SOURCE[0]}" "$repository"
+  done
+  exit
+fi
+repository=$1
+
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)/merge-and-install"
 tmp="$(realpath "$(mktemp -d)")"
 trap 'rm -rf "$tmp"' EXIT
@@ -18,7 +27,12 @@ fail() {
 }
 
 mkdir "$tmp/bin"
-export PATH="$tmp/bin:$PATH" GH="$tmp/gh" MAIN="$tmp/main"
+export PATH="$tmp/bin:$PATH" GH="$tmp/gh" HOME="$tmp/home" DOTFILES="$tmp/dotfiles"
+mkdir "$HOME"
+case "$repository" in
+  dotfiles) export MAIN="$DOTFILES" ;;
+  agent-pages) export MAIN="$HOME/Code/jason/agent-pages" ;;
+esac
 
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -98,22 +112,27 @@ run() { jq -n --arg n "$1" --arg s "$2" --arg c "${3:-}" '{workflowName: $n, sta
 pr() { jq "$@" "$GH/pr" > "$GH/pr.new" && mv "$GH/pr.new" "$GH/pr"; }
 
 new_case() {
-  rm -rf "$tmp/origin.git" "$MAIN" "$tmp/worktree" "$GH"
+  rm -rf "$tmp/origin.git" "$tmp/dotfiles" "$HOME/Code/jason/agent-pages" "$tmp/worktree" "$tmp/script" "$GH"
   mkdir "$GH"
   git init --quiet --bare "$tmp/origin.git"
   git init --quiet "$MAIN"
   cd "$MAIN"
   git remote add origin "$tmp/origin.git"
-  mkdir bin agent-pages
-  cp "$script" bin/
-  printf '#!/usr/bin/env bash\n[ ! -e "$GH/setup-fails" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/touched")" >> "$GH/setups"\n' > setup-home.sh
+  mkdir agent-pages
   printf '#!/usr/bin/env bash\n[ ! -e "$GH/packages-fail" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/../touched") before $(wc -l < "$GH/setups" | tr -d " ") setups" >> "$GH/packages"\n' > agent-pages/install.sh
   echo old > touched
   echo old > other
   echo ignored > .gitignore
-  git add .
-  git commit --quiet -m init
+  [ "$repository" = dotfiles ] || git init --quiet "$DOTFILES"
+  mkdir "$DOTFILES/bin"
+  cp "$script" "$DOTFILES/bin/"
+  printf '#!/usr/bin/env bash\n[ ! -e "$GH/setup-fails" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$MAIN/touched")${*:+ $*}" >> "$GH/setups"\n' > "$DOTFILES/setup-home.sh"
+  for checkout in "$DOTFILES" "$MAIN"; do
+    git -C "$checkout" add .
+    git -C "$checkout" commit --quiet --allow-empty -m init
+  done
   git push --quiet origin main
+  git -C "$DOTFILES" worktree add --quiet --detach "$tmp/script"
   git worktree add --quiet -b feature "$tmp/worktree"
   echo new > "$tmp/worktree/touched"
   git -C "$tmp/worktree" commit --quiet -am change
@@ -132,7 +151,7 @@ new_case() {
 # From a worktree's copy, in a folder outside the repository.
 merge_and_install() {
   status=0
-  output="$(DOTFILES_HOME="$tmp/worktree" GH_REPO=someone/else "$BASH" "$tmp/worktree/bin/merge-and-install" "$@" 2>&1)" || status=$?
+  output="$(DOTFILES_HOME="$tmp/script" GH_REPO=someone/else "$BASH" "$tmp/script/bin/merge-and-install" "$@" 2>&1)" || status=$?
 }
 
 says() { [[ "$output" == *"$1"* ]] || fail "$2: it does not say '$1'"; }
@@ -149,58 +168,82 @@ expect_refusal() {
 
 expect_installed() {
   [ "$(cat "$GH/packages")" = "$MAIN/agent-pages/install.sh new before 0 setups" ] || fail "$1: the packages were not installed once, from the updated main checkout and before setup-home.sh"
-  [ "$(cat "$GH/setups")" = "$MAIN/setup-home.sh new" ] || fail "$1: setup-home.sh of the updated main checkout did not run once"
+  [ "$(cat "$GH/setups")" = "$DOTFILES/setup-home.sh new$skills_only" ] || fail "$1: setup-home.sh of the main checkout of the dotfiles did not run once, after the update"
   [ "$(git -C "$MAIN" rev-parse HEAD)" = "$(jq -r .mergeCommit.oid "$GH/pr")" ] || fail "$1: main is not at the merge"
 }
 
+skills_only=""
+[ "$repository" = dotfiles ] || skills_only=" -s"
+
 merges() { grep -c '^pr merge' "$GH/calls" || true; }
 
-for args in "" "7 8" "abc" "0" "-7" "7 --force" "https://github.com/someone/else/pull/7"; do
+for args in "" "7" "$repository" "7 8" "7 $repository" "$repository abc" "$repository 0" "$repository -7" "$repository 7 --force" "notes 7" "someone/$repository 7" "https://github.com/someone/else/pull/7"; do
   new_case
   # shellcheck disable=SC2086
   merge_and_install $args
-  expect_refusal "the arguments '$args'" "Usage: merge-and-install PR_NUMBER"
+  expect_refusal "the arguments '$args'" "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER"
   [ ! -s "$GH/calls" ] || fail "it called gh with the arguments '$args'"
+  [ "$args" != 7 ] || says "name one: merge-and-install dotfiles 7, or merge-and-install agent-pages 7" "a number alone"
 done
 
-new_case; pr '.state = "CLOSED"'; merge_and_install 7
+if [ "$repository" = agent-pages ]; then
+  new_case; mv "$MAIN" "$tmp/elsewhere"; merge_and_install agent-pages 7
+  [ "$status" -ne 0 ] || fail "a missing checkout exited 0"
+  [ ! -s "$GH/calls" ] || fail "it called gh without a checkout of the agent pages"
+  says "there is no checkout of the agent pages at $MAIN; nothing was merged" "a missing checkout"
+  rm -rf "$tmp/elsewhere"
+  echo "PASS: refuses a missing checkout of the agent pages"
+else
+  new_case
+  git -C "$tmp/worktree" rm -rq agent-pages
+  git -C "$tmp/worktree" commit --quiet -m "remove the frozen copy"
+  git -C "$tmp/worktree" push --quiet origin feature
+  git -C "$GH/clone" fetch --quiet
+  pr --arg head "$(git -C "$tmp/worktree" rev-parse HEAD)" '.headRefOid = $head'
+  merge_and_install dotfiles 7
+  [ "$status" -eq 0 ] || fail "dotfiles without the frozen copy exited $status"
+  [ "$(cat "$GH/setups")" = "$DOTFILES/setup-home.sh new" ] || fail "setup-home.sh did not run without the frozen copy"
+  echo "PASS: installs dotfiles that no longer hold a copy of the agent pages"
+fi
+
+new_case; pr '.state = "CLOSED"'; merge_and_install "$repository" 7
 expect_refusal "a closed pull request" "#7 is CLOSED"
-new_case; pr '.baseRefName = "stack"'; merge_and_install 7
+new_case; pr '.baseRefName = "stack"'; merge_and_install "$repository" 7
 expect_refusal "another base branch" "#7 targets stack, not main"
-new_case; pr '.mergeable = "CONFLICTING"'; merge_and_install 7
+new_case; pr '.mergeable = "CONFLICTING"'; merge_and_install "$repository" 7
 expect_refusal "a pull request with conflicts" "cannot be merged (CONFLICTING)"
-new_case; pr '.mergeable = "UNKNOWN"'; merge_and_install 7
+new_case; pr '.mergeable = "UNKNOWN"'; merge_and_install "$repository" 7
 expect_refusal "a pull request that GitHub cannot judge" "cannot be merged (UNKNOWN)"
 
 new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
 { check pass lint; check pending page-tests; } | jq -s . > "$GH/checks.next"
-merge_and_install 7
+merge_and_install "$repository" 7
 expect_refusal "a check that appears after a push" "page-tests (pending)"
 says "waiting 55s for its checks to appear" "a pull request that just changed"
-new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'; touch "$GH/busy"; merge_and_install 7
+new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'; touch "$GH/busy"; merge_and_install "$repository" 7
 expect_refusal "a pull request that keeps changing" "keeps changing"
 
-new_case; : > "$GH/checks"; merge_and_install 7
+new_case; : > "$GH/checks"; merge_and_install "$repository" 7
 expect_refusal "no checks" "no checks"
-new_case; check pass Scanner "" | jq -s . > "$GH/checks"; merge_and_install 7
+new_case; check pass Scanner "" | jq -s . > "$GH/checks"; merge_and_install "$repository" 7
 expect_refusal "checks from other apps alone" "no workflow of this repository has passed"
-new_case; check skipping lint | jq -s . > "$GH/checks"; merge_and_install 7
+new_case; check skipping lint | jq -s . > "$GH/checks"; merge_and_install "$repository" 7
 expect_refusal "skipped checks alone" "no workflow of this repository has passed"
 for bucket in pending fail cancel surprise; do
   new_case; pr '.isDraft = true'
   { check "$bucket" page-tests; check pass lint; } | jq -s . > "$GH/checks"
-  merge_and_install 7
+  merge_and_install "$repository" 7
   expect_refusal "a check in the state $bucket" "page-tests ($bucket)"
 done
 
-new_case; git -C "$MAIN" checkout --quiet -b elsewhere; merge_and_install 7
+new_case; git -C "$MAIN" checkout --quiet -b elsewhere; merge_and_install "$repository" 7
 expect_refusal "a main checkout on another branch" "is on elsewhere, not main"
-new_case; git -C "$MAIN" checkout --quiet --detach; merge_and_install 7
+new_case; git -C "$MAIN" checkout --quiet --detach; merge_and_install "$repository" 7
 expect_refusal "a main checkout on no branch" "is on a detached commit, not main"
-new_case; git -C "$MAIN" commit --quiet --allow-empty -m local; before="$(git -C "$MAIN" rev-parse main)"; merge_and_install 7
+new_case; git -C "$MAIN" commit --quiet --allow-empty -m local; before="$(git -C "$MAIN" rev-parse main)"; merge_and_install "$repository" 7
 expect_refusal "local commits on main" "has commits that origin does not have"
 
-new_case; merge_and_install 7
+new_case; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "a clean merge exited $status"
 grep -qx "pr merge 7 --merge --match-head-commit $head" "$GH/calls" || fail "the merge is not pinned to the checked commit"
 ! grep -q '^pr ready' "$GH/calls" || fail "it marked a pull request ready that was no draft"
@@ -212,25 +255,25 @@ echo "PASS: merges at the checked commit, installs from the main checkout and re
 
 new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
 jq '.headRefOid = "pushed" | .updatedAt = "2026-01-01T01:00:45Z"' "$GH/pr" > "$GH/pr.next"
-merge_and_install 7
+merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "a push during the wait exited $status"
 [ "$(head -n 2 "$GH/sleeps" | tr '\n' ' ')" = "55 50 " ] || fail "it did not wait again after a push"
 grep -q -- '--match-head-commit pushed$' "$GH/calls" || fail "it did not read the pull request again after the wait"
 echo "PASS: a push during the wait starts it again"
 
-new_case; pr '.mergeable = "UNKNOWN"'; touch "$GH/judged-late"; merge_and_install 7
+new_case; pr '.mergeable = "UNKNOWN"'; touch "$GH/judged-late"; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "it did not ask again whether the pull request can be merged"
 expect_installed "a pull request that GitHub judges late"
 echo "PASS: asks again until GitHub knows whether it can be merged"
 
-new_case; touch "$GH/reply-lost"; merge_and_install 7
+new_case; touch "$GH/reply-lost"; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "a lost reply to a merge exited $status"
 [ "$(merges)" = 1 ] || fail "it merged again after a lost reply"
 expect_installed "a lost reply"
 echo "PASS: goes on when only the reply to the merge was lost"
 
 for after in same unreadable merged-elsewhere; do
-  new_case; echo "$after" > "$GH/merge-fails"; merge_and_install 7
+  new_case; echo "$after" > "$GH/merge-fails"; merge_and_install "$repository" 7
   [ "$status" -ne 0 ] || fail "a merge that is not confirmed ($after) exited 0"
   [ ! -s "$GH/setups" ] || fail "it installed a merge that is not confirmed ($after)"
   says "is not confirmed" "a merge that failed ($after)"
@@ -238,7 +281,7 @@ for after in same unreadable merged-elsewhere; do
   echo "PASS: a merge that is not confirmed ($after) stops it"
 done
 
-new_case; touch "$GH/main-lags"; merge_and_install 7
+new_case; touch "$GH/main-lags"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "it accepted a main without the merge"
 [ ! -s "$GH/setups" ] || fail "it installed a main without the merge"
 says "origin/main does not have" "a main without the merge"
@@ -246,35 +289,35 @@ echo "PASS: does not install a main that lacks the merge"
 
 new_case; pr '.isDraft = true'
 { check pass lint; check skipping Alerts ""; } | jq -s . > "$GH/checks"
-merge_and_install 7
+merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "a draft with a skipped check exited $status"
 says "Skipped check, not counted as a pass: Alerts" "a skipped check"
 expect_installed "a draft"
 echo "PASS: marks a draft ready, and a skipped check beside a passed one does not stop it"
 
-new_case; pr '.isDraft = true'; touch "$GH/moves"; merge_and_install 7
+new_case; pr '.isDraft = true'; touch "$GH/moves"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a moved head exited 0"
 [ "$(jq -r .state "$GH/pr")" = OPEN ] || fail "it merged a commit whose checks it did not read"
 [ ! -s "$GH/setups" ] || fail "it installed without a merge"
 says "nothing was merged (#7 is marked ready)" "a moved head"
 says "moved from ${head:0:7} to 2222222, which needs a review and an approval" "a moved head"
-[[ "$output" != *"run"*"merge-and-install 7"* && "$output" != *"run this again"* ]] || fail "it suggests another run after the head moved"
+[[ "$output" != *"run"*"merge-and-install $repository 7"* && "$output" != *"run this again"* ]] || fail "it suggests another run after the head moved"
 echo "PASS: a head that moves after the checks were read is not merged"
 
-new_case; echo mine > "$MAIN/other"; merge_and_install 7
+new_case; echo mine > "$MAIN/other"; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "an unrelated edit stopped it"
 [ "$(cat "$MAIN/other")" = mine ] || fail "it lost an unrelated edit"
 expect_installed "an unrelated edit"
 echo "PASS: an unrelated uncommitted edit survives"
 
-new_case; echo mine > "$MAIN/touched"; merge_and_install 7
+new_case; echo mine > "$MAIN/touched"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a conflicting edit exited 0"
 [ "$(cat "$MAIN/touched")" = mine ] || fail "it changed a conflicting edit"
 [ ! -s "$GH/setups" ] || fail "it installed an old checkout"
 says "Done: #7 is merged." "a conflicting edit"
 says "Left: the install and the report" "a conflicting edit"
 git -C "$MAIN" checkout --quiet touched
-merge_and_install 7
+merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "the second run exited $status"
 [ "$(merges)" = 1 ] || fail "the second run merged again"
 expect_installed "the second run"
@@ -288,24 +331,24 @@ git -C "$tmp/worktree" commit --quiet -m "track an ignored path"
 git -C "$tmp/worktree" push --quiet origin feature
 git -C "$GH/clone" fetch --quiet
 echo mine > "$MAIN/ignored"
-merge_and_install 7
+merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "an ignored file in the way exited 0"
 [ "$(cat "$MAIN/ignored")" = mine ] || fail "it overwrote an ignored file"
 [ ! -s "$GH/setups" ] || fail "it installed an old checkout"
 echo "PASS: an ignored file that the pull request adds stops the pull and survives"
 
-new_case; touch "$GH/setup-fails"; merge_and_install 7
+new_case; touch "$GH/setup-fails"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a failed setup-home.sh exited 0"
 says "Left: the install and the report" "a failed setup-home.sh"
 echo "PASS: a failed setup-home.sh says what is left"
 
-new_case; touch "$GH/packages-fail"; merge_and_install 7
+new_case; touch "$GH/packages-fail"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a failed install of the packages exited 0"
 [ ! -s "$GH/setups" ] || fail "it ran setup-home.sh after a failed install of the packages"
 says "#7 is merged and $MAIN is updated, but the packages of the agent pages are not installed and setup-home.sh did not run" "a failed install of the packages"
-says "To finish, run: merge-and-install 7" "a failed install of the packages"
+says "To finish, run: merge-and-install $repository 7" "a failed install of the packages"
 rm "$GH/packages-fail"
-merge_and_install 7
+merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "the run after a failed install of the packages exited $status"
 [ "$(merges)" = 1 ] || fail "the run after a failed install of the packages merged again"
 expect_installed "the run after a failed install of the packages"
@@ -316,7 +359,7 @@ for conclusion in failure cancelled timed_out; do
   run page-tests in_progress | jq -s . > "$GH/runs"
   { run lint completed success; run page-tests completed "$conclusion"; } | jq -s . > "$GH/runs.next"
   touch "$GH/runs-fail"
-  merge_and_install 7
+  merge_and_install "$repository" 7
   [ "$status" -ne 0 ] || fail "a run on main that ended in $conclusion exited 0"
   expect_installed "a run that ended in $conclusion"
   says "Waiting for: page-tests" "a run that is not over"
@@ -325,32 +368,32 @@ for conclusion in failure cancelled timed_out; do
   echo "PASS: a run on main that ends in $conclusion fails it, after one lost answer from GitHub"
 done
 
-new_case; { run lint completed neutral; run other completed skipped; } | jq -s . > "$GH/runs"; merge_and_install 7
+new_case; { run lint completed neutral; run other completed skipped; } | jq -s . > "$GH/runs"; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "neutral and skipped runs on main exited $status"
 says "On main: lint: neutral" "a neutral run"
 echo "PASS: neutral and skipped runs on main do not fail it"
 
-new_case; echo '[]' > "$GH/runs"; run lint completed failure | jq -s . > "$GH/runs.next"; merge_and_install 7
+new_case; echo '[]' > "$GH/runs"; run lint completed failure | jq -s . > "$GH/runs.next"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "it did not wait for a run that starts late"
 echo "PASS: waits for a run that starts late"
 
-new_case; echo '[]' > "$GH/runs"; merge_and_install 7
+new_case; echo '[]' > "$GH/runs"; merge_and_install "$repository" 7
 [ "$status" -eq 0 ] || fail "no run on main exited $status"
 says "started no workflow run on main" "no run on main"
 echo "PASS: no run on main is not an error"
 
-new_case; run lint queued | jq -s . > "$GH/runs"; merge_and_install 7
+new_case; run lint queued | jq -s . > "$GH/runs"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a run that never ends exited 0"
 says "gave up after 10 minutes of waiting for: lint" "a run that never ends"
 says "Done: #7 is merged and installed." "a run that never ends"
 [ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 600 ] || fail "it did not wait 10 minutes"
 echo "PASS: stops after 10 minutes of waiting and says so"
 
-new_case; touch "$GH/no-date"; merge_and_install 7
+new_case; touch "$GH/no-date"; merge_and_install "$repository" 7
 expect_refusal "an answer from GitHub without a time" "GitHub gave no time"
 [ ! -s "$GH/sleeps" ] || fail "it slept without knowing the time"
 
-new_case; pr '.isDraft = true'; touch "$GH/ready-fails"; merge_and_install 7
+new_case; pr '.isDraft = true'; touch "$GH/ready-fails"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a draft that cannot be marked ready exited 0"
 [ "$(merges)" = 0 ] || fail "it merged a draft that cannot be marked ready"
 says "could not be marked ready; nothing was merged" "a draft that cannot be marked ready"

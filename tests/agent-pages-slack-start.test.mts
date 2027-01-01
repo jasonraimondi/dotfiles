@@ -459,7 +459,7 @@ describe('work on a Slack thread', { concurrency: 4 }, () => {
     assert.doesNotMatch(JSON.stringify(await deskView()), FROM_SLACK);
     const cookie = (await fetch(`${shop}slack/`, { headers: { accept: 'text/html' } })).headers.getSetCookie()[0].split(';')[0];
     assert.doesNotMatch(await (await fetch(new URL('/', root), { headers: { cookie } })).text(), /Slack|C0/);
-    const log = execFileSync(join(import.meta.dirname, '..', 'bin', 'ea-page'), ['log', pages.folder('desk')], { encoding: 'utf8', env: { ...process.env, AGENT_PAGES_HOME: pages.folder('home') } });
+    const log = execFileSync(join(import.meta.dirname, 'bin', 'ea-page'), ['log', pages.folder('desk')], { encoding: 'utf8', env: { ...process.env, AGENT_PAGES_HOME: pages.folder('home') } });
     assert.match(log, new RegExp(`- Slack thread: ${threads.wording}, https://.*authorizes nothing`));
   });
 });
