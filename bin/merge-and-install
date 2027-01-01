@@ -5,27 +5,30 @@
 # packages of the agent pages in it, runs setup-home.sh of the dotfiles, and
 # reports the workflow runs that the merge starts on main. It cannot tell
 # whether anyone approved the merge. Running it again for a merged pull request
-# finishes the install and report.
+# finishes the install and report. With TESTED_COMMIT, in full or its first 7 or
+# more characters, it refuses a pull request whose head is another commit.
 #
-# Usage: merge-and-install dotfiles|agent-pages PR_NUMBER
+# Usage: merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]
 
 set -euo pipefail
 
-if [[ $# -ne 2 || ! $1 =~ ^(dotfiles|agent-pages)$ || ! $2 =~ ^[1-9][0-9]*$ ]]; then
-  echo "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER" >&2
+if [[ $# -lt 2 || $# -gt 3 || ! $1 =~ ^(dotfiles|agent-pages)$ || ! $2 =~ ^[1-9][0-9]*$ ]] ||
+  [[ $# -eq 3 && ! $3 =~ ^[0-9a-f]{7,40}$ ]]; then
+  echo "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]" >&2
   [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]] ||
     echo "Both repositories can have a #$1, so name one: merge-and-install dotfiles $1, or merge-and-install agent-pages $1" >&2
   exit 2
 fi
 repository=$1
 number=$2
+tested=${3:-}
 done_steps="every check passed"
 left=""
 
 die() { echo "merge-and-install: $*" >&2; exit 1; }
 
 report_stop() {
-  [[ -z "$left" ]] || printf 'Stopped. Done: %s.\nLeft: %s. To finish, run: merge-and-install %s %s\n' "$done_steps" "$left" "$repository" "$number" >&2
+  [[ -z "$left" ]] || printf 'Stopped. Done: %s.\nLeft: %s. To finish, run: merge-and-install %s\n' "$done_steps" "$left" "$repository $number${tested:+ $tested}" >&2
 }
 trap report_stop EXIT
 
@@ -51,6 +54,12 @@ read_pr() {
   pr="$(gh pr view "$number" --json state,isDraft,baseRefName,headRefOid,mergeable,updatedAt,mergeCommit \
     --jq '[.state, .isDraft, .baseRefName, .headRefOid, .mergeable, (.updatedAt | fromdate), .mergeCommit.oid] | @tsv')"
   IFS=$'\t' read -r state draft base head mergeable updated merged <<< "$pr"
+}
+
+require_tested_commit() {
+  [[ "$head" != "$tested"* ]] || return 0
+  [[ "$state" != MERGED ]] || die "#$number was merged at ${head:0:7}, not at the tested commit ${tested:0:7}; nothing was installed"
+  die "the head of #$number is ${head:0:7}, not the tested commit ${tested:0:7}; nothing was merged"
 }
 
 github_time() {
@@ -112,6 +121,7 @@ report_runs() {
 settling=0
 for _ in 1 2 3 4 5 6; do
   read_pr
+  require_tested_commit
   settling=0
   [[ "$state" == OPEN ]] || break
   now="$(github_time)"

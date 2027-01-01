@@ -177,7 +177,7 @@ skills_only=""
 
 merges() { grep -c '^pr merge' "$GH/calls" || true; }
 
-for args in "" "7" "$repository" "7 8" "7 $repository" "$repository abc" "$repository 0" "$repository -7" "$repository 7 --force" "notes 7" "someone/$repository 7" "https://github.com/someone/else/pull/7"; do
+for args in "" "7" "$repository" "7 8" "7 $repository" "$repository abc" "$repository 0" "$repository -7" "$repository 7 --force" "$repository 7 abc123" "$repository 7 main" "$repository 7 abc1234 8" "notes 7" "someone/$repository 7" "https://github.com/someone/else/pull/7"; do
   new_case
   # shellcheck disable=SC2086
   merge_and_install $args
@@ -185,6 +185,9 @@ for args in "" "7" "$repository" "7 8" "7 $repository" "$repository abc" "$repos
   [ ! -s "$GH/calls" ] || fail "it called gh with the arguments '$args'"
   [ "$args" != 7 ] || says "name one: merge-and-install dotfiles 7, or merge-and-install agent-pages 7" "a number alone"
 done
+
+new_case; merge_and_install "$repository" 7 ""
+expect_refusal "an empty tested commit" "Usage: merge-and-install"
 
 if [ "$repository" = agent-pages ]; then
   new_case; mv "$MAIN" "$tmp/elsewhere"; merge_and_install agent-pages 7
@@ -252,6 +255,42 @@ says "On main: lint: success" "a clean merge"
 echo "PASS: merges at the checked commit, installs from the main checkout and reports main"
 
 [ ! -s "$GH/sleeps" ] || [ "$(sort -u "$GH/sleeps")" = 10 ] || fail "it waited for the checks of an old pull request"
+
+for length in 40 7; do
+  new_case; tested="${head:0:length}"; pr '.isDraft = true'; merge_and_install "$repository" 7 "$tested"
+  [ "$status" -eq 0 ] || fail "the tested commit $tested exited $status"
+  grep -qx "pr merge 7 --merge --match-head-commit $head" "$GH/calls" || fail "the merge is not pinned to the tested commit"
+  expect_installed "the tested commit $tested"
+done
+echo "PASS: merges the tested commit, given in full or short"
+
+new_case; pr '.isDraft = true'; merge_and_install "$repository" 7 1111111
+expect_refusal "a head that is not the tested commit" "the head of #7 is ${head:0:7}, not the tested commit 1111111; nothing was merged"
+
+new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
+jq '.headRefOid = "2222222moved"' "$GH/pr" > "$GH/pr.next"
+merge_and_install "$repository" 7 "$head"
+expect_refusal "a push during the wait, with a tested commit" "the head of #7 is 2222222, not the tested commit ${head:0:7}"
+
+new_case; touch "$GH/moves"; merge_and_install "$repository" 7 "$head"
+[ "$status" -ne 0 ] || fail "a head that moved from the tested commit exited 0"
+[ "$(jq -r .state "$GH/pr")" = OPEN ] || fail "it merged another commit than the tested one"
+[ ! -s "$GH/setups" ] || fail "it installed another commit than the tested one"
+echo "PASS: a head that moves from the tested commit after the checks were read is not merged"
+
+new_case; touch "$GH/setup-fails"; merge_and_install "$repository" 7 "$head"
+says "To finish, run: merge-and-install $repository 7 $head" "a failed setup-home.sh with a tested commit"
+rm "$GH/setup-fails"; : > "$GH/packages"
+merge_and_install "$repository" 7 1111111
+[ "$status" -ne 0 ] || fail "a pull request merged at another commit exited 0"
+says "#7 was merged at ${head:0:7}, not at the tested commit 1111111; nothing was installed" "a pull request merged at another commit"
+[[ "$output" != *"To finish"* ]] || fail "it suggests to install a commit that was not tested"
+[ ! -s "$GH/setups" ] || fail "it installed a pull request merged at another commit"
+merge_and_install "$repository" 7 "$head"
+[ "$status" -eq 0 ] || fail "finishing the tested commit exited $status"
+[ "$(merges)" = 1 ] || fail "finishing the tested commit merged again"
+expect_installed "finishing the tested commit"
+echo "PASS: a second run finishes only the tested commit"
 
 new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
 jq '.headRefOid = "pushed" | .updatedAt = "2026-01-01T01:00:45Z"' "$GH/pr" > "$GH/pr.next"
