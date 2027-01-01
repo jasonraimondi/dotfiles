@@ -14,6 +14,8 @@ const TYPES = { Todo: 'unstarted', 'In Progress': 'started', Done: 'completed', 
 type State = keyof typeof TYPES;
 export const STATES = Object.keys(TYPES) as State[];
 
+/** `was` is the state before the user closed the ticket on the page. */
+type Entry = { at: string; state: State; text: string; was?: State };
 type Content = {
   title: string;
   state: State;
@@ -24,7 +26,7 @@ type Content = {
   attachments?: Attachment[];
   /** The desk and the workstream of the idea, so that one idea makes one ticket. */
   from: string;
-  history: { at: string; state: State; text: string }[];
+  history: Entry[];
 };
 export type LocalTicket = Content & { number: string; file: string };
 
@@ -52,6 +54,7 @@ const content: z.ZodType<Content> = object({
     at: z.string('must be a time').refine((at) => !Number.isNaN(Date.parse(at)), 'must be a time'),
     state,
     text: optionalText,
+    was: state.optional(),
   })),
 });
 
@@ -212,14 +215,14 @@ function ticketToMove(folder: string, number: string): ReturnType<typeof readTic
 }
 
 /** Notes a new state, a line about the work, or both. What else is in the file stays. */
-export function moveTicket(tenant: string, number: string, to: unknown, line: unknown): LocalTicket {
+function moveTicket(tenant: string, number: string, to: unknown, line: unknown, was?: State): LocalTicket {
   const next = parse(state, to);
   const note = oneLine(parse(optionalText, line));
   if (note.length > MAX_LINE) throw new InputError(`the line has more than ${MAX_LINE} characters`);
   const folder = ticketFolder(tenant);
   const { raw, ...ticket } = ticketToMove(folder, number);
   if (next === ticket.state && !note) return ticket;
-  const entry = { at: new Date().toISOString(), state: next, text: note };
+  const entry = { at: new Date().toISOString(), state: next, text: note, ...(was && { was }) };
   const changed = { ...raw, state: next, history: [...raw.history, entry] };
   written(changed);
   clearLeft(folder);
@@ -230,20 +233,28 @@ export function moveTicket(tenant: string, number: string, to: unknown, line: un
 const CLOSED_BY_USER = 'The user closed it on the page';
 const REOPENED_BY_USER = 'The user took that back on the page';
 
-/** Where the history begins to have the state of now. Lines that an agent added since then do not count. */
-const lastMoveAt = ({ history, state }: LocalTicket) => history.findLastIndex((entry) => entry.state !== state) + 1;
+/** What the user pressed on the page, unless the ticket got another state since. Lines that an agent added do not count. */
+export function pressOn({ history, state }: LocalTicket): Entry | undefined {
+  const press = history.findLastIndex(({ text }) => [CLOSED_BY_USER, REOPENED_BY_USER].includes(text));
+  return history.slice(press).every((entry) => entry.state === state) ? history[press] : undefined;
+}
 
-/** The time of the last move when the user made it on the page. */
-export function movedByUserAt(ticket: LocalTicket): string | undefined {
-  const move = ticket.history[lastMoveAt(ticket)];
-  return move && [CLOSED_BY_USER, REOPENED_BY_USER].includes(move.text) ? move.at : undefined;
+/** What an agent sets. A closing of the user stands until he asks for another state, because the agent can have no news of it yet. */
+export function moveAsAgent(tenant: string, number: string, { state: to, line, isAsked }: { state: unknown; line: unknown; isAsked: boolean }): LocalTicket {
+  const next = parse(state, to);
+  const { raw, ...known } = ticketToMove(ticketFolder(tenant), number);
+  if (!isAsked && next !== known.state && pressOn(known)?.text === CLOSED_BY_USER) {
+    throw new HttpError(409, `the user closed ${number} as ${known.state} on the page, so nothing was changed. Start nothing more for it, and ask him on the brief what to do with work that is left. A line for its history goes in with the state ${known.state}. Only when his own words since then ask for ${next}, add --he-asked`);
+  }
+  return moveTicket(tenant, number, next, line);
 }
 
 type Press = { number: unknown; state: unknown; was: unknown; closedAt?: unknown };
 
 /**
  * Closes a ticket that has the state `was`, or with `closedAt` takes that closing back. Gives the ticket and, once it is
- * closed, the press that takes it back. The same press again changes nothing, because its first reply can be lost.
+ * closed, the press that takes it back. A second press changes nothing, because the first reply can be lost. That is also
+ * so for one that closes the ticket in another way, so the state of the ticket can differ from the one that was sent.
  */
 export function moveOnPage(tenant: string, { number: sent, state: to, was: seen, closedAt }: Press): { ticket: LocalTicket; undo?: Press } {
   const [number, next, was] = [String(sent), parse(state, to), parse(state, seen)];
@@ -251,16 +262,15 @@ export function moveOnPage(tenant: string, { number: sent, state: to, was: seen,
   if (isOpen({ state: next }) !== isUndo || isOpen({ state: was }) === isUndo) throw new InputError('the page can only close an open ticket, or take that back');
   const line = isUndo ? REOPENED_BY_USER : CLOSED_BY_USER;
   const { raw, ...known } = ticketToMove(ticketFolder(tenant), number);
-  const at = lastMoveAt(known);
-  const isDone = known.state === next && known.history[at]?.text === line;
-  if (!isDone && (known.state !== was || (isUndo && known.history[at]?.at !== closedAt))) {
+  const press = pressOn(known);
+  const isDone = press?.text === line && (!isUndo || known.state === next);
+  if (!isDone && (known.state !== was || (isUndo && press?.at !== closedAt))) {
     throw new HttpError(409, `${number} changed in between and is ${known.state} now, so nothing was changed here`);
   }
-  const ticket = isDone ? known : moveTicket(tenant, number, next, line);
+  const ticket = isDone ? known : moveTicket(tenant, number, next, line, isUndo ? undefined : was);
   if (isUndo) return { ticket };
-  // Another device can have closed it from a newer state than this one saw.
-  const before = isDone ? known.history[at - 1]?.state ?? was : was;
-  return { ticket, undo: { number, state: before, was: next, closedAt: ticket.history[lastMoveAt(ticket)].at } };
+  const closing = pressOn(ticket)!;
+  return { ticket, undo: { number, state: closing.was ?? was, was: ticket.state, closedAt: closing.at } };
 }
 
 /** Whether a number is or was that of a file here. `ifUnknown` is the answer for a number of this form while the folder cannot be read. */

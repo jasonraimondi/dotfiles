@@ -109,9 +109,11 @@ const USAGE = `usage:
       is safe. --here is for a repository whose tickets go elsewhere, when his
       own words ask for one on this Mac. --not-in-linear is for an idea on which a
       create in Linear began, when none came of it: a refusal says how to look.
-  ea-page move-ticket <dir> <number> <state> ["<line>"]
+  ea-page move-ticket <dir> <number> <state> ["<line>"] [--he-asked]
       Set the state of a ticket on this Mac: ${STATES.map((state) => `"${state}"`).join(', ')}.
-      <line> goes into its history, also when the state stays.
+      <line> goes into its history, also when the state stays. A ticket that the
+      user closed on the page gets another state only with --he-asked, for when
+      his own words since then ask for that state.
   ea-page wait <dir> [--timeout seconds] [--replace]
       Print the oldest submission no other wait has printed, as JSON, once
       there is one (exit 0). A submission with "message" is what the user wrote
@@ -310,9 +312,10 @@ async function makeTicket(args: string[]): Promise<number> {
 }
 
 async function moveTicket(args: string[]): Promise<number> {
+  const isAsked = hasFlag(args, '--he-asked');
   if (args.length !== 3 && args.length !== 4) throw new UsageError('expected 3 or 4 argument(s)');
   const [dir, number, state, text] = args;
-  return sendTicket(dir, { number, state, text });
+  return sendTicket(dir, { number, state, text, isAsked });
 }
 
 function approved(args: string[]): number {

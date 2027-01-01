@@ -3,7 +3,7 @@
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isRecord } from '../http.mts';
-import { isOpen, type LocalTicket, movedByUserAt, readTickets, ticketFolder } from '../local-tickets.mts';
+import { isOpen, type LocalTicket, pressOn, readTickets, ticketFolder } from '../local-tickets.mts';
 import { readJson, writeJson } from '../store.mts';
 import { tenantKey } from '../tenant.mts';
 import { shellQuote } from '../unread.mts';
@@ -27,24 +27,27 @@ const changedAt = (path: string) => statSync(path, { throwIfNoEntry: false })?.m
 /** The desk and the tickets at the last look that found nothing to tell. A look reads too much for every turn of a `wait`. */
 let looked = '';
 
+/** The clock of another Mac can run ahead, and its press must not hold back the news of the others. */
+const isFresh = (age: number) => age >= 0 && age < REST_MS;
+
 /** The tickets that he pressed on since the EA heard of them. One that he opened again is news only to an EA that heard of the closing. */
 function closedNews(dir: string, caller: Caller, tenant: string | undefined, inWork: () => string[]): (LocalTicket & { at: string })[] {
   if (!tenant || placeOf(dir, caller) === 'asked') return [];
   try {
     const key = tenantKey(tenant);
-    const look = [join(dir, 'briefs'), join(dir, 'submissions'), ticketFolder(key)].map(changedAt).join();
+    const look = [join(dir, 'briefs'), ticketFolder(key)].map(changedAt).join();
     if (look === looked) return [];
     const told = toldIn(dir);
     const numbers = inWork();
     const news = readTickets(key).all.flatMap((ticket) => {
-      const at = movedByUserAt(ticket);
+      const at = pressOn(ticket)?.at;
       const heard = Object.hasOwn(told, ticket.number);
       const concerns = heard || (!isOpen(ticket) && numbers.includes(ticket.number));
       return at && concerns && told[ticket.number] !== at ? [{ ...ticket, at }] : [];
     });
     if (!news.length) looked = look;
     // Undo right after a press then leaves nothing to tell.
-    return news.some(({ at }) => Date.now() - Date.parse(at) < REST_MS) ? [] : news;
+    return news.some(({ at }) => isFresh(Date.now() - Date.parse(at))) ? [] : news;
   } catch {
     // A brief or a folder that cannot be read must not end the wait.
     return [];

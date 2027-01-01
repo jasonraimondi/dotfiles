@@ -24,7 +24,7 @@ import { show } from '../excerpt.mts';
 import { type AgentPane, focusPane, parseAgentPane } from '../hosts.mts';
 import { fromPage, HttpError, InputError, isRecord, readJsonBody, readRegularFile, sendAsset, sendFileIn, sendHandoff, sendJson, sendText } from '../http.mts';
 import { defaultPlace, hasTeams, isTicketNumber, type Place, ticketRef, type TicketRef, ticketWarning } from '../linear.mts';
-import { hasNotebook, hasTicket, hasTickets, kindOf, type LocalTicket, makeTicket, minute, moveOnPage, moveTicket, readTickets, ticketFrom, ticketText } from '../local-tickets.mts';
+import { hasNotebook, hasTicket, hasTickets, kindOf, type LocalTicket, makeTicket, minute, moveAsAgent, moveOnPage, readTickets, ticketFrom, ticketText } from '../local-tickets.mts';
 import { hasHidden, isEdit } from '../message.mjs';
 import { offers, readTicket } from '../new-ticket.mjs';
 import { keepPictures, sendPicture } from '../pictures.mts';
@@ -1663,7 +1663,7 @@ const writeTicket = async (site: Site, req: Request['req']) => {
   const { workstream, number, title, text } = body;
   let ticket: LocalTicket;
   if (number !== undefined) {
-    ticket = moveTicket(key, String(number), body.state, text);
+    ticket = moveAsAgent(key, String(number), { state: body.state, line: text, isAsked: body.isAsked === true });
   } else {
     const { folded } = conversationsIn(dir, current.brief);
     const mine = messagesIn(dir).filter(({ message }) => [message.workstream, folded[message.workstream]].includes(String(workstream)));

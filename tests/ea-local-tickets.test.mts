@@ -254,13 +254,15 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     assert.match(refused.body, /^MAC-1 changed in between and is In Progress now, so nothing was changed here$/);
 
     const { undo } = (await press({ number: 'MAC-1', state: 'Canceled', was: 'In Progress' })).body;
-    assert.equal((await press({ number: 'MAC-1', state: 'Done', was: 'In Progress' })).status, 409, 'another device closed it another way');
+    const other = await press({ number: 'MAC-1', state: 'Done', was: 'In Progress' });
+    assert.deepEqual([other.status, other.body.state, other.body.undo], [200, 'Canceled', undo], 'he closed it another way before, which he can take back');
+    assert.equal(read('MAC-1').state, 'Canceled');
     assert.equal((await press({ number: 'MAC-1', state: 'Canceled', was: 'Todo' })).body.undo.state, 'In Progress', 'an old page gets back the state it really had');
     await move('MAC-1', 'Canceled', 'He dropped it');
     assert.equal((await press(undo)).status, 200, 'a line of the EA is no newer state');
 
     const second = (await press({ number: 'MAC-1', state: 'Canceled', was: 'In Progress' })).body.undo;
-    await move('MAC-1', 'Todo');
+    await move('MAC-1', 'Todo', '--he-asked');
     await move('MAC-1', 'Canceled');
     assert.equal((await press(second)).status, 409);
     assert.deepEqual([read('MAC-1').state, read('MAC-1').history.at(-1).text], ['Canceled', '']);
@@ -301,7 +303,76 @@ describe('tickets on this Mac', { concurrency: 4 }, () => {
     writeFileSync(join(folder, 'MAC-1.json'), JSON.stringify(ticket()));
     const { links } = (await (await fetch(`${page}api/tickets`)).json()).tickets[0];
     assert.equal(new URL(links.close.href, page).href, `${page}api/close-ticket`);
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const events = (await fetch(`${page}events`, { signal: stream.signal })).body!.pipeThrough(new TextDecoderStream()).getReader();
     assert.equal((await press({ number: 'MAC-1', state: 'Done', was: 'Todo' }, undefined, page)).status, 200);
+    const late = AbortSignal.timeout(5_000);
+    late.onabort = () => stream.abort();
+    let told = '';
+    while (!told.includes('"tickets"')) told += (await events.read()).value;
+  });
+
+  test('the way back survives a file that somebody edited by hand', async (t) => {
+    const { put, press, read } = await setUp(t);
+    put('MAC-1.json', ticket({ state: 'In Progress' }));
+    put('MAC-2.json', ticket({ history: [{ at: '2026-01-02T03:04:05Z', state: 'Done', text: 'Merged' }] }));
+    for (const [number, was] of [['MAC-1', 'In Progress'], ['MAC-2', 'Todo']]) {
+      const close = { number, state: 'Done', was };
+      const first = await press(close);
+      assert.equal(first.body.undo.state, was);
+      assert.deepEqual(await press(close), first, number);
+      assert.equal((await press(first.body.undo)).status, 200);
+      assert.equal(read(number).state, was);
+    }
+  });
+
+  test('a move of the EA leaves a closing of the user alone until he asks for another state, and the EA still hears of it', async (t) => {
+    const { pages, put, press, move, read, wait } = await setUp(t);
+    // Edited by hand: the history ends in another state than the ticket has.
+    put('MAC-1.json', ticket({ history: [{ at: '2026-01-02T03:04:05Z', state: 'Canceled' }] }));
+    await pages.brief('desk', workstream('ferns', { tickets: ['MAC-1'] }));
+    assert.equal((await wait()).n, 1, 'the saved idea comes first');
+    const { undo } = (await press({ number: 'MAC-1', state: 'Canceled', was: 'Todo' })).body;
+    assert.equal((await move('MAC-1', 'Canceled', 'The branch stays')).code, 0, 'a line alone');
+    const closed = read('MAC-1');
+    for (const state of ['Done', 'In Progress']) {
+      const { code, stderr } = await move('MAC-1', state, 'Merged');
+      assert.equal(code, 1);
+      assert.match(stderr, /the user closed MAC-1 as Canceled on the page, so nothing was changed.*ask him on the brief.*--he-asked/s);
+    }
+    assert.deepEqual(read('MAC-1'), closed);
+    assert.deepEqual((await wait()).tickets.map(({ number, state }: any) => [number, state]), [['MAC-1', 'Canceled']]);
+    assert.equal((await move('MAC-1', 'Done', 'Merged')).code, 1, 'also once it heard');
+
+    assert.equal((await move('MAC-1', 'In Progress', 'He wants it after all', '--he-asked')).code, 0);
+    assert.deepEqual([read('MAC-1').state, read('MAC-1').history.at(-1).text], ['In Progress', 'He wants it after all']);
+    assert.equal((await press(undo)).status, 409);
+    assert.equal((await move('MAC-1', 'Done')).code, 0, 'its own state is its own to move');
+    const again = (await press({ number: 'MAC-1', state: 'Done', was: 'Todo' })).status;
+    assert.equal(again, 409, 'the EA closed it, not he');
+    await move('MAC-1', 'Todo');
+    const second = (await press({ number: 'MAC-1', state: 'Done', was: 'Todo' })).body.undo;
+    await press(second);
+    assert.equal((await move('MAC-1', 'In Progress')).code, 0, 'he took the closing back');
+  });
+
+  test('a press from a clock that runs ahead holds back no news, and a damaged brief does not end the wait', async (t) => {
+    const { pages, put, wait, dir } = await setUp(t);
+    const closedIn = (seconds: number) => ticket({
+      state: 'Done', history: [{ at: '2026-01-02T03:04:05Z', state: 'Todo' }, { at: new Date(Date.now() + seconds * 1000).toISOString(), state: 'Done', text: 'The user closed it on the page' }],
+    });
+    await pages.brief('desk', workstream('ferns', { tickets: ['MAC-1', 'MAC-2'] }));
+    assert.equal((await wait()).n, 1, 'the saved idea comes first');
+    put('MAC-1.json', closedIn(600));
+    put('MAC-2.json', closedIn(-9));
+    assert.deepEqual((await wait('5')).tickets.map(({ number }: any) => number).sort(), ['MAC-1', 'MAC-2']);
+
+    const waiting = wait('7');
+    // The wait looks at the desk by then.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    writeFileSync(join(dir, 'briefs', '3.json'), '{ half');
+    assert.equal(await waiting, null);
   });
 
   test('a wait tells the EA once when he closes a ticket whose work is open on its brief, and when he takes that back', async (t) => {

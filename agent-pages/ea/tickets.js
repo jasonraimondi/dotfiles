@@ -35,7 +35,8 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
   /**
    * What he does to close a ticket on this Mac, by its number: `choosing`, `closing`, `closed` with the way back in `undo`,
    * `undoing`, or `refused` because it changed elsewhere. Its row keeps its place meanwhile. `since` is the last request
-   * for the list that can lack what he did.
+   * for the list that can lack what he did, and `lost` a press to close whose reply did not come, until a newer list says
+   * whether the ticket is open.
    */
   const closings = new Map();
   let said = '';
@@ -52,9 +53,15 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
     // The clock of the page can stand still while the computer sleeps, and an old state would then count as new.
     gotAt = Date.now();
     if (!list.isReading && !list.isSoon) isPressed = false;
-    for (const [id, { step, since }] of closings) {
+    for (const [id, closing] of closings) {
+      const { step, since, lost, link, isRepeat } = closing;
+      if (!(number > since)) continue;
       const isListed = next.tickets?.some((ticket) => ticket.isLocal && ticket.number === id);
-      if (number > since && (step === 'undoing' || (step === 'closed' && isListed))) closings.delete(id);
+      if (step === 'closed' && isListed) said = `${id} is open again.`;
+      if (step === 'undoing' || (step === 'closed' && isListed)) closings.delete(id);
+      else if (lost && isListed) closings.set(id, { ...closing, lost: undefined });
+      // The same press again changes nothing and gets the way back.
+      else if (lost && !isRepeat && next.tickets && !next.trouble) send(id, { ...closing, step: 'closing', to: lost.state, problem: '' }, link, lost, true);
     }
     drawRows();
     askTicketsLater(list.askAgainIn);
@@ -91,25 +98,29 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
     (row?.querySelector('.undo, .close') ?? row?.querySelector('[tabindex]') ?? document.querySelector('.tickets > summary'))?.focus({ preventScroll: true });
   }
 
-  /** Sends what he presses to close a ticket or to take that back. The same press can go again, because the server does it once. */
-  async function send(number, closing, link, body) {
+  /**
+   * Sends what he presses to close a ticket or to take that back. The same press can go again, because the server does it
+   * once. With `isRepeat` the page sends it by itself, which it does only once for a press of his.
+   */
+  async function send(number, closing, link, body, isRepeat = false) {
     const from = closings.get(number);
     said = '';
     closings.set(number, closing);
-    drawRows(number);
+    drawRows(isRepeat ? '' : number);
     let next;
     try {
       const { state, undo, links } = await follow(link, body, AbortSignal.timeout(ANSWER_MS));
-      next = undo ? { step: 'closed', state, undo, link: links.undo } : { ...closing };
-      said = undo ? `${number} is closed as ${state}.` : `${number} is open again as ${state}.`;
+      const problem = undo && state !== body.state ? `You closed it as ${state} before, so this press changed nothing.` : '';
+      next = undo ? { step: 'closed', state, undo, link: links.undo, problem } : { ...closing };
+      said = undo ? `${number} is closed as ${state}.${problem && ` ${problem}`}` : `${number} is open again as ${state}.`;
     } catch (err) {
       const isLost = err.status === 0 || err.status >= 500;
       const problem = isLost ? `No reply from the server, so this is perhaps not saved. You can press again.` : `${err.message}.`;
-      next = { ...from, ...(err.status === 409 && { step: 'refused', undo: undefined }), problem };
+      next = { ...from, ...(err.status === 409 && { step: 'refused', undo: undefined }), problem, lost: isLost && closing.step === 'closing' ? body : undefined, isRepeat };
       said = problem;
     }
-    if (closings.get(number) === closing) closings.set(number, { ...next, since: asked });
-    drawRows(number);
+    closings.set(number, { ...next, since: asked });
+    drawRows(isRepeat ? '' : number);
     askTicketsLater(0);
   }
 
@@ -190,7 +201,7 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
     `;
     return html`
       <div key="choice" class="closing" role="group" aria-label=${`Close ${number}`}>
-        <p>${`Is ${number} done, or do you cancel it?`}${ws && ws.status !== 'done' ? ' Its work is open here, so your EA hears of it.' : ''}</p>
+        <p>${`Is ${number} done, or do you cancel it?`}${ws && ws.status !== 'done' ? ' Its work is open here. An open EA hears of it, or else the next one.' : ''}</p>
         ${pick('Done', 'Done')}
         ${pick('Canceled', 'Cancel ticket')}
       </div>
@@ -204,6 +215,8 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
     const isListed = list?.tickets?.some((ticket) => ticket.number === number);
     if (closing?.undo || (closing?.step === 'refused' && !isListed)) return html`<${ClosedTicket} ticket=${ticket} closing=${closing} />`;
     const isChoosing = ['choosing', 'closing'].includes(closing?.step);
+    // While nobody knows whether it is closed, "Keep open" could do the opposite.
+    const isUnclear = closing?.step === 'closing' || Boolean(closing?.lost);
     const canClose = (links?.close || isChoosing) && !talk.openTickets().includes(number);
     return html`
       <li id=${rowId(number)}>
@@ -218,8 +231,8 @@ export function tickets({ getLink, getPlace, workOf, getNamed, talk, draw }) {
           </p>
         </div>
         <${talk.TicketStart} key="start" number=${number} canStart=${Boolean(links?.start)} ws=${ws} isLocal=${isLocal} />
-        ${canClose ? html`<button type="button" key="close" class="close" aria-label=${isChoosing ? `Keep ${number} open` : `Close ${number}`} aria-disabled=${closing?.step === 'closing'}
-          onClick=${() => { if (closing?.step !== 'closing') toggleClosing(ticket); }}>${isChoosing ? 'Keep open' : 'Close'}</button>` : null}
+        ${canClose ? html`<button type="button" key="close" class="close" aria-label=${isChoosing ? `Keep ${number} open` : `Close ${number}`} aria-disabled=${isUnclear}
+          onClick=${() => { if (!isUnclear) toggleClosing(ticket); }}>${isChoosing ? 'Keep open' : 'Close'}</button>` : null}
         ${canClose && isChoosing ? html`<${CloseChoice} key="choice" ticket=${ticket} closing=${closing} ws=${ws} />` : null}
         ${closing?.problem ? html`<p key="problem" class="closing">${failedLine(closing.problem)}</p>` : null}
       </li>

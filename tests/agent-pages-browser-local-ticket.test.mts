@@ -161,25 +161,29 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     assert.equal(read('MAC-2').state, 'Canceled');
   });
 
-  test('a press that the server did not get, or whose reply was lost, can go again and closes once', async (t) => {
-    const { choose, put, open, read } = await setUp(t);
+  test('a press that the server did not get can go again, and one whose reply was lost closes once and can be taken back', async (t) => {
+    const { choose, put, open, read, write } = await setUp(t);
     put('MAC-1.json', ticket('Water the ferns'));
     await choose({ on: false, isLocal: true });
     const page = await open();
     await page.click('#open-tickets');
     await page.click('[aria-label="Close MAC-1"]');
     const problem = 'No reply from the server, so this is perhaps not saved. You can press again.';
-    for (const outcome of ['lost-request', 'lost-reply'] as const) {
-      const fault = page.fault('api/close-ticket', outcome);
-      await page.click('.tickets .closing button', 'Done');
-      await fault.hit();
-      await until(() => said(page), problem);
-      await page.idle();
-      assert.deepEqual(await page.texts('.tickets .closing button'), ['Done', 'Cancel ticket'], outcome);
-      assert.equal(read('MAC-1').state, outcome === 'lost-request' ? 'Todo' : 'Done');
-    }
+    const unsent = page.fault('api/close-ticket', 'lost-request');
     await page.click('.tickets .closing button', 'Done');
+    await unsent.hit();
+    await until(() => said(page), problem);
+    await page.idle();
+    assert.equal(read('MAC-1').state, 'Todo');
+    await page.click('[aria-label="Keep MAC-1 open"]');
+    await until(() => lines(page), ['MAC-1 Water the ferns Todo Start Close']);
+
+    await page.click('[aria-label="Close MAC-1"]');
+    const unheard = page.fault('api/close-ticket', 'lost-reply');
+    await page.click('.tickets .closing button', 'Done');
+    await unheard.hit();
     await until(() => lines(page), ['MAC-1 Water the ferns Closed as Done Undo']);
+    assert.deepEqual([await said(page), await act(page)], ['MAC-1 is closed as Done.', 'Undo closing MAC-1']);
     assert.equal(read('MAC-1').history.length, 2);
     const lost = page.fault('api/close-ticket', 'lost-request');
     await page.click('.tickets button', 'Undo');
@@ -187,6 +191,80 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     await until(() => lines(page), [`MAC-1 Water the ferns Closed as Done ${problem} Undo`]);
     await page.click('.tickets button', 'Undo');
     await until(() => rows(page), ['MAC-1 Water the ferns Todo']);
+
+    await page.click('[aria-label="Close MAC-1"]');
+    await page.eval(() => {
+      const { fetch } = window;
+      (window as any).presses = 0;
+      window.fetch = (...args) => {
+        if (String(args[0]).endsWith('api/close-ticket')) (window as any).presses += 1;
+        return fetch(...args);
+      };
+    });
+    const presses = () => page.eval(() => (window as any).presses);
+    page.fault('api/close-ticket', 'lost-reply', 9);
+    await page.click('.tickets .closing button', 'Done');
+    await until(presses, 2);
+    await until(() => said(page), problem);
+    put('MAC-2.json', ticket('Paint the shed'));
+    await write({ number: 'MAC-2', state: 'In Progress' });
+    await until(async () => (await rows(page)).includes('MAC-2 Paint the shed In Progress'), true);
+    await page.idle();
+    assert.equal(await presses(), 2, 'it repeats his press once and then leaves it to him');
+  });
+
+  test('while the page does not know whether a press closed the ticket, no button says the opposite', async (t) => {
+    const { choose, put, open, read } = await setUp(t);
+    put('MAC-1.json', ticket('Water the ferns'));
+    await choose({ on: false, isLocal: true });
+    const page = await open();
+    await page.click('#open-tickets');
+    await page.click('[aria-label="Close MAC-1"]');
+    const lists = page.fault('api/tickets', 'hold', 9);
+    const unheard = page.fault('api/close-ticket', 'lost-reply');
+    await page.click('.tickets .closing button', 'Done');
+    await unheard.hit();
+    await until(async () => /^No reply/.test((await said(page))!), true);
+    await page.click('[aria-label="Keep MAC-1 open"]');
+    assert.deepEqual(await page.texts('.tickets .closing button'), ['Done', 'Cancel ticket']);
+    assert.equal(await page.eval(() => document.querySelector('.tickets .close')!.getAttribute('aria-disabled')), 'true');
+    await page.click('.tickets .closing button', 'Cancel ticket');
+    const news = 'You closed it as Done before, so this press changed nothing.';
+    await until(() => lines(page), [`MAC-1 Water the ferns Closed as Done ${news} Undo`]);
+    assert.equal(await said(page), `MAC-1 is closed as Done. ${news}`);
+    lists.end();
+    await page.idle();
+    assert.equal(read('MAC-1').history.length, 2);
+    await page.click('.tickets button', 'Undo');
+    await until(() => lines(page), ['MAC-1 Water the ferns Todo Start Close']);
+    assert.equal(read('MAC-1').state, 'Todo');
+  });
+
+  test('a list from before the press does not bring the ticket back, and a browser that focuses no pressed button keeps his place', async (t) => {
+    const { choose, put, open, write } = await setUp(t);
+    put('MAC-1.json', ticket('Water the ferns'));
+    put('MAC-2.json', ticket('Paint the shed'));
+    await choose({ on: false, isLocal: true });
+    const page = await open();
+    await page.click('#open-tickets');
+    await until(async () => (await rows(page)).length, 2);
+    const old = page.fault('api/tickets', 'hold-reply');
+    await write({ number: 'MAC-2', state: 'In Progress' });
+    await old.hit();
+    const newer = page.fault('api/tickets', 'hold', 9);
+    // Safari does the same with a click on any button.
+    await page.eval(() => {
+      document.addEventListener('mousedown', (e) => { e.preventDefault(); (document.activeElement as HTMLElement).blur(); });
+    });
+    await page.click('[aria-label="Close MAC-1"]');
+    await until(() => act(page), 'Keep MAC-1 open');
+    await page.click('.tickets .closing button', 'Done');
+    await until(() => act(page), 'Undo closing MAC-1');
+    old.end();
+    await until(async () => (await lines(page)).toSorted(), ['MAC-1 Water the ferns Closed as Done Undo', 'MAC-2 Paint the shed In Progress Start Close']);
+    newer.end();
+    await page.idle();
+    assert.equal((await lines(page)).length, 2);
   });
 
   test('what the EA changed in between stays, and the page says so for a close and for Undo', async (t) => {
@@ -205,6 +283,13 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     const news = (state: string) => `MAC-1 changed in between and is ${state} now, so nothing was changed here.`;
     await until(() => lines(page), [`MAC-1 Water the ferns In Progress Start Close ${news('In Progress')}`]);
     assert.deepEqual([await said(page), await act(page), read('MAC-1').state], [news('In Progress'), 'Close MAC-1', 'In Progress']);
+
+    await page.click('[aria-label="Close MAC-1"]');
+    await page.click('.tickets .closing button', 'Cancel ticket');
+    await until(() => act(page), 'Undo closing MAC-1');
+    await write({ number: 'MAC-1', state: 'In Progress', isAsked: true });
+    await until(() => lines(page), ['MAC-1 Water the ferns In Progress Start Close']);
+    assert.equal(await said(page), 'MAC-1 is open again.');
 
     await page.click('[aria-label="Close MAC-1"]');
     await page.click('.tickets .closing button', 'Cancel ticket');
@@ -228,6 +313,10 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
     await page.click('#open-tickets');
     await until(async () => (await rows(page)).length, 2);
     assert.equal(await page.eval(() => new Set([...document.querySelectorAll('.tickets li:last-child button')].map((e) => e.getBoundingClientRect().top)).size), 1, 'Start and Close share a line');
+    assert.equal(await page.eval(() => {
+      const row = document.querySelector('.tickets li:last-child')!;
+      return row.querySelector('.what')!.getBoundingClientRect().bottom <= row.querySelector('.close')!.getBoundingClientRect().top;
+    }), true, 'the title has a line of its own');
     await page.tap('[aria-label="Close MAC-1"]');
     await page.until(() => document.querySelector('.tickets .closing button') !== null, true);
     const sizes = await page.eval(() => ({
@@ -235,7 +324,8 @@ describe('tickets on this Mac', { skip: !chrome && !process.env.CI && 'no Chrome
       scrolls: document.documentElement.scrollWidth > innerWidth,
     }));
     assert.deepEqual(sizes, { small: 0, scrolls: false });
-    assert.match((await page.texts('.tickets .closing p'))[0], /your EA hears of it/);
+    assert.deepEqual(await page.eval(() => [...document.querySelectorAll('.tickets [role=group]')].map((e) => e.getAttribute('aria-label'))), ['Close MAC-1']);
+    assert.deepEqual(await page.texts('.tickets .closing p'), ['Is MAC-1 done, or do you cancel it? Its work is open here. An open EA hears of it, or else the next one.']);
     await page.tap('[aria-label="Keep MAC-1 open"]');
     await page.until(() => document.querySelector('.tickets .closing') === null, true);
     assert.equal(read('MAC-1').state, 'In Progress');
