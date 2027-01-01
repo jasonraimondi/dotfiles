@@ -18,7 +18,7 @@ export const issue = (identifier: string, title: string, { team = SHOP, state = 
 
 export const issues = [
   issue('SHOP-140', 'Sold-out plants still show “Add to cart”', { state: ['Triage', 'triage'], priority: 1, priorityLabel: 'Urgent', updatedAt: '2026-01-03T00:00:00.000Z' }),
-  issue('SHOP-131', 'Loyalty points: show the balance in the checkout', { priority: 2, priorityLabel: 'High', dueDate: '2027-01-09', updatedAt: '2026-01-04T00:00:00.000Z' }),
+  issue('SHOP-131', 'Loyalty points: show the balance in the checkout', { priority: 2, priorityLabel: 'High', dueDate: '2099-01-09', updatedAt: '2026-01-04T00:00:00.000Z' }),
   issue('SHOP-88', 'Let shoppers pay without an account', { state: ['In Progress', 'started'], priority: 2, priorityLabel: 'High', updatedAt: '2026-01-01T00:00:00.000Z' }),
   issue('WARE-17', 'Packing list prints the wrong pot size', { team: WAREHOUSE, state: ['Backlog', 'backlog'] }),
   issue('ATL-5', 'Draw the map of the greenhouse', { team: ATLAS }),

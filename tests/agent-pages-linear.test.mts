@@ -77,7 +77,7 @@ test('a tenant gets the open tickets of its teams, those in work first and then 
   assert.deepEqual(numbers(list), ['SHOP-88', 'SHOP-131', 'SHOP-140', 'WARE-17']);
   assert.deepEqual(list.tickets![1], {
     number: 'SHOP-131', title: 'Loyalty points: show the balance in the checkout', url: 'https://linear.app/plants/issue/SHOP-131',
-    state: 'Todo', isStarted: false, priority: 'High', due: '2027-01-09',
+    state: 'Todo', isStarted: false, priority: 'High', due: '2099-01-09',
   });
   assert.deepEqual([list.tickets![3].priority, list.tickets![3].due], [null, null]);
   assert.deepEqual([list.teams, list.readAt, list.problem, list.hasMore], [['Shop', 'Warehouse'], NOW, null, false]);
