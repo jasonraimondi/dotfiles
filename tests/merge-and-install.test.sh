@@ -118,8 +118,10 @@ new_case() {
   git init --quiet "$MAIN"
   cd "$MAIN"
   git remote add origin "$tmp/origin.git"
-  mkdir agent-pages
-  printf '#!/usr/bin/env bash\n[ ! -e "$GH/packages-fail" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/../touched") before $(wc -l < "$GH/setups" | tr -d " ") setups" >> "$GH/packages"\n' > agent-pages/install.sh
+  if [ "$repository" = agent-pages ]; then
+    mkdir agent-pages
+    printf '#!/usr/bin/env bash\n[ ! -e "$GH/packages-fail" ] || exit 1\necho "${BASH_SOURCE[0]} $(cat "$(dirname "${BASH_SOURCE[0]}")/../touched") before $(wc -l < "$GH/setups" | tr -d " ") setups" >> "$GH/packages"\n' > agent-pages/install.sh
+  fi
   echo old > touched
   echo old > other
   echo ignored > .gitignore
@@ -167,13 +169,17 @@ expect_refusal() {
 }
 
 expect_installed() {
-  [ "$(cat "$GH/packages")" = "$MAIN/agent-pages/install.sh new before 0 setups" ] || fail "$1: the packages were not installed once, from the updated main checkout and before setup-home.sh"
+  [ "$(cat "$GH/packages")" = "$packages" ] || fail "$1: the packages of the agent pages were not installed once, from their updated main checkout and before setup-home.sh, or the dotfiles installed some"
   [ "$(cat "$GH/setups")" = "$DOTFILES/setup-home.sh new$skills_only" ] || fail "$1: setup-home.sh of the main checkout of the dotfiles did not run once, after the update"
   [ "$(git -C "$MAIN" rev-parse HEAD)" = "$(jq -r .mergeCommit.oid "$GH/pr")" ] || fail "$1: main is not at the merge"
 }
 
 skills_only=""
-[ "$repository" = dotfiles ] || skills_only=" -s"
+packages=""
+if [ "$repository" = agent-pages ]; then
+  skills_only=" -s"
+  packages="$MAIN/agent-pages/install.sh new before 0 setups"
+fi
 
 merges() { grep -c '^pr merge' "$GH/calls" || true; }
 
@@ -196,17 +202,6 @@ if [ "$repository" = agent-pages ]; then
   says "there is no checkout of the agent pages at $MAIN; nothing was merged" "a missing checkout"
   rm -rf "$tmp/elsewhere"
   echo "PASS: refuses a missing checkout of the agent pages"
-else
-  new_case
-  git -C "$tmp/worktree" rm -rq agent-pages
-  git -C "$tmp/worktree" commit --quiet -m "remove the frozen copy"
-  git -C "$tmp/worktree" push --quiet origin feature
-  git -C "$GH/clone" fetch --quiet
-  pr --arg head "$(git -C "$tmp/worktree" rev-parse HEAD)" '.headRefOid = $head'
-  merge_and_install dotfiles 7
-  [ "$status" -eq 0 ] || fail "dotfiles without the frozen copy exited $status"
-  [ "$(cat "$GH/setups")" = "$DOTFILES/setup-home.sh new" ] || fail "setup-home.sh did not run without the frozen copy"
-  echo "PASS: installs dotfiles that no longer hold a copy of the agent pages"
 fi
 
 new_case; pr '.state = "CLOSED"'; merge_and_install "$repository" 7
@@ -381,17 +376,19 @@ new_case; touch "$GH/setup-fails"; merge_and_install "$repository" 7
 says "Left: the install and the report" "a failed setup-home.sh"
 echo "PASS: a failed setup-home.sh says what is left"
 
-new_case; touch "$GH/packages-fail"; merge_and_install "$repository" 7
-[ "$status" -ne 0 ] || fail "a failed install of the packages exited 0"
-[ ! -s "$GH/setups" ] || fail "it ran setup-home.sh after a failed install of the packages"
-says "#7 is merged and $MAIN is updated, but the packages of the agent pages are not installed and setup-home.sh did not run" "a failed install of the packages"
-says "To finish, run: merge-and-install $repository 7" "a failed install of the packages"
-rm "$GH/packages-fail"
-merge_and_install "$repository" 7
-[ "$status" -eq 0 ] || fail "the run after a failed install of the packages exited $status"
-[ "$(merges)" = 1 ] || fail "the run after a failed install of the packages merged again"
-expect_installed "the run after a failed install of the packages"
-echo "PASS: a failed install of the packages says what is merged and what is not installed, and a second run finishes"
+if [ "$repository" = agent-pages ]; then
+  new_case; touch "$GH/packages-fail"; merge_and_install "$repository" 7
+  [ "$status" -ne 0 ] || fail "a failed install of the packages exited 0"
+  [ ! -s "$GH/setups" ] || fail "it ran setup-home.sh after a failed install of the packages"
+  says "#7 is merged and $MAIN is updated, but the packages of the agent pages are not installed and setup-home.sh did not run" "a failed install of the packages"
+  says "To finish, run: merge-and-install $repository 7" "a failed install of the packages"
+  rm "$GH/packages-fail"
+  merge_and_install "$repository" 7
+  [ "$status" -eq 0 ] || fail "the run after a failed install of the packages exited $status"
+  [ "$(merges)" = 1 ] || fail "the run after a failed install of the packages merged again"
+  expect_installed "the run after a failed install of the packages"
+  echo "PASS: a failed install of the packages says what is merged and what is not installed, and a second run finishes"
+fi
 
 for conclusion in failure cancelled timed_out; do
   new_case

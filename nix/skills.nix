@@ -24,15 +24,8 @@ let
     lib.genAttrs (skillsIn directory) (
       name: config.lib.file.mkOutOfStoreSymlink "${directory}/${name}"
     );
-  live = package: removeAttrs (liveIn "${checkout}/skills/${package}") frozen;
+  live = package: liveIn "${checkout}/skills/${package}";
 
-  # The copies here are frozen and serve only the tests of agent-pages/. The
-  # live ones are in the checkout of the agent pages.
-  frozen = [
-    "ea"
-    "ea-page"
-    "grill-page"
-  ];
   agentPagesSkills = "${agentPages}/skills/personal";
 
   # Third-party skills are copied into the Nix store with their invocation

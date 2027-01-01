@@ -180,8 +180,7 @@ git fetch --quiet origin main
 # git-ignored file without a word.
 git merge --quiet --ff-only --no-autostash --no-overwrite-ignore origin/main || die "main in $main could not be fast-forwarded"
 git merge-base --is-ancestor "$merged" HEAD || die "origin/main does not have ${merged:0:7} yet"
-# The dotfiles hold a frozen copy of the agent pages for a while.
-if [[ "$repository" == agent-pages || -e "$main/agent-pages/install.sh" ]]; then
+if [[ "$repository" == agent-pages ]]; then
   bash "$main/agent-pages/install.sh" ||
     die "#$number is merged and $main is updated, but the packages of the agent pages are not installed and setup-home.sh did not run"
 fi
