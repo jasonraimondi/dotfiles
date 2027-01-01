@@ -102,12 +102,12 @@ The service account cannot open `Private`, so anything kept there still needs To
 On each new machine, copy the service account's token from 1Password into the login Keychain, then check that agents can read their keys:
 
 ```bash
-token="$(op read --account raimondi.1password.com op://Private/agents-service-account/credential)" \
+token="$(op read --account raimondi.1password.com op://Private/agents-service-account/password)" \
   && security add-generic-password -U -s op-service-account -a "$USER" -w "$token"; unset token
 secret KAGI_API_KEY >/dev/null && echo ok
 ```
 
-Pass the token with `-w VALUE`. The bare `-w` prompt cuts what you paste at 128 characters, far short of a service account token. If the token is lost, create a new service account with `op service-account create agents --vault Agents:read_items --account raimondi.1password.com` (its vault access cannot be edited later, and the token is shown only once), save the token to `Private/agents-service-account` in the `credential` field, and run the block above on every machine.
+Over SSH the login Keychain is locked, so run `security unlock-keychain ~/Library/Keychains/login.keychain-db` in the same terminal before the block or any `secret NAME`. Pass the token with `-w VALUE`. The bare `-w` prompt cuts what you paste at 128 characters, far short of a service account token. If the token is lost, create a new service account with `op service-account create agents --vault Agents:read_items --account raimondi.1password.com` (its vault access cannot be edited later, and the token is shown only once), save the token to `Private/agents-service-account` in the `password` field, and run the block above on every machine.
 
 **Customize shell:**
 ```bash
