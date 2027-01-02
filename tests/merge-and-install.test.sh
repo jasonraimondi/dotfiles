@@ -59,6 +59,7 @@ case "$1 $2" in
     printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -r 'strftime("%a, %d %b %Y %H:%M:%S GMT")' "$GH/clock")"
     ;;
   "pr checks")
+    [ ! -e "$GH/checks-unreadable" ] || { echo "HTTP 502" >&2; exit 1; }
     [ -s "$GH/checks" ] || { echo "no checks reported on the 'feature' branch" >&2; exit 1; }
     jq -r "$filter" "$GH/checks"
     [ ! -e "$GH/moves" ] || set_pr '.headRefOid = "2222222moved"'
@@ -156,6 +157,15 @@ merge_and_install() {
   output="$(DOTFILES_HOME="$tmp/script" GH_REPO=someone/else "$BASH" "$tmp/script/bin/merge-and-install" "$@" 2>&1)" || status=$?
 }
 
+# The agent pages need the tested commit.
+merge_pr() {
+  if [ "$repository" = agent-pages ]; then
+    merge_and_install agent-pages 7 "$head"
+  else
+    merge_and_install dotfiles 7
+  fi
+}
+
 says() { [[ "$output" == *"$1"* ]] || fail "$2: it does not say '$1'"; }
 
 expect_refusal() {
@@ -176,8 +186,10 @@ expect_installed() {
 
 skills_only=""
 packages=""
+report_left=" and the report of the runs on main"
 if [ "$repository" = agent-pages ]; then
   skills_only=" -s"
+  report_left=""
   packages="$MAIN/agent-pages/install.sh new before 0 setups"
 fi
 
@@ -189,65 +201,92 @@ for args in "" "7" "$repository" "7 8" "7 $repository" "$repository abc" "$repos
   merge_and_install $args
   expect_refusal "the arguments '$args'" "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER"
   [ ! -s "$GH/calls" ] || fail "it called gh with the arguments '$args'"
-  [ "$args" != 7 ] || says "name one: merge-and-install dotfiles 7, or merge-and-install agent-pages 7" "a number alone"
+  [ "$args" != 7 ] || says "name one: merge-and-install dotfiles 7, or merge-and-install agent-pages 7 TESTED_COMMIT" "a number alone"
 done
 
 new_case; merge_and_install "$repository" 7 ""
 expect_refusal "an empty tested commit" "Usage: merge-and-install"
 
 if [ "$repository" = agent-pages ]; then
-  new_case; mv "$MAIN" "$tmp/elsewhere"; merge_and_install agent-pages 7
+  new_case; mv "$MAIN" "$tmp/elsewhere"; merge_pr
   [ "$status" -ne 0 ] || fail "a missing checkout exited 0"
   [ ! -s "$GH/calls" ] || fail "it called gh without a checkout of the agent pages"
   says "there is no checkout of the agent pages at $MAIN; nothing was merged" "a missing checkout"
   rm -rf "$tmp/elsewhere"
   echo "PASS: refuses a missing checkout of the agent pages"
+
+  new_case; merge_and_install agent-pages 7
+  expect_refusal "the agent pages without a tested commit" "name the commit that they passed on: merge-and-install agent-pages 7 TESTED_COMMIT"
+  [ ! -s "$GH/calls" ] || fail "it called gh for the agent pages without a tested commit"
 fi
 
-new_case; pr '.state = "CLOSED"'; merge_and_install "$repository" 7
+new_case; pr '.state = "CLOSED"'; merge_pr
 expect_refusal "a closed pull request" "#7 is CLOSED"
-new_case; pr '.baseRefName = "stack"'; merge_and_install "$repository" 7
+new_case; pr '.baseRefName = "stack"'; merge_pr
 expect_refusal "another base branch" "#7 targets stack, not main"
-new_case; pr '.mergeable = "CONFLICTING"'; merge_and_install "$repository" 7
+new_case; pr '.mergeable = "CONFLICTING"'; merge_pr
 expect_refusal "a pull request with conflicts" "cannot be merged (CONFLICTING)"
-new_case; pr '.mergeable = "UNKNOWN"'; merge_and_install "$repository" 7
+new_case; pr '.mergeable = "UNKNOWN"'; merge_pr
 expect_refusal "a pull request that GitHub cannot judge" "cannot be merged (UNKNOWN)"
 
-new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
-{ check pass lint; check pending page-tests; } | jq -s . > "$GH/checks.next"
-merge_and_install "$repository" 7
-expect_refusal "a check that appears after a push" "page-tests (pending)"
-says "waiting 55s for its checks to appear" "a pull request that just changed"
-new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'; touch "$GH/busy"; merge_and_install "$repository" 7
-expect_refusal "a pull request that keeps changing" "keeps changing"
+if [ "$repository" = dotfiles ]; then
+  new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
+  { check pass lint; check pending page-tests; } | jq -s . > "$GH/checks.next"
+  merge_pr
+  expect_refusal "a check that appears after a push" "page-tests (pending)"
+  says "waiting 55s for its checks to appear" "a pull request that just changed"
+  new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'; touch "$GH/busy"; merge_pr
+  expect_refusal "a pull request that keeps changing" "keeps changing"
 
-new_case; : > "$GH/checks"; merge_and_install "$repository" 7
-expect_refusal "no checks" "no checks"
-new_case; check pass Scanner "" | jq -s . > "$GH/checks"; merge_and_install "$repository" 7
-expect_refusal "checks from other apps alone" "no workflow of this repository has passed"
-new_case; check skipping lint | jq -s . > "$GH/checks"; merge_and_install "$repository" 7
-expect_refusal "skipped checks alone" "no workflow of this repository has passed"
-for bucket in pending fail cancel surprise; do
-  new_case; pr '.isDraft = true'
-  { check "$bucket" page-tests; check pass lint; } | jq -s . > "$GH/checks"
-  merge_and_install "$repository" 7
-  expect_refusal "a check in the state $bucket" "page-tests ($bucket)"
-done
+  new_case; : > "$GH/checks"; merge_pr
+  expect_refusal "no checks" "no checks"
+  new_case; check pass Scanner "" | jq -s . > "$GH/checks"; merge_pr
+  expect_refusal "checks from other apps alone" "no workflow of this repository has passed"
+  new_case; check skipping lint | jq -s . > "$GH/checks"; merge_pr
+  expect_refusal "skipped checks alone" "no workflow of this repository has passed"
+  for bucket in pending fail cancel surprise; do
+    new_case; pr '.isDraft = true'
+    { check "$bucket" page-tests; check pass lint; } | jq -s . > "$GH/checks"
+    merge_pr
+    expect_refusal "a check in the state $bucket" "page-tests ($bucket)"
+  done
+else
+  for bucket in fail cancel surprise; do
+    new_case; pr '.isDraft = true'
+    { check "$bucket" page-tests; check pending lint; } | jq -s . > "$GH/checks"
+    merge_pr
+    expect_refusal "a check in the state $bucket" "a check on #7 failed: page-tests ($bucket); nothing was merged"
+  done
+  new_case; touch "$GH/checks-unreadable"; merge_pr
+  expect_refusal "checks that cannot be read" "the checks on #7 cannot be read: HTTP 502"
 
-new_case; git -C "$MAIN" checkout --quiet -b elsewhere; merge_and_install "$repository" 7
+  new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
+  { check pending page-tests; check pass lint; } | jq -s . > "$GH/checks"
+  merge_pr
+  [ "$status" -eq 0 ] || fail "a check that still runs stopped the agent pages"
+  expect_installed "a check that still runs"
+  says "not waiting for: page-tests" "a check that still runs"
+  [ ! -s "$GH/sleeps" ] || fail "it waited for a check that still runs"
+  new_case; : > "$GH/checks"; merge_pr
+  [ "$status" -eq 0 ] || fail "checks that have not started stopped the agent pages"
+  expect_installed "checks that have not started"
+  echo "PASS: checks that still run or have not started do not stop the agent pages"
+fi
+
+new_case; git -C "$MAIN" checkout --quiet -b elsewhere; merge_pr
 expect_refusal "a main checkout on another branch" "is on elsewhere, not main"
-new_case; git -C "$MAIN" checkout --quiet --detach; merge_and_install "$repository" 7
+new_case; git -C "$MAIN" checkout --quiet --detach; merge_pr
 expect_refusal "a main checkout on no branch" "is on a detached commit, not main"
-new_case; git -C "$MAIN" commit --quiet --allow-empty -m local; before="$(git -C "$MAIN" rev-parse main)"; merge_and_install "$repository" 7
+new_case; git -C "$MAIN" commit --quiet --allow-empty -m local; before="$(git -C "$MAIN" rev-parse main)"; merge_pr
 expect_refusal "local commits on main" "has commits that origin does not have"
 
-new_case; merge_and_install "$repository" 7
+new_case; merge_pr
 [ "$status" -eq 0 ] || fail "a clean merge exited $status"
 grep -qx "pr merge 7 --merge --match-head-commit $head" "$GH/calls" || fail "the merge is not pinned to the checked commit"
 ! grep -q '^pr ready' "$GH/calls" || fail "it marked a pull request ready that was no draft"
 expect_installed "a clean merge"
-says "On main: lint: success" "a clean merge"
-echo "PASS: merges at the checked commit, installs from the main checkout and reports main"
+[ "$repository" = agent-pages ] || says "On main: lint: success" "a clean merge"
+echo "PASS: merges at the checked commit and installs from the main checkout"
 
 [ ! -s "$GH/sleeps" ] || [ "$(sort -u "$GH/sleeps")" = 10 ] || fail "it waited for the checks of an old pull request"
 
@@ -262,7 +301,7 @@ echo "PASS: merges the tested commit, given in full or short"
 new_case; pr '.isDraft = true'; merge_and_install "$repository" 7 1111111
 expect_refusal "a head that is not the tested commit" "the head of #7 is ${head:0:7}, not the tested commit 1111111; nothing was merged"
 
-new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
+new_case; pr '.updatedAt = "2026-01-01T00:59:55Z" | .mergeable = "UNKNOWN"'
 jq '.headRefOid = "2222222moved"' "$GH/pr" > "$GH/pr.next"
 merge_and_install "$repository" 7 "$head"
 expect_refusal "a push during the wait, with a tested commit" "the head of #7 is 2222222, not the tested commit ${head:0:7}"
@@ -287,27 +326,29 @@ merge_and_install "$repository" 7 "$head"
 expect_installed "finishing the tested commit"
 echo "PASS: a second run finishes only the tested commit"
 
-new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
-jq '.headRefOid = "pushed" | .updatedAt = "2026-01-01T01:00:45Z"' "$GH/pr" > "$GH/pr.next"
-merge_and_install "$repository" 7
-[ "$status" -eq 0 ] || fail "a push during the wait exited $status"
-[ "$(head -n 2 "$GH/sleeps" | tr '\n' ' ')" = "55 50 " ] || fail "it did not wait again after a push"
-grep -q -- '--match-head-commit pushed$' "$GH/calls" || fail "it did not read the pull request again after the wait"
-echo "PASS: a push during the wait starts it again"
+if [ "$repository" = dotfiles ]; then
+  new_case; pr '.updatedAt = "2026-01-01T00:59:55Z"'
+  jq '.headRefOid = "pushed" | .updatedAt = "2026-01-01T01:00:45Z"' "$GH/pr" > "$GH/pr.next"
+  merge_pr
+  [ "$status" -eq 0 ] || fail "a push during the wait exited $status"
+  [ "$(head -n 2 "$GH/sleeps" | tr '\n' ' ')" = "55 50 " ] || fail "it did not wait again after a push"
+  grep -q -- '--match-head-commit pushed$' "$GH/calls" || fail "it did not read the pull request again after the wait"
+  echo "PASS: a push during the wait starts it again"
+fi
 
-new_case; pr '.mergeable = "UNKNOWN"'; touch "$GH/judged-late"; merge_and_install "$repository" 7
+new_case; pr '.mergeable = "UNKNOWN"'; touch "$GH/judged-late"; merge_pr
 [ "$status" -eq 0 ] || fail "it did not ask again whether the pull request can be merged"
 expect_installed "a pull request that GitHub judges late"
 echo "PASS: asks again until GitHub knows whether it can be merged"
 
-new_case; touch "$GH/reply-lost"; merge_and_install "$repository" 7
+new_case; touch "$GH/reply-lost"; merge_pr
 [ "$status" -eq 0 ] || fail "a lost reply to a merge exited $status"
 [ "$(merges)" = 1 ] || fail "it merged again after a lost reply"
 expect_installed "a lost reply"
 echo "PASS: goes on when only the reply to the merge was lost"
 
 for after in same unreadable merged-elsewhere; do
-  new_case; echo "$after" > "$GH/merge-fails"; merge_and_install "$repository" 7
+  new_case; echo "$after" > "$GH/merge-fails"; merge_pr
   [ "$status" -ne 0 ] || fail "a merge that is not confirmed ($after) exited 0"
   [ ! -s "$GH/setups" ] || fail "it installed a merge that is not confirmed ($after)"
   says "is not confirmed" "a merge that failed ($after)"
@@ -315,7 +356,7 @@ for after in same unreadable merged-elsewhere; do
   echo "PASS: a merge that is not confirmed ($after) stops it"
 done
 
-new_case; touch "$GH/main-lags"; merge_and_install "$repository" 7
+new_case; touch "$GH/main-lags"; merge_pr
 [ "$status" -ne 0 ] || fail "it accepted a main without the merge"
 [ ! -s "$GH/setups" ] || fail "it installed a main without the merge"
 says "origin/main does not have" "a main without the merge"
@@ -323,39 +364,41 @@ echo "PASS: does not install a main that lacks the merge"
 
 new_case; pr '.isDraft = true'
 { check pass lint; check skipping Alerts ""; } | jq -s . > "$GH/checks"
-merge_and_install "$repository" 7
+merge_pr
 [ "$status" -eq 0 ] || fail "a draft with a skipped check exited $status"
-says "Skipped check, not counted as a pass: Alerts" "a skipped check"
+[ "$repository" = agent-pages ] || says "Skipped check, not counted as a pass: Alerts" "a skipped check"
 expect_installed "a draft"
 echo "PASS: marks a draft ready, and a skipped check beside a passed one does not stop it"
 
-new_case; pr '.isDraft = true'; touch "$GH/moves"; merge_and_install "$repository" 7
+new_case; pr '.isDraft = true'; touch "$GH/moves"; merge_pr
 [ "$status" -ne 0 ] || fail "a moved head exited 0"
 [ "$(jq -r .state "$GH/pr")" = OPEN ] || fail "it merged a commit whose checks it did not read"
 [ ! -s "$GH/setups" ] || fail "it installed without a merge"
 says "nothing was merged (#7 is marked ready)" "a moved head"
-says "moved from ${head:0:7} to 2222222, which needs a review and an approval" "a moved head"
+needs="a review and an approval"
+[ "$repository" = dotfiles ] || needs="local tests of its own"
+says "moved from ${head:0:7} to 2222222, which needs $needs" "a moved head"
 [[ "$output" != *"run"*"merge-and-install $repository 7"* && "$output" != *"run this again"* ]] || fail "it suggests another run after the head moved"
 echo "PASS: a head that moves after the checks were read is not merged"
 
-new_case; echo mine > "$MAIN/other"; merge_and_install "$repository" 7
+new_case; echo mine > "$MAIN/other"; merge_pr
 [ "$status" -eq 0 ] || fail "an unrelated edit stopped it"
 [ "$(cat "$MAIN/other")" = mine ] || fail "it lost an unrelated edit"
 expect_installed "an unrelated edit"
 echo "PASS: an unrelated uncommitted edit survives"
 
-new_case; echo mine > "$MAIN/touched"; merge_and_install "$repository" 7
+new_case; echo mine > "$MAIN/touched"; merge_pr
 [ "$status" -ne 0 ] || fail "a conflicting edit exited 0"
 [ "$(cat "$MAIN/touched")" = mine ] || fail "it changed a conflicting edit"
 [ ! -s "$GH/setups" ] || fail "it installed an old checkout"
 says "Done: #7 is merged." "a conflicting edit"
-says "Left: the install and the report" "a conflicting edit"
+says "Left: the install$report_left. To finish" "a conflicting edit"
 git -C "$MAIN" checkout --quiet touched
-merge_and_install "$repository" 7
+merge_pr
 [ "$status" -eq 0 ] || fail "the second run exited $status"
 [ "$(merges)" = 1 ] || fail "the second run merged again"
 expect_installed "the second run"
-says "On main: lint: success" "the second run"
+[ "$repository" = agent-pages ] || says "On main: lint: success" "the second run"
 echo "PASS: a conflicting edit stops the pull and survives, and a second run finishes without a merge"
 
 new_case
@@ -365,71 +408,81 @@ git -C "$tmp/worktree" commit --quiet -m "track an ignored path"
 git -C "$tmp/worktree" push --quiet origin feature
 git -C "$GH/clone" fetch --quiet
 echo mine > "$MAIN/ignored"
-merge_and_install "$repository" 7
+merge_pr
 [ "$status" -ne 0 ] || fail "an ignored file in the way exited 0"
 [ "$(cat "$MAIN/ignored")" = mine ] || fail "it overwrote an ignored file"
 [ ! -s "$GH/setups" ] || fail "it installed an old checkout"
 echo "PASS: an ignored file that the pull request adds stops the pull and survives"
 
-new_case; touch "$GH/setup-fails"; merge_and_install "$repository" 7
+new_case; touch "$GH/setup-fails"; merge_pr
 [ "$status" -ne 0 ] || fail "a failed setup-home.sh exited 0"
-says "Left: the install and the report" "a failed setup-home.sh"
+says "Left: the install$report_left. To finish" "a failed setup-home.sh"
 echo "PASS: a failed setup-home.sh says what is left"
 
 if [ "$repository" = agent-pages ]; then
-  new_case; touch "$GH/packages-fail"; merge_and_install "$repository" 7
+  new_case; touch "$GH/packages-fail"; merge_pr
   [ "$status" -ne 0 ] || fail "a failed install of the packages exited 0"
   [ ! -s "$GH/setups" ] || fail "it ran setup-home.sh after a failed install of the packages"
   says "#7 is merged and $MAIN is updated, but the packages of the agent pages are not installed and setup-home.sh did not run" "a failed install of the packages"
   says "To finish, run: merge-and-install $repository 7" "a failed install of the packages"
   rm "$GH/packages-fail"
-  merge_and_install "$repository" 7
+  merge_pr
   [ "$status" -eq 0 ] || fail "the run after a failed install of the packages exited $status"
   [ "$(merges)" = 1 ] || fail "the run after a failed install of the packages merged again"
   expect_installed "the run after a failed install of the packages"
   echo "PASS: a failed install of the packages says what is merged and what is not installed, and a second run finishes"
 fi
 
-for conclusion in failure cancelled timed_out; do
-  new_case
-  run page-tests in_progress | jq -s . > "$GH/runs"
-  { run lint completed success; run page-tests completed "$conclusion"; } | jq -s . > "$GH/runs.next"
-  touch "$GH/runs-fail"
-  merge_and_install "$repository" 7
-  [ "$status" -ne 0 ] || fail "a run on main that ended in $conclusion exited 0"
-  expect_installed "a run that ended in $conclusion"
-  says "Waiting for: page-tests" "a run that is not over"
-  says "On main: lint: success" "a run beside a failed one"
-  says "On main: page-tests: $conclusion https://example.com/page-tests" "a failed run"
-  echo "PASS: a run on main that ends in $conclusion fails it, after one lost answer from GitHub"
-done
+if [ "$repository" = dotfiles ]; then
+  for conclusion in failure cancelled timed_out; do
+    new_case
+    run page-tests in_progress | jq -s . > "$GH/runs"
+    { run lint completed success; run page-tests completed "$conclusion"; } | jq -s . > "$GH/runs.next"
+    touch "$GH/runs-fail"
+    merge_pr
+    [ "$status" -ne 0 ] || fail "a run on main that ended in $conclusion exited 0"
+    expect_installed "a run that ended in $conclusion"
+    says "Waiting for: page-tests" "a run that is not over"
+    says "On main: lint: success" "a run beside a failed one"
+    says "On main: page-tests: $conclusion https://example.com/page-tests" "a failed run"
+    echo "PASS: a run on main that ends in $conclusion fails it, after one lost answer from GitHub"
+  done
 
-new_case; { run lint completed neutral; run other completed skipped; } | jq -s . > "$GH/runs"; merge_and_install "$repository" 7
-[ "$status" -eq 0 ] || fail "neutral and skipped runs on main exited $status"
-says "On main: lint: neutral" "a neutral run"
-echo "PASS: neutral and skipped runs on main do not fail it"
+  new_case; { run lint completed neutral; run other completed skipped; } | jq -s . > "$GH/runs"; merge_pr
+  [ "$status" -eq 0 ] || fail "neutral and skipped runs on main exited $status"
+  says "On main: lint: neutral" "a neutral run"
+  echo "PASS: neutral and skipped runs on main do not fail it"
 
-new_case; echo '[]' > "$GH/runs"; run lint completed failure | jq -s . > "$GH/runs.next"; merge_and_install "$repository" 7
-[ "$status" -ne 0 ] || fail "it did not wait for a run that starts late"
-echo "PASS: waits for a run that starts late"
+  new_case; echo '[]' > "$GH/runs"; run lint completed failure | jq -s . > "$GH/runs.next"; merge_pr
+  [ "$status" -ne 0 ] || fail "it did not wait for a run that starts late"
+  echo "PASS: waits for a run that starts late"
 
-new_case; echo '[]' > "$GH/runs"; merge_and_install "$repository" 7
-[ "$status" -eq 0 ] || fail "no run on main exited $status"
-says "started no workflow run on main" "no run on main"
-echo "PASS: no run on main is not an error"
+  new_case; echo '[]' > "$GH/runs"; merge_pr
+  [ "$status" -eq 0 ] || fail "no run on main exited $status"
+  says "started no workflow run on main" "no run on main"
+  echo "PASS: no run on main is not an error"
 
-new_case; run lint queued | jq -s . > "$GH/runs"; merge_and_install "$repository" 7
-[ "$status" -ne 0 ] || fail "a run that never ends exited 0"
-says "gave up after 20 minutes of waiting for: lint" "a run that never ends"
-says "Done: #7 is merged and installed." "a run that never ends"
-[ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 1200 ] || fail "it did not wait 20 minutes"
-echo "PASS: stops after 20 minutes of waiting and says so"
+  new_case; run lint queued | jq -s . > "$GH/runs"; merge_pr
+  [ "$status" -ne 0 ] || fail "a run that never ends exited 0"
+  says "gave up after 20 minutes of waiting for: lint" "a run that never ends"
+  says "Done: #7 is merged and installed." "a run that never ends"
+  [ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 1200 ] || fail "it did not wait 20 minutes"
+  echo "PASS: stops after 20 minutes of waiting and says so"
 
-new_case; touch "$GH/no-date"; merge_and_install "$repository" 7
-expect_refusal "an answer from GitHub without a time" "GitHub gave no time"
-[ ! -s "$GH/sleeps" ] || fail "it slept without knowing the time"
+  new_case; touch "$GH/no-date"; merge_pr
+  expect_refusal "an answer from GitHub without a time" "GitHub gave no time"
+  [ ! -s "$GH/sleeps" ] || fail "it slept without knowing the time"
+else
+  new_case; run page-tests in_progress | jq -s . > "$GH/runs"; merge_pr
+  [ "$status" -eq 0 ] || fail "a run on main that is not over stopped the agent pages"
+  expect_installed "a run on main that is not over"
+  says "GitHub still tests main; to see the result, run: gh run list -R jasonraimondi/agent-pages --branch main --commit $(jq -r .mergeCommit.oid "$GH/pr")" "a run on main that is not over"
+  ! grep -q '^run list' "$GH/calls" || fail "it looked at the runs on main"
+  [ ! -s "$GH/sleeps" ] || fail "it waited for the runs on main"
+  echo "PASS: does not wait for the runs on main of the agent pages, and says how to look"
+fi
 
-new_case; pr '.isDraft = true'; touch "$GH/ready-fails"; merge_and_install "$repository" 7
+new_case; pr '.isDraft = true'; touch "$GH/ready-fails"; merge_pr
 [ "$status" -ne 0 ] || fail "a draft that cannot be marked ready exited 0"
 [ "$(merges)" = 0 ] || fail "it merged a draft that cannot be marked ready"
 says "could not be marked ready; nothing was merged" "a draft that cannot be marked ready"
