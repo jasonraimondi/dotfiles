@@ -28,6 +28,16 @@
       "Bash($DOTFILES_HOME/bin/secret SLACK_USER_TOKEN *)",
       "Bash(bash *secret SLACK_USER_TOKEN*)",
       "Bash(op *SLACK_USER_TOKEN*)",
+      "Bash(secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash(bin/secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash(./bin/secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash(/*/bin/secret AGENT_PAGES_TELEMETRY_AUTH)",
+      "Bash(/*/bin/secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash(~/*/bin/secret AGENT_PAGES_TELEMETRY_AUTH)",
+      "Bash(~/*/bin/secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash($DOTFILES_HOME/bin/secret AGENT_PAGES_TELEMETRY_AUTH *)",
+      "Bash(bash *secret AGENT_PAGES_TELEMETRY_AUTH*)",
+      "Bash(op *AGENT_PAGES_TELEMETRY_AUTH*)",
       "Bash(op item get dotfiles *)"
     ],
     "ask": [
