@@ -38,7 +38,7 @@ Rewrite operative skill-to-skill references to local names where they differ (up
 | `vendor-mattpocock/tdd` | `skills/engineering/tdd` | `code-review` reference renamed to `review-code` |
 | `vendor-mattpocock/review-code` | `skills/engineering/code-review` | renamed: frontmatter `name` is `review-code`. Upstream's `/setup-matt-pocock-skills` line and its tracker-doc reference stay out: issue references are fetched from the issue tracker directly |
 | `vendor-mattpocock/writing-for-agents` | `skills/productivity/writing-for-agents` | none |
-| `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 4). Step 1, added, greps the notebook for the link, PR or ticket first and treats a found note as a lead to verify |
+| `vendor-mattpocock/research` | `skills/engineering/research` | files a `research` note through the notebook skill, not the repo (description and step 4). Step 1, added, greps the notebook for the link, PR or ticket first and treats a found note as a lead to verify. An added paragraph lets an EA with a desk pick the helper through the `ea-page` skill |
 | `vendor-mattpocock/retro` | `skills/engineering/retro` | none |
 
 ## Related, not tracked

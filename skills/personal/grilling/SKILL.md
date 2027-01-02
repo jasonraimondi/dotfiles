@@ -25,7 +25,7 @@ Load the grill-page skill and `references/questions-and-gates.md` of that skill 
 
 Each round the user answers reshapes the tree: settled decisions push the frontier outward and unblock questions that depended on them. Recompute the frontier and ask the next round. A question whose answer depends on another question still open in this round belongs to a _later_ round, not this one.
 
-Finding _facts_ is your job, never the user's. When a frontier question needs a fact from the environment (filesystem, tools, etc.), dispatch a sub-agent with a fresh context window to find it; don't ask the user for anything you could look up yourself. The _decisions_ are the user's, but only a **live** one earns a question.
+Finding _facts_ is your job, never the user's. When a frontier question needs a fact from the environment (filesystem, tools, etc.), dispatch a sub-agent with a fresh context window to find it (an EA with a desk starts it as "Choosing a helper" in the `ea-page` skill says); don't ask the user for anything you could look up yourself. The _decisions_ are the user's, but only a **live** one earns a question.
 
 A decision is live when the user could plausibly choose against your recommendation. These always are: goals, scope, priorities, taste, cost, risk, who to involve and when, anything hard to reverse, and anything that touches a decision they already made. Put each live decision to them and wait.
 

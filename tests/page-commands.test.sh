@@ -18,7 +18,7 @@ run() {
   output="$(HOME="$tmp" "$bin/$name" "$@" 2>&1)" || status=$?
 }
 
-for name in ea-page grill-page; do
+for name in ea-page grill-page ea-helper; do
   rm -rf "$tmp/Code/jason/agent-pages"
   run "$name" wait desk
   [ "$status" -ne 0 ] || fail "$name without a checkout of the agent pages exited 0"
