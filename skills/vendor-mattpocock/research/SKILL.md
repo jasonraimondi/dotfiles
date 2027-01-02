@@ -5,6 +5,8 @@ description: Investigate a question against high-trust primary sources and captu
 
 Spin up a **background agent** to do the research, so you keep working while it reads. Start it with a fresh context window.
 
+An EA with a desk picks who does it: follow "Choosing a helper" in the `ea-page` skill, with the kind `research-web` or `research-code`. A helper that `ea-helper` starts only reads, and knows none of your skills. So give it steps 1 and 2 in its brief, with the path of each note that it needs, have it cite its sources in its summary, and do steps 3 and 4 yourself from the record.
+
 Its job:
 
 1. Grep the notebook (`$AI_NOTEBOOK_PATH`) for the link, PR number or ticket the question names. A note it finds is a lead, not an answer: check each claim you reuse against its source.

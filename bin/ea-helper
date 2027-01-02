@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+command="$HOME/Code/jason/agent-pages/bin/ea-helper"
+if [[ ! -x "$command" ]]; then
+  cat >&2 <<'MISSING'
+ea-helper: the checkout of the agent pages at ~/Code/jason/agent-pages is missing or incomplete. To get it, run:
+  git clone https://github.com/jasonraimondi/agent-pages.git ~/Code/jason/agent-pages
+  bash ~/Code/jason/agent-pages/agent-pages/install.sh
+Then run setup-home.sh of the dotfiles.
+MISSING
+  exit 1
+fi
+exec "$command" "$@"

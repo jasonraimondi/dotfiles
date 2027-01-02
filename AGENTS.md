@@ -25,7 +25,7 @@ Every shell script with a test has it in `tests/`, run with `bash tests/NAME`.
 
 The local pages where agents put things in front of the user (`ea-page`, `grill-page`) have a repository of their own, checked out at `~/Code/jason/agent-pages`. Change the pages, their tests, the skills `ea`, `ea-page` and `grill-page`, and the hook `agent-pages-attention.sh` there.
 
-This repository runs and links that checkout: `bin/ea-page` and `bin/grill-page` call its commands, `nix/skills.nix` links its skills, and `nix/desktop/links.nix` links its hook. Without the checkout, `setup-home.sh` warns and leaves the skills and the hook out. `merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]` merges and installs a pull request of either repository, and with the commit only when that is its head.
+This repository runs and links that checkout: `bin/ea-page`, `bin/grill-page` and `bin/ea-helper` call its commands, `nix/skills.nix` links its skills, and `nix/desktop/links.nix` links its hook. Without the checkout, `setup-home.sh` warns and leaves the skills and the hook out. `merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]` merges and installs a pull request of either repository, and with the commit only when that is its head.
 
 ### Profiles
 
