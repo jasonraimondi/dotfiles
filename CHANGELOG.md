@@ -1,5 +1,29 @@
 # Changelog
 
+## 2027-01-01: mise comes from its own installer again
+
+`mise` left `nix/packages.nix`, for every profile and for Linux too. `setup.sh` installs the official binary into `~/.local/bin` when it is missing there, and `mise self-update` upgrades it. No version is pinned, so machines can differ.
+
+On macOS, the nixpkgs build uses Apple's TLS library, which has no TLS 1.3. The Sigstore server requires it, so mise could not check signatures, and new versions of uv, pnpm and cosign did not install.
+
+`setup-home.sh` now removes mise and does not install it. On a machine that is already set up, install the new one and move the shims to it first. `merge-and-install` runs `setup-home.sh` too, so run the first two lines before it:
+
+```bash
+curl -fsSL https://mise.run | sh
+PATH="$HOME/.local/bin:$PATH" mise reshim
+cd ~/dotfiles
+git pull
+bash setup-home.sh   # with -p server on a headless machine
+exec zsh -l
+whence -p mise
+```
+
+Done when `whence` prints `~/.local/bin/mise` with your home directory in place of `~`. The installed tools stay. Skip the hint of the installer to add `mise activate` to `.zshrc`, because the shims are already on PATH.
+
+If `setup-home.sh` ran first, the shims point at a file that is gone, and `node`, `python` and the other tools from mise are not found, or a copy from macOS runs in their place. The `curl` and `reshim` lines repair that.
+
+A machine that has not yet taken the steps of 2026-11-13 takes the ones above instead, which cover them. Do not run the `rm ~/.local/bin/mise` of that entry: it deletes the only mise.
+
 ## 2027-01-01: the old copy of the agent pages is gone
 
 `agent-pages/`, its tests, its skills and its hook left this repository, with `package.json`, `package-lock.json`, `tsconfig.json` and `.npmrc`. The agent pages run only from `~/Code/jason/agent-pages`.
