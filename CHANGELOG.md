@@ -1,5 +1,17 @@
 # Changelog
 
+## 2027-01-01: the `ask-agy` skill is removed
+
+The `ask-agy` skill, with which a Pi session asked Gemini one question, was removed. An EA with a desk gives such a question to Gemini with `ea-helper`. A session without a desk has no replacement.
+
+From the checkout, run `bash setup-home.sh -s` to unlink the removed skill, then restart your coding agent.
+
+## 2027-01-01: the fleet skills are removed
+
+The `fleet-grill` and `fleet-implement` skills were removed, with the option "Use a fleet" at the end of a grill. An EA now gives work to Claude, GPT or Gemini with `ea-helper`, which picks by its table and by what is left of each plan. `GLOBAL_AGENTS.md` no longer makes Opus the default for subagents and peers.
+
+Finish any fleet run before updating. From the checkout, run `bash setup-home.sh -s` to unlink the removed skills, then restart your coding agent.
+
 ## 2027-01-01: a field for the usage counts of the agent pages
 
 New rules in `claude/settings.json` refuse the field `AGENT_PAGES_TELEMETRY_AUTH` of `Agents/dotfiles` to Claude Code, in the same forms as `SLACK_USER_TOKEN`. The agent pages read it only once you turn on "Usage" in their settings. Pull and install this change before you save the field, so that the rules are there first. The README says what goes into it.

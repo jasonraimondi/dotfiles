@@ -47,7 +47,6 @@ Then ask for the go-ahead: the **start gate** from the grill-page skill, on the 
 
 - **Build here:** mark the page session done, then carry out the handoff with the `implement` skill.
 - **New session:** mark it done and stop. The page gives the user a prompt to copy for the next agent.
-- **Use a fleet:** mark it done, give the user the line `/fleet-implement <handoff path>`, and stop.
 - **Not yet:** mark it done and stop.
 
 Without an answer, build nothing.
