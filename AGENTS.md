@@ -49,6 +49,7 @@ This repository runs and links that checkout: `bin/ea-page`, `bin/grill-page` an
 
 - **A nixpkgs attribute is not always the Homebrew name**: `yq` is `yq-go`, `stripe` is `stripe-cli`, `gnu-sed` is `gnused`. Find it with `nix search nixpkgs NAME`.
 - **On macOS, GNU sed and grep are installed as `gsed` and `ggrep`** through the `gPrefixed` helper, and coreutils with the `g` prefix, so `sed`, `grep` and `ls` stay the BSD tools macOS ships. Linux gets them under their plain names.
+- **mise is not in the list.** `setup.sh` installs the official binary into `~/.local/bin` when it is missing, and `mise self-update` upgrades it, so its version differs between machines. On macOS the nixpkgs build uses Apple's TLS library, which has no TLS 1.3, and then mise cannot check Sigstore signatures. `setup-home.sh` alone does not install mise.
 - **Two packages that ship the same file fail the build.** Wrap the one whose copy should lose in `lib.lowPrio`.
 - **macOS-only tools** go in the `isDarwin` list.
 
