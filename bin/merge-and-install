@@ -87,7 +87,7 @@ require_passing_checks() {
 
 report_runs() {
   local waited runs status result name url pending="" last="" failed=""
-  for ((waited = 0; waited <= 600; waited += 10)); do
+  for ((waited = 0; waited <= 1200; waited += 10)); do
     ((waited == 0)) || sleep 10
     if ! runs="$(gh run list --commit "$merged" --branch main --event push --limit 50 \
       --json status,conclusion,workflowName,url \
@@ -104,7 +104,7 @@ report_runs() {
     # GitHub creates the runs some seconds after the merge.
     [[ -n "$pending" || $waited -lt 30 ]] || break
   done
-  [[ -z "$pending" ]] || die "gave up after 10 minutes of waiting for: $pending"
+  [[ -z "$pending" ]] || die "gave up after 20 minutes of waiting for: $pending"
 
   left=""
   if [[ -z "$runs" ]]; then
