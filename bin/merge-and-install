@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 #
-# Merges a pull request of the dotfiles or of the agent pages when every check
-# on it passed, updates the main checkout of that repository, installs the
-# packages of the agent pages in it, runs setup-home.sh of the dotfiles, and
-# reports the workflow runs that the merge starts on main. It cannot tell
-# whether anyone approved the merge. Running it again for a merged pull request
-# finishes the install and report. With TESTED_COMMIT, in full or its first 7 or
-# more characters, it refuses a pull request whose head is another commit.
+# Merges a pull request of the dotfiles or of the agent pages, updates the main
+# checkout of that repository, installs the packages of the agent pages in it,
+# and runs setup-home.sh of the dotfiles. It cannot tell whether anyone approved
+# the merge. Running it again for a merged pull request finishes the install.
+# With TESTED_COMMIT, in full or its first 7 or more characters, it refuses a
+# pull request whose head is another commit.
+#
+# dotfiles: every check on GitHub has to pass first, and it waits for the
+# workflow runs that the merge starts on main and reports them.
+# agent-pages: the tests on this Mac decide, so it needs TESTED_COMMIT. Only a
+# check that already failed stops it, and it does not wait for the runs on main.
 #
 # Usage: merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]
 
@@ -16,13 +20,24 @@ if [[ $# -lt 2 || $# -gt 3 || ! $1 =~ ^(dotfiles|agent-pages)$ || ! $2 =~ ^[1-9]
   [[ $# -eq 3 && ! $3 =~ ^[0-9a-f]{7,40}$ ]]; then
   echo "Usage: merge-and-install dotfiles|agent-pages PR_NUMBER [TESTED_COMMIT]" >&2
   [[ $# -ne 1 || ! $1 =~ ^[1-9][0-9]*$ ]] ||
-    echo "Both repositories can have a #$1, so name one: merge-and-install dotfiles $1, or merge-and-install agent-pages $1" >&2
+    echo "Both repositories can have a #$1, so name one: merge-and-install dotfiles $1, or merge-and-install agent-pages $1 TESTED_COMMIT" >&2
   exit 2
 fi
 repository=$1
 number=$2
 tested=${3:-}
+if [[ "$repository" == agent-pages && -z "$tested" ]]; then
+  echo "The local tests decide about a merge of agent-pages, so name the commit that they passed on: merge-and-install agent-pages $number TESTED_COMMIT" >&2
+  exit 2
+fi
 done_steps="every check passed"
+after_install="the report of the runs on main"
+moved_needs="a review and an approval"
+if [[ "$repository" == agent-pages ]]; then
+  done_steps="no check has failed"
+  after_install=""
+  moved_needs="local tests of its own"
+fi
 left=""
 
 die() { echo "merge-and-install: $*" >&2; exit 1; }
@@ -34,7 +49,7 @@ trap report_stop EXIT
 
 mark_merged() {
   done_steps="#$number is merged"
-  left="the install and the report of the runs on main"
+  left="the install${after_install:+ and $after_install}"
 }
 
 # This script can run from a worktree. Git lists the main checkout first.
@@ -85,6 +100,23 @@ require_passing_checks() {
   [[ -n "$own" ]] || die "no workflow of this repository has passed on #$number; nothing was merged"
 }
 
+require_no_failed_check() {
+  local checks bucket name open="" bad=""
+  if ! checks="$(gh pr checks "$number" --json bucket,name --jq '.[] | [.bucket, .name] | @tsv' 2>&1)"; then
+    [[ "$checks" == *"no checks reported"* ]] || die "the checks on #$number cannot be read: $checks; nothing was merged"
+    checks=""
+  fi
+  while IFS=$'\t' read -r bucket name; do
+    case "$bucket" in
+      ""|pass|skipping) ;;
+      pending) open+="${open:+, }$name" ;;
+      *) bad+="${bad:+, }$name ($bucket)" ;;
+    esac
+  done <<< "$checks"
+  [[ -z "$bad" ]] || die "a check on #$number failed: $bad; nothing was merged"
+  echo "No check on #$number has failed at ${head:0:7}${open:+; not waiting for: $open}"
+}
+
 report_runs() {
   local waited runs status result name url pending="" last="" failed=""
   for ((waited = 0; waited <= 1200; waited += 10)); do
@@ -124,6 +156,11 @@ for _ in 1 2 3 4 5 6; do
   require_tested_commit
   settling=0
   [[ "$state" == OPEN ]] || break
+  if [[ "$repository" == agent-pages ]]; then
+    [[ "$mergeable" == UNKNOWN ]] || break
+    sleep 3
+    continue
+  fi
   now="$(github_time)"
   [[ "$now" =~ ^[0-9]+$ ]] || die "GitHub gave no time; nothing was merged"
   settling=$((updated + 60 - now))
@@ -150,8 +187,12 @@ git merge-base --is-ancestor HEAD origin/main || die "main in $main has commits 
 
 if [[ "$state" == OPEN ]]; then
   [[ "$mergeable" == MERGEABLE ]] || die "#$number cannot be merged ($mergeable)"
-  require_passing_checks
-  echo "Every check on #$number passed at ${head:0:7}"
+  if [[ "$repository" == agent-pages ]]; then
+    require_no_failed_check
+  else
+    require_passing_checks
+    echo "Every check on #$number passed at ${head:0:7}"
+  fi
   if [[ "$draft" == true ]]; then
     gh pr ready "$number" || die "#$number could not be marked ready; nothing was merged"
     done_steps="#$number is marked ready"
@@ -164,7 +205,7 @@ if [[ "$state" == OPEN ]]; then
   else
     read_pr || state=""
     if [[ "$state" == OPEN && "$head" != "$checked" ]]; then
-      die "nothing was merged ($done_steps): the head of #$number moved from ${checked:0:7} to ${head:0:7}, which needs a review and an approval"
+      die "nothing was merged ($done_steps): the head of #$number moved from ${checked:0:7} to ${head:0:7}, which needs $moved_needs"
     elif [[ "$state" != MERGED || "$head" != "$checked" ]]; then
       die "the merge of #$number at ${checked:0:7} is not confirmed ($done_steps); look at the pull request before you run this again"
     fi
@@ -187,5 +228,9 @@ fi
 echo "Updated $main; running ${setup[*]:1}"
 "${setup[@]}"
 done_steps="#$number is merged and installed"
-left="the report of the runs on main"
-report_runs
+left="$after_install"
+if [[ "$repository" == agent-pages ]]; then
+  echo "Installed #$number. GitHub still tests main; to see the result, run: gh run list -R jasonraimondi/agent-pages --branch main --commit $merged"
+else
+  report_runs
+fi

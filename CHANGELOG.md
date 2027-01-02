@@ -1,5 +1,9 @@
 # Changelog
 
+## 2027-01-02: `merge-and-install agent-pages` needs the tested commit
+
+`merge-and-install agent-pages 3` is now refused. Name the commit that the local tests passed on: `merge-and-install agent-pages 3 abc1234`. It no longer waits for GitHub, before or after the merge: only a check that already failed stops it, and at the end it prints the command that shows the runs on main. Nothing changes for `dotfiles`. After the pull there is nothing to run.
+
 ## 2027-01-01: the `ask-agy` skill is removed
 
 The `ask-agy` skill, with which a Pi session asked Gemini one question, was removed. An EA with a desk gives such a question to Gemini with `ea-helper`. A session without a desk has no replacement.
