@@ -1,10 +1,12 @@
 # Sources the shell code a command prints, regenerating the cache when the
-# command's binary changes. Nix store files all carry an mtime of 1970, so the
-# cache is keyed on the binary's resolved path, which every upgrade changes.
+# command's binary changes. An upgrade from Nix changes only the resolved path,
+# because store files all carry an mtime of 1970, and `mise self-update` changes
+# only the mtime, so the cache is keyed on both.
+zmodload -F zsh/stat b:zstat
 function _source_cached() {
   local bin=$commands[$1] cache=${XDG_CACHE_HOME:-$HOME/.cache}/zsh/$1.zsh
   [[ -n $bin ]] || return 0
-  local stamp="# ${bin:A}" first
+  local stamp="# ${bin:A} $(zstat +mtime $bin)" first
   [[ -r $cache ]] && read -r first < $cache
   if [[ $first != $stamp ]]; then
     mkdir -p "${cache:h}"

@@ -24,7 +24,6 @@ in
 
       # Shell & utilities
       direnv
-      mise
       fd
       fzf
       jq
