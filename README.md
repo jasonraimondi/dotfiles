@@ -60,7 +60,11 @@ cd dotfiles && bash setup.sh
    cd ~/dotfiles && bash setup-home.sh -b
    ```
    On Linux it links `bash/dot-profile` to `~/.profile` and `bash/dot-bashrc` to `~/.bashrc`, so bash and sh shells, login or not, source Nix's profile script and get `~/.nix-profile/bin` on PATH. The distribution ships its own copies of both files, and `-b` moves them to `~/.profile.hm-backup` and `~/.bashrc.hm-backup`; copy anything you want to keep into `~/.zsh/99-custom.zsh`.
-4. **Switch the login shell to zsh** from the distribution, not from Nix:
+4. **Install mise** into `~/.local/bin`:
+   ```bash
+   curl -fsSL https://mise.run | sh
+   ```
+5. **Switch the login shell to zsh** from the distribution, not from Nix:
    ```bash
    sudo apt install zsh     # or the distribution's package manager
    chsh -s "$(command -pv zsh)"
@@ -131,7 +135,7 @@ ZSH automatically sources all `*.zsh` files from `~/.zsh/` using the [Prezto](ht
 Command-line tools are listed in `nix/packages.nix` and installed by Home Manager into `~/.nix-profile`, at the versions `flake.lock` pins, on macOS and Linux alike. Homebrew is macOS only and installs everything else through categorized Brewfiles: Requirefile (essentials), Brewfile (formulae Nix cannot take), Caskfile (GUI apps), and Macfile (Mac App Store). GUI apps and fonts that nixpkgs packages for macOS come from `nix/desktop/packages.nix` instead. CaskfileExtended (optional apps) is installed manually.
 
 ### Language Versions
-[mise](https://mise.jdx.dev/) manages programming language versions defined in `config/mise/config.toml` for consistent development environments.
+[mise](https://mise.jdx.dev/) manages programming language versions defined in `config/mise/config.toml` for consistent development environments. `setup.sh` installs mise itself into `~/.local/bin` with [its own installer](https://mise.jdx.dev/installing-mise.html) when it is missing there, so Nix neither installs nor updates it.
 
 ## Manual Operations
 
@@ -147,6 +151,9 @@ brew bundle --file brew/CaskfileExtended   # optional apps, manual only
 
 # Upgrade the command-line tools in nix/packages.nix
 nix flake update nixpkgs && bash setup-home.sh
+
+# Update mise
+mise self-update
 
 # Update language versions
 mise install --yes && mise reshim

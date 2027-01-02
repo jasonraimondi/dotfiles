@@ -34,13 +34,19 @@ git config core.hooksPath .githooks
 
 # nix builds the Home Manager generation that setup-home.sh links into $HOME
 [ -x /nix/var/nix/profiles/default/bin/nix ] || curl -fsSL https://nixos.org/nix/install | sh -s -- --daemon --yes
+# before setup-home.sh, which removes a mise that Nix installed: if this download
+# fails, the old one still works
+[ -x "$HOME/.local/bin/mise" ] || curl -fsSL https://mise.run | sh
 # setup-home.sh links skills and a hook from this checkout
 mkdir -p "$HOME/Code/jason"
 [ -d "$HOME/Code/jason/agent-pages" ] || git clone https://github.com/jasonraimondi/agent-pages.git "$HOME/Code/jason/agent-pages"
 bash setup-home.sh
 
-# the Home Manager profile holds dockutil and mise, which the steps below call
-export PATH="$HOME/.nix-profile/bin:$PATH"
+# the steps below call mise, and dockutil from the Home Manager profile
+export PATH="$HOME/.local/bin:$HOME/.nix-profile/bin:$PATH"
+# existing shims can point at the mise that setup-home.sh removed, and a later
+# step that fails would leave them broken
+mise reshim
 
 if is_darwin; then
   # Install applications using homebrew & casks
