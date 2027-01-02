@@ -1,5 +1,9 @@
 # Changelog
 
+## 2027-01-01: a field for the usage counts of the agent pages
+
+New rules in `claude/settings.json` refuse the field `AGENT_PAGES_TELEMETRY_AUTH` of `Agents/dotfiles` to Claude Code, in the same forms as `SLACK_USER_TOKEN`. The agent pages read it only once you turn on "Usage" in their settings. Pull and install this change before you save the field, so that the rules are there first. The README says what goes into it.
+
 ## 2027-01-01: the old copy of the agent pages is gone
 
 `agent-pages/`, its tests, its skills and its hook left this repository, with `package.json`, `package-lock.json`, `tsconfig.json` and `.npmrc`. The agent pages run only from `~/Code/jason/agent-pages`.
