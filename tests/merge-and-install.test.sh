@@ -420,10 +420,10 @@ echo "PASS: no run on main is not an error"
 
 new_case; run lint queued | jq -s . > "$GH/runs"; merge_and_install "$repository" 7
 [ "$status" -ne 0 ] || fail "a run that never ends exited 0"
-says "gave up after 10 minutes of waiting for: lint" "a run that never ends"
+says "gave up after 20 minutes of waiting for: lint" "a run that never ends"
 says "Done: #7 is merged and installed." "a run that never ends"
-[ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 600 ] || fail "it did not wait 10 minutes"
-echo "PASS: stops after 10 minutes of waiting and says so"
+[ "$(awk '{s += $1} END {print s}' "$GH/sleeps")" = 1200 ] || fail "it did not wait 20 minutes"
+echo "PASS: stops after 20 minutes of waiting and says so"
 
 new_case; touch "$GH/no-date"; merge_and_install "$repository" 7
 expect_refusal "an answer from GitHub without a time" "GitHub gave no time"
