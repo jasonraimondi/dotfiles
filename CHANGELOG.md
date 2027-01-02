@@ -1,5 +1,9 @@
 # Changelog
 
+## 2027-01-01: a field for the usage counts of the agent pages
+
+New rules in `claude/settings.json` refuse the field `AGENT_PAGES_TELEMETRY_AUTH` of `Agents/dotfiles` to Claude Code, in the same forms as `SLACK_USER_TOKEN`. The agent pages read it only once you turn on "Usage" in their settings. Pull and install this change before you save the field, so that the rules are there first. The README says what goes into it.
+
 ## 2027-01-01: mise comes from its own installer again
 
 `mise` left `nix/packages.nix`, for every profile and for Linux too. `setup.sh` installs the official binary into `~/.local/bin` when it is missing there, and `mise self-update` upgrades it. No version is pinned, so machines can differ.

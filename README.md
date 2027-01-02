@@ -101,6 +101,8 @@ The settings of the pages can also check the key of your own Slack app, for a re
 
 That key can do whatever the app may do, so `deny` rules in `claude/settings.json` refuse `secret SLACK_USER_TOKEN`, `op` with that name and `op item get dotfiles` to Claude Code. They are a fence and not a wall: a script gets around them, and Pi and `agy` do not have them.
 
+The pages can also send which of their features you use to your own OpenObserve. It is off until you turn on "Usage" in their settings. Make a token there under IAM, Ingestion Tokens, press "Copy Authorization header", and store what that copies, which begins with `Basic`, as the field `AGENT_PAGES_TELEMETRY_AUTH` of `Agents/dotfiles`. The same `deny` rules refuse that name to Claude Code.
+
 The service account cannot open `Private`, so anything kept there still needs Touch ID through `op read --account raimondi.1password.com`.
 
 On each new machine, copy the service account's token from 1Password into the login Keychain, then check that agents can read their keys:
