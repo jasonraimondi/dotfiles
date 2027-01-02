@@ -1,5 +1,17 @@
 # Changelog
 
+## 2027-01-01: the `ask-agy` skill is removed
+
+The `ask-agy` skill, with which a Pi session asked Gemini one question, was removed. An EA with a desk gives such a question to Gemini with `ea-helper`. A session without a desk has no replacement.
+
+From the checkout, run `bash setup-home.sh -s` to unlink the removed skill, then restart your coding agent.
+
+## 2027-01-01: the fleet skills are removed
+
+The `fleet-grill` and `fleet-implement` skills were removed, with the option "Use a fleet" at the end of a grill. An EA now gives work to Claude, GPT or Gemini with `ea-helper`, which picks by its table and by what is left of each plan. `GLOBAL_AGENTS.md` no longer makes Opus the default for subagents and peers.
+
+Finish any fleet run before updating. From the checkout, run `bash setup-home.sh -s` to unlink the removed skills, then restart your coding agent.
+
 ## 2027-01-01: the old copy of the agent pages is gone
 
 `agent-pages/`, its tests, its skills and its hook left this repository, with `package.json`, `package-lock.json`, `tsconfig.json` and `.npmrc`. The agent pages run only from `~/Code/jason/agent-pages`.

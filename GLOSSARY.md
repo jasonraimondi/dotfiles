@@ -39,10 +39,6 @@ _Avoid_: wrap-up, sign-off
 A question whose answer lets an agent act or closes a check: start a build, send a draft, pass a test.
 _Avoid_: approval prompt, confirmation
 
-**Standing orders**:
-The push, PR and review rules Jason approves once with a fleet plan, which hold for every task in it.
-_Avoid_: per-task approvals, default orders
-
 **Tenant**:
 The repository a **Grill** or brief was first shown from, which owns it from then on. Every worktree of a repository belongs to its one tenant, and a folder outside any repository is its own tenant.
 _Avoid_: workspace, space, project
@@ -52,5 +48,17 @@ A numbered record of one piece of work that outlives the brief it is worked on. 
 _Avoid_: issue, task, card
 
 **Agent pane**:
-The terminal pane, in Herdr, Rex or another host, where the agent of a grill-page session runs; the page links back to it.
+The terminal pane, in its **Host**, where the agent of a grill-page session runs; the page links back to it.
 _Avoid_: origin, home terminal, source pane
+
+**Helper**:
+An agent that does one piece of work for the EA, such as a build, a review or research, and reports back. It can be of another **Harness** and model than the EA.
+_Avoid_: worker
+
+**Harness**:
+The program that runs an agent and gives it its tools: Claude Code, Pi or Antigravity (`agy`). The model that thinks in it is a separate choice.
+_Avoid_: tool, provider, CLI
+
+**Host**:
+The program that holds the terminals of agents and keeps them running, such as Herdr or Rex.
+_Avoid_: multiplexer, terminal app

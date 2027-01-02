@@ -18,5 +18,3 @@ Finish any cleanup before waiting, then ask the user on the grill page whether t
 If the user picks a mode, read `~/.agents/skills/deep-review-code/SKILL.md` and follow it in that mode, passing the spec or ticket path if you have one. Fix every Blocker and Major finding, re-run the affected tests, and commit the fixes on top.
 
 Last, when the spec or handoff says how the user checks the result, or the change has behavior only they can judge, ask a **check round** (`escalated: true` per check) with the grill-page skill (in chat when `grill-page` is not on PATH). Once no check is `Fail` (or if no check round is needed), run `grill-page done <dir>` on the session folder and report any checks left `Not tested`.
-
-A track of `fleet-implement` skips both asks: the fleet runs its own final review and check round.
